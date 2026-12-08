@@ -2808,7 +2808,6 @@ void RNA_def_nodes_geometry(BlenderRNA *brna)
   /* GeometryNodeInnerCarve deleted */
   define("GeometryNode", "GeometryNodeMakeItStand");
   define("GeometryNode", "GeometryNodeRestingBodies");
-  define("GeometryNode", "GeometryNodeBijectiveUV");
   define("GeometryNode", "GeometryNodeCgalSuper4pcs");
   /* GeometryNodeCgalRegularizeSegments2 deleted */
   /* GeometryNodeCgalPolyfit deleted */

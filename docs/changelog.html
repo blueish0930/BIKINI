@@ -681,6 +681,16 @@ footer.page-footer{
         <!-- Content -->
         <main class="md-content">
           <div class="md-content__inner md-typeset">
+<section class="doc-donate" style="max-width:72rem;margin:2.5rem auto 0;padding:1.1rem 1.25rem;display:flex;gap:1rem;flex-wrap:wrap;align-items:center;justify-content:space-between;border-radius:1rem;border:1px solid hsla(204,100%,50%,.28);background:linear-gradient(135deg,hsla(204,100%,50%,.12),hsla(204,100%,50%,.04))">
+  <div>
+    <strong class="zh" style="font-size:1.05rem;color:#0f2744">支持 BIKINI</strong><strong class="en" style="font-size:1.05rem;color:#0f2744">Support BIKINI</strong>
+    <p class="zh" style="margin:.3rem 0 0;font-size:.9rem;color:#4a5568">免费开源构建。如果它帮到了你的工作，欢迎赞助后续开发。</p>
+    <p class="en" style="margin:.3rem 0 0;font-size:.9rem;color:#4a5568">Free and open. If it helps your work, consider supporting development.</p>
+  </div>
+  <a href="https://superhivemarket.com/products/bikiniblender" target="_blank" rel="noopener" style="display:inline-flex;align-items:center;justify-content:center;padding:.5rem 1.4rem;border-radius:999px;background:linear-gradient(180deg,hsl(204,100%,54%),hsl(204,100%,44%));color:#fff;font-weight:700;text-decoration:none;box-shadow:0 .25rem .75rem rgba(0,82,255,.28)">Donate</a>
+</section>
+
+
 
             <!-- Overview -->
             <article class="page" id="page-overview" data-page="overview">
@@ -1528,7 +1538,7 @@ footer.page-footer{
                 <li><strong>Task Editor</strong>: explicitly executed automation pipelines in a TaskNodeTree, with Wedge sweeps and a resumable scheduler.</li>
                 <li><strong>Recursive node groups</strong>: a group can call itself; the recursion tree expands and previews level by level.</li>
                 <li><strong>Matrices</strong>: geometry-node matrices interpolate per component; shaders do matrix maths and read matrix attributes.</li>
-                <li><strong>New</strong>: 66 armature nodes (under Geometry Nodes), the Task Editor, recursive groups, 62 GTE nodes, Resting Bodies / Edge Rings / Dissolve Edges, and the Bijective UV node.</li>
+                <li><strong>New</strong>: 66 armature nodes (under Geometry Nodes), the Task Editor, recursive groups, 62 GTE nodes, Resting Bodies / Edge Rings / Dissolve Edges.</li>
                 <li><strong>Improved</strong>: UV Unwrap Method menu (ARAP / Bijective), Mesh Laplacian custom weights, UV Distortion outputs, FLIP more than 20× faster, component-wise matrix interpolation, shader matrix attributes.</li>
                 <li>The <strong>GTE</strong> gains 62 simulation and filtering nodes; the <strong>Object Editor is removed</strong>.</li>
               </ul>
@@ -1560,23 +1570,21 @@ footer.page-footer{
               <h2><span class="en">Other geometry</span><span class="zh">其他几何</span></h2>
               <ul class="zh">
                 <li><strong>UV 展开</strong>的 <strong>Method 菜单</strong>提供 Angle Based / Conformal / Minimum Stretch / ARAP / Bijective；ARAP 与 Bijective 是菜单算法，见<a href="manual.html#GeometryNodeUVUnwrap">手册</a>。</li>
-                <li><strong>双射 UV</strong>（Bijective UV）是独立节点，用预条件 L-BFGS 求自由边界双射图，和 UV 展开菜单里的 Bijective 算法不是同一个东西；<strong>UV Distortion</strong> 的输出结果已修正。</li>
                 <li><strong>刚体静止</strong>（Putting Rigid Bodies to Rest，SIGGRAPH 2025）、<strong>边环</strong>（Edge Rings）、<strong>融并边</strong>（Dissolve Edges）。</li>
                 <li><strong>Mesh Laplacian</strong> 支持自定义权重输入；<strong>FLIP</strong> 求解器性能提升 20 倍以上。</li>
                 <li>几何节点的矩阵改为<strong>标准分量插值</strong>，作为属性传递时与矢量、颜色一致。</li>
                 <li>Developable Surface / Panelization 仍在开发，未进入本构建。</li>
-                <li><strong>GPU 纹理编辑器</strong>新增 62 个模拟与滤波节点（pyro / flow 模拟区、ocean、ripple、反应扩散、频率滤波、前缀和、泊松求解等），每个节点都有单独页面，见<a href="manual.html#v4-gte">目录</a>。</li>
+                <li><strong>GPU 纹理编辑器</strong>新增 62 个模拟与滤波节点（pyro / flow 模拟区、ocean、ripple、反应扩散、频率滤波、前缀和、泊松求解等），每个节点都有单独页面，见<a href="manual.html#ImageNodeRipple">节点页</a>。</li>
                 <li><strong>物体编辑器已移除</strong>：ObjectNodeTree 退役，旧 .blend 里的对象节点树会退化为未定义树；场景操作改由任务编辑器完成。</li>
                 <li>GTE 的旧流体模拟输入/输出、岛填充、渲染材质节点，以及 Delaunay 3D 在当前构建中不再提供。</li>
               </ul>
               <ul class="en">
                 <li><strong>UV Unwrap</strong>'s <strong>Method menu</strong> offers Angle Based / Conformal / Minimum Stretch / ARAP / Bijective; ARAP and Bijective are menu algorithms, see the <a href="manual.html#GeometryNodeUVUnwrap">manual</a>.</li>
-                <li><strong>Bijective UV</strong> is a separate node that solves a free-boundary bijective chart with preconditioned L-BFGS; it is not the same thing as the Bijective menu mode. <strong>UV Distortion</strong> output was corrected.</li>
                 <li><strong>Putting Rigid Bodies to Rest</strong> (SIGGRAPH 2025), <strong>Edge Rings</strong>, <strong>Dissolve Edges</strong>.</li>
                 <li><strong>Mesh Laplacian</strong> accepts custom weights; <strong>FLIP</strong> is more than 20× faster.</li>
                 <li>Geometry-node matrices now use <strong>component-wise interpolation</strong>, matching vectors and colors.</li>
                 <li>Developable Surface / Panelization is still in progress and not in this build.</li>
-                <li>The <strong>GPU Texture Editor</strong> gains 62 simulation and filtering nodes (pyro / flow zones, ocean, ripple, reaction diffusion, frequency filters, prefix sum, Poisson solve, and more); each node has its own page; see the <a href="manual.html#v4-gte">catalogue</a>.</li>
+                <li>The <strong>GPU Texture Editor</strong> gains 62 simulation and filtering nodes (pyro / flow zones, ocean, ripple, reaction diffusion, frequency filters, prefix sum, Poisson solve, and more); each node has its own page; see a <a href="manual.html#ImageNodeRipple">node page</a>.</li>
                 <li>The <strong>Object Editor is removed</strong>: ObjectNodeTree is retired and old object-node trees degrade to undefined trees. Scene work moves to the Task Editor.</li>
                 <li>The old GTE fluid simulation input/output, island padding and render material nodes, and Delaunay 3D are no longer provided in this build.</li>
               </ul>
@@ -1638,15 +1646,7 @@ footer.page-footer{
                 <li>Reusable task groups (<code>TaskNodeGroup</code>) nest up to depth 32.</li>
               </ul>
             </article>
-            <section class="doc-donate" style="max-width:72rem;margin:2.5rem auto 0;padding:1.1rem 1.25rem;display:flex;gap:1rem;flex-wrap:wrap;align-items:center;justify-content:space-between;border-radius:1rem;border:1px solid hsla(204,100%,50%,.28);background:linear-gradient(135deg,hsla(204,100%,50%,.12),hsla(204,100%,50%,.04))">
-  <div>
-    <strong class="zh" style="font-size:1.05rem;color:#0f2744">支持 BIKINI</strong><strong class="en" style="font-size:1.05rem;color:#0f2744">Support BIKINI</strong>
-    <p class="zh" style="margin:.3rem 0 0;font-size:.9rem;color:#4a5568">免费开源构建。如果它帮到了你的工作，欢迎赞助后续开发。</p>
-    <p class="en" style="margin:.3rem 0 0;font-size:.9rem;color:#4a5568">Free and open. If it helps your work, consider supporting development.</p>
-  </div>
-  <a href="https://superhivemarket.com/products/bikiniblender" target="_blank" rel="noopener" style="display:inline-flex;align-items:center;justify-content:center;padding:.5rem 1.4rem;border-radius:999px;background:linear-gradient(180deg,hsl(204,100%,54%),hsl(204,100%,44%));color:#fff;font-weight:700;text-decoration:none;box-shadow:0 .25rem .75rem rgba(0,82,255,.28)">Donate</a>
-</section>
-
+            
 <footer class="md-footer-meta">
               <span class="en">
                 Typography &amp; layout aligned with

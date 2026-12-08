@@ -41,8 +41,6 @@ set(SRC
   nodes/node_geo_attribute_statistic.cc
   nodes/node_geo_attribute_transfer.cc
   nodes/node_geo_bake.cc
-  nodes/node_geo_bijective_uv.cc
-  nodes/bijective_uv_solver.hh
   nodes/node_geo_make_it_stand.cc
   nodes/node_geo_resting_bodies.cc
   nodes/node_geo_winding_number.cc

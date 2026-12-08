@@ -1672,7 +1672,6 @@ class NODE_MT_gn_lib_cgal_mesh_uv_base(node_add_menu.NodeMenu):
 
     def draw(self, _context):
         layout = self.layout
-        self.node_operator(layout, "GeometryNodeBijectiveUV")
         self.node_operator(layout, "GeometryNodeCgalArapUV")
         self.node_operator(layout, "GeometryNodeCgalLscmUV")
         self.node_operator(layout, "GeometryNodeCgalUVDistortion")
