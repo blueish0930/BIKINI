@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <string>
 
+#include "BKE_armature_geometry.hh"
 #include "BKE_attribute.hh"
 #include "BKE_curves.hh"
 #include "BKE_customdata.hh"
@@ -102,6 +103,21 @@ class AttributeDebugVectors : Overlay {
 
     const float4x4 object_to_world = ob_ref.is_range() ? ob_ref.object_to_world(0) :
                                                          object.object_to_world();
+
+    /* Preview ArmatureGeometry (Viewer node). */
+    if (const DupliObject *dupli = ob_ref.dupli_object(); dupli && dupli->preview_armature) {
+      populate_from_attributes(
+          dupli->preview_armature->attributes(), object_to_world, select_id, nullptr);
+      return;
+    }
+
+    /* Evaluated ArmatureGeometry on Geometry Nodes modifier output. */
+    if (object.runtime->geometry_set_eval != nullptr) {
+      if (const bke::ArmatureGeometry *armature = object.runtime->geometry_set_eval->get_armature())
+      {
+        populate_from_attributes(armature->attributes(), object_to_world, select_id, nullptr);
+      }
+    }
 
     switch (object.type) {
       case OB_MESH: {

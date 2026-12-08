@@ -516,7 +516,8 @@ namespace nodes {
 
 bool get_bake_draw_context(const bContext *C, const bNode &node, BakeDrawContext &r_ctx)
 {
-  BLI_assert(ELEM(node.type_legacy, GEO_NODE_BAKE, GEO_NODE_SIMULATION_OUTPUT));
+  const bool is_bone_deform = node.is_type("GeometryNodeBoneDeform"_ustr);
+  BLI_assert(is_bone_deform || ELEM(node.type_legacy, GEO_NODE_BAKE, GEO_NODE_SIMULATION_OUTPUT));
   r_ctx.node = &node;
   r_ctx.snode = CTX_wm_space_node(C);
   if (!r_ctx.snode) {
@@ -581,8 +582,9 @@ bool get_bake_draw_context(const bContext *C, const bNode &node, BakeDrawContext
   const Scene *scene = CTX_data_scene(C);
   r_ctx.frame_range = bke::bake::get_node_bake_frame_range(
       *scene, *r_ctx.object, *r_ctx.nmd, r_ctx.bake->id);
-  r_ctx.bake_still = node.type_legacy == GEO_NODE_BAKE &&
-                     r_ctx.bake->bake_mode == NODES_MODIFIER_BAKE_MODE_STILL;
+  r_ctx.bake_still = is_bone_deform ||
+                     (node.type_legacy == GEO_NODE_BAKE &&
+                      r_ctx.bake->bake_mode == NODES_MODIFIER_BAKE_MODE_STILL);
   r_ctx.is_baked = r_ctx.baked_range.has_value();
   r_ctx.bake_target = bke::bake::get_node_bake_target(*r_ctx.object, *r_ctx.nmd, r_ctx.bake->id);
 

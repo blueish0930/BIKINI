@@ -1281,6 +1281,7 @@ void block_bounds_set_menu(Block *block, int addval, const int bounds_offset[2])
  */
 void block_bounds_set_centered(Block *block, int addval);
 void block_bounds_set_explicit(Block *block, int minx, int miny, int maxx, int maxy);
+bool block_last_roundbox_rect_get(const Block *block, rctf *r_rect);
 
 int blocklist_min_y_get(ListBaseT<ui::Block> *lb);
 

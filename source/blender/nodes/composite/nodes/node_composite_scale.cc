@@ -17,6 +17,7 @@
 
 #include "COM_domain.hh"
 #include "COM_node_operation.hh"
+#include "COM_realize_on_domain_operation.hh"
 #include "COM_utilities.hh"
 
 #include "node_composite_util.hh"
@@ -123,6 +124,44 @@ class ScaleOperation : public NodeOperation {
 
     const Result &input = this->get_input("Image");
     Result &output = this->get_result("Image");
+
+    /* GPU Texture Editor: realize Scale directly into a texture so downstream pixel/raster nodes
+     * (such as Set Resolution, Wrangle, FFT) see the transformed pixels instead of a lazy domain. */
+    if (this->context().is_image_process() && !input.is_single_value() && input.is_allocated()) {
+      Domain target_domain = Domain(input.domain().data_size);
+      if (this->get_type() == CMP_NODE_SCALE_ABSOLUTE) {
+        const int2 abs_size = math::max(
+            int2(1),
+            int2(math::round(float2(this->get_input("X").get_single_value_default<float>(),
+                                    this->get_input("Y").get_single_value_default<float>()))));
+        target_domain = Domain(abs_size);
+      }
+      else if (this->get_type() == CMP_NODE_SCALE_RENDER_SIZE) {
+        target_domain = this->context().get_compositing_domain();
+      }
+      Result staged = this->context().create_result(input.type(), input.precision());
+      staged.share_data(input);
+      staged.transform(transformation);
+      staged.get_realization_options().interpolation = this->get_interpolation();
+      staged.get_realization_options().extension_x = this->get_extension_mode_x();
+      staged.get_realization_options().extension_y = this->get_extension_mode_y();
+      const InputDescriptor descriptor = {staged.type(), InputRealizationMode::OperationDomain};
+      if (SimpleOperation *realize_op = RealizeOnDomainOperation::construct_if_needed(
+              this->context(), staged, descriptor, target_domain))
+      {
+        realize_op->map_input_to_result(&staged);
+        realize_op->evaluate();
+        Result &realized = realize_op->get_result();
+        output.set_type(realized.type());
+        output.set_precision(realized.precision());
+        output.share_data(realized);
+        realized.release();
+        delete realize_op;
+        return;
+      }
+      staged.release();
+    }
+
     output.share_data(input);
     output.transform(transformation);
 

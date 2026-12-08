@@ -757,7 +757,10 @@ bool Menu::matches(const bNodeSocket &socket) const
   if (socket.type != SOCK_MENU) {
     return false;
   }
-  return true;
+  const auto *value = socket.default_value_typed<bNodeSocketValueMenu>();
+  /* Restore explicitly declared checklists after file load. Propagated multi-selection on
+   * a socket without an explicit declaration remains valid. */
+  return !this->is_multi_selection || (value->runtime_flag & bke::NODE_MENU_MULTI_SELECTION);
 }
 
 bool Menu::can_connect(const bNodeSocket &socket) const

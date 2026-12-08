@@ -16,9 +16,7 @@
  * Import Geo embeds a *locked* GeometryNodeTree:
  *   - No Group Input
  *   - Fixed Group Output: Geometry only (mesh / curves / points / realized instances)
- *   - Geometry is passed Import Geo → Rasterize Geometry via the same COM String cache key
- *
- * Point/geo data is passed via a COM String cache key (SOCK_GEOMETRY maps to ResultType::String).
+ *   - Geometry sockets carry a shared GeometrySet during evaluation.
  */
 
 #include <string>
@@ -31,19 +29,21 @@
 #include "BLI_string_ref.hh"
 
 #include "BKE_geometry_set.hh"
+#include "BKE_node_socket_value.hh"
 
 #include "GPU_texture.hh"
 
 namespace blender {
+struct Collection;
+struct Depsgraph;
 struct Main;
+struct Object;
+struct Scene;
 struct bNode;
 struct bNodeTree;
 }
 
 namespace blender::nodes::image_points {
-
-/** Type marker stored in the COM String result for points sockets. */
-constexpr StringRefNull points_result_type_name = "Blender.Image.Points";
 
 /** Attribute names written onto Import Points geometry from the fixed Group Outputs. */
 constexpr StringRefNull attr_rotation = "rotation";
@@ -67,81 +67,6 @@ constexpr StringRefNull import_points_tree_name_prefix = "COP-Import Point";
  * Unique copies become "COP-Import Geo.001", etc. Filterable in the node group picker.
  */
 constexpr StringRefNull import_geo_tree_name_prefix = "COP-Import Geo";
-
-/** Session cache of GeometrySets for the current Image Process cook. */
-class PointsGeometryCache {
- private:
-  Map<std::string, bke::GeometrySet> geometry_by_key_;
-
- public:
-  void clear();
-  std::string store(bke::GeometrySet geometry);
-  const bke::GeometrySet *lookup(StringRef key) const;
-};
-
-/** Active cache for the ongoing Image Process evaluation (null outside cook). */
-PointsGeometryCache *active_cache();
-void set_active_cache(PointsGeometryCache *cache);
-
-/**
- * Point Stamp attribute Color maps (premultiplied RGBA, transparent outside stamp).
- * Separate Bundle COM reads these when Bundle is linked (no need for visible multi-outputs).
- */
-struct StampAttrMaps {
-  int2 size = int2(0);
-  /** Premultiplied scene-linear RGBA per pixel, row-major. */
-  Map<std::string, Array<float4>> maps;
-};
-
-class StampAttrMapsCache {
- private:
-  Map<std::string, StampAttrMaps> maps_by_node_key_;
-
- public:
-  void clear();
-  void store(StringRef node_key, StampAttrMaps maps);
-  const StampAttrMaps *lookup(StringRef node_key) const;
-  /** If exactly one Point Stamp published maps this cook, return it (key-agnostic fallback). */
-  const StampAttrMaps *lookup_single_if_unique() const;
-  int size() const;
-  /** Call fn(key, maps) for every entry published this cook. */
-  void foreach_maps(FunctionRef<void(StringRef key, const StampAttrMaps &maps)> fn) const;
-};
-
-StampAttrMapsCache *active_stamp_attr_cache();
-void set_active_stamp_attr_cache(StampAttrMapsCache *cache);
-
-/**
- * GPU Color textures for Rasterize/Stamp attrs (same cook as #StampAttrMapsCache).
- * Separate Bundle prefers this to avoid GPU→CPU download + re-upload (~3–4× Position cost).
- * #sharing_info keeps the texture alive until clear() at end of cook.
- */
-struct StampAttrGpuTexture {
-  gpu::Texture *texture = nullptr;
-  ImplicitSharingPtr<> sharing_info;
-  int2 size = int2(0);
-};
-
-struct StampAttrGpuMaps {
-  int2 size = int2(0);
-  Map<std::string, StampAttrGpuTexture> maps;
-};
-
-class StampAttrGpuCache {
- private:
-  Map<std::string, StampAttrGpuMaps> maps_by_node_key_;
-
- public:
-  void clear();
-  void store(StringRef node_key, StampAttrGpuMaps maps);
-  const StampAttrGpuMaps *lookup(StringRef node_key) const;
-};
-
-StampAttrGpuCache *active_stamp_attr_gpu_cache();
-void set_active_stamp_attr_gpu_cache(StampAttrGpuCache *cache);
-
-/** Stable key for a Point Stamp node within a cook. */
-std::string stamp_node_cache_key(const bNode &node);
 
 /**
  * Ensure the Import Points node has a locked GeometryNodeTree with fixed Group Output:
@@ -169,7 +94,10 @@ void lock_import_points_geometry_tree(bNodeTree &ntree);
  * Safe for COM cook only. Must not be called from node declare/update (tree mid-mutation + no
  * depsgraph self-object → crash, e.g. Object Info + Store Named Attribute).
  */
-bke::GeometrySet evaluate_import_points_tree(const bNodeTree &geometry_tree);
+bke::GeometrySet evaluate_import_points_tree(const bNodeTree &geometry_tree,
+                                             const Scene *scene = nullptr,
+                                             Depsgraph *depsgraph = nullptr,
+                                             const bNode *host_node = nullptr);
 
 /**
  * Last successfully evaluated Import Points geometry for a nested tree (session-local).
@@ -210,7 +138,43 @@ void lock_import_geo_geometry_tree(bNodeTree &ntree);
  *
  * Safe for COM cook only. Must not be called from node declare/update.
  */
-bke::GeometrySet evaluate_import_geo_tree(const bNodeTree &geometry_tree);
+/**
+ * Evaluate the nested Geometry Node tree and return the Geometry Group Output as-is
+ * (instances are realized if requested). Passes optional evaluated Group Input values
+ * (keyed by interface socket identifier) into the lazy function.
+ *
+ * Safe for COM cook only. Must not be called from node declare/update.
+ */
+bke::GeometrySet evaluate_import_geo_tree(
+    const bNodeTree &geometry_tree,
+    const Scene *scene = nullptr,
+    Depsgraph *depsgraph = nullptr,
+    const bNode *host_node = nullptr,
+    const Map<std::string, bke::SocketValueVariant> *group_inputs = nullptr,
+    uint64_t group_inputs_hash = 0);
+
+/** Extract evaluated geometry from a scene Object (via Depsgraph) with optional world transform. */
+bke::GeometrySet extract_object_geometry_set(const Object &object,
+                                             const Depsgraph *depsgraph,
+                                             bool apply_transform = true,
+                                             bool realize_instances = true);
+
+/** Extract and join evaluated geometries from all objects in a Collection (via Depsgraph). */
+bke::GeometrySet extract_collection_geometry_set(const Collection &collection,
+                                                 const Depsgraph *depsgraph,
+                                                 bool apply_transform = true,
+                                                 bool realize_instances = true);
+
+/**
+ * Walk upstream through Rasterize Setup / Reroute / Import Geometry (Node Group, Object, or
+ * Collection) to find the last evaluated GeometrySet for Bundle signature discovery.
+ */
+const bke::GeometrySet *lookup_upstream_geometry_for_signature(const bNode &node);
+
+/** Record the last evaluated geometry produced by an Import Geometry node (all modes). */
+void store_last_import_node_geometry(uint32_t tree_uid,
+                                     int32_t node_id,
+                                     bke::GeometrySet geometry);
 
 /** Last successfully evaluated Import Geo geometry for a nested tree (session-local). */
 const bke::GeometrySet *lookup_last_import_geo_geometry(const bNodeTree &geometry_tree);

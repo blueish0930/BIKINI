@@ -42,8 +42,17 @@ const bNodeSocket *get_output_linked_to_input(const bNodeSocket &input)
       return output;
     }
   }
-  /* DNA `bNodeLink` is valid immediately after Python `links.new`; topology vectors may not be. */
-  if (input.link && input.link->fromsock != nullptr && intptr_t(input.link->fromsock) >= 4096) {
+  /* DNA `bNodeLink` is valid immediately after Python `links.new`; topology vectors may not be.
+   * Never follow muted or unavailable links (scheduler excludes them, so following them here
+   * would query an unscheduled node in `NodeTreeEvaluator::get_result_from_output_socket`). */
+  if (input.link && !input.link->is_muted() && input.link->is_available() &&
+      input.link->fromsock != nullptr && intptr_t(input.link->fromsock) >= 4096)
+  {
+    if (input.link->fromnode != nullptr &&
+        (input.link->fromnode->is_muted() || input.link->fromnode->is_reroute()))
+    {
+      return nullptr;
+    }
     return input.link->fromsock;
   }
   return nullptr;
@@ -119,10 +128,7 @@ ResultType socket_data_type_to_result_type(const eNodeSocketDatatype data_type,
     case SOCK_BUNDLE:
       return ResultType::Bundle;
     case SOCK_GEOMETRY:
-      /* Image Process geometry pipeline (Import Points / Import Geo / Point Stamp /
-       * Rasterize Geometry): Geometry sockets carry a String cache key into the Image
-       * Process GeometrySet cache; not a GPU image type. */
-      return ResultType::String;
+      return ResultType::Geometry;
     case SOCK_CLOSURE:
       return ResultType::Closure;
     case SOCK_COLOR_RAMP:
@@ -156,18 +162,6 @@ ResultType get_node_socket_result_type(const bNodeSocket *socket)
     const int dimensions = is_plausible_pointer(value) ? value->dimensions : 3;
     return socket_data_type_to_result_type(socket_type, dimensions);
   }
-  /* Image Process still uses String cache keys on Bundle sockets (Point Stamp / Rasterize).
-   * Official compositor uses first-class Bundle results. */
-  if (socket_type == SOCK_BUNDLE) {
-    const bNode *owner_node = (socket->runtime != nullptr) ? socket->runtime->owner_node : nullptr;
-    const bNodeTree *tree = (owner_node != nullptr && owner_node->runtime != nullptr) ?
-                                owner_node->runtime->owner_tree :
-                                nullptr;
-    if (tree != nullptr && intptr_t(tree) >= 4096 && tree->type == NTREE_IMAGE) {
-      return ResultType::String;
-    }
-  }
-
   return socket_data_type_to_result_type(socket_type);
 }
 

@@ -168652,7 +168652,7 @@ msgid "Rasterize Geo"
 msgstr "栅格化几何"
 
 msgid "Rasterize Geometry"
-msgstr "栅格化几何"
+msgstr "光栅化几何"
 
 msgid "Fluid Sim"
 msgstr "流体模拟"
@@ -168669,27 +168669,6 @@ msgstr "烘焙图像"
 msgid "Image Output"
 msgstr "图像输出"
 
-msgid "Terrain Primitive"
-msgstr "地形图元"
-
-msgid "Terrain Erosion"
-msgstr "地形侵蚀"
-
-msgid "Terrain Simulate"
-msgstr "地形模拟"
-
-msgid "Terrain Modify"
-msgstr "地形修改"
-
-msgid "Terrain Derive"
-msgstr "地形派生"
-
-msgid "Terrain Color"
-msgstr "地形着色"
-
-msgid "Terrain Combine"
-msgstr "地形合并"
-
 msgid "Terrain"
 msgstr "地形"
 
@@ -168699,29 +168678,8 @@ msgstr "山脉"
 msgid "Mountainous"
 msgstr "群山"
 
-msgid "Easy Erosion"
-msgstr "简易侵蚀"
-
-msgid "HydroFix"
-msgstr "水系修正"
-
-msgid "Snowfield"
-msgstr "雪原"
-
 msgid "Dusting"
 msgstr "薄雪"
-
-msgid "SatMap"
-msgstr "卫星色"
-
-msgid "Super Color"
-msgstr "超级着色"
-
-msgid "Thermal Shaper"
-msgstr "热蚀塑形"
-
-msgid "Slope Warp"
-msgstr "坡度扭曲"
 
 msgid "Box2D"
 msgstr "Box2D"
@@ -175768,12 +175726,6 @@ msgstr "把输入写入命名的图像数据块，出现在图像列表中以便
 msgid "Name of the Blender Image datablock to create or update (appears in Image list)"
 msgstr "要创建或更新的 Blender 图像数据块名称（出现在图像列表中）"
 
-msgid "Fluid Simulation Input"
-msgstr "流体模拟输入"
-
-msgid "Input of a black-box 2D fluid simulation zone (color fields, velocity, temperature, divergence, collision)"
-msgstr "黑盒二维流体模拟区的输入（颜色场、速度、温度、散度、碰撞）"
-
 msgid "2D fluid velocity (X,Y)"
 msgstr "二维流体速度（X,Y）"
 
@@ -176054,7 +176006,7 @@ msgid "Nested Geometry Nodes under GPU Texture Editor (groups named COP-Import P
 msgstr "GPU 纹理编辑器下的嵌套几何节点（组名 COP-Import Point[.N]；仅在这些组之间切换；无组输入）。组输出：点、旋转、尺寸、ID。位置 / 尺寸用单位正方形 [0,1]。双击就地编辑"
 
 msgid "Point cloud from the nested Geometry Node tree. Double-click or Tab to edit. Group Output: Points, Rotation, Size (2D pixels), ID. Mesh verts / curve points / instances are converted to points automatically. Other attributes pass to Point Stamp"
-msgstr "来自嵌套几何节点树的点云。双击或 Tab 编辑。组输出：点、旋转、尺寸（二维像素）、ID。网格顶点 / 曲线点 / 实例会自动转为点。其他属性传到点盖章"
+msgstr "来自嵌套几何节点树的点云。双击或 Tab 编辑。组输出：点、旋转、尺寸（二维像素）、ID。网格顶点 / 曲线点 / 实例会自动转为点。其他属性传到点图章"
 
 msgid "Island Padding"
 msgstr "岛填充"
@@ -176273,7 +176225,7 @@ msgid "Visualize data from the image node graph as a node editor backdrop (like 
 msgstr "把图像节点图的数据可视化为节点编辑器背景（类似合成器）"
 
 msgid "Scatter-write colors at pixel coordinates into a zero-initialized image"
-msgstr "在像素坐标处散射写入颜色，写入未覆盖的像素为零"
+msgstr "在像素坐标处散射写入颜色到零初始化的图像中"
 
 msgid "Full-frame result; unwritten pixels are zero"
 msgstr "整帧结果；未写入的像素为零"
@@ -176370,12 +176322,6 @@ msgstr "覆盖（1 = 命中，0 = 未命中）"
 
 msgid "Rasterized mesh attributes as a Bundle"
 msgstr "栅格化后的网格属性捆包"
-
-msgid "Fluid Simulation Output"
-msgstr "流体模拟输出"
-
-msgid "Output of a black-box 2D fluid simulation zone (Pavel WebGL-Fluid-Simulation step)"
-msgstr "黑盒二维流体模拟区的输出（Pavel WebGL-Fluid-Simulation 步进）"
 
 # BIKINI node descriptions (Optimal Transport / Make It Stand / GTE)
 
@@ -177709,9 +177655,6 @@ msgstr "合并图层"
 msgid "Flow map (RG = direction, B = magnitude)"
 msgstr "流动图（RG = 方向，B = 强度）"
 
-msgid "Fluid Simulation"
-msgstr "流体模拟"
-
 msgid "Font weight"
 msgstr "字重"
 
@@ -178430,7 +178373,7 @@ msgid "World-space view vector towards the camera. Unconnected: Geometry Incomin
 msgstr "朝向摄像机的世界空间视线矢量。未连接：几何入射"
 
 msgid "Wrangle node was deleted"
-msgstr "缠绕节点已被删除"
+msgstr "属性缠绕节点已被删除"
 
 msgid "Write EEVEE GLSL using socket names as variables (float/float3/float4 or vecN). This is a function body, not a full shader: no main(), no texture() unless you add a sampler. lerp/saturate/frac/ddx are accepted as HLSL aliases. Cycles ignores this node"
 msgstr "用接口名作为变量编写 EEVEE GLSL（float/float3/float4 或 vecN）。这是函数体，不是完整着色器：不要写 main()，除非你自己加采样器，否则不要写 texture()。接受 lerp/saturate/frac/ddx 作为 HLSL 别名。Cycles 忽略此节点"
@@ -181190,10 +181133,6 @@ msgstr "文件不是 ShaderToy JSON"
 msgid "Timeline Marker(s)"
 msgstr "时间线标记"
 
-msgctxt "Operator"
-msgid "Fluid Simulation"
-msgstr "流体模拟"
-
 msgid "Edit in the LuxCore Node Editor"
 msgstr "在 LuxCore 节点编辑器中编辑"
 
@@ -181797,7 +181736,7 @@ msgid "ShaderToy buffers cleared"
 msgstr "ShaderToy 缓冲已清除"
 
 msgid "Compiled (%d parameter%s)"
-msgstr "已编译（%d 个参数%s）"
+msgstr "已编译（%d 个参数%.0s）"
 
 msgid "Channel 0"
 msgstr "通道 0"
@@ -182425,9 +182364,6 @@ msgstr "将表达式节点转换为节点组"
 msgctxt "Operator"
 msgid "Reset Simulation"
 msgstr "重置模拟"
-
-msgid "Clear all GPU and dense fluid caches for the active Fluid Simulation zone and force recook"
-msgstr "清除活动流体模拟区域的全部 GPU 和稠密流体缓存，并强制重新计算"
 
 msgctxt "Operator"
 msgid "Edit Import Geo"
@@ -183413,3 +183349,6049 @@ msgstr "当前会话内唯一的物体种子，与几何节点物体信息一致
 
 msgid "Object whose world-space transform is retrieved"
 msgstr "要获取世界空间变换的物体"
+
+#. BIKINI Geometry Nodes
+msgid "Bone Capture"
+msgstr "骨骼绑定"
+
+#. BIKINI Geometry Nodes
+msgid "Bone Deform"
+msgstr "骨骼变形"
+
+#. BIKINI Geometry Nodes
+msgid "Bone Length"
+msgstr "骨骼长度"
+
+#. BIKINI Geometry Nodes
+msgid "Bone Local Transform"
+msgstr "骨骼局部变换"
+
+#. BIKINI Geometry Nodes
+msgid "Bone Parent Index"
+msgstr "父骨骼索引"
+
+#. BIKINI Geometry Nodes
+msgid "Bone Rest Transform"
+msgstr "骨骼静置变换"
+
+#. BIKINI Geometry Nodes
+msgid "Bone World Transform"
+msgstr "骨骼世界变换"
+
+#. BIKINI Geometry Nodes
+msgid "Create Bone"
+msgstr "创建骨骼"
+
+#. BIKINI Geometry Nodes
+msgid "Curve to Armature"
+msgstr "曲线转骨架"
+
+#. BIKINI Geometry Nodes
+msgid "Find Bone"
+msgstr "查找骨骼"
+
+#. BIKINI Geometry Nodes
+msgid "Inverse Kinematics Constraint"
+msgstr "逆向运动学约束"
+
+#. BIKINI Geometry Nodes
+msgid "Limit Scale Constraint"
+msgstr "限制缩放约束"
+
+#. BIKINI Geometry Nodes
+msgid "Putting Rigid Bodies to Rest"
+msgstr "计算刚体静止姿态"
+
+#. BIKINI Geometry Nodes
+msgid "Reset Armature Pose"
+msgstr "重置骨架姿态"
+
+#. BIKINI Geometry Nodes
+msgid "Set Bone Length"
+msgstr "设置骨骼长度"
+
+#. BIKINI Geometry Nodes
+msgid "Set Bone Name"
+msgstr "设置骨骼名称"
+
+#. BIKINI Geometry Nodes
+msgid "Set Bone Parent"
+msgstr "设置父骨骼"
+
+#. BIKINI Geometry Nodes
+msgid "Set Bone Shape"
+msgstr "设置骨骼形状"
+
+#. BIKINI Geometry Nodes
+msgid "Set Bone Transform"
+msgstr "设置骨骼变换"
+
+#. BIKINI Geometry Nodes
+msgid "Bone Names Attribute"
+msgstr "骨名数组属性"
+
+#. BIKINI Geometry Nodes
+msgid "Bone Weights Attribute"
+msgstr "骨权重数组属性"
+
+#. BIKINI Geometry Nodes
+msgid "OCoR Sigma"
+msgstr "OCoR 权重相似度宽度"
+
+#. BIKINI Geometry Nodes
+msgid "OCoR Centers Baked"
+msgstr "OCoR 旋转中心已烘焙"
+
+#. BIKINI Geometry Nodes
+msgid "OCoR bake no longer matches. Bake again to resume OCoR"
+msgstr "OCoR 烘焙与当前输入不匹配。重新烘焙后可继续使用 OCoR"
+
+#. BIKINI Geometry Nodes
+msgid "Bake OCoR centers. Using Dual Quaternion until baked"
+msgstr "请烘焙 OCoR 旋转中心。烘焙前使用双四元数变形"
+
+#. BIKINI Geometry Nodes
+msgid ""
+"OCoR centers can be baked in a Geometry Nodes modifier outside loops and "
+"closures"
+msgstr "可在几何节点修改器的循环和闭包外烘焙 OCoR 旋转中心"
+
+#. BIKINI Geometry Nodes
+msgid "Expected matching bone name and weight arrays on mesh points"
+msgstr "网格点需要成对且等长的骨名数组和骨权重数组"
+
+#. BIKINI Geometry Nodes
+msgid "Name of the point attribute containing a string array of bone names"
+msgstr "每个网格点存储骨名字符串数组的属性名"
+
+#. BIKINI Geometry Nodes
+msgid ""
+"Name of the point attribute containing a matching float array of weights"
+msgstr "每个网格点存储对应浮点权重数组的属性名，顺序与骨名数组一致"
+
+#. BIKINI Geometry Nodes
+msgid "Mesh geometry to deform with the armature"
+msgstr "由骨架驱动变形的输入网格"
+
+#. BIKINI Geometry Nodes
+msgid "Selection of vertices to deform"
+msgstr "确定哪些网格顶点参与变形"
+
+#. BIKINI Geometry Nodes
+msgid "Posed armature geometry"
+msgstr "带有当前姿态的骨架几何"
+
+#. BIKINI Geometry Nodes
+msgid "Skinning deformation algorithm"
+msgstr "蒙皮变形算法，可选择 LBS、DQS 或 OCoR"
+
+#. BIKINI Geometry Nodes
+msgid ""
+"Weight similarity kernel width (sigma) for Optimized Centers of Rotation"
+msgstr "OCoR 比较蒙皮权重相似性时使用的核宽度。修改后需重新烘焙"
+
+#. BIKINI Geometry Nodes
+msgid "Deformed mesh geometry"
+msgstr "变形后的网格几何"
+
+#. BIKINI Geometry Nodes
+msgid "Armature geometry providing rest bone segments"
+msgstr "用于热权重绑定的静置骨骼线段"
+
+#. BIKINI Geometry Nodes
+msgid "Selection of bones in the armature that participate in binding"
+msgstr "选择哪些骨骼参与热权重绑定"
+
+#. BIKINI Geometry Nodes
+msgid "Maximum number of bone influences stored per vertex"
+msgstr "每个网格点最多保留的骨骼影响数量"
+
+#. BIKINI Geometry Nodes
+msgid "Mesh carrying both per-point binding arrays"
+msgstr "带有逐点骨名和骨权重数组的网格"
+
+#. BIKINI Geometry Nodes
+msgid "Armature geometry whose bones will be constrained"
+msgstr "要施加骨骼约束的骨架"
+
+#. BIKINI Geometry Nodes
+msgid "Propagate world transform delta to child bones"
+msgstr "把父骨骼世界变换的变化传播到其子骨骼"
+
+#. BIKINI Geometry Nodes
+msgid "Target transform matrix to copy location from"
+msgstr "复制位置的目标变换矩阵"
+
+#. BIKINI Geometry Nodes
+msgid "Target transform matrix to copy rotation from"
+msgstr "复制旋转的目标变换矩阵"
+
+#. BIKINI Geometry Nodes
+msgid "Target transform matrix to copy scale from"
+msgstr "复制缩放的目标变换矩阵"
+
+#. BIKINI Geometry Nodes
+msgid "Target transform matrix to copy"
+msgstr "复制完整变换的目标矩阵"
+
+#. BIKINI Geometry Nodes
+msgid "Use Dual Quaternion Skinning instead of Linear Blend Skinning"
+msgstr "启用双四元数混合，否则使用线性混合"
+
+#. BIKINI Geometry Nodes
+msgid "Virtual parent transform matrix"
+msgstr "虚拟父级的变换矩阵"
+
+#. BIKINI Geometry Nodes
+msgid "Offset inverse matrix (usually invert of target rest transform)"
+msgstr "用来保留偏移的逆矩阵，通常是目标的静置变换的逆"
+
+#. BIKINI Geometry Nodes
+msgid "Target transform whose position defines the distance sphere center"
+msgstr "该目标变换的位置定义距离约束的球心"
+
+#. BIKINI Geometry Nodes
+msgid "World-space IK target transform"
+msgstr "世界空间中的 IK 目标变换"
+
+#. BIKINI Geometry Nodes
+msgid "Number of bones in the IK chain (0 = full chain to root)"
+msgstr "IK 链中计算的骨骼数。0 表示一直追溯到根骨"
+
+#. BIKINI Geometry Nodes
+msgid "Linear Blend (LBS)"
+msgstr "线性混合（LBS）"
+
+#. BIKINI Geometry Nodes
+msgid "Dual Quaternion (DQS)"
+msgstr "双四元数（DQS）"
+
+#. BIKINI Geometry Nodes
+msgid "Optimized Centers (OCoR)"
+msgstr "优化旋转中心（OCoR）"
+
+#. BIKINI Geometry Nodes
+msgid "Standard Linear Blend Skinning"
+msgstr "标准线性混合蒙皮"
+
+#. BIKINI Geometry Nodes
+msgid "Disney Optimized Centers of Rotation (Le & Hodgins, SIGGRAPH 2016)"
+msgstr "Disney 优化旋转中心蒙皮（Le 与 Hodgins，SIGGRAPH 2016）"
+
+#. BIKINI Geometry Nodes
+msgid "Capture a mesh to an armature using Blender's automatic heat weights"
+msgstr "使用 Blender 的自动热权重将网格绑定到骨架"
+
+#. BIKINI Geometry Nodes
+msgid ""
+"Deform a mesh using an armature with Linear Blend, Dual Quaternion, or "
+"Optimized Centers of Rotation (OCoR)"
+msgstr "使用骨架和线性混合、双四元数或优化旋转中心（OCoR）对网格进行变形"
+
+#. BIKINI Geometry Nodes
+msgid "Python Script"
+msgstr "Python 脚本"
+
+#. BIKINI Geometry Nodes
+msgid ""
+"Compute normalized per-vertex bone skinning weights using Bone Heat "
+"Weighting"
+msgstr "使用骨骼热权重计算并归一化每个网格点的蒙皮权重"
+
+#. BIKINI Geometry Nodes
+msgid "Rest-pose mesh to bind to the armature using Bone Heat"
+msgstr "等待热权重绑定的静置姿态网格"
+
+#. BIKINI Geometry Nodes
+msgid "Selection of bones in the armature that participate in weight capture"
+msgstr "选择哪些骨骼参与热权重绑定"
+
+#. BIKINI Geometry Nodes
+msgid ""
+"Filter out very small diffused heat weights (< 0.025) before normalizing"
+msgstr "归一化之前过滤小于 0.025 的热扩散权重"
+
+#. BIKINI Geometry Nodes
+msgid "Limit Weights"
+msgstr "过滤微小权重"
+
+#. BIKINI Geometry Nodes
+msgid "Max Influences"
+msgstr "最大影响骨骼数"
+
+#. BIKINI Geometry Nodes
+msgid "Set the viewport display shape of selected bones"
+msgstr "设置所选骨骼在三维视口中的显示形状"
+
+#. BIKINI Geometry Nodes
+msgid "Mesh or curve to draw in bone-local coordinates"
+msgstr "以骨骼局部坐标绘制的自定义网格或曲线"
+
+#. BIKINI Geometry Nodes
+msgid "Translation in bone-local coordinates"
+msgstr "形状在骨骼局部坐标中的平移偏移"
+
+#. BIKINI Geometry Nodes
+msgid "Shape color, with alpha controlling the blend with the viewport theme"
+msgstr "骨骼形状颜色。Alpha 控制与视口主题色的混合"
+
+#. BIKINI Geometry Nodes
+msgid "Name of the created bone"
+msgstr "新骨骼的名称"
+
+#. BIKINI Geometry Nodes
+msgid "Initial rest and world transform of the bone"
+msgstr "新骨骼的静置变换和初始世界变换"
+
+#. BIKINI Geometry Nodes
+msgid "Length encoded into the bone transform axes"
+msgstr "写入骨骼变换矩阵轴尺度的骨骼长度"
+
+#. BIKINI Geometry Nodes
+msgid "Parent bone index (-1 for root)"
+msgstr "父骨骼索引。-1 表示根骨"
+
+#. BIKINI Geometry Nodes
+msgid "Armature geometry containing the created bone"
+msgstr "包含新创建骨骼的骨架几何"
+
+#. BIKINI Geometry Nodes
+msgid "Armature geometry whose bone transforms will be modified"
+msgstr "要修改骨骼变换的骨架几何"
+
+#. BIKINI Geometry Nodes
+msgid ""
+"Move descendants whose head shared the old parent tail in this transform"
+msgstr "移动原先与父骨末端重合的子骨"
+
+#. BIKINI Geometry Nodes
+msgid "Create a single-bone armature geometry"
+msgstr "创建包含一根骨骼的骨架几何"
+
+#. BIKINI Geometry Nodes
+msgid "Set or multiply the transform of selected bones"
+msgstr "替换所选骨骼的变换，或将已有变换与输入矩阵相乘"
+
+#. BIKINI Geometry Nodes
+msgid "Set the head-to-tail length of selected bones"
+msgstr "设置所选骨骼从头到尾的长度"
+
+#. BIKINI Geometry Nodes
+msgid "Read the head-to-tail length of the posed and rest transforms"
+msgstr "读取姿态和静置变换中骨骼从头到尾的长度"
+
+#. BIKINI Geometry Nodes
+msgid "Retrieve the posed world transform of each bone in armature space"
+msgstr "在骨架空间中读取每根骨骼的姿态世界变换"
+
+#. BIKINI Geometry Nodes
+msgid "Retrieve the rest transform of each bone in armature space"
+msgstr "在骨架空间中读取每根骨骼的静置变换"
+
+#. BIKINI Geometry Nodes
+msgid ""
+"Blend multiple target transforms with weights using LBS or Dual Quaternion "
+"skinning"
+msgstr "使用线性混合或双四元数算法按权重混合多个目标变换"
+
+#. BIKINI Geometry Nodes
+msgid "Parent selected bones dynamically to a target transform"
+msgstr "动态地将所选骨骼附着到目标变换"
+
+#. BIKINI Geometry Nodes
+msgid "Clamp bone positions onto a target curve"
+msgstr "将骨骼位置限制到目标曲线上"
+
+#. BIKINI Geometry Nodes
+msgid "Copy location from a target transform to selected bones"
+msgstr "将目标变换的位置复制到所选骨骼"
+
+#. BIKINI Geometry Nodes
+msgid "Copy rotation from a target transform to selected bones"
+msgstr "将目标变换的旋转复制到所选骨骼"
+
+#. BIKINI Geometry Nodes
+msgid "Copy scale from a target transform to selected bones"
+msgstr "将目标变换的缩放复制到所选骨骼"
+
+#. BIKINI Geometry Nodes
+msgid "Copy full transform from a target matrix to selected bones"
+msgstr "将目标矩阵的完整变换复制到所选骨骼"
+
+#. BIKINI Geometry Nodes
+msgid "Rotate bones via shortest swing arc to point a local axis at a target"
+msgstr "沿最短旋转弧转动骨骼，使指定局部轴指向目标"
+
+#. BIKINI Geometry Nodes
+msgid "Prevent bones from crossing a target-defined plane"
+msgstr "避免骨骼穿过目标定义的平面"
+
+#. BIKINI Geometry Nodes
+msgid "Place and orient bones along a target curve"
+msgstr "沿目标曲线定位和定向骨骼"
+
+#. BIKINI Geometry Nodes
+msgid "Solve Inverse Kinematics (IK) for selected tip bones and their chains"
+msgstr "对选中的末端骨骼及其链求解逆向运动学"
+
+#. BIKINI Geometry Nodes
+msgid "Constrain bone distance relative to a target position"
+msgstr "约束骨骼和目标位置之间的距离"
+
+#. BIKINI Geometry Nodes
+msgid "Edge to Armature"
+msgstr "边转骨架"
+
+#. BIKINI Geometry Nodes
+msgid "Build a branching bone hierarchy from selected mesh edges"
+msgstr "从选中的网格边构建具有分叉层级的骨架"
+
+#. BIKINI Geometry Nodes
+msgid "Mesh edges to turn into bones"
+msgstr "要转换成骨骼的网格边"
+
+#. BIKINI Geometry Nodes
+msgid "Edges included in the skeleton"
+msgstr "选出用于生成骨架的网格边"
+
+#. BIKINI Geometry Nodes
+msgid "Root Vertex"
+msgstr "根顶点"
+
+#. BIKINI Geometry Nodes
+msgid ""
+"Root vertex index. Use -1 to start at the lowest-index endpoint in each "
+"component, or the lowest connected vertex when there is no endpoint"
+msgstr "指定根顶点索引。使用 -1 时，每个连通分支从索引最小的端点开始。若没有端点，则使用索引最小的相连顶点"
+
+#. BIKINI Geometry Nodes
+msgid "Prefix followed by the source edge index"
+msgstr "骨骼名称前缀，后跟源边索引"
+
+#. BIKINI Geometry Nodes
+msgid "Generated armature following the branching mesh edges"
+msgstr "依照网格边的分叉生成的骨架"
+
+#. BIKINI Geometry Nodes
+msgid "Cycle-closing edges were skipped to keep a bone hierarchy"
+msgstr "已跳过形成闭环的边，以保持骨骼的父子层级"
+
+msgid "Analytical 2-Bone IK"
+msgstr "解析双骨 IK"
+
+msgid "Full-Body IK"
+msgstr "全身 IK"
+
+msgid "Swing-Twist Ribbon"
+msgstr "摆动扭转丝带骨"
+
+msgid "Retarget Armature"
+msgstr "骨架重定向"
+
+msgid "Foot Grounding"
+msgstr "脚部贴地"
+
+msgid "Spring Bone"
+msgstr "弹簧骨骼"
+
+msgid "Bone Chain PBD Collision"
+msgstr "骨链 PBD 碰撞"
+
+msgid "Delta Mush"
+msgstr "Delta Mush 平滑"
+
+msgid "RBF Pose Driver"
+msgstr "RBF 姿态驱动"
+
+msgid "Solvers & Control"
+msgstr "求解与控制"
+
+msgid "Heat Weight"
+msgstr "热权重"
+
+msgid "Geodesic Voxel"
+msgstr "测地线体素"
+
+msgid "Bone Names"
+msgstr "骨骼名称"
+
+msgid "Tip Bone"
+msgstr "末端骨骼"
+
+msgid "Target Position"
+msgstr "目标位置"
+
+msgid "Use Pole Target"
+msgstr "使用极向目标"
+
+msgid "Soft IK Distance"
+msgstr "柔性 IK 距离"
+
+msgid "Auto Stretch"
+msgstr "自动拉伸"
+
+msgid "Max Stretch"
+msgstr "最大拉伸倍率"
+
+msgid "Pin Mid Joint"
+msgstr "固定中间关节"
+
+msgid "Mid Joint Position"
+msgstr "中间关节位置"
+
+msgid "Match Target Rotation"
+msgstr "匹配目标旋转"
+
+msgid "Target Rotation"
+msgstr "目标旋转"
+
+msgid "Propagate to Children"
+msgstr "传播至子骨骼"
+
+msgid "Effector Items"
+msgstr "末端目标项"
+
+msgid "Mapping Items"
+msgstr "映射项"
+
+msgid "Foot Items"
+msgstr "落脚项"
+
+msgid "Pose Samples"
+msgstr "姿态样本"
+
+msgid "Rig Items"
+msgstr "骨架控制项"
+
+msgid "Target Transforms"
+msgstr "目标变换"
+
+msgid "Position Weights"
+msgstr "位置权重"
+
+msgid "Rotation Weights"
+msgstr "旋转权重"
+
+msgid "Pin Root"
+msgstr "固定根部"
+
+msgid "Root Pull Weight"
+msgstr "根部牵引权重"
+
+msgid "Twist Mode"
+msgstr "扭转模式"
+
+msgid "From Child Bone"
+msgstr "取自子骨骼"
+
+msgid "From Target Matrix"
+msgstr "取自目标矩阵"
+
+msgid "Manual Angle"
+msgstr "手动角度"
+
+msgid "Twist Angle"
+msgstr "扭转角"
+
+msgid "Bend Strength"
+msgstr "弯曲强度"
+
+msgid "Squash and Stretch"
+msgstr "挤压与拉伸"
+
+msgid "Preserve Original Bone"
+msgstr "保留原始骨骼"
+
+msgid "Target Armature"
+msgstr "目标骨架"
+
+msgid "Source Armature"
+msgstr "源骨架"
+
+msgid "Strip Prefix and Match"
+msgstr "去除前缀后匹配"
+
+msgid "Custom Mapping"
+msgstr "自定义映射"
+
+msgid "Match Mode"
+msgstr "匹配模式"
+
+msgid "Source Prefix"
+msgstr "源前缀"
+
+msgid "Target Prefix"
+msgstr "目标前缀"
+
+msgid "Source Bones"
+msgstr "源骨骼"
+
+msgid "Source Bone"
+msgstr "源骨骼"
+
+msgid "Target Bone"
+msgstr "目标骨骼"
+
+msgid "Root Bone"
+msgstr "根骨骼"
+
+msgid "Match Root Translation"
+msgstr "匹配根骨平移"
+
+msgid "Translation Scale"
+msgstr "平移倍率"
+
+msgid "Preserve Rest Lengths"
+msgstr "保持静止骨长"
+
+msgid "Terrain Mesh"
+msgstr "地形网格"
+
+msgid "Pelvis Bone"
+msgstr "骨盆骨骼"
+
+msgid "Foot Bones"
+msgstr "脚部骨骼"
+
+msgid "Toe Bones"
+msgstr "脚趾骨骼"
+
+msgid "Foot Bone"
+msgstr "脚部骨骼"
+
+msgid "Toe Bone"
+msgstr "脚趾骨骼"
+
+msgid "Foot Height Offset"
+msgstr "脚部高度偏移"
+
+msgid "Foot Height Offsets"
+msgstr "脚部高度偏移"
+
+msgid "Pole Angles"
+msgstr "极向角度"
+
+msgid "Ray Distance Up"
+msgstr "向上射线距离"
+
+msgid "Ray Distance Down"
+msgstr "向下射线距离"
+
+msgid "Align Foot to Normal"
+msgstr "脚部对齐法线"
+
+msgid "Max Slope Angle"
+msgstr "最大坡度角"
+
+msgid "Pelvis Adjust Weight"
+msgstr "骨盆调整权重"
+
+msgid "Collider Geometry"
+msgstr "碰撞体几何"
+
+msgid "Rest Geometry"
+msgstr "静止几何"
+
+msgid "Pin Borders"
+msgstr "固定边界"
+
+msgid "Driver Rotation"
+msgstr "驱动旋转"
+
+msgid "Pose Rotations"
+msgstr "姿态旋转"
+
+msgid "Pose Rotation"
+msgstr "姿态旋转"
+
+msgid "Float Values"
+msgstr "浮点值"
+
+msgid "Vector Values"
+msgstr "矢量值"
+
+msgid "Transform Values"
+msgstr "变换值"
+
+msgid "Transform Value"
+msgstr "变换值"
+
+msgid "Thin Plate"
+msgstr "薄板样条"
+
+msgid "Multiquadric"
+msgstr "多二次曲面"
+
+msgid "Voxel Resolution"
+msgstr "体素分辨率"
+
+msgid "Validate Interior"
+msgstr "检测内部体积"
+
+msgid "Solve a two-bone chain analytically with a soft reach and pole control"
+msgstr "解析求解双骨链，提供柔性伸展和极向控制"
+
+msgid "Solve a branching skeleton with multiple weighted targets"
+msgstr "使用多个带权重的目标求解分叉骨架"
+
+msgid "Generate a chain of bones with progressive twist and optional bending"
+msgstr "生成渐进扭转并可弯曲的分段骨链"
+
+msgid "Transfer pose motion between armatures with different rest frames"
+msgstr "在静止坐标系不同的骨架之间转移动作"
+
+msgid "Ground multiple feet on a terrain mesh and adjust the pelvis"
+msgstr "让多只脚贴合地形并调整骨盆"
+
+msgid "Integrate a damped spring state on the bone domain"
+msgstr "在骨骼域积分阻尼弹簧状态"
+
+msgid ""
+"Project dynamic bone chains onto fixed lengths and mesh collision "
+"constraints"
+msgstr "为动态骨链约束骨长并投影到网格碰撞表面"
+
+msgid ""
+"Smooth a deformation while reconstructing surface details from a rest mesh"
+msgstr "平滑形变并从静止网格恢复表面细节"
+
+msgid "Interpolate pose samples by quaternion angular distance"
+msgstr "按四元数角距离插值姿态样本"
+
+msgid "Bones affected by this operation"
+msgstr "受此操作影响的骨骼"
+
+msgid "Armature with the input pose"
+msgstr "代表输入姿态的骨架"
+
+msgid "Armature containing the resulting pose"
+msgstr "包含求解姿态的骨架"
+
+msgid "Blend weight of this operation"
+msgstr "此操作的混合权重"
+
+msgid "Name of the second bone in the chain"
+msgstr "骨链第二根骨骼的名称"
+
+msgid "Desired tail position in armature space"
+msgstr "骨架空间中的目标骨尾位置"
+
+msgid "Choose the bend plane with a pole position"
+msgstr "使用极向位置确定弯曲平面"
+
+msgid "Point selecting the bend plane"
+msgstr "用于选择弯曲平面的点"
+
+msgid "Rotate the bend plane about the reach axis"
+msgstr "绕根部至末端的轴旋转弯曲平面"
+
+msgid "Ease into the full extension of the chain"
+msgstr "接近骨链完全伸展时平滑减速"
+
+msgid "Lengthen the two bones beyond the soft reach"
+msgstr "超出柔性伸展距离时拉伸两根骨骼"
+
+msgid "Maximum ratio of stretched to original length"
+msgstr "拉伸后长度相对原始长度的最大倍率"
+
+msgid "Drive the elbow or knee position explicitly"
+msgstr "直接驱动手肘或膝关节的位置"
+
+msgid "Explicit elbow or knee position"
+msgstr "明确指定的手肘或膝关节位置"
+
+msgid "Match the target twist while retaining the solved bone direction"
+msgstr "保持求解后的骨骼方向并匹配目标扭转"
+
+msgid "Rotation supplying the lower-bone twist"
+msgstr "提供下段骨骼轴向扭转的旋转"
+
+msgid "Move downstream bones with the solved chain"
+msgstr "随求解后的骨链移动下游骨骼"
+
+msgid "Bone whose tail follows this effector"
+msgstr "骨尾跟随此末端目标的骨骼"
+
+msgid "Effector target in armature space"
+msgstr "骨架空间中的末端目标"
+
+msgid "Influence on the effector position"
+msgstr "对末端位置的影响"
+
+msgid "Influence on the effector twist"
+msgstr "对末端轴向扭转的影响"
+
+msgid "Effector bone names. Order matches the target list"
+msgstr "与目标列表顺序一致的末端骨骼名称"
+
+msgid "Effector targets in armature space"
+msgstr "骨架空间中的末端目标列表"
+
+msgid "Per-effector position weight. Missing weights default to one"
+msgstr "各末端的位置权重，缺失项默认为一"
+
+msgid "Per-effector twist weight. Missing weights default to zero"
+msgstr "各末端的扭转权重，缺失项默认为零"
+
+msgid "Maximum number of forward and backward passes"
+msgstr "向前和向后迭代的最大次数"
+
+msgid "Stop when all target residuals are below this distance"
+msgstr "所有目标误差低于此距离时停止迭代"
+
+msgid "Per-bone preference for its rest direction"
+msgstr "各骨骼保持静止朝向的权重"
+
+msgid "Per-bone swing cone around the rest direction"
+msgstr "各骨骼绕静止朝向的摆动锥角"
+
+msgid "Keep the chain roots in their original positions"
+msgstr "将骨链根部留在原来的位置"
+
+msgid "Allow unpinned roots to follow the effectors"
+msgstr "允许未固定的根部跟随末端目标"
+
+msgid "Number of generated bones per selected bone"
+msgstr "每条选中骨骼生成的分段数"
+
+msgid "Source of the progressive axial twist"
+msgstr "渐进轴向扭转的来源"
+
+msgid "Target rotation and tangent in armature space"
+msgstr "骨架空间中的目标旋转和切线"
+
+msgid "Total twist around the local positive Y axis"
+msgstr "绕局部 Y 正轴的总扭转"
+
+msgid "Blend from a straight axis to Hermite bending"
+msgstr "在直线轴与 Hermite 弯曲之间混合"
+
+msgid "Preserve cross-sectional volume as segment length changes"
+msgstr "分段长度改变时补偿截面尺度以保持体积"
+
+msgid "Keep the original control bone above the generated chain"
+msgstr "保留原始控制骨作为生成骨链的父级"
+
+msgid "Use the first child's posed rotation"
+msgstr "使用第一个子骨骼的姿态旋转"
+
+msgid "Use the target transform's rotation and tangent"
+msgstr "使用目标变换的旋转和切线"
+
+msgid "Twist by the supplied angle"
+msgstr "按给定角度扭转"
+
+msgid "Armature that receives motion"
+msgstr "接收动作的骨架"
+
+msgid "Armature supplying the animated pose"
+msgstr "提供动画姿态的骨架"
+
+msgid "How source bones are paired with target bones"
+msgstr "源骨与目标骨的配对方式"
+
+msgid "Match identical bone names"
+msgstr "匹配名称相同的骨骼"
+
+msgid "Compare names after removing the chosen prefixes"
+msgstr "移除指定前缀后比较名称"
+
+msgid "Use the supplied name mapping before automatic name matching"
+msgstr "优先使用给定的名称映射"
+
+msgid "Remove this prefix from source names before matching"
+msgstr "匹配前从源名称移除此处指定的前缀"
+
+msgid "Remove this prefix from target names before matching"
+msgstr "匹配前从目标名称移除此处指定的前缀"
+
+msgid "Source names in the custom mapping"
+msgstr "自定义映射的源骨骼名"
+
+msgid "Corresponding target names in the custom mapping"
+msgstr "自定义映射中对应的目标骨骼名"
+
+msgid "Source bone that supplies motion for this mapping"
+msgstr "为此映射提供动作的源骨骼"
+
+msgid "Target bone receiving motion from this mapping"
+msgstr "接收此映射动作的目标骨骼"
+
+msgid "Target bone receiving root motion. Empty uses hierarchy roots"
+msgstr "接收根部动作的目标骨骼。留空时使用层级根部"
+
+msgid "Transfer root displacement from the rest pose"
+msgstr "传递根部相对静止姿态的位移"
+
+msgid "Additional factor for transferred root motion"
+msgstr "传递根部动作时使用的附加倍率"
+
+msgid "Keep the target's rest bone lengths"
+msgstr "保持目标骨架的静止骨长"
+
+msgid "Target armature with transferred pose"
+msgstr "已应用转移动作的目标骨架"
+
+msgid "Terrain mesh in armature space"
+msgstr "骨架空间中的地形网格"
+
+msgid "Bone adjusted to keep the grounded legs in reach"
+msgstr "用于保持腿部可达的调节骨骼"
+
+msgid "Leg tip bone names"
+msgstr "腿部末端骨骼名称"
+
+msgid "Optional toe bone for each foot"
+msgstr "每只脚可选的脚趾骨骼"
+
+msgid "Sole height above the terrain for each foot"
+msgstr "每只脚的脚底离地高度"
+
+msgid "Per-leg bend-plane adjustment"
+msgstr "每条腿的弯曲平面调整"
+
+msgid "Foot whose parent chain bends toward the terrain"
+msgstr "通过父级骨链弯曲而贴地的脚"
+
+msgid "Optional separate toe bone to also align to the surface"
+msgstr "可选的脚趾骨，也对齐地表"
+
+msgid "Ground clearance of this foot"
+msgstr "这只脚的离地间隙"
+
+msgid "Rotate the knee bend plane of this foot"
+msgstr "旋转这只脚对应的膝盖弯曲平面"
+
+msgid "Start the ray above the foot by this distance"
+msgstr "在脚上方此距离处发射射线"
+
+msgid "Maximum ray distance below the foot"
+msgstr "射线在脚下方的最大探测距离"
+
+msgid "Orient the foot to the terrain normal"
+msgstr "使脚部朝向贴合地形法线"
+
+msgid "Limit rotation toward steep terrain"
+msgstr "限制脚部向陡坡倾斜的角度"
+
+msgid "How much pelvis follows the lowest foot"
+msgstr "骨盆跟随最低落脚点的程度"
+
+msgid "Soft reach distance of the leg solver"
+msgstr "腿部求解器的柔性伸展距离"
+
+msgid ""
+"Optional animated FK pose, matched by name. Supply it separately from the "
+"simulation state"
+msgstr "可选的动画 FK 姿态，按名称匹配。通过独立于模拟状态的输入提供"
+
+msgid "Time step in seconds"
+msgstr "时间步长，单位为秒"
+
+msgid "Per-bone restoring acceleration toward the FK pose"
+msgstr "各骨骼返回 FK 姿态的恢复强度"
+
+msgid "Per-bone velocity damping in inverse seconds"
+msgstr "各骨骼的速度阻尼，单位为每秒"
+
+msgid "Acceleration from gravity in armature space"
+msgstr "骨架空间中的重力加速度"
+
+msgid "Additional acceleration in armature space"
+msgstr "骨架空间中的额外加速度"
+
+msgid "Clear the stored integration state and start from the FK pose"
+msgstr "清除积分历史，重新从 FK 姿态开始"
+
+msgid "Maximum angle away from the desired bone axis"
+msgstr "偏离目标骨轴的最大角度"
+
+msgid "Interpolate between fixed length and unconstrained tail distance"
+msgstr "在固定骨长和不受约束的骨尾距离之间插值"
+
+msgid "Surface mesh for projecting penetrating bones out of the collider"
+msgstr "将穿透的骨骼投影到碰撞体外的表面网格"
+
+msgid "Desired clearance of the bone from a collider"
+msgstr "骨骼与碰撞体之间的目标间隙"
+
+msgid "Integration and constraint projection steps per evaluation"
+msgstr "每次求值的积分和约束投影步数"
+
+msgid "Before-deformation mesh with exactly matching topology"
+msgstr "形变前的网格，拓扑须完全对应"
+
+msgid "Deformed mesh"
+msgstr "已形变的网格"
+
+msgid "Points receiving the Delta Mush result"
+msgstr "应用 Delta Mush 结果的点"
+
+msgid "Number of Laplacian smoothing passes"
+msgstr "拉普拉斯平滑次数"
+
+msgid "Smoothing step size"
+msgstr "单步平滑强度"
+
+msgid "Keep boundary vertices fixed"
+msgstr "固定边界顶点"
+
+msgid "Mix the reconstructed surface with the original deformation"
+msgstr "混合重建后的表面与原形变"
+
+msgid "Smoothed deformation carrying rest-space details"
+msgstr "恢复静止空间表面细节的平滑形变"
+
+msgid "Current rotation whose angular distance drives the samples"
+msgstr "通过角距离驱动样本的当前旋转"
+
+msgid "Radial basis function"
+msgstr "径向基函数"
+
+msgid "Angular width of the radial basis"
+msgstr "径向基函数的角度宽度"
+
+msgid "Smooth localized falloff"
+msgstr "平滑的局部衰减"
+
+msgid "Smooth global interpolation"
+msgstr "平滑的全局插值"
+
+msgid "Thin plate radial kernel"
+msgstr "薄板样条径向核"
+
+msgid "Linear angular distance kernel"
+msgstr "线性角距离核"
+
+msgid "Reference sample rotations"
+msgstr "参考样本旋转列表"
+
+msgid "Optional float value for each reference pose"
+msgstr "各参考姿态可选的浮点值"
+
+msgid "Optional vector value for each reference pose"
+msgstr "各参考姿态可选的矢量值"
+
+msgid "Optional transform for each reference pose"
+msgstr "各参考姿态可选的变换"
+
+msgid "Reference quaternion for this pose sample"
+msgstr "此姿态样本的参考四元数"
+
+msgid "Scalar associated with this reference pose"
+msgstr "此参考姿态对应的标量"
+
+msgid "Vector associated with this reference pose"
+msgstr "此参考姿态对应的矢量"
+
+msgid "Transform associated with this reference pose"
+msgstr "此参考姿态对应的变换"
+
+msgid "Cardinal interpolation weight per input pose"
+msgstr "各输入姿态的基数插值权重"
+
+msgid "Weighted sample float"
+msgstr "样本浮点值的加权结果"
+
+msgid "Weighted sample vector"
+msgstr "样本矢量的加权结果"
+
+msgid "Weighted location, rotation and axis scales"
+msgstr "加权得到的位置、旋转和各轴缩放"
+
+msgid "Skin binding algorithm"
+msgstr "蒙皮绑定算法"
+
+msgid "Use Blender's automatic bone heat weights"
+msgstr "使用 Blender 的自动骨骼热权重"
+
+msgid "Propagate bone distances through occupied voxels"
+msgstr "通过占用体素传播到骨骼的距离"
+
+msgid "Voxel resolution across the longest mesh axis"
+msgstr "沿网格最长轴计算的体素分辨率"
+
+msgid "Controls how broadly bones influence the mesh"
+msgstr "调节骨骼对网格的影响范围"
+
+msgid "Flood fill external air to include sealed interior volume"
+msgstr "用泛洪填充标记外部空气，使封闭内部参与计算"
+
+msgid "The tip must name a bone with a parent"
+msgstr "末端名称必须对应有父级的骨骼"
+
+msgid "Effector names and target transforms must have equal lengths"
+msgstr "末端骨骼名与目标变换列表须等长"
+
+msgid "Source and target mapping lists must have equal lengths"
+msgstr "源、目标映射列表须等长"
+
+msgid "Voxel binding requires finite mesh positions"
+msgstr "体素绑定要求网格位置是有限值"
+
+msgid ""
+"Could not store binding arrays. Use two distinct, writable attribute names"
+msgstr "无法保存绑定数组。请使用两个不同的可写属性名"
+
+msgid "Delta Mush requires identical rest and deformed topology"
+msgstr "Delta Mush 要求静止网格和形变网格具有相同拓扑"
+
+msgid "Pose Driver supports at most 512 reference poses"
+msgstr "姿态驱动最多支持 512 个参考姿态"
+
+msgid "Optional value lists must match the number of pose rotations"
+msgstr "可选值列表的长度必须与姿态旋转列表一致"
+
+msgid "Singular pose samples used normalized Gaussian weights"
+msgstr "姿态样本系统奇异，已改用归一化高斯权重"
+
+msgid "Editable groups of related rig control sockets"
+msgstr "可编辑的骨架控制插口分组"
+
+msgid "Index of the active rig item"
+msgstr "当前骨架控制项的索引"
+
+msgid "Rest-pose mesh to bind to the armature"
+msgstr "以静止姿态绑定到骨架的网格"
+
+msgid ""
+"Compute normalized per-vertex bone skinning weights with Heat Weight or "
+"Geodesic Voxel binding"
+msgstr "使用热权重或测地线体素绑定计算归一化逐顶点骨骼权重"
+
+msgid "Read the parent-local pose delta from rest"
+msgstr "读取父级坐标中相对静止姿态的变化"
+
+msgid "Normal Blend"
+msgstr "法线混合"
+
+msgid "Points from Blobs"
+msgstr "从连通区域生成点"
+
+msgid "Segment by Connectivity"
+msgstr "按连通性分区"
+
+msgid "Statistics by ID"
+msgstr "按 ID 统计"
+
+msgid "Integer ID"
+msgstr "整数 ID"
+
+# BIKINI GTE (GPU Texture Editor) H22 COP nodes & sockets
+
+msgid "Solvers"
+msgstr "求解器"
+
+msgid "Height & Surface"
+msgstr "高度与表面"
+
+msgid "Adjacency"
+msgstr "邻接"
+
+msgid "Pyro"
+msgstr "火焰烟雾"
+
+msgid "Rasterize Setup"
+msgstr "光栅化设置"
+
+msgid "Rasterize Curves"
+msgstr "光栅化曲线"
+
+msgid "Import Geometry"
+msgstr "导入几何体"
+
+msgid "Stash"
+msgstr "暂存"
+
+msgid "Geometry to Adjacency"
+msgstr "几何体转邻接"
+
+msgid "Blur with Adjacency"
+msgstr "邻接模糊"
+
+msgid "Attribute Sample with Adjacency"
+msgstr "邻接属性采样"
+
+msgid "Distort with Adjacency"
+msgstr "邻接畸变"
+
+msgid "Extrapolate with Adjacency"
+msgstr "邻接外推"
+
+msgid "Space Transform with Adjacency"
+msgstr "邻接空间变换"
+
+msgid "Solve Poisson"
+msgstr "泊松求解"
+
+msgid "Smooth Fill"
+msgstr "平滑填充"
+
+msgid "Extrapolate Boundaries"
+msgstr "边界外推"
+
+msgid "Fill Connected"
+msgstr "连通填充"
+
+msgid "Eikonal"
+msgstr "程函距离"
+
+msgid "Prefix Sum"
+msgstr "前缀和"
+
+msgid "Height to Ambient Occlusion"
+msgstr "高度转环境光遮蔽"
+
+msgid "Height to Shadow"
+msgstr "高度转阴影"
+
+msgid "Height to Caustics"
+msgstr "高度转焦散"
+
+msgid "Slope Direction"
+msgstr "坡度方向"
+
+msgid "Transform 3D"
+msgstr "3D 变换"
+
+msgid "Polar to UV"
+msgstr "极坐标转 UV"
+
+msgid "UV to Polar"
+msgstr "UV 转极坐标"
+
+msgid "Sphere Sample"
+msgstr "球面采样"
+
+msgid "Filter Frequencies"
+msgstr "频率滤波"
+
+msgid "Derivative"
+msgstr "导数"
+
+msgid "Streak Blur"
+msgstr "条纹模糊"
+
+msgid "Star Glow"
+msgstr "星芒辉光"
+
+msgid "Denoise TVD"
+msgstr "全变分降噪"
+
+msgid "Illegal Pixel"
+msgstr "异常像素修复"
+
+msgid "Pyro Simulation"
+msgstr "火焰烟雾模拟"
+
+msgid "Pyro Simulation Input"
+msgstr "火焰烟雾模拟输入"
+
+msgid "Pyro Simulation Output"
+msgstr "火焰烟雾模拟输出"
+
+msgid "Pyro Emit"
+msgstr "火焰烟雾发射"
+
+msgid "Pyro Advect"
+msgstr "火焰烟雾平流"
+
+msgid "Pyro Buoyancy"
+msgstr "火焰烟雾浮力"
+
+msgid "Pyro Dissipate"
+msgstr "火焰烟雾消散"
+
+msgid "Pyro Disturbance"
+msgstr "火焰烟雾扰动"
+
+msgid "Pyro Turbulence"
+msgstr "火焰烟雾湍流"
+
+msgid "Pyro Combustion"
+msgstr "火焰烟雾燃烧"
+
+msgid "Pyro Project"
+msgstr "火焰烟雾投影"
+
+msgid "Pyro Light"
+msgstr "火焰烟雾光照"
+
+msgid "Flow Simulation"
+msgstr "流体流动模拟"
+
+msgid "Flow Simulation Input"
+msgstr "流体流动模拟输入"
+
+msgid "Flow Simulation Output"
+msgstr "流体流动模拟输出"
+
+msgid "Flow Block"
+msgstr "流动阻挡"
+
+msgid "Non-Divergent"
+msgstr "无散度投影"
+
+msgid "Reaction-Diffusion"
+msgstr "反应扩散"
+
+msgid "Reaction-Diffusion Input"
+msgstr "反应扩散输入"
+
+msgid "Reaction-Diffusion Output"
+msgstr "反应扩散输出"
+
+msgid "Ripple Input"
+msgstr "涟漪输入"
+
+msgid "Ripple Output"
+msgstr "涟漪输出"
+
+msgid "Ocean Spectrum"
+msgstr "海洋频谱"
+
+msgid "Ocean Evaluate"
+msgstr "海洋求值"
+
+msgid "Fit Mode"
+msgstr "适配模式"
+
+msgid "Fit Uniform"
+msgstr "等比适配"
+
+msgid "Flatten UV Z"
+msgstr "展平 UV Z"
+
+msgid "Face Culling"
+msgstr "面剔除"
+
+msgid "Depth Mode"
+msgstr "深度模式"
+
+msgid "Memory Budget (MB)"
+msgstr "内存上限 (MB)"
+
+msgid "Range Start"
+msgstr "范围起始"
+
+msgid "Range End"
+msgstr "范围结束"
+
+msgid "Seam Mask"
+msgstr "接缝遮罩"
+
+msgid "Fill Unpaired"
+msgstr "填充未配对边界"
+
+msgid "Stash Input"
+msgstr "冻结当前输入"
+
+msgid "Clear Stash"
+msgstr "清除冻结"
+
+msgid "Use Stash"
+msgstr "使用冻结结果"
+
+msgid "Stashed"
+msgstr "已冻结"
+
+msgid "Empty (Live)"
+msgstr "空（实时直通）"
+
+msgid "Empty (0 frames)"
+msgstr "空（0 帧）"
+
+msgid "Field Dissipation"
+msgstr "场耗散"
+
+msgid "Dye Dissipation"
+msgstr "染料耗散"
+
+msgid "Curve geometry is missing required 'width' point attribute"
+msgstr "曲线缺少必需的点域 width 属性"
+
+msgid "Points expects a geometry input"
+msgstr "点输入需要几何数据"
+
+msgid "Points geometry is missing required point attributes"
+msgstr "点几何缺少必需的点域属性"
+
+msgid "Geometry to attach the rasterize projection setup to"
+msgstr "将光栅化投影设置附加到此几何数据"
+
+msgid "Projection space for downstream Rasterize Geometry and Rasterize Curves"
+msgstr "下游光栅化几何和光栅化曲线使用的投影空间"
+
+msgid "Manual uses Ray Origin & Size; Fit modes auto-fit bounds along Ray Direction"
+msgstr "手动模式使用射线起点和尺寸，适配模式沿射线方向自动匹配包围范围"
+
+msgid "World-space center of the orthographic projection"
+msgstr "世界空间正交投影的中心"
+
+msgid "World-space orthographic viewing direction"
+msgstr "世界空间正交投影的观察方向"
+
+msgid "World-space width of the orthographic view"
+msgstr "正交视图在世界空间中的宽度"
+
+msgid "UV map attribute name (empty uses active UV map)"
+msgstr "UV 贴图属性名，留空时使用活动 UV 贴图"
+
+msgid "Flatten UV triangles to Z=0 so faces are never clipped by world Z"
+msgstr "将 UV 三角形压到 Z=0，避免世界空间的 Z 值裁切面片"
+
+msgid "Camera object for Camera Space projection (empty uses active scene camera)"
+msgstr "用于相机空间投影的相机对象，留空时使用场景活动相机"
+
+msgid "Hardware triangle face culling mode"
+msgstr "三角形光栅化时的面剔除模式"
+
+msgid "Keep closest or farthest surface at each pixel"
+msgstr "每个像素保留最近或最远的表面"
+
+msgid "Native Bundle containing all point/curve attributes on the input geometry"
+msgstr "包含输入几何点域和曲线域属性的 Bundle"
+
+msgid "Analytically antialiased curve coverage [0, 1]"
+msgstr "经过解析抗锯齿的曲线覆盖率，范围为 0 到 1"
+
+msgid "Curve parametric UV: U = normalized arc length [0,1], V = cross-width [0,1]"
+msgstr "曲线参数 UV，U 为归一化弧长，V 为横跨宽度的归一化位置"
+
+msgid "Eye-space depth of the rasterized curve ribbon"
+msgstr "光栅化曲线条带在视图空间中的深度"
+
+msgid "Join style between consecutive curve segments"
+msgstr "相邻曲线段之间的连接样式"
+
+msgid "Miter length clamp for Sharp joints (multiple of half-width)"
+msgstr "尖角连接的斜接长度上限，以半宽的倍数表示"
+
+msgid "Cap style for open curve endpoints"
+msgstr "开放曲线端点的端帽样式"
+
+msgid "Image layer to cache per frame"
+msgstr "按帧缓存的图像图层"
+
+msgid "Cache operating mode (Cache = record & reuse, Bypass = live, Freeze = hold)"
+msgstr "缓存模式。缓存记录并复用帧，旁路使用实时输入，冻结保留缓存帧"
+
+msgid "Maximum memory budget in megabytes across cached frames (LRU eviction)"
+msgstr "全部缓存帧的内存上限，以 MB 计，超限时先淘汰最久未用的帧"
+
+msgid "Hold the nearest cached frame without recording new frames"
+msgstr "保持最接近的缓存帧，并暂停记录新帧"
+
+msgid "True when the current frame was served from the frame cache (0 ms upstream)"
+msgstr "当前帧从缓存读取时为真，上游节点不参与求值"
+
+msgid "Auto-Clear on Change"
+msgstr "上游变更时自动清除"
+
+msgid "Max Frames"
+msgstr "最大缓存帧数"
+
+msgid "Recache"
+msgstr "重新缓存"
+
+msgid "Bypassed (Live)"
+msgstr "已旁路（实时）"
+
+msgid "Polar Coordinates"
+msgstr "极坐标"
+
+msgid "Extrapolate Pixels"
+msgstr "像素外推"
+
+msgid "Not Baked"
+msgstr "未烘焙"
+
+msgid "Baked"
+msgstr "已烘焙"
+
+# BIKINI GTE (GPU Texture Editor) complete translations
+msgid "\"{}\" is not an image input of the node"
+msgstr "\"{}\" 不是此节点的图像输入"
+
+msgid "\"{}\": arrays and strings cannot be stored per pixel"
+msgstr "\"{}\"：无法按像素存储数组和字符串"
+
+msgid "\"{}\": this channel type is not available here"
+msgstr "\"{}\"：此通道类型在此处不可用"
+
+msgid "%s simulation cache cleared"
+msgstr "已清除 %s 模拟缓存"
+
+msgid "%s zone is not paired"
+msgstr "%s 区域未配对"
+
+msgid "2D advecting velocity field in image-heights per second"
+msgstr "以每秒图像高度为单位的二维平流速度场"
+
+msgid "2D direction toward light source for smoke self-shadowing"
+msgstr "用于烟雾自阴影计算的二维光源方向"
+
+msgid "2D FFT of a complex field packed as R = real, G = imaginary. The GPU supports dimensions with factors 2, 3 and 5"
+msgstr "对打包为 R = 实部、G = 虚部的复数场执行二维 FFT。GPU 路径支持仅含 2、3、5 质因数的尺寸"
+
+msgid "2D flow velocity field"
+msgstr "二维流动速度场"
+
+msgid "2D Summed Area"
+msgstr "二维积分图"
+
+msgid "2D Summed Area Table (horizontal then vertical prefix sum)"
+msgstr "二维积分面积表（先水平后垂直前缀和）"
+
+msgid "2D vector field (XY)"
+msgstr "二维矢量场 (XY)"
+
+msgid "2D vector field to project to divergence-free"
+msgstr "要投影为无散度的二维矢量场"
+
+msgid "2D velocity field"
+msgstr "二维速度场"
+
+msgid "2D velocity field to project"
+msgstr "要投影的二维速度场"
+
+msgid "2D/3D distortion vector field (XY used, rotated across UV seams)"
+msgstr "二维/三维畸变矢量场（使用 XY 分量，并跨 UV 接缝旋转）"
+
+msgid "2x2 corner warp or 3x3 Bezier lattice"
+msgstr "2x2 角点变形或 3x3 贝塞尔晶格"
+
+msgid "2x2 Corners"
+msgstr "2x2 角点"
+
+msgid "3D Euler XYZ rotation of the image plane"
+msgstr "图像平面的三维欧拉 XYZ 旋转"
+
+msgid "3D lookup direction or normal; unlinked generates directions from domain UV"
+msgstr "三维查找方向或法线；未连接时由域 UV 自动生成方向"
+
+msgid "3D scale of the image plane"
+msgstr "图像平面的三维缩放"
+
+msgid "3D translation of the image plane (X, Y, Z)"
+msgstr "图像平面的三维平移 (X, Y, Z)"
+
+msgid "3D vector displacement (Dx, Dy, Height)"
+msgstr "三维矢量置换 (Dx, Dy, 高度)"
+
+msgid "3x3 Lattice"
+msgstr "3x3 晶格"
+
+msgid "4-Way"
+msgstr "四邻域"
+
+msgid "8-Way"
+msgstr "八邻域"
+
+msgid "Active cache item"
+msgstr "当前缓存项"
+
+msgid "Add at least one Image slot (drag onto the extend socket or use the Images list in the sidebar)"
+msgstr "请至少添加一个图像槽位（拖动到扩展插口上或在侧栏的“图像”列表中添加）"
+
+msgid "Add divergence-free curl turbulence force to a 2D velocity field"
+msgstr "对二维速度场施加无散度旋度湍流力"
+
+msgid "Add small-scale detail disturbance to velocity modulated by a Density or Temperature mask"
+msgstr "在密度或温度遮罩的调制下向速度场添加小尺度细节扰动"
+
+msgid "Add source emission into existing fields"
+msgstr "将源发射量累加到现有场中"
+
+msgid "Add the lateral components and multiply the Z components"
+msgstr "累加切向分量并相乘 Z 分量"
+
+msgid "Add the lateral components and retain the base Z component"
+msgstr "累加切向分量并保留基础法线的 Z 分量"
+
+msgid "Adjacency Bundle containing cross-seam partner UV lookup, tangent-frame seam rotation, and island/seam masks"
+msgstr "包含跨接缝对端 UV 查找、切线帧接缝旋转以及孤岛/接缝遮罩的邻接 Bundle"
+
+msgid "Adjacency Bundle from Geometry to Adjacency"
+msgstr "来自“几何体转邻接”节点的邻接 Bundle"
+
+msgid "Advect"
+msgstr "平流"
+
+msgid "Advect a scalar, color, or vector field by a 2D velocity field"
+msgstr "使用二维速度场对标量、颜色或矢量场执行平流"
+
+msgid "Advected color / dye field after this frame"
+msgstr "本帧平流后的颜色 / 染料场"
+
+msgid "Advected color and dye fields carried across fluid simulation frames"
+msgstr "跨流体模拟帧传递并平流的颜色与染料场"
+
+msgid "Advected field"
+msgstr "平流后的场"
+
+msgid "Advection"
+msgstr "平流"
+
+msgid "Advection integration scheme"
+msgstr "平流积分格式"
+
+msgid "Advection time step per frame"
+msgstr "每帧平流时间步长"
+
+msgid "Align text lines to the left"
+msgstr "文本行左对齐"
+
+msgid "Align text lines to the right"
+msgstr "文本行右对齐"
+
+msgid "All mesh attributes (Point, Edge, Face, Corner) rasterized into a Bundle"
+msgstr "光栅化进 Bundle 的全部网格属性（点、边、面、面拐角）"
+
+msgid "Also extrapolate open mesh boundaries by clamping to the nearest island edge"
+msgstr "同时通过钳制到最近 UV 岛边缘来外推开放网格边界"
+
+msgid "Alternating checkerboard comparison of Image A and B"
+msgstr "交替以棋盘格对比图像 A 和 B"
+
+msgid "Ambient Temp"
+msgstr "环境温度"
+
+msgid "Angle Offset"
+msgstr "角度偏移"
+
+msgid "Angular Map"
+msgstr "角度贴图"
+
+msgid "Animation time offset"
+msgstr "动画时间偏移"
+
+msgid "Apply a quick projection preset to the active Rasterize Geometry node"
+msgstr "为当前活动的光栅化几何节点应用快速投影预设"
+
+msgid "Apply a rotational swirl distortion around a center point"
+msgstr "围绕中心点施加旋转漩涡扭曲变形"
+
+msgid "Apply slip or no-slip obstacle boundary conditions around a collision mask"
+msgstr "在碰撞遮罩周围应用滑移或无滑移障碍物边界条件"
+
+msgid "Apply the inverse seam tangent-frame rotation"
+msgstr "应用逆向接缝切线空间旋转"
+
+msgid "Apply the object world transform to imported geometry"
+msgstr "对导入的几何体应用物体世界变换"
+
+msgid "Apply thermal buoyancy and smoke gravity forces to a 2D velocity field"
+msgstr "对二维速度场施加温度浮力与烟雾重力"
+
+msgid "Area"
+msgstr "面积"
+
+msgid "At most 16 images can be read by one Wrangle node"
+msgstr "单个属性缠绕节点最多可读取 16 张图像"
+
+msgid "At most 8 outputs can be written by one Wrangle node"
+msgstr "单个属性缠绕节点最多可写入 8 个输出"
+
+msgid "Attach projection space (World, UV, or Camera) and rasterization options onto Geometry for Rasterize Geometry and Rasterize Curves"
+msgstr "为几何体附加投影空间（世界、UV 或相机）与光栅化选项，供光栅化几何与光栅化曲线使用"
+
+msgid "Auto-fit geometry bounds along Ray Direction preserving aspect ratio"
+msgstr "保持宽高比沿射线方向自动适配几何体包围盒"
+
+msgid "Auto-fit geometry bounds along Ray Direction stretching to fill canvas"
+msgstr "沿射线方向自动适配几何体包围盒并拉伸填满画布"
+
+msgid "Auto-fit mesh bounds along Ray Direction preserving aspect ratio"
+msgstr "保持宽高比沿射线方向自动适配网格包围盒"
+
+msgid "Auto-fit mesh bounds along Ray Direction stretching to fill canvas"
+msgstr "沿射线方向自动适配网格包围盒并拉伸填满画布"
+
+msgid "Auto-seed threshold when Mask is unlinked (pixels above threshold are valid)"
+msgstr "未连接遮罩时的自动种子阈值（高于此阈值的像素视为有效）"
+
+msgid "Automatically advect Velocity and Dye each frame"
+msgstr "每帧自动平流速度与染料"
+
+msgid "Automatically advect Velocity, Density, Temperature, Fuel, and Flame by Velocity each frame"
+msgstr "每帧按速度自动平流速度、密度、温度、燃料与火焰"
+
+msgid "Backdrop Mode"
+msgstr "背景图模式"
+
+msgid "Background RGBA color"
+msgstr "背景 RGBA 颜色"
+
+msgid "Bake current Still frame or Animation frame range into this Cache node"
+msgstr "将当前静帧或动画帧范围烘焙到此缓存节点中"
+
+msgid "Bake Path is empty"
+msgstr "烘焙路径为空"
+
+msgid "Bake wrote no files"
+msgstr "烘焙未写出任何文件"
+
+msgid "Baked %d frame(s) (%d-%d)"
+msgstr "已烘焙 %d 帧（%d-%d）"
+
+msgid "Baked Frame %d"
+msgstr "已烘焙第 %d 帧"
+
+msgid "Band Pass"
+msgstr "带通"
+
+msgid "Base smoke scattering albedo"
+msgstr "基础烟雾散射反照率"
+
+msgid "Base spatial frequency of curl field"
+msgstr "旋度场的基础空间频率"
+
+msgid "Base tangent-space normal encoded in RGB"
+msgstr "编码为 RGB 的基础切线空间法线"
+
+msgid "Baseline exposure / caustics brightness (0.2-0.3 keeps flat regions dark grey so bright cusps pop)"
+msgstr "基准曝光 / 焦散亮度（0.2-0.3 可使平坦区域保持深灰，让亮焦散尖峰更突出）"
+
+msgid "Bend a 2D image along a circular arc"
+msgstr "沿圆弧弯曲二维图像"
+
+msgid "Bent output image"
+msgstr "弯曲输出图像"
+
+msgid "Bilinear 4-corner warp"
+msgstr "双线性四角变形"
+
+msgid "Binary mask of pixels reached by the flood fill"
+msgstr "泛洪填充到达像素的二值遮罩"
+
+msgid "Blackbody flame emission multiplier"
+msgstr "黑体火焰辐射倍增"
+
+msgid "Bleed valid values outward using distance-weighted averaging"
+msgstr "使用距离加权平均向外渗色扩展有效值"
+
+msgid "Blend existing field toward source value"
+msgstr "将现有场向源数值混合插值"
+
+msgid "Blend factor between original image and star glow result"
+msgstr "原始图像与星芒辉光结果之间的混合系数"
+
+msgid "Blend two tangent-space normal maps"
+msgstr "混合两张切线空间法线贴图"
+
+msgid "Blended tangent-space normal encoded in RGB"
+msgstr "编码为 RGB 的混合切线空间法线"
+
+msgid "Blender standard Z-up orientation"
+msgstr "Blender 标准 Z 轴向上坐标朝向"
+
+msgid "Block flow normal to the obstacle while allowing tangential slip"
+msgstr "阻挡垂直于障碍物表面的流动，同时允许切向滑移"
+
+msgid "Boundary Mask"
+msgstr "边界遮罩"
+
+msgid "Build cross-seam UV adjacency maps (partner UV lookup and seam tangent-frame rotation) from mesh geometry into an Adjacency Bundle"
+msgstr "从网格几何体构建跨接缝 UV 邻接贴图（对端 UV 查找与接缝切线帧旋转）并打包到邻接 Bundle 中"
+
+msgid "Burn fuel above ignition temperature into flame, heat, smoke density, and expansion divergence"
+msgstr "将高于燃点的燃料燃烧生成火焰、热量、烟雾密度与膨胀散度"
+
+msgid "Burn Rate"
+msgstr "燃烧速率"
+
+msgid "Butt/flat curve endpoints"
+msgstr "平切 / 平齐曲线端点"
+
+msgid "Cache incoming data (Still snapshot or Animation frame range) so it can be reused without recomputation"
+msgstr "缓存传入数据（静帧快照或动画帧范围），无需重新计算即可复用"
+
+msgid "Cache Item"
+msgstr "缓存项"
+
+msgid "Camera Space"
+msgstr "相机空间"
+
+msgid "Canvas Size"
+msgstr "画布尺寸"
+
+msgid "Carried 2D flow velocity field entering the flow zone"
+msgstr "进入流体流动区域的二维速度场"
+
+msgid "Carried 2D pyro velocity field entering the pyro zone"
+msgstr "进入火焰烟雾区域的二维速度场"
+
+msgid "Carried chemical concentrations (R = A, G = B) entering the zone"
+msgstr "进入反应扩散区域的化学浓度场 (R = A, G = B)"
+
+msgid "Carried color / dye field entering the flow zone"
+msgstr "进入流体流动区域的颜色 / 染料场"
+
+msgid "Carried combustible fuel field entering the pyro zone"
+msgstr "进入火焰烟雾区域的可燃燃料场"
+
+msgid "Carried flame intensity field entering the pyro zone"
+msgstr "进入火焰烟雾区域的火焰强度场"
+
+msgid "Carried smoke density field entering the pyro zone"
+msgstr "进入火焰烟雾区域的烟雾密度场"
+
+msgid "Carried temperature field entering the pyro zone"
+msgstr "进入火焰烟雾区域的温度场"
+
+msgid "Carried vertical wave velocity field entering the ripple zone"
+msgstr "进入涟漪区域的垂直波速场"
+
+msgid "Carried wave height field entering the ripple zone"
+msgstr "进入涟漪区域的波高场"
+
+msgid "Center of polar projection in normalized UV space"
+msgstr "归一化 UV 空间中的极坐标投影中心"
+
+msgid "Center text lines horizontally"
+msgstr "文本行水平居中对齐"
+
+msgid "Channel (Open X)"
+msgstr "通道（X 方向开放）"
+
+msgid "Checkerboard grid divisions across the image"
+msgstr "贯穿图像的棋盘格划分数量"
+
+msgid "Chemical A feed rate f"
+msgstr "化学物质 A 的补给率 f"
+
+msgid "Chemical A feed rate f (evaluated live every frame)"
+msgstr "化学物质 A 的补给率 f（每帧实时求值）"
+
+msgid "Chemical A feed rate f pass-through"
+msgstr "化学物质 A 补给率 f 直通输出"
+
+msgid "Chemical B kill rate k"
+msgstr "化学物质 B 的消亡率 k"
+
+msgid "Chemical B kill rate k (evaluated live every frame)"
+msgstr "化学物质 B 的消亡率 k（每帧实时求值）"
+
+msgid "Chemical B kill rate k pass-through"
+msgstr "化学物质 B 消亡率 k 直通输出"
+
+msgid "Chemical diffusion rates and numerical integration solver parameters"
+msgstr "化学物质扩散速率与数值积分求解器参数"
+
+msgid "Chemicals"
+msgstr "化学物质"
+
+msgid "Chop"
+msgstr "碎浪"
+
+msgid "Clamp (current + Frame) to [Range Start, Range End]"
+msgstr "将 (当前帧 + 帧值) 钳制到 [范围起始, 范围结束]"
+
+msgid "Classic Phillips wind-driven ocean wave spectrum"
+msgstr "经典 Phillips 风驱海浪频谱"
+
+msgid "Clear cached GPU state for the active Flow Simulation zone and re-evaluate from cold start"
+msgstr "清除当前流体流动模拟区域的 GPU 缓存状态并从头重新计算"
+
+msgid "Clear cached GPU state for the active Pyro Simulation zone and re-evaluate from cold start"
+msgstr "清除当前火焰烟雾模拟区域的 GPU 缓存状态并从头重新计算"
+
+msgid "Clear cached GPU state for the active Reaction-Diffusion zone and re-evaluate from cold start"
+msgstr "清除当前反应扩散模拟区域的 GPU 缓存状态并从头重新计算"
+
+msgid "Clear cached GPU state for the active Ripple Simulation zone and re-evaluate from cold start"
+msgstr "清除当前涟漪模拟区域的 GPU 缓存状态并从头重新计算"
+
+msgid "Clear stored armature edit/pose result and runtime geometry cache"
+msgstr "清除已保存的骨架编辑/姿态结果与运行时几何缓存"
+
+msgid "Clear Task execution state, disk hash cache, timing badges, snapshots, and logs"
+msgstr "清除任务执行状态、磁盘哈希缓存、耗时标记、快照与日志"
+
+msgid "Closed box walls with zero normal velocity and Neumann pressure BC"
+msgstr "法向速度为零且满足诺伊曼压力边界条件的封闭箱壁"
+
+msgid "Closed domain walls with zero normal velocity and Neumann pressure BC"
+msgstr "法向速度为零且满足诺伊曼压力边界条件的封闭域壁面"
+
+msgid "Collection of cache items"
+msgstr "缓存项集合"
+
+msgid "Collision Velocity"
+msgstr "碰撞速度"
+
+msgid "Color (RGB)"
+msgstr "颜色 (RGB)"
+
+msgid "Color applied to filled pixels on the Filled output"
+msgstr "在“已填充”输出中应用于被填充像素的颜色"
+
+msgid "Combined smoke and flame opacity"
+msgstr "烟雾与火焰合并后的不透明度"
+
+msgid "Combustible fuel field"
+msgstr "可燃燃料场"
+
+msgid "Commit the editor draft and evaluate the Field inputs"
+msgstr "提交代码编辑器草稿并求值场输入"
+
+msgid "Compare two images (Wipe, Side by Side, Checker)"
+msgstr "对比两张图像（擦除、并排、棋盘格）"
+
+msgid "Comparison output image"
+msgstr "对比输出图像"
+
+msgid "Comparison visualization mode"
+msgstr "对比可视化模式"
+
+msgid "Complex ocean spectrum (RG = H(k,t)) from Ocean Spectrum"
+msgstr "来自海洋频谱节点的复数海浪频谱 (RG = H(k,t))"
+
+msgid "Complex ocean spectrum (RG = H(k,t), BA = H0(k)) for Ocean Evaluate"
+msgstr "用于“海洋求值”节点的复数海浪频谱 (RG = H(k,t), BA = H0(k))"
+
+msgid "Compute 2D curl of a scalar potential or vorticity of a 2D vector field"
+msgstr "计算标量势场的二维旋度或二维矢量场的涡量"
+
+msgid "Compute a variable-speed Eikonal distance field (|grad(T)| = 1 / Speed) from a source mask"
+msgstr "从源遮罩计算变速程函距离场（|grad(T)| = 1 / 速度）"
+
+msgid "Compute divergence-free 2D curl (dPsi/dy, -dPsi/dx) from a scalar potential"
+msgstr "从标量势场计算无散度二维旋度 (dPsi/dy, -dPsi/dx)"
+
+msgid "Compute GPU horizon-based ambient occlusion from a height map"
+msgstr "基于高度图在 GPU 上计算地平线环境光遮蔽 (HBAO)"
+
+msgid "Compute horizontal, vertical, or 2D summed-area table prefix sums on GPU"
+msgstr "在 GPU 上计算水平、垂直或二维积分图前缀和"
+
+msgid "Compute Mean, Gaussian, or Laplacian curvature, convexity, and concavity from a height map"
+msgstr "从高度图计算平均曲率、高斯曲率或拉普拉斯曲率，以及凸度与凹度"
+
+msgid "Compute refractive heightfield caustics via stratified forward photon splatting, continuous CIE spectral dispersion, and edge-preserving denoising"
+msgstr "通过分层前向光子喷溅、连续 CIE 光谱色散与保边降噪计算折射高度场焦散"
+
+msgid "Compute scalar vorticity (dVy/dx - dVx/dy) from a 2D vector field"
+msgstr "从二维矢量场计算标量涡量 (dVy/dx - dVx/dy)"
+
+msgid "Computed sampling coordinates"
+msgstr "计算得到的采样坐标"
+
+msgid "Concavity"
+msgstr "凹度"
+
+msgid "Concentration of chemical A"
+msgstr "化学物质 A 的浓度"
+
+msgid "Concentration of chemical A after this frame"
+msgstr "本帧结束后的化学物质 A 浓度"
+
+msgid "Concentration of chemical B"
+msgstr "化学物质 B 的浓度"
+
+msgid "Concentration of chemical B after this frame"
+msgstr "本帧结束后的化学物质 B 浓度"
+
+msgid "Connect diagonally touching pixels"
+msgstr "连接对角线相邻像素"
+
+msgid "Conversion direction: UV to Polar or Polar to UV"
+msgstr "转换方向：UV 转极坐标，或极坐标转 UV"
+
+msgid "Convert between Cartesian UV and polar coordinates (U = angle, V = radius)"
+msgstr "在笛卡尔 UV 坐标与极坐标（U = 角度，V = 半径）之间转换"
+
+msgid "Convert Cartesian image into polar coordinates (U = angle, V = radius)"
+msgstr "将笛卡尔坐标系图像转换为极坐标（U = 角度，V = 半径）"
+
+msgid "Converted output image"
+msgstr "转换后的输出图像"
+
+msgid "Convexity"
+msgstr "凸度"
+
+msgid "Core velocity, temperature, and divergence fields of the fluid simulation"
+msgstr "流体模拟的核心速度、温度与散度场"
+
+msgid "Create and assign a new Geometry Node Group datablock"
+msgstr "创建并指定一个新的几何节点组数据块"
+
+msgid "Cross-seam Gaussian blur radius in pixels (0 = single lookup)"
+msgstr "跨接缝高斯模糊半径（像素，0 表示单次采样）"
+
+msgid "Cull back-facing triangles"
+msgstr "剔除背面三角形"
+
+msgid "Cull front-facing triangles"
+msgstr "剔除正面三角形"
+
+msgid "Curl operator direction"
+msgstr "旋度算子方向"
+
+msgid "Curl turbulence amplitude"
+msgstr "旋度湍流振幅"
+
+msgid "Current vertical wave velocity field"
+msgstr "当前垂直波速场"
+
+msgid "Current wave height field"
+msgstr "当前波高场"
+
+msgid "Curvature formulation"
+msgstr "曲率计算方式"
+
+msgid "Curves geometry (requires a 'width' point attribute; optionally configured via Rasterize Setup) to rasterize onto the image"
+msgstr "要光栅化到图像上的曲线几何体（需要 'width' 点属性；可通过光栅化设置进行配置）"
+
+msgid "Cutoff High"
+msgstr "高截止频率"
+
+msgid "Cutoff Low"
+msgstr "低截止频率"
+
+msgid "Decay"
+msgstr "衰减"
+
+msgid "Deform a 2D image with a 2x2 corner or 3x3 Bezier lattice"
+msgstr "使用 2x2 角点或 3x3 贝塞尔晶格变形二维图像"
+
+msgid "Delete baked data and return to live pass-through"
+msgstr "删除已烘焙数据并恢复实时直通"
+
+msgid "Deleted Bake"
+msgstr "已删除烘焙"
+
+msgid "Denoising regularization strength (lambda)"
+msgstr "降噪正则化强度 (lambda)"
+
+msgid "Density emission strength"
+msgstr "密度发射强度"
+
+msgid "Density Scale"
+msgstr "密度缩放"
+
+msgid "Detail normal in the same tangent space"
+msgstr "同一切线空间中的细节法线"
+
+msgid "Diffusion A"
+msgstr "扩散率 A"
+
+msgid "Diffusion B"
+msgstr "扩散率 B"
+
+msgid "Diffusion rate for chemical A"
+msgstr "化学物质 A 的扩散率"
+
+msgid "Diffusion rate for chemical B"
+msgstr "化学物质 B 的扩散率"
+
+msgid "Direction toward the light source (+Z = overhead)"
+msgstr "指向光源的方向（+Z = 正上方）"
+
+msgid "Directional streak blur with exponential decay and optional threshold"
+msgstr "带指数衰减和可选阈值的定向条纹模糊"
+
+msgid "Dirichlet boundary values enforced where Boundary Mask > 0.5"
+msgstr "在边界遮罩 > 0.5 处强制施加的狄利克雷边界值"
+
+msgid "Display Image A on the left and Image B on the right split by Position"
+msgstr "按位置分隔，在左侧显示图像 A、右侧显示图像 B"
+
+msgid "Dissipated field"
+msgstr "耗散后的场"
+
+msgid "Dissipation"
+msgstr "耗散"
+
+msgid "Distance from refractive surface to caustic receiver plane in image-space units"
+msgstr "从折射表面到焦散接收平面的图像空间距离"
+
+msgid "Distort an image by a vector field across UV seams, rotating the vector across seam tangent frames"
+msgstr "按矢量场跨 UV 接缝畸变图像，并在接缝切线空间之间旋转矢量"
+
+msgid "Distortion strength in UV units"
+msgstr "以 UV 单位表示的畸变强度"
+
+msgid "Disturbance force amplitude"
+msgstr "扰动力振幅"
+
+msgid "Disturbed 2D velocity field"
+msgstr "施加扰动后的二维速度场"
+
+msgid "Divergence-free 2D curl vector (dPsi/dy, -dPsi/dx, 0)"
+msgstr "无散度二维旋度矢量 (dPsi/dy, -dPsi/dx, 0)"
+
+msgid "Divide each pixel by the total sum along the scan domain (CDF)"
+msgstr "将每个像素除以沿扫描域的总和（累计分布函数 CDF）"
+
+msgid "Domain border boundary condition"
+msgstr "计算域边界条件"
+
+msgid "Dye"
+msgstr "染料"
+
+msgid "Edge-preserving Chambolle-ROF Total Variation Denoising on GPU"
+msgstr "在 GPU 上执行保边 Chambolle-ROF 全变分降噪"
+
+msgid "Edge-preserving Total Variation denoised image"
+msgstr "保边全变分降噪后的图像"
+
+msgid "Edit Node Group"
+msgstr "编辑节点组"
+
+msgid "Elapsed (ms)"
+msgstr "耗时 (ms)"
+
+msgid "Elevation"
+msgstr "仰角"
+
+msgid "Emit or inject source into Pyro Density, Temperature, Fuel, and Velocity fields"
+msgstr "向火焰烟雾的密度、温度、燃料与速度场发射或注入源"
+
+msgid "Emitter shape mask"
+msgstr "发射器形状遮罩"
+
+msgid "Enable or stop Event Tick for the visible Task tree"
+msgstr "为当前可见的任务节点树启用或停止事件帧步进"
+
+msgid "Encoded per-item status characters ('0'..'6') for batch progress dots"
+msgstr "用于批处理进度圆点的编码状态字符（'0'..'6'）"
+
+msgid "End frame for Clamp and Loop modes"
+msgstr "钳制与循环模式的结束帧"
+
+msgid "Endpoints"
+msgstr "端点样式"
+
+msgid "Enforce incompressible divergence-free velocity via GPU Multigrid before and after advection"
+msgstr "在平流前后通过 GPU 多重网格强制执行不可压缩无散度速度场"
+
+msgid "Enter the referenced Geometry Node Group of Import Geometry"
+msgstr "进入导入几何体节点引用的几何节点组"
+
+msgid "Environment map projection type"
+msgstr "环境贴图投影类型"
+
+msgid "Euler XYZ rotation applied to lookup directions"
+msgstr "应用于查找方向的欧拉 XYZ 旋转"
+
+msgid "Evaluate a Geometry Node Group datablock (Group Inputs are exposed as sockets)"
+msgstr "求值几何节点组数据块（组输入将暴露为节点插口）"
+
+msgid "Evaluate an Image Node Tree once, using its internally named image outputs"
+msgstr "对图像节点树求值一次，并使用其内部命名的图像输出"
+
+msgid "Evaluate an ocean wave spectrum via GPU IFFT into Height, Displacement, Normal, and Foam"
+msgstr "通过 GPU 逆向 FFT 将海浪频谱求值为高度、置换、法线与泡沫贴图"
+
+msgid "Evaluate the GPU Texture Editor tree on GPU (CPU fallback) and write Viewer to 'Viewer Node'"
+msgstr "在 GPU 上求值 GPU 纹理编辑器节点树（支持 CPU 回退），并将查看器写入 'Viewer Node'"
+
+msgid "Evaluate the upstream image graph at a shifted, absolute, clamped, or looped frame"
+msgstr "按偏移、绝对、钳制或循环帧对上游图像节点图求值"
+
+msgid "Evaluate upstream graph at the exact Frame number"
+msgstr "按指定的精确帧号对上游节点图求值"
+
+msgid "Evaluated Image Outputs"
+msgstr "已求值图像输出"
+
+msgid "Evaporate, cool, or damp a Pyro field with an optional mask"
+msgstr "使用可选遮罩对火焰烟雾场进行消散、冷却或阻尼"
+
+msgid "Existing 2D velocity field"
+msgstr "现有二维速度场"
+
+msgid "Existing fuel field"
+msgstr "现有燃料场"
+
+msgid "Existing smoke density field"
+msgstr "现有烟雾密度场"
+
+msgid "Existing temperature field"
+msgstr "现有温度场"
+
+msgid "Expansion"
+msgstr "膨胀"
+
+msgid "Exponential dissipation rate per unit time"
+msgstr "单位时间的指数耗散率"
+
+msgid "Exponential dye fade rate during advection"
+msgstr "平流过程中的染料指数衰减率"
+
+msgid "Exponential fade rate applied to Density and Fuel"
+msgstr "应用于密度与燃料的指数衰减率"
+
+msgid "Exponential falloff along the streak"
+msgstr "沿条纹方向的指数衰减"
+
+msgid "Exponential field dissipation rate"
+msgstr "指数场耗散率"
+
+msgid "Exponential fuel burn rate"
+msgstr "指数燃料燃烧速率"
+
+msgid "Exponential velocity damping rate during advection"
+msgstr "平流过程中的速度指数阻尼率"
+
+msgid "Exponential wave energy damping"
+msgstr "指数波能阻尼"
+
+msgid "Extend border pixels"
+msgstr "延伸边缘像素"
+
+msgid "Extend Mode"
+msgstr "延伸模式"
+
+msgid "External wave excitation sources and reflective obstacle masks"
+msgstr "外部波浪激励源与反射障碍物遮罩"
+
+msgid "Extrapolate UV island margins across paired UV seams using an Adjacency Bundle"
+msgstr "使用邻接 Bundle 跨配对 UV 接缝外推 UV 岛边距"
+
+msgid "Extrapolate valid pixels or islands outward via GPU JFA Voronoi (Nearest), Smooth, or Linear dilation"
+msgstr "通过 GPU JFA Voronoi（最近邻）、平滑或线性扩展将有效像素或孤岛向外外推"
+
+msgid "Extrapolate values linearly along the local boundary gradient"
+msgstr "沿局部边界梯度线性外推数值"
+
+msgid "Extrapolation method: Nearest (JFA Voronoi), Smooth, or Linear"
+msgstr "外推方法：最近邻 (JFA Voronoi)、平滑或线性"
+
+msgid "Failed to create FFTW plan"
+msgstr "创建 FFTW 计算计划失败"
+
+msgid "Failed to read image slot \"{}\""
+msgstr "读取图像槽位 \"{}\" 失败"
+
+msgid "Failed to write \"{}\""
+msgstr "写入 \"{}\" 失败"
+
+msgid "Falloff rate along each diffraction ray"
+msgstr "沿每条衍射射线的衰减速率"
+
+msgid "Farthest"
+msgstr "最远"
+
+msgid "Fast O(log N) GPU Voronoi nearest-seed padding (crisp island boundaries)"
+msgstr "快速 O(log N) GPU Voronoi 最近邻种子填充（保持清晰孤岛边界）"
+
+msgid "Feed Rate"
+msgstr "补给率"
+
+msgid "Fill an output raster by repeating, mirroring, or extending an image"
+msgstr "通过重复、镜像或边缘延伸填充输出图像栅格"
+
+msgid "Fill masked holes smoothly by solving the harmonic equation with optional multigrid"
+msgstr "通过求解调和方程平滑填充遮罩空洞，支持可选多重网格加速"
+
+msgid "Fill the longer side of the preview box while keeping aspect ratio"
+msgstr "在保持宽高比的前提下填满预览框长边"
+
+msgid "Filled"
+msgstr "已填充"
+
+msgid "Filter Frequencies runs on GPU; passing input through on CPU"
+msgstr "频率滤波仅在 GPU 上运行；CPU 模式下直通输入"
+
+msgid "Filter image spatial frequencies via GPU 2D FFT (Low/High/Band Pass, Notch)"
+msgstr "通过 GPU 二维 FFT 对图像空间频率进行滤波（低通/高通/带通、陷波）"
+
+msgid "Filter sample count per pass when Radius > 0"
+msgstr "半径 > 0 时每轮滤波的采样次数"
+
+msgid "First image to compare"
+msgstr "要对比的第一张图像"
+
+msgid "Fit the image inside the canvas while keeping its aspect ratio"
+msgstr "在保持宽高比的前提下将图像适配到画布内部"
+
+msgid "Flame emission intensity field"
+msgstr "火焰辐射强度场"
+
+msgid "Flame Intensity"
+msgstr "火焰强度"
+
+msgid "Flip alternate tiles"
+msgstr "交替翻转平铺块"
+
+msgid "Flood fill across horizontal and vertical neighbors"
+msgstr "沿水平与垂直邻居扩展泛洪填充"
+
+msgid "Flood fill including diagonal neighbors"
+msgstr "包含对角线邻居在内执行泛洪填充"
+
+msgid "Fluid GPU shaders unavailable"
+msgstr "流体 GPU 着色器不可用"
+
+msgid "Fluid GPU step failed"
+msgstr "流体 GPU 步进失败"
+
+msgid "Fluid needs GPU evaluation"
+msgstr "流体模拟需要 GPU 求值"
+
+msgid "Foam Threshold"
+msgstr "泡沫阈值"
+
+msgid "Font size in pixels"
+msgstr "字体大小（像素）"
+
+msgid "FOV"
+msgstr "视野 (FOV)"
+
+msgid "Frame offset (in Offset/Clamp/Loop mode) or absolute frame (in Absolute mode)"
+msgstr "帧偏移量（偏移/钳制/循环模式）或绝对帧号（绝对模式）"
+
+msgid "Frame the image on the editor canvas resolution"
+msgstr "按编辑器画布分辨率显示图像"
+
+msgid "Frequency filter response type"
+msgstr "频率滤波器响应类型"
+
+msgid "Frequency-filtered output image"
+msgstr "频域滤波后的输出图像"
+
+msgid "Fuel emission strength"
+msgstr "燃料发射强度"
+
+msgid "Fuel Scale"
+msgstr "燃料缩放"
+
+msgid "Full-GPU antialiased ribbon curve rasterizer with Round/Sharp joints, Flat/Round endpoints, optional Camera, resampling, and dynamic attribute Bundle output"
+msgstr "全 GPU 抗锯齿条带曲线光栅化器，支持圆角/尖角拐点、平头/圆头端点、可选相机、重采样及动态属性 Bundle 输出"
+
+msgid "Full-GPU instanced texture stamper on geometry points (PointCloud, Mesh, Curves, Instances) with per-point attributes, single-value or 2D-texture modifiers, and Bundle output"
+msgstr "全 GPU 实例化几何点纹理图章器（支持点云、网格、曲线、实例），支持逐点属性、单值或二维纹理修改及 Bundle 输出"
+
+msgid "Gaussian surface curvature (positive on domes/bowls, negative on saddles)"
+msgstr "高斯表面曲率（穹顶/碗状为正，鞍面为负）"
+
+msgid "Generate a GPU JONSWAP or Phillips complex ocean wave spectrum (H0 / Ht)"
+msgstr "在 GPU 上生成 JONSWAP 或 Phillips 复数海浪频谱（H0 / Ht）"
+
+msgid "Generate multi-ray diffraction star glow from bright highlights"
+msgstr "从高亮区域生成多射线衍射星芒辉光"
+
+msgid "Generate one point at the centroid of each connected mask region"
+msgstr "在每个连通遮罩区域的质心位置生成一个点"
+
+msgid "Geometry carrying the attached Rasterize Setup for Rasterize Geometry and Rasterize Curves"
+msgstr "附加了光栅化设置的几何体，供光栅化几何与光栅化曲线使用"
+
+msgid "Geometry Node Group datablock evaluated by Import Geometry"
+msgstr "由导入几何体节点求值的几何节点组数据块"
+
+msgid "Geometry providing stamp points (PointCloud, Mesh vertices, Curves control points). Requires point attributes: 'scale' (Vector/Float), 'rotation' (Rotation/Quaternion/Vector/Float), 'id' (Int). Optional: 'tint' (Color, default white), 'alpha' (Float, default 1.0)"
+msgstr "提供标记印章点的几何体（点云、网格顶点、曲线控制点）。必需点属性：'scale'（矢量/浮点）、'rotation'（旋转/四元数/矢量/浮点）、'id'（整数）；可选：'tint'（颜色，默认白）、'alpha'（浮点，默认 1.0）"
+
+msgid "Geometry source: Geometry Node Group datablock, scene Object, or Collection"
+msgstr "几何体来源：几何节点组数据块、场景物体或集合"
+
+msgid "Global emission multiplier"
+msgstr "全局发射倍增"
+
+msgid "GPU FFT shader unavailable; using CPU FFTW"
+msgstr "GPU FFT 着色器不可用；已改用 CPU FFTW"
+
+msgid "GPU iterative seed flood-fill within a color tolerance"
+msgstr "在颜色容差范围内执行 GPU 迭代种子泛洪填充"
+
+msgid "GPU raster shader failed"
+msgstr "GPU 光栅着色器执行失败"
+
+msgid "GPU Texture Editor (ImageNodeTree) to evaluate"
+msgstr "要求值的 GPU 纹理编辑器（ImageNodeTree）"
+
+msgid "Gray-Scott chemical concentration states, initial seed mask, and reaction rates"
+msgstr "Gray-Scott 化学浓度状态、初始种子遮罩与反应速率"
+
+msgid "Gray-Scott chemical concentrations packed in RG (R = A, G = B)"
+msgstr "打包在 RG 通道中的 Gray-Scott 化学浓度 (R = A, G = B)"
+
+msgid "Grid spacing h in discrete Laplacian (u_neighbors - 4u) / h^2 = RHS"
+msgstr "离散拉普拉斯方程 (u_neighbors - 4u) / h^2 = RHS 中的网格间距 h"
+
+msgid "Half-length of streak in UV units"
+msgstr "以 UV 单位表示的条纹半长"
+
+msgid "Hardware rasterization culling and depth test options"
+msgstr "硬件光栅化面剔除与深度测试选项"
+
+msgid "Harmonically inpainted image"
+msgstr "调和方程修补后的图像"
+
+msgid "Heat Emit"
+msgstr "放热量"
+
+msgid "Height Scale"
+msgstr "高度缩放"
+
+msgid "Height scale multiplier"
+msgstr "高度缩放系数"
+
+msgid "Height to AO"
+msgstr "高度转环境光遮蔽 (AO)"
+
+msgid "Hierarchical multigrid V-cycle solver for fast global convergence"
+msgstr "实现快速全局收敛的分层多重网格 V 循环求解器"
+
+msgid "High Pass"
+msgstr "高通"
+
+msgid "Hole mask (> 0.5 regions are filled smoothly from surrounding pixels)"
+msgstr "空洞遮罩（> 0.5 的区域将根据周围像素平滑填充）"
+
+msgid "Horizon search radius as a fraction of image size"
+msgstr "占图像尺寸比例的地平线搜索半径"
+
+msgid "Horizon-based ambient occlusion factor (1 = unoccluded, 0 = occluded)"
+msgstr "基于地平线的环境光遮蔽因子（1 = 无遮蔽，0 = 完全遮蔽）"
+
+msgid "Horizontal text alignment relative to Position"
+msgstr "文本相对于锚点位置的水平对齐方式"
+
+msgid "Horizontal wave pinching / choppiness factor"
+msgstr "水平波浪尖锐度 / 碎浪系数"
+
+msgid "How source emission combines with existing fields"
+msgstr "源发射与现有场的合并方式"
+
+msgid "How the active Viewer image fits the canvas"
+msgstr "当前查看器图像适配画布的方式"
+
+msgid "How the detail normal combines with the base"
+msgstr "细节法线与基础法线的混合方式"
+
+msgid "How the preview thumbnail fits inside the node"
+msgstr "预览缩略图在节点内的适配方式"
+
+msgid "How the source pixels fill the target resolution"
+msgstr "源像素填充目标分辨率的方式"
+
+msgid "How the target frame is computed"
+msgstr "目标帧号的计算方式"
+
+msgid "Ignition Temp"
+msgstr "燃点温度"
+
+msgid "Image A"
+msgstr "图像 A"
+
+msgid "Image at the requested pixel resolution"
+msgstr "目标像素分辨率的图像"
+
+msgid "Image B"
+msgstr "图像 B"
+
+msgid "Image evaluated at the target frame"
+msgstr "在目标帧求值得到的图像"
+
+msgid "Image or attribute layer to blur across UV seams"
+msgstr "要跨 UV 接缝模糊的图像或属性图层"
+
+msgid "Image slot \"{}\" has no data"
+msgstr "图像槽位 \"{}\" 没有数据"
+
+msgid "Image to distort across UV seams"
+msgstr "要跨 UV 接缝畸变的图像"
+
+msgid "Image with extrapolated pixels"
+msgstr "像素外推后的图像"
+
+msgid "Image with flood-filled region replaced by Fill Color"
+msgstr "泛洪填充区域已替换为填充色的图像"
+
+msgid "Image with multi-ray diffraction star glow"
+msgstr "带有多射线衍射星芒辉光的图像"
+
+msgid "Image Wrangle Input Item"
+msgstr "图像属性缠绕输入项"
+
+msgid "Image Wrangle Output Item"
+msgstr "图像属性缠绕输出项"
+
+msgid "Image written per pixel: assign this name in the code"
+msgstr "逐像素写入的图像：请在代码中为此名称赋值"
+
+msgid "Import and join evaluated geometries from a scene Collection via Depsgraph"
+msgstr "通过依赖图从场景集合导入并合并已求值的几何体"
+
+msgid "Import evaluated geometry from a scene Object via Depsgraph"
+msgstr "通过依赖图从场景物体导入已求值的几何体"
+
+msgid "Import geometry into GPU Texture Editor from a Geometry Node Group datablock (with synced Group Inputs), a scene Object, or a Collection"
+msgstr "从几何节点组数据块（自动同步组输入）、场景物体或集合向 GPU 纹理编辑器导入几何体"
+
+msgid "Imported geometry (mesh, curves, points). Connect to Rasterize Geometry, Rasterize Curves, Point Stamp, or Geo SDF"
+msgstr "导入的几何体（网格、曲线、点）。可连接到光栅化几何、光栅化曲线、点图章或几何 SDF"
+
+msgid "Inclusive prefix sum along each column"
+msgstr "沿每一列计算的包含当前像素的前缀和"
+
+msgid "Inclusive prefix sum along each row"
+msgstr "沿每一行计算的包含当前像素的前缀和"
+
+msgid "Inclusive prefix sum or 2D summed-area table"
+msgstr "包含当前像素的前缀和或二维积分面积表"
+
+msgid "Incoming chemical state (R = A, G = B) from inside the zone"
+msgstr "从反应扩散区域内部传入的化学状态 (R = A, G = B)"
+
+msgid "Incoming vertical wave velocity field from inside the ripple zone"
+msgstr "从涟漪区域内部传入的垂直波速场"
+
+msgid "Incoming wave height field from inside the ripple zone"
+msgstr "从涟漪区域内部传入的波高场"
+
+msgid "Index of refraction (1.333 for water, 1.5 for glass)"
+msgstr "折射率（水为 1.333，玻璃为 1.5）"
+
+msgid "Initial 2D flow velocity field on the start frame"
+msgstr "起始帧的初始二维流动速度场"
+
+msgid "Initial 2D pyro velocity field on the start frame"
+msgstr "起始帧的初始二维火焰烟雾速度场"
+
+msgid "Initial color / dye field on the start frame"
+msgstr "起始帧的初始颜色 / 染料场"
+
+msgid "Initial combustible fuel field on the start frame"
+msgstr "起始帧的初始可燃燃料场"
+
+msgid "Initial flame intensity field on the start frame"
+msgstr "起始帧的初始火焰强度场"
+
+msgid "Initial Gray-Scott chemical concentrations (R = A, G = B) on start frame"
+msgstr "起始帧的初始 Gray-Scott 化学浓度 (R = A, G = B)"
+
+msgid "Initial seed mask on the start frame (white = chemical B seed, black = pure A). Used automatically when State is unlinked"
+msgstr "起始帧的初始种子遮罩（白色 = 化学物质 B 种子，黑色 = 纯 A）。在 State 未连接时自动生效"
+
+msgid "Initial smoke density field on the start frame"
+msgstr "起始帧的初始烟雾密度场"
+
+msgid "Initial temperature field on the start frame"
+msgstr "起始帧的初始温度场"
+
+msgid "Initial vertical wave velocity field on the start frame"
+msgstr "起始帧的初始垂直波速场"
+
+msgid "Initial wave height field on the start frame"
+msgstr "起始帧的初始波高场"
+
+msgid "Input \"{}\" has a type the code cannot read"
+msgstr "输入 \"{}\" 的类型无法由代码读取"
+
+msgid "Input captured as a named attribute or uniform; read in code with @Name"
+msgstr "作为命名属性或统一值捕获的输入；在代码中使用 @Name 读取"
+
+msgid "Input HDR or LDR image"
+msgstr "输入 HDR 或 LDR 图像"
+
+msgid "Input image for directional streak blur"
+msgstr "用于定向条纹模糊的输入图像"
+
+msgid "Input image placed on the 3D plane"
+msgstr "放置到三维平面上的输入图像"
+
+msgid "Input image to bend"
+msgstr "要弯曲的输入图像"
+
+msgid "Input image to convert between Cartesian UV and polar coordinates"
+msgstr "要在笛卡尔 UV 与极坐标之间转换的输入图像"
+
+msgid "Input image to deform"
+msgstr "要变形的输入图像"
+
+msgid "Input image to filter in frequency domain"
+msgstr "要在频域中滤波的输入图像"
+
+msgid "Input image to resize or zero-pad"
+msgstr "要缩放或零填充的输入图像"
+
+msgid "Input image to scan"
+msgstr "要执行扫描的输入图像"
+
+msgid "Input image to swirl"
+msgstr "要施加漩涡扭曲的输入图像"
+
+msgid "Input image to tile or extend across the output raster"
+msgstr "要平铺或跨输出栅格延伸的输入图像"
+
+msgid "Input image whose valid pixels or islands are extrapolated outward"
+msgstr "将其有效像素或孤岛向外外推的输入图像"
+
+msgid "Input image with holes to fill smoothly"
+msgstr "要平滑填充空洞的输入图像"
+
+msgid "Input of a 2D Flow Simulation zone carrying Dye and Velocity across frames with live Obstacle Mask and Obstacle Velocity for Flow Block and Non-Divergent"
+msgstr "二维流体流动模拟区域的输入节点，跨帧传递染料和速度，并提供用于流动阻挡与无散度投影的实时障碍物遮罩与速度"
+
+msgid "Input of a 2D Pyro Simulation zone carrying Density, Temperature, Fuel, Velocity, and Flame across frames for composable Pyro micro-solvers"
+msgstr "二维火焰烟雾模拟区域的输入节点，跨帧传递密度、温度、燃料、速度与火焰供可组合微求解器使用"
+
+msgid "Input of a 2D Ripple wave simulation zone carrying Height and Velocity across frames with live Source and Obstacle Mask"
+msgstr "二维涟漪波动模拟区域的输入节点，跨帧传递波高与速度并提供实时激励源与障碍物遮罩"
+
+msgid "Input of a Gray-Scott Reaction-Diffusion simulation zone carrying chemical A/B state across frames"
+msgstr "Gray-Scott 反应扩散模拟区域的输入节点，跨帧传递化学物质 A/B 状态"
+
+msgid "Inputs captured as named attributes; read with @Name or a typed prefix such as f@ or v@"
+msgstr "作为命名属性捕获的输入；可用 @Name 或带类型前缀（如 f@ 或 v@）读取"
+
+msgid "Inputs of the referenced Geometry Node Group"
+msgstr "所引用几何节点组的输入参数"
+
+msgid "Instantaneous combustion flame intensity"
+msgstr "瞬时燃烧火焰强度"
+
+msgid "Integer region ID map (negative values are treated as background)"
+msgstr "整数区域 ID 贴图（负值视为背景）"
+
+msgid "Integer region labels in pixel scan order, with -1 for the background"
+msgstr "按像素扫描顺序编号的整数区域标签，背景为 -1"
+
+msgid "Integration step per substep"
+msgstr "每个子步的积分步长"
+
+msgid "Integration step size per substep"
+msgstr "每个子步的积分步长"
+
+msgid "Jacobi-SOR"
+msgstr "雅可比逐次超松弛 (Jacobi-SOR)"
+
+msgid "Jacobian folding threshold above which wave crests generate foam"
+msgstr "高于此雅可比折叠阈值的波峰将产生泡沫"
+
+msgid "JONSWAP"
+msgstr "JONSWAP"
+
+msgid "JONSWAP sharp-peaked ocean wave spectrum"
+msgstr "JONSWAP 尖峰海浪频谱"
+
+msgid "Keep frequencies above Cutoff Low"
+msgstr "保留高于“低截止频率”的频率成分"
+
+msgid "Keep frequencies below Cutoff Low"
+msgstr "保留低于“低截止频率”的频率成分"
+
+msgid "Keep frequencies between Cutoff Low and Cutoff High"
+msgstr "保留介于“低截止频率”与“高截止频率”之间的频率成分"
+
+msgid "Keep group image inputs at their actual pixel dimensions instead of stretching to the editor canvas"
+msgstr "保持节点组图像输入的实际像素尺寸，而不拉伸到编辑器画布尺寸"
+
+msgid "Keep pixel scale and lower-left origin; fill outside with zero"
+msgstr "保持像素比例与左下角原点，外部用零填充"
+
+msgid "Keep pixel scale, center, and fill outside with zero"
+msgstr "保持像素比例并居中，外部用零填充"
+
+msgid "Keep surfaces closest to the viewer"
+msgstr "保留距观察者最近的表面"
+
+msgid "Keep surfaces farthest from the viewer"
+msgstr "保留距观察者最远的表面"
+
+msgid "Kill Rate"
+msgstr "消亡率"
+
+msgid "Label connected mask regions with integer IDs"
+msgstr "使用整数 ID 标记连通的遮罩区域"
+
+msgid "Last execution duration in milliseconds (< 0 if not run)"
+msgstr "上次执行耗时（毫秒，< 0 表示未运行）"
+
+msgid "Latitude-longitude 360x180 environment map"
+msgstr "经纬度 360x180 等距柱状环境贴图"
+
+msgid "Lattice-warped output image"
+msgstr "晶格变形后的输出图像"
+
+msgid "Light azimuth angle in degrees"
+msgstr "光源方位角（度）"
+
+msgid "Light elevation angle in degrees above the horizon"
+msgstr "光源高于地平线的仰角（度）"
+
+msgid "Light probe angular map projection"
+msgstr "光探针角度贴图投影"
+
+msgid "Local propagation speed F(x, y) in |grad(T)| = 1 / F"
+msgstr "|grad(T)| = 1 / F 中的局部传播速度 F(x, y)"
+
+msgid "Low Pass"
+msgstr "低通"
+
+msgid "Lower clamp bound after dissipation"
+msgstr "耗散后的最小钳制下界"
+
+msgid "Luminance threshold for star emission"
+msgstr "触发星芒发光的亮度阈值"
+
+msgid "Luminance threshold; above 0 adds bright streaks on top of the image"
+msgstr "亮度阈值；大于 0 时仅对亮部产生叠加条纹"
+
+msgid "Mask (> 0.5 fixes pixels to Boundary Value; <= 0.5 solved freely)"
+msgstr "遮罩（> 0.5 将像素固定为边界值；<= 0.5 自由求解）"
+
+msgid "Mask of seam-margin pixels that map across a paired UV seam"
+msgstr "映射到配对 UV 接缝另一侧的接缝边距像素遮罩"
+
+msgid "Match obstacle velocity completely on obstacle boundary"
+msgstr "在障碍物边界上完全匹配障碍物速度"
+
+msgid "Max Joint Scale"
+msgstr "最大拐点缩放"
+
+msgid "Maximum number of pixels to extrapolate outward"
+msgstr "向外外推的最大像素距离"
+
+msgid "Maximum raymarch distance in pixels"
+msgstr "最大光线步进距离（像素）"
+
+msgid "Maximum RGB Euclidean distance from seed color to include"
+msgstr "纳入填充的与种子颜色之间的最大 RGB 欧氏距离"
+
+msgid "Maximum rotation angle at the center"
+msgstr "中心位置的最大旋转角度"
+
+msgid "Maximum Value inside each connected ID region"
+msgstr "每个连通 ID 区域内的最大值"
+
+msgid "Mean surface curvature (positive on ridges/peaks, negative in valleys)"
+msgstr "平均表面曲率（山脊/波峰为正，山谷为负）"
+
+msgid "Measure area, minimum and maximum per connected ID region"
+msgstr "统计每个连通 ID 区域的像素面积、最小值和最大值"
+
+msgid "Mesh geometry from Import Geometry (optionally configured via Rasterize Setup)"
+msgstr "来自导入几何体的网格（可选通过光栅化设置配置）"
+
+msgid "Mesh geometry with a UV map to build cross-seam UV adjacency from"
+msgstr "带有 UV 贴图、用于构建跨接缝 UV 邻接关系的网格几何体"
+
+msgid "Min Value"
+msgstr "最小值"
+
+msgid "Minimum horizon slope threshold to ignore shallow slopes"
+msgstr "用于忽略平缓斜坡的最小地平线坡度阈值"
+
+msgid "Minimum temperature required to ignite fuel"
+msgstr "点燃燃料所需的最低温度"
+
+msgid "Minimum Value inside each connected ID region"
+msgstr "每个连通 ID 区域内的最小值"
+
+msgid "Mirror-tile outside bounds"
+msgstr "超出边界时镜像平铺"
+
+msgid "Mitered sharp joins clamped by Max Joint Scale"
+msgstr "按最大接头缩放钳制的斜接尖角拐点"
+
+msgid "Model"
+msgstr "模型"
+
+msgid "Modulation mask (e.g. Density or Temperature)"
+msgstr "调制遮罩（例如密度或温度）"
+
+msgid "Multi-directional volumetric ambient occlusion in smoke crevices"
+msgstr "烟雾缝隙中的多方向体积环境光遮蔽"
+
+msgid "Multigrid"
+msgstr "多重网格"
+
+msgid "Multigrid V-Cycle"
+msgstr "多重网格 V 循环"
+
+msgid "Name of the Face Corner UV attribute (falls back to active UV map if empty)"
+msgstr "面拐角 UV 属性名称（留空则回退到活动 UV 贴图）"
+
+msgid "Named Field inputs accepting images or single values"
+msgstr "接受图像或单一值的命名场输入"
+
+msgid "Named outputs written in the code (`Output = ...`)"
+msgstr "在代码中赋值的命名输出（`Output = ...`）"
+
+msgid "Names of images written by the latest evaluation, including nested groups and computed names"
+msgstr "最近一次求值写入的图像名称，包含嵌套节点组与计算得到的名称"
+
+msgid "Native Bundle containing Color and per-attribute stamped maps"
+msgstr "包含颜色及逐属性图章贴图的原生 Bundle"
+
+msgid "Native Inputs"
+msgstr "原生输入尺寸"
+
+msgid "Negative (concave valley/crevice) curvature magnitude"
+msgstr "负曲率（凹谷/裂缝）幅值"
+
+msgid "Neighbor connectivity for flood-fill expansion"
+msgstr "泛洪填充扩展时的邻域连通方式"
+
+msgid "Neutral ambient temperature"
+msgstr "中性环境温度"
+
+msgid "No active %s simulation node"
+msgstr "没有活动的 %s 模拟节点"
+
+msgid "No-Slip"
+msgstr "无滑移"
+
+msgid "Noisy input image to denoise"
+msgstr "待降噪的含噪输入图像"
+
+msgid "Non-divergent projected 2D vector field"
+msgstr "投影后的无散度二维矢量场"
+
+msgid "Normalize the transformed 3D vector"
+msgstr "对变换后的三维矢量进行归一化"
+
+msgid "Normalized anchor position in [0, 1] canvas coordinates"
+msgstr "[0, 1] 画布坐标系中的归一化锚点位置"
+
+msgid "Notch"
+msgstr "陷波"
+
+msgid "Nothing baked: add at least one item to Cache"
+msgstr "未执行烘焙：请至少向缓存添加一个项"
+
+msgid "Number of advection substeps for smooth seam crossing"
+msgstr "用于平滑跨接缝平流的子步数"
+
+msgid "Number of azimuthal horizon ray directions"
+msgstr "方位角地平线射线方向数"
+
+msgid "Number of Chambolle-ROF dual projection iterations"
+msgstr "Chambolle-ROF 对偶投影迭代次数"
+
+msgid "Number of diffraction rays"
+msgstr "衍射射线数量"
+
+msgid "Number of flood-fill propagation steps"
+msgstr "泛洪填充传播步数"
+
+msgid "Number of fractal octaves"
+msgstr "分形倍频程层数"
+
+msgid "Number of geometric Multigrid V-cycles"
+msgstr "几何多重网格 V 循环次数"
+
+msgid "Number of Gray-Scott iterations per evaluation"
+msgstr "每次求值的 Gray-Scott 迭代次数"
+
+msgid "Number of Gray-Scott iterations per frame"
+msgstr "每帧执行的 Gray-Scott 迭代次数"
+
+msgid "Number of harmonic relaxation iterations"
+msgstr "调和松弛迭代次数"
+
+msgid "Number of Multigrid V-cycles per projection step"
+msgstr "每次投影步的多重网格 V 循环次数"
+
+msgid "Number of pixels in the connected region"
+msgstr "连通区域包含的像素数"
+
+msgid "Number of raymarch steps"
+msgstr "光线步进步数"
+
+msgid "Number of samples per side along the streak"
+msgstr "沿条纹每侧的采样点数"
+
+msgid "Number of shadow raymarch steps"
+msgstr "阴影光线步进步数"
+
+msgid "Number of simulation substeps per frame"
+msgstr "每帧模拟子步数"
+
+msgid "Number of solver iterations (or smoothing budget for Multigrid V-cycles)"
+msgstr "求解器迭代次数（或多重网格 V 循环的平滑预算）"
+
+msgid "Number of upwind Eikonal relaxation iterations"
+msgstr "迎风程函松弛迭代次数"
+
+msgid "Number of wave solver substeps per evaluation"
+msgstr "每次求值的波动求解器子步数"
+
+msgid "Number of wave solver substeps per frame"
+msgstr "每帧的波动求解器子步数"
+
+msgid "Obstacle Mask"
+msgstr "障碍物遮罩"
+
+msgid "Obstacle Velocity"
+msgstr "障碍物速度"
+
+msgid "Obstacle velocity pass-through"
+msgstr "障碍物速度直通输出"
+
+msgid "Obstacles"
+msgstr "障碍物"
+
+msgid "Ocean wave energy spectrum model"
+msgstr "海浪能量频谱模型"
+
+msgid "One point per region in UV coordinates, with ID, area and bounds attributes"
+msgstr "UV 坐标系中每个区域生成的一个点，附带 ID、面积与包围盒属性"
+
+msgid "Open a temporary Armature object in Edit Mode or Pose Mode to interactively edit or pose the Armature geometry. Esc / Enter / Tab commits the result back into the node"
+msgstr "临时打开骨架物体进入编辑或姿态模式以交互编辑或摆姿，按 Esc / Enter / Tab 提交结果回节点"
+
+msgid "Open domain borders with zero pressure (Dirichlet p=0) allowing outflow"
+msgstr "零压力开放域边界（狄利克雷 p=0），允许流体流出"
+
+msgid "Open domain borders with zero pressure (Dirichlet p=0) allowing smoke outflow"
+msgstr "零压力开放域边界（狄利克雷 p=0），允许烟雾流出"
+
+msgid "Optical density for self-shadow raymarch"
+msgstr "用于自阴影光线步进的光学密度"
+
+msgid "Optional expansion divergence rate in 1/sec (e.g. from Pyro Combustion)"
+msgstr "可选膨胀散度率（每秒，例如来自火焰烟雾燃烧）"
+
+msgid "Optional integer region labels, with negative IDs treated as background"
+msgstr "可选整数区域标签，负 ID 将视为背景"
+
+msgid "Optional mask modulating dissipation rate"
+msgstr "调节耗散率的可选遮罩"
+
+msgid "Optional mask modulating turbulence strength"
+msgstr "调节湍流强度的可选遮罩"
+
+msgid "Optional solid obstacle mask (>0.5 blocks flow)"
+msgstr "可选固体障碍物遮罩（> 0.5 阻挡流动）"
+
+msgid "Optional solid obstacle mask (>0.5 enforces Neumann pressure BC)"
+msgstr "可选固体障碍物遮罩（> 0.5 施加诺伊曼压力边界条件）"
+
+msgid "Optional target divergence rate in 1/sec (e.g. from Pyro Combustion)"
+msgstr "可选目标散度率（每秒，例如来自火焰烟雾燃烧）"
+
+msgid "Optional velocity of solid obstacles"
+msgstr "可选固体障碍物速度"
+
+msgid "Orthographic projection along a world-space ray or auto-fitted bounds"
+msgstr "沿世界空间射线或自动适配包围盒的正交投影"
+
+msgid "Orthographic projection along Ray Direction"
+msgstr "沿射线方向进行正交投影"
+
+msgid "Out-of-bounds sampling behavior"
+msgstr "超出边界时的采样行为"
+
+msgid "Outer radius of swirl influence in UV units"
+msgstr "以 UV 单位表示的漩涡影响外半径"
+
+msgid "Output \"{}\" has a type an image cannot hold"
+msgstr "输出 \"{}\" 的类型无法存储为图像"
+
+msgid "Output height; zero uses the editor height"
+msgstr "输出高度；为 0 时使用编辑器画布高度"
+
+msgid "Output of a 2D Flow Simulation zone performing optional GPU semi-Lagrangian advection and storing Dye and Velocity for the next frame"
+msgstr "二维流体流动模拟区域的输出节点，执行可选 GPU 半拉格朗日平流并保存染料与速度供下一帧使用"
+
+msgid "Output of a 2D Pyro Simulation zone storing Density, Temperature, Fuel, Velocity, and Flame for the next frame"
+msgstr "二维火焰烟雾模拟区域的输出节点，保存密度、温度、燃料、速度与火焰供下一帧使用"
+
+msgid "Output of a 2D Ripple wave simulation zone integrating the wave equation with Wave Speed, Damping, Source, and Obstacles and caching Height/Velocity for the next frame"
+msgstr "二维涟漪波动模拟区域的输出节点，使用波速、阻尼、激励源和障碍物积分波动方程并缓存高度与速度供下一帧使用"
+
+msgid "Output of a Gray-Scott Reaction-Diffusion simulation zone advancing chemical A/B state with Feed/Kill/Diffusion/Substeps and caching it for the next frame"
+msgstr "Gray-Scott 反应扩散模拟区域的输出节点，按补给率、消亡率、扩散率与子步数推进化学物质 A/B 状态并缓存供下一帧使用"
+
+msgid "Output width; zero uses the editor width"
+msgstr "输出宽度；为 0 时使用编辑器画布宽度"
+
+msgid "Override the frame range from the scene"
+msgstr "覆盖来自场景的帧范围"
+
+msgid "Pad Center"
+msgstr "居中填充"
+
+msgid "Pad Origin"
+msgstr "原点填充"
+
+msgid "Patch Size"
+msgstr "水域尺寸"
+
+msgid "Penumbra angular softness (0 = crisp hard shadow)"
+msgstr "半影角度柔和度（0 = 锐利硬阴影）"
+
+msgid "Per-tree output resolution in pixels (W x H), applied only when evaluated as a top-level GPU Texture Editor tree"
+msgstr "节点树输出分辨率（像素，宽 × 高），仅作为顶层 GPU 纹理编辑器节点树求值时生效"
+
+msgid "Perspective camera field of view"
+msgstr "透视相机视野"
+
+msgid "Perspective-projected output image"
+msgstr "透视投影后的输出图像"
+
+msgid "Phillips"
+msgstr "Phillips"
+
+msgid "Physical tile size of the ocean patch in meters"
+msgstr "海浪平铺块对应的物理尺寸（米）"
+
+msgid "Pivot center in normalized UV space"
+msgstr "归一化 UV 空间中的枢轴中心"
+
+msgid "Place the image on the canvas at its original pixel scale"
+msgstr "按原始像素比例将图像放置到画布上"
+
+msgid "Poisson solver algorithm"
+msgstr "泊松求解器算法"
+
+msgid "Positive (convex ridge/peak) curvature component"
+msgstr "正曲率（凸脊/波峰）分量"
+
+msgid "Preview Mode"
+msgstr "预览模式"
+
+msgid "Primary / lower normalized frequency cutoff (0 = DC, 1 = Nyquist)"
+msgstr "主截止 / 较低归一化截止频率（0 = 直流，1 = 奈奎斯特频率）"
+
+msgid "Primary axis direction along which the image bends"
+msgstr "图像沿其发生弯曲的主轴方向"
+
+msgid "Project a 2D Pyro velocity field to be divergence-free with optional expansion and obstacle mask"
+msgstr "将二维火焰烟雾速度场投影为无散度场，支持可选膨胀散度与障碍物遮罩"
+
+msgid "Project a 2D vector field to be divergence-free using a GPU Multigrid V-cycle solver"
+msgstr "使用 GPU 多重网格 V 循环求解器将二维矢量场投影为无散度场"
+
+msgid "Project through a Blender Camera object (empty uses scene camera)"
+msgstr "通过 Blender 相机物体投影（留空则使用场景相机）"
+
+msgid "Project using a Blender Camera object (perspective or orthographic)"
+msgstr "使用 Blender 相机物体投影（透视或正交）"
+
+msgid "Projected and advected 2D flow velocity field after this frame"
+msgstr "本帧投影与平流后的二维流动速度场"
+
+msgid "Projected non-divergent velocity field"
+msgstr "投影后的无散度速度场"
+
+msgid "Radial falloff exponent"
+msgstr "径向衰减指数"
+
+msgid "Radial scale factor"
+msgstr "径向缩放系数"
+
+msgid "Random seed for wave phase initialization"
+msgstr "用于初始化波浪相位的随机种子"
+
+msgid "Rasterize mesh to image-space textures (GPU hardware raster + depth). Outputs Position, Normal, Alpha, and a Bundle of all mesh attributes."
+msgstr "将网格光栅化为图像空间纹理（GPU 硬件光栅化与深度），输出位置、法线、Alpha 及包含所有网格属性的 Bundle"
+
+msgid "Rasterize multi-line text into an RGBA image and alpha mask using BLF"
+msgstr "使用 BLF 将多行文本光栅化为 RGBA 图像及 Alpha 遮罩"
+
+msgid "Rasterized text RGBA image"
+msgstr "光栅化后的文本 RGBA 图像"
+
+msgid "Ray length in normalized UV units"
+msgstr "以归一化 UV 单位表示的射线长度"
+
+msgid "Raymarch hard or soft shadows across a heightfield on GPU"
+msgstr "在 GPU 上对高度场执行光线步进以生成硬阴影或软阴影"
+
+msgid "Raymarch steps per direction"
+msgstr "每个方向的光线步进步数"
+
+msgid "Raymarched heightfield shadow mask (1 = lit, 0 = shadowed)"
+msgstr "光线步进高度场阴影遮罩（1 = 受光，0 = 阴影中）"
+
+msgid "Reaction Diffusion (Step)"
+msgstr "反应扩散（单步）"
+
+msgid "Realize geometry instances into real mesh/curve/point components"
+msgstr "将几何实例实现为真实的网格/曲线/点组件"
+
+msgid "Red-Black Successive Over-Relaxation iterative solver"
+msgstr "红黑逐次超松弛迭代求解器"
+
+msgid "Reference arc length in UV units"
+msgstr "以 UV 单位表示的参考弧长"
+
+msgid "Reflective obstacle mask (>0.5 reflects waves)"
+msgstr "反射障碍物遮罩（> 0.5 反射波浪）"
+
+msgid "Reflective obstacle mask (>0.5 reflects waves; evaluated live every frame)"
+msgstr "反射障碍物遮罩（> 0.5 反射波浪；每帧实时求值）"
+
+msgid "Reflective obstacle mask pass-through"
+msgstr "反射障碍物遮罩直通输出"
+
+msgid "Refractive caustic light irradiance map"
+msgstr "折射焦散光照辐照度贴图"
+
+msgid "Refractive surface heightfield"
+msgstr "折射表面高度场"
+
+msgid "Reject frequencies between Cutoff Low and Cutoff High"
+msgstr "抑制介于“低截止频率”与“高截止频率”之间的频率成分"
+
+msgid "Remaining unburned fuel"
+msgstr "剩余未燃燃料"
+
+msgid "Render both front and back faces"
+msgstr "同时渲染正面和背面"
+
+msgid "Reoriented"
+msgstr "重定向 (Reoriented)"
+
+msgid "Repeat the edge pixels outside the source"
+msgstr "在源图像外重复边缘像素"
+
+msgid "Repeat the source raster across the output"
+msgstr "在输出范围内重复平铺源图像栅格"
+
+msgid "Resample the image to the requested pixel dimensions"
+msgstr "将图像重采样到目标像素尺寸"
+
+msgid "Residual divergence after projection"
+msgstr "投影后的残余散度"
+
+msgid "Return transparent black outside bounds"
+msgstr "超出边界时返回透明黑色"
+
+msgid "RHS"
+msgstr "右端项 (RHS)"
+
+msgid "Right-hand side field f of the Poisson equation laplacian(u) = f"
+msgstr "泊松方程 laplacian(u) = f 的右端项场 f"
+
+msgid "Ripple Simulation"
+msgstr "涟漪模拟"
+
+msgid "Ripple Simulation Input"
+msgstr "涟漪模拟输入"
+
+msgid "Ripple Simulation Output"
+msgstr "涟漪模拟输出"
+
+msgid "Ripple Solver (Step)"
+msgstr "涟漪求解器（单步）"
+
+msgid "Roll-off"
+msgstr "滚降宽度"
+
+msgid "Rotate the detail normal onto the base normal"
+msgstr "将细节法线旋转对齐到基础法线上"
+
+msgid "Rotation offset in radians"
+msgstr "旋转偏移角度（弧度）"
+
+msgid "Run Event Tick once for each scene frame change"
+msgstr "每次场景帧变化时运行一次事件帧步进"
+
+msgid "Sample a spherical or equirectangular environment map by 3D direction"
+msgstr "按三维方向采样球面或等距柱状环境贴图"
+
+msgid "Sampled environment color"
+msgstr "采样得到的环境颜色"
+
+msgid "Sampling radius in pixels for derivative estimation"
+msgstr "用于导数估算的采样半径（像素）"
+
+msgid "Save the blend file first. Relative Path (//) needs a saved .blend location (will not write next to the Blender executable). Or set Path to an absolute directory"
+msgstr "请先保存 blend 文件。相对路径 (//) 需要已保存的 .blend 文件所在位置（不会写入 Blender 可执行文件旁），或者请将路径设为绝对目录"
+
+msgid "Scalar 2D vorticity (dVy/dx - dVx/dy)"
+msgstr "标量二维涡量 (dVy/dx - dVx/dy)"
+
+msgid "Scalar field to measure minimum and maximum values per ID region"
+msgstr "按 ID 区域测量最大值与最小值的标量场"
+
+msgid "Scalar mask field thresholded into connected regions"
+msgstr "按阈值分割为连通区域的标量遮罩场"
+
+msgid "Scalar potential field Psi"
+msgstr "标量势场 Psi"
+
+msgid "Scalar to Vector"
+msgstr "标量转矢量"
+
+msgid "Scalar, color, or vector field to advect"
+msgstr "要平流的标量、颜色或矢量场"
+
+msgid "Scalar, color, or vector field to evaporate, cool, or damp"
+msgstr "要蒸发、冷却或阻尼的标量、颜色或矢量场"
+
+msgid "Scan direction or 2D summed-area table"
+msgstr "扫描方向或二维积分面积表模式"
+
+msgid "Scatter Glow"
+msgstr "散射辉光"
+
+msgid "Scene Collection to import and join evaluated geometries from"
+msgstr "要从中导入并合并已求值几何体的场景集合"
+
+msgid "Scene Object to import evaluated geometry from"
+msgstr "要从中导入已求值几何体的场景物体"
+
+msgid "Seam margin width in pixels around UV island boundaries"
+msgstr "UV 岛边界周围的接缝边距宽度（像素）"
+
+msgid "Seam-aware blurred image"
+msgstr "跨接缝模糊后的图像"
+
+msgid "Seam-aware distorted image"
+msgstr "跨接缝畸变后的图像"
+
+msgid "Second image to compare"
+msgstr "要对比的第二张图像"
+
+msgid "Second-order Laplacian curvature approximation"
+msgstr "二阶拉普拉斯曲率近似"
+
+msgid "Second-order limited MacCormack advection for sharp vortices and volume preservation"
+msgstr "二阶限幅 MacCormack 平流，兼顾清晰涡旋与体积守恒"
+
+msgid "Second-order limited MacCormack advection preserving crisp billowing smoke volume"
+msgstr "保留清晰翻涌烟团体积的二阶限幅 MacCormack 平流"
+
+msgid "Second-order MacCormack advection with min/max limiter"
+msgstr "带最小/最大限制器的二阶 MacCormack 平流"
+
+msgid "Seed Mask"
+msgstr "种子遮罩"
+
+msgid "Seed or time offset for animated disturbance"
+msgstr "动态扰动的随机种子或时间偏移"
+
+msgid "Seed region (> 0.5) where flood fill starts"
+msgstr "泛洪填充开始的种子区域 (> 0.5)"
+
+msgid "Select values below the threshold"
+msgstr "选择低于阈值的像素"
+
+msgid "Semicircular rounded curve endpoints"
+msgstr "半圆形圆角曲线端点"
+
+msgid "Set actual raster dimensions by resizing or zero padding"
+msgstr "通过重采样或零填充设置图像的实际像素分辨率"
+
+msgid "Set Resolution"
+msgstr "设置分辨率"
+
+msgid "Set Tiling Mode"
+msgstr "设置平铺模式"
+
+msgid "Shade Pyro smoke with 2D self-shadow scattering and blackbody flame emission"
+msgstr "使用二维自阴影散射和黑体火焰发光为火焰烟雾着色"
+
+msgid "Shaded premultiplied smoke and flame RGBA"
+msgstr "着色后的预乘烟雾与火焰 RGBA"
+
+msgid "ShaderToy requires GPU evaluation"
+msgstr "ShaderToy 需要 GPU 求值"
+
+msgid "Shadow Density"
+msgstr "阴影密度"
+
+msgid "Shift current frame by Frame offset (current + Frame)"
+msgstr "按帧偏移量平移当前帧 (当前帧 + 帧值)"
+
+msgid "Short runtime status or error message"
+msgstr "简短的运行时状态或错误信息"
+
+msgid "Show in Editor List"
+msgstr "在编辑器列表中显示"
+
+msgid "Show this node tree in the editor header's node group selector"
+msgstr "在编辑器标题栏的节点组选择器中显示此节点树"
+
+msgid "Side by Side"
+msgstr "并排"
+
+msgid "Signed surface curvature"
+msgstr "带符号表面曲率"
+
+msgid "Simulated 2D pyro velocity field after this frame"
+msgstr "本帧模拟后的二维火焰烟雾速度场"
+
+msgid "Simulated combustible fuel field after this frame"
+msgstr "本帧模拟后的可燃燃料场"
+
+msgid "Simulated flame intensity field after this frame"
+msgstr "本帧模拟后的火焰强度场"
+
+msgid "Simulated smoke density field after this frame"
+msgstr "本帧模拟后的烟雾密度场"
+
+msgid "Simulated temperature field after this frame"
+msgstr "本帧模拟后的温度场"
+
+msgid "Simulation time in seconds"
+msgstr "模拟时间（秒）"
+
+msgid "Simulation time step"
+msgstr "模拟时间步长"
+
+msgid "Slip"
+msgstr "滑移"
+
+msgid "Smoke density field"
+msgstr "烟雾密度场"
+
+msgid "Smoke density field driving downward gravity"
+msgstr "驱动向下重力的烟雾密度场"
+
+msgid "Smoke density produced per unit fuel burned"
+msgstr "每单位燃料燃烧产生的烟雾密度"
+
+msgid "Smoke Emit"
+msgstr "发烟量"
+
+msgid "Smoke weight / gravity coefficient"
+msgstr "烟雾重量 / 重力系数"
+
+msgid "Smooth circular joins between segments"
+msgstr "曲线段之间的平滑圆形拐点"
+
+msgid "Smooth quadratic Bezier 3x3 lattice warp"
+msgstr "平滑二次贝塞尔 3x3 晶格变形"
+
+msgid "Smooth transition width around cutoff frequencies"
+msgstr "截止频率周围的平滑过渡宽度"
+
+msgid "Smoothly blur an image/attribute layer across UV seams using an Adjacency Bundle"
+msgstr "使用邻接 Bundle 跨 UV 接缝平滑模糊图像或属性图层"
+
+msgid "Solid obstacle and free-surface air masks for fluid boundaries"
+msgstr "用于流体边界的固体障碍物与自由表面空气遮罩"
+
+msgid "Solid obstacle mask (>0.5 blocks flow)"
+msgstr "固体障碍物遮罩（> 0.5 阻挡流动）"
+
+msgid "Solid obstacle mask (>0.5 blocks flow); evaluated live every frame"
+msgstr "固体障碍物遮罩（> 0.5 阻挡流动；每帧实时求值）"
+
+msgid "Solid obstacle mask (>0.5 enforces Neumann pressure and zero velocity)"
+msgstr "固体障碍物遮罩（> 0.5 强制施加诺伊曼压力和零速度）"
+
+msgid "Solid obstacle mask pass-through"
+msgstr "固体障碍物遮罩直通输出"
+
+msgid "Solve the 2D Poisson equation laplacian(u) = RHS with Dirichlet boundary conditions on GPU"
+msgstr "在 GPU 上按狄利克雷边界条件求解二维泊松方程 laplacian(u) = RHS"
+
+msgid "Solved Eikonal arrival time / geodesic distance field"
+msgstr "求得的程函到达时间 / 测地距离场"
+
+msgid "Solved scalar or color field u"
+msgstr "求得的标量或颜色场 u"
+
+msgid "Solved scalar pressure field"
+msgstr "求得的标量压力场"
+
+msgid "Source image for color-similarity flood fill"
+msgstr "用于颜色相似度泛洪填充的源图像"
+
+msgid "Source Mask"
+msgstr "源遮罩"
+
+msgid "Source Velocity"
+msgstr "源速度"
+
+msgid "Spatial frequency of disturbance blocks"
+msgstr "扰动块的空间频率"
+
+msgid "Spatial ocean wave heightfield"
+msgstr "空间域海浪高度场"
+
+msgid "Spectrum amplitude scale"
+msgstr "频谱振幅缩放"
+
+msgid "Speed Field"
+msgstr "速度场"
+
+msgid "Spherical / equirectangular environment map"
+msgstr "球面 / 等距柱状环境贴图"
+
+msgid "Spherical chrome ball projection"
+msgstr "球面镀铬球投影"
+
+msgid "Split divider position"
+msgstr "分割线位置"
+
+msgid "Split-screen wipe between Image A and B"
+msgstr "在图像 A 和 B 之间执行分屏擦除对比"
+
+msgid "Stable RK2 midpoint semi-Lagrangian advection"
+msgstr "稳定的 RK2 中点法半拉格朗日平流"
+
+msgid "Stamp textures (multi-input). Color keeps premultiplied RGBA; Float masks become white x alpha. Points select stamp[id % count]"
+msgstr "印章纹理（多输入）。颜色保持预乘 RGBA，浮点遮罩转为白色 × Alpha；各点按 stamp[id % count] 选取纹理"
+
+msgid "Stamped textures on points: full-GPU instanced perspective planes, Z-sorted alpha over"
+msgstr "点图章纹理：全 GPU 实例化透视平面，按 Z 排序进行 Alpha 叠加"
+
+msgid "Star glow brightness multiplier"
+msgstr "星芒辉光亮度倍增"
+
+msgid "Star rotation offset in radians"
+msgstr "星芒旋转偏移角度（弧度）"
+
+msgid "Start frame for Clamp and Loop modes"
+msgstr "钳制与循环模式的起始帧"
+
+msgid "Stateless GPU 2D wave equation ripple step solver with obstacles"
+msgstr "带障碍物的无状态 GPU 二维波动方程涟漪单步求解器"
+
+msgid "Stateless GPU Gray-Scott reaction-diffusion step solver"
+msgstr "无状态 GPU Gray-Scott 反应扩散单步求解器"
+
+msgid "Streak direction angle in radians"
+msgstr "条纹方向角度（弧度）"
+
+msgid "Streak-blurred output image"
+msgstr "定向条纹模糊后的输出图像"
+
+msgid "Strength of the detail normal, optionally driven by a mask"
+msgstr "细节法线强度，可选用遮罩驱动"
+
+msgid "Stretch both X and Y to fill the preview box"
+msgstr "同时拉伸 X 和 Y 方向以填满预览框"
+
+msgid "Stretch the image to fill the canvas"
+msgstr "拉伸图像以填满画布"
+
+msgid "Subtle prismatic chromatic dispersion (0 = monochrome, 0.05 = natural water)"
+msgstr "微妙的棱镜色散强度（0 = 单色，0.05 = 自然水体效果）"
+
+msgid "Swirl center in normalized UV space"
+msgstr "归一化 UV 空间中的漩涡中心"
+
+msgid "Swirled output image"
+msgstr "漩涡扭曲后的输出图像"
+
+msgid "Take the maximum of existing field and source"
+msgstr "取现有场与源数值中的较大值"
+
+msgid "Tangent-space vector or direction field to rotate across UV seam frames"
+msgstr "要跨 UV 接缝切线空间旋转的切线空间矢量或方向场"
+
+msgid "Tangent-space wave normal map encoded in RGB [0..1]"
+msgstr "编码在 RGB [0..1] 中的切线空间波浪法线贴图"
+
+msgid "Target raster height in pixels"
+msgstr "目标栅格高度（像素）"
+
+msgid "Target raster width in pixels"
+msgstr "目标栅格宽度（像素）"
+
+msgid "Temperature added per unit fuel burned"
+msgstr "每单位燃料燃烧增加的温度"
+
+msgid "Temperature Cooling"
+msgstr "温度冷却"
+
+msgid "Temperature emission strength"
+msgstr "温度发射强度"
+
+msgid "Temperature field"
+msgstr "温度场"
+
+msgid "Temperature field driving blackbody color"
+msgstr "驱动黑体颜色的温度场"
+
+msgid "Temperature field driving upward buoyancy"
+msgstr "驱动向上浮力的温度场"
+
+msgid "Temperature Scale"
+msgstr "温度缩放"
+
+msgid "Text coverage alpha mask"
+msgstr "文本覆盖率 Alpha 遮罩"
+
+msgid "Text foreground RGBA color"
+msgstr "文本前景 RGBA 颜色"
+
+msgid "Text string to rasterize (supports multi-line text with newlines)"
+msgstr "要光栅化的文本字符串（支持换行符多行文本）"
+
+msgid "The code cannot run as a shader"
+msgstr "此代码无法作为着色器运行"
+
+msgid "The code did not compile"
+msgstr "代码编译失败"
+
+msgid "The Wrangle node runs as a shader and needs a GPU"
+msgstr "属性缠绕节点作为着色器运行，需要 GPU 支持"
+
+msgid "Thermal cooling rate so outer smoke cools into dark billows while the core remains incandescent (matches Houdini Pyro cooling)"
+msgstr "热冷却速率，使外层烟雾冷却为暗烟团而核心保持炽白（符合 Houdini Pyro 冷却特性）"
+
+msgid "Thermal expansion divergence for Pyro Project"
+msgstr "供“火焰烟雾投影”使用的热膨胀散度"
+
+msgid "Thermal lift coefficient"
+msgstr "热浮力升力系数"
+
+msgid "This Blender build was compiled without FFTW; FFT is unavailable"
+msgstr "此 Blender 构建未启用 FFTW；FFT 不可用"
+
+msgid "This code cannot run as a shader, and the node only runs on the GPU"
+msgstr "此代码无法作为着色器运行，且该节点仅支持在 GPU 上执行"
+
+msgid "Tile seamlessly"
+msgstr "无缝平铺"
+
+msgid "Tile the image seamlessly"
+msgstr "无缝平铺图像"
+
+msgid "Tiled or edge-extended output image"
+msgstr "平铺或边缘延伸后的输出图像"
+
+msgid "Tiling pattern used outside the source raster bounds"
+msgstr "超出源图像栅格边界时使用的平铺模式"
+
+msgid "Time in seconds since the previous flow simulation frame"
+msgstr "距离上一流体流动模拟帧经过的时间（秒）"
+
+msgid "Time in seconds since the previous pyro simulation frame"
+msgstr "距离上一火焰烟雾模拟帧经过的时间（秒）"
+
+msgid "Time in seconds since the previous reaction-diffusion frame"
+msgstr "距离上一反应扩散帧经过的时间（秒）"
+
+msgid "Time in seconds since the previous ripple simulation frame"
+msgstr "距离上一涟漪模拟帧经过的时间（秒）"
+
+msgid "Time recorded within this node's operation. Asynchronous GPU work, previews and other evaluation overhead are included in the editor's total evaluation time"
+msgstr "此节点操作内部记录的执行耗时。异步 GPU 计算、预览及其他求值开销均已计入编辑器的总求值时间"
+
+msgid "Top Fit"
+msgstr "顶视图适配"
+
+msgid "Topology-aware seam-extrapolated image"
+msgstr "拓扑感知跨接缝外推图像"
+
+msgid "Total bend angle in radians"
+msgstr "总弯曲角度（弧度）"
+
+msgid "Transform a 2D image plane in 3D space with perspective projection"
+msgstr "通过透视投影在三维空间中变换二维图像平面"
+
+msgid "Transform tangent-space vectors across UV seam tangent frames using an Adjacency Bundle"
+msgstr "使用邻接 Bundle 在 UV 接缝切线空间之间变换切线空间矢量"
+
+msgid "Transparent black outside bounds"
+msgstr "超出边界部分为透明黑"
+
+msgid "True if evaluation succeeded"
+msgstr "若求值成功则为真"
+
+msgid "True if evaluation used the GPU backend"
+msgstr "若求值使用了 GPU 后端则为真"
+
+msgid "UDN"
+msgstr "UDN"
+
+msgid "Unconditionally stable CFL-substepped RK2 semi-Lagrangian advection"
+msgstr "无条件稳定的 CFL 子步 RK2 半拉格朗日平流"
+
+msgid "Unwrap mesh onto the image canvas using a Face Corner UV map"
+msgstr "使用面拐角 UV 贴图将网格展开到图像画布上"
+
+msgid "Unwrap polar-space image (U = angle, V = radius) back to Cartesian UV"
+msgstr "将极坐标空间图像（U = 角度，V = 半径）反投影回笛卡尔 UV 空间"
+
+msgid "Update after property changes"
+msgstr "属性更改后更新"
+
+msgid "Updated 2D flow velocity field from inside the flow zone"
+msgstr "从流体流动区域内部传入的已更新二维速度场"
+
+msgid "Updated 2D pyro velocity field from inside the pyro zone"
+msgstr "从火焰烟雾区域内部传入的已更新二维速度场"
+
+msgid "Updated 2D velocity field"
+msgstr "更新后的二维速度场"
+
+msgid "Updated chemical concentrations (R = A, G = B)"
+msgstr "更新后的化学浓度 (R = A, G = B)"
+
+msgid "Updated chemical concentrations (R = A, G = B) after Gray-Scott step"
+msgstr "经过 Gray-Scott 单步计算后更新的化学浓度 (R = A, G = B)"
+
+msgid "Updated color / dye field from inside the flow zone"
+msgstr "从流体流动区域内部传入的已更新颜色 / 染料场"
+
+msgid "Updated combustible fuel field from inside the pyro zone"
+msgstr "从火焰烟雾区域内部传入的已更新可燃燃料场"
+
+msgid "Updated flame intensity field from inside the pyro zone"
+msgstr "从火焰烟雾区域内部传入的已更新火焰强度场"
+
+msgid "Updated fuel field"
+msgstr "更新后的燃料场"
+
+msgid "Updated smoke density field"
+msgstr "更新后的烟雾密度场"
+
+msgid "Updated smoke density field from inside the pyro zone"
+msgstr "从火焰烟雾区域内部传入的已更新烟雾密度场"
+
+msgid "Updated temperature field"
+msgstr "更新后的温度场"
+
+msgid "Updated temperature field from inside the pyro zone"
+msgstr "从火焰烟雾区域内部传入的已更新温度场"
+
+msgid "Updated vertical wave velocity field"
+msgstr "更新后的垂直波速场"
+
+msgid "Updated vertical wave velocity field after this frame"
+msgstr "本帧结束后的垂直波速场"
+
+msgid "Updated wave height field"
+msgstr "更新后的波高场"
+
+msgid "Updated wave height field after this frame"
+msgstr "本帧结束后的波高场"
+
+msgid "Upper normalized frequency cutoff for Band Pass and Notch modes"
+msgstr "带通和陷波模式下使用的较高归一化截止频率"
+
+msgid "Upstream image graph to evaluate at the shifted frame"
+msgstr "要在偏移后的帧上求值的上游图像节点图"
+
+msgid "Upward buoyancy axis"
+msgstr "向上浮力轴向"
+
+msgid "Use coarse-to-fine pyramid initialization before relaxation for large holes"
+msgstr "在松弛迭代前对较大空洞使用由粗到细的金字塔初始化"
+
+msgid "Use nearest rather than bilinear interpolation when resizing"
+msgstr "调整尺寸时使用最近邻插值而非双线性插值"
+
+msgid "Use Ray Origin, Ray Direction, and Size"
+msgstr "使用射线起点、射线方向与尺寸"
+
+msgid "Used GPU"
+msgstr "使用 GPU"
+
+msgid "UV Bake"
+msgstr "UV 烘焙"
+
+msgid "UV island coverage mask (1 inside islands, 0 outside)"
+msgstr "UV 岛覆盖遮罩（岛内为 1，岛外为 0）"
+
+msgid "UV offset applied before cross-seam lookup"
+msgstr "跨接缝查找前应用的 UV 偏移"
+
+msgid "UV offset of bottom-left control point"
+msgstr "左下控制点的 UV 偏移"
+
+msgid "UV offset of bottom-middle control point (3x3 mode)"
+msgstr "下中控制点的 UV 偏移（3x3 模式）"
+
+msgid "UV offset of bottom-right control point"
+msgstr "右下控制点的 UV 偏移"
+
+msgid "UV offset of center control point (3x3 mode)"
+msgstr "中心控制点的 UV 偏移（3x3 模式）"
+
+msgid "UV offset of middle-left control point (3x3 mode)"
+msgstr "左中控制点的 UV 偏移（3x3 模式）"
+
+msgid "UV offset of middle-right control point (3x3 mode)"
+msgstr "右中控制点的 UV 偏移（3x3 模式）"
+
+msgid "UV offset of top-left control point"
+msgstr "左上控制点的 UV 偏移"
+
+msgid "UV offset of top-middle control point (3x3 mode)"
+msgstr "上中控制点的 UV 偏移（3x3 模式）"
+
+msgid "UV offset of top-right control point"
+msgstr "右上控制点的 UV 偏移"
+
+msgid "UV-mapped image to extrapolate across UV seams"
+msgstr "要跨 UV 接缝外推的 UV 贴图图像"
+
+msgid "Valid region mask (> 0.5 = valid; when unlinked/1.0, detects seeds automatically)"
+msgstr "有效区域遮罩（> 0.5 为有效；未连接或为 1.0 时自动检测种子）"
+
+msgid "Values above this threshold belong to foreground regions"
+msgstr "高于此阈值的数值属于前景区域"
+
+msgid "Vector to Scalar"
+msgstr "矢量转标量"
+
+msgid "Vector transformed into the neighbor UV island tangent frame"
+msgstr "变换到相邻 UV 岛切线空间中的矢量"
+
+msgid "Velocity divergence generated by thermal expansion"
+msgstr "热膨胀产生的速度散度"
+
+msgid "Velocity injected inside the emitter source"
+msgstr "在发射器源区域内注入的速度"
+
+msgid "Velocity injection strength"
+msgstr "速度注入强度"
+
+msgid "Velocity of moving obstacles"
+msgstr "移动障碍物的速度"
+
+msgid "Velocity of moving obstacles; evaluated live every frame"
+msgstr "移动障碍物的速度（每帧实时求值）"
+
+msgid "Velocity with buoyancy and gravity applied"
+msgstr "施加浮力与重力后的速度场"
+
+msgid "Velocity with divergence-free curl turbulence applied"
+msgstr "已施加无散度旋度湍流的速度场"
+
+msgid "Velocity with obstacle boundary conditions enforced"
+msgstr "已施加障碍物边界条件的速度场"
+
+msgid "Vertical and displacement scale multiplier"
+msgstr "垂直高度与置换缩放系数"
+
+msgid "Vertical height scale in image-space units (1.0 = full image width)"
+msgstr "图像空间单位的垂直高度缩放（1.0 = 完整图像宽度）"
+
+msgid "Vertical height scale in local/image-space units"
+msgstr "局部/图像空间单位的垂直高度缩放"
+
+msgid "Vertical height scale in pixels"
+msgstr "垂直高度缩放（像素）"
+
+msgid "Vertical line spacing multiplier"
+msgstr "垂直行距倍率"
+
+msgid "VEX code for every pixel on the GPU. Read Field sockets with @Name or a typed prefix, and write outputs by assigning their names. Use pixel(Image, x, y) for integer reads, buffer(Image, x, y) for bilinear sampling, or setpixel(Output, x, y, value) for integer writes"
+msgstr "在 GPU 上对每个像素运行 VEX 代码。使用 @Name 或带类型前缀读取场插口，并通过赋值给输出插口名写回结果；可用 pixel(Image, x, y) 整数读取、buffer(Image, x, y) 双线性采样，或 setpixel(Output, x, y, value) 整数写入"
+
+msgid "VEX source that runs for every pixel. Typing edits a draft (does not recook). Ctrl+Enter, click outside, or Compile commits and evaluates"
+msgstr "对每个像素运行的 VEX 源码。输入仅编辑草稿（不会立即重算），按 Ctrl+Enter、点击外部或点击编译将提交并求值"
+
+msgid "Vorticity confinement strength amplifying crisp swirling curl eddies before divergence-free projection"
+msgstr "涡量约束强度，在无散度投影前增强清晰的旋涡细节"
+
+msgid "Vorticity confinement strength creating billowing cauliflower smoke curls before divergence-free projection"
+msgstr "涡量约束强度，在无散度投影前产生翻滚的菜花状烟卷细节"
+
+msgid "Wall boundary condition"
+msgstr "壁面边界条件"
+
+msgid "Warm fire-to-smoke scattering glow illuminating surrounding smoke billows"
+msgstr "照亮周围烟团的暖色火焰对烟雾散射辉光"
+
+msgid "Water depth in meters for wave dispersion"
+msgstr "用于波浪色散计算的水深（米）"
+
+msgid "Wave crest Jacobian folding foam mask"
+msgstr "波峰雅可比折叠泡沫遮罩"
+
+msgid "Wave height and vertical velocity state fields carried between frames"
+msgstr "跨帧传递的波高与垂直速度状态场"
+
+msgid "Wave impulse / excitation source"
+msgstr "波浪脉冲 / 激励源"
+
+msgid "Wave impulse / excitation source (evaluated live every frame)"
+msgstr "波浪脉冲 / 激励源（每帧实时求值）"
+
+msgid "Wave impulse / excitation source pass-through"
+msgstr "波浪脉冲 / 激励源直通输出"
+
+msgid "Wave propagation speed c"
+msgstr "波传播速度 c"
+
+msgid "Wave propagation speed, damping, and integration step parameters"
+msgstr "波传播速度、阻尼与积分步长参数"
+
+msgid "Wave Speed"
+msgstr "波速"
+
+msgid "Whiteout"
+msgstr "白化 (Whiteout)"
+
+msgid "Wind Direction"
+msgstr "风向"
+
+msgid "Wind direction angle"
+msgstr "风向角度"
+
+msgid "Wind Speed"
+msgstr "风速"
+
+msgid "Wind speed in meters per second"
+msgstr "风速（米/秒）"
+
+msgid "Wind-tunnel channel: open left/right inflow-outflow, closed top/bottom walls"
+msgstr "风洞通道：左右边界开放进出流，上下边界封闭"
+
+msgid "Wipe"
+msgstr "擦除"
+
+msgid "Wipe divider angle in radians"
+msgstr "擦除分割线角度（弧度）"
+
+msgid "World-space position of the surface hit"
+msgstr "表面命中点的世界空间位置"
+
+msgid "World-space shading normal of the surface hit"
+msgstr "表面命中点的世界空间着色法线"
+
+msgid "Wrangle field input accepts float, integer, boolean, vector or color"
+msgstr "属性缠绕场输入仅接受浮点、整数、布尔、矢量或颜色类型"
+
+msgid "Wrangle output accepts float, integer, boolean, vector or color"
+msgstr "属性缠绕输出仅接受浮点、整数、布尔、矢量或颜色类型"
+
+msgid "Wrangle outputs: assign the socket name in the code"
+msgstr "属性缠绕输出：在代码中为插口名称赋值"
+
+msgid "Wrap (current + Frame) cyclically within [Range Start, Range End]"
+msgstr "在 [范围起始, 范围结束] 内循环卷绕 (当前帧 + 帧值)"
+
+msgid "Wrote {} file(s)"
+msgstr "已写出 {} 个文件"
+
+msgid "Y-Up"
+msgstr "Y 轴向上"
+
+msgid "Y-up orientation (e.g. imported glTF/USD assets)"
+msgstr "Y 轴向上坐标朝向（例如导入的 glTF/USD 资产）"
+
+msgid "Zero"
+msgstr "零填充"
+
+msgid "Zero-distance source mask (> 0.5 pixels have distance 0)"
+msgstr "零距离源遮罩（> 0.5 的像素距离为 0）"
+
+msgctxt "NodeTree"
+msgid "Flow"
+msgstr "流动"
+
+msgctxt "NodeTree"
+msgid "Pyro"
+msgstr "火焰烟雾"
+
+msgctxt "NodeTree"
+msgid "Reaction-Diffusion"
+msgstr "反应扩散"
+
+msgctxt "NodeTree"
+msgid "Ripple"
+msgstr "涟漪"
+
+msgctxt "Operator"
+msgid "Clear Task Cache"
+msgstr "清除任务缓存"
+
+msgctxt "Operator"
+msgid "Compile"
+msgstr "编译"
+
+msgctxt "Operator"
+msgid "Edit Elements"
+msgstr "编辑元素"
+
+msgctxt "Operator"
+msgid "Edit Import Geometry Node Group"
+msgstr "编辑导入几何体节点组"
+
+msgctxt "Operator"
+msgid "Flow Simulation"
+msgstr "流体流动模拟"
+
+msgctxt "Operator"
+msgid "Pyro Simulation"
+msgstr "火焰烟雾模拟"
+
+msgctxt "Operator"
+msgid "Rasterize Quick Setup"
+msgstr "光栅化快速设置"
+
+msgctxt "Operator"
+msgid "Reaction-Diffusion"
+msgstr "反应扩散"
+
+msgctxt "Operator"
+msgid "Reset Edit Armature"
+msgstr "重置骨架编辑"
+
+msgctxt "Operator"
+msgid "Reset Flow Simulation"
+msgstr "重置流体流动模拟"
+
+msgctxt "Operator"
+msgid "Reset Pyro Simulation"
+msgstr "重置火焰烟雾模拟"
+
+msgctxt "Operator"
+msgid "Reset Reaction-Diffusion Simulation"
+msgstr "重置反应扩散模拟"
+
+msgctxt "Operator"
+msgid "Reset Ripple Simulation"
+msgstr "重置涟漪模拟"
+
+msgctxt "Operator"
+msgid "Ripple"
+msgstr "涟漪"
+
+msgid "Native Resolution"
+msgstr "原生分辨率"
+
+msgid "Keep the image's actual pixel dimensions instead of stretching to the GTE canvas"
+msgstr "保留图像的实际像素尺寸，而不拉伸到 GTE 画布尺寸"
+
+
+
+msgid "Evaluation {:.1f} ms"
+msgstr "求值 {:.1f} ms"
+
+msgid "Evaluation {:.2f} s"
+msgstr "求值 {:.2f} s"
+
+msgid "The execution time from the task node's latest run"
+msgstr "任务节点最近一次运行的执行耗时"
+
+msgid "Work Item"
+msgstr "工作项"
+
+msgid "click to inspect"
+msgstr "点击查看"
+
+msgid "Show or hide the image preview"
+msgstr "显示或隐藏图像预览"
+
+msgid "Armature: {} bones"
+msgstr "骨架：{} 根骨骼"
+
+msgid "The Armature input has no bones to pose"
+msgstr "骨架输入没有可摆姿的骨骼"
+
+msgid "The Armature has no bones to pose"
+msgstr "该骨架没有可摆姿的骨骼"
+
+msgid "Select an Edit Armature node"
+msgstr "请选择一个编辑骨架节点"
+
+msgid "Stopped"
+msgstr "已停止"
+
+msgid "Baking Cache"
+msgstr "正在烘焙缓存"
+
+msgid "%s Frame %d / %d (ESC to Cancel)"
+msgstr "%s 第 %d / %d 帧（按 ESC 取消）"
+
+msgid "Image pass has no mainImage() / mainCubemap()"
+msgstr "Image 通道缺少 mainImage() / mainCubemap()"
+
+msgid "0=UV Bake, 1=Top-Down Fit, 2=Camera"
+msgstr "0=UV 烘焙，1=顶视适配，2=相机"
+
+msgid "Input data layer to cache and pass through"
+msgstr "要缓存并直通传递的输入数据图层"
+
+msgid "Cached or pass-through data layer"
+msgstr "已缓存或直通传递的数据图层"
+
+msgid "Named socket item cached by the Cache node"
+msgstr "由缓存节点缓存的命名插口项"
+
+msgid "Whether Cache stores a single still frame or an animation frame range"
+msgstr "设置缓存存储单静帧还是动画帧范围"
+
+msgid "Sockets cached by this node"
+msgstr "此节点缓存的插口列表"
+
+msgid "JPEG (.jpg, lossy 8-bit)"
+msgstr "JPEG（.jpg，有损 8 位）"
+
+msgid "Tagged Image File Format (.tif)"
+msgstr "标记图像文件格式（.tif）"
+
+msgid "Truevision Targa (.tga)"
+msgstr "Truevision Targa 格式（.tga）"
+
+msgid "Named Field input socket on an Image Wrangle node"
+msgstr "图像属性缠绕节点上的命名场输入插口"
+
+msgid "Named output socket written by an Image Wrangle node"
+msgstr "图像属性缠绕节点写入的命名输出插口"
+
+msgid "Named Field inputs read in code via @Name"
+msgstr "在代码中通过 @Name 读取的命名场输入"
+
+msgctxt "Operator"
+msgid "Edit Armature"
+msgstr "编辑骨架"
+
+msgctxt "Operator"
+msgid "Toggle Breakpoint"
+msgstr "切换断点"
+
+msgctxt "Operator"
+msgid "Run To Selected"
+msgstr "运行至所选"
+
+msgctxt "Operator"
+msgid "Run From Selected"
+msgstr "从所选开始运行"
+
+msgctxt "Operator"
+msgid "Dirty Selected Cache"
+msgstr "标脏所选缓存"
+
+msgctxt "Operator"
+msgid "Run"
+msgstr "运行"
+
+msgctxt "Operator"
+msgid "Tick"
+msgstr "步进"
+
+msgid "Advected color dye and 2D velocity fields carried between frames"
+msgstr "跨帧传递的平流颜色染料与二维速度场"
+
+msgid "Solid obstacle masks and moving obstacle velocities evaluated live each frame"
+msgstr "每帧实时求值的固体障碍物遮罩与移动障碍物速度"
+
+msgid "Semi-Lagrangian / MacCormack advection, substepping, and dissipation settings"
+msgstr "半拉格朗日 / MacCormack 平流、子步与耗散设置"
+
+msgid "Vorticity confinement and GPU Multigrid divergence-free pressure projection settings"
+msgstr "涡量约束与 GPU 多重网格无散度压力投影设置"
+
+msgid "Density, temperature, fuel, velocity, and flame fields carried between frames"
+msgstr "跨帧传递的密度、温度、燃料、速度与火焰场"
+
+msgid "Semi-Lagrangian / MacCormack advection, dissipation, and thermal cooling settings"
+msgstr "半拉格朗日 / MacCormack 平流、耗散与热冷却设置"
+
+msgid "Vorticity confinement, expansion divergence, obstacle collision, and Multigrid projection settings"
+msgstr "涡量约束、膨胀散度、障碍物碰撞与多重网格投影设置"
+
+msgctxt "NodeTree"
+msgid "Boundary"
+msgstr "边界"
+
+msgctxt "NodeTree"
+msgid "Open"
+msgstr "开放"
+
+msgctxt "NodeTree"
+msgid "Closed"
+msgstr "封闭"
+
+msgctxt "NodeTree"
+msgid "Channel (Open X)"
+msgstr "通道（X 方向开放）"
+
+msgid "Axisymmetry"
+msgstr "轴对称"
+
+msgid "Axis Center"
+msgstr "对称轴中心"
+
+msgid "Adjacency Bundle pass-through"
+msgstr "邻接 Bundle 直通传递"
+
+msgid "Optional Adjacency Bundle from Geometry to Adjacency for seamless UV-space simulation"
+msgstr "可选的来自“几何体转邻接”的邻接 Bundle，用于无缝 UV 空间反应扩散模拟"
+
+msgid "Optional Adjacency Bundle from Geometry to Adjacency for seamless UV-space wave propagation"
+msgstr "可选的来自“几何体转邻接”的邻接 Bundle，用于跨网格接缝的无缝 UV 空间涟漪波动模拟"
+
+msgid "Optional Adjacency Bundle from Geometry to Adjacency for seamless UV-space fluid simulation across mesh seams"
+msgstr "可选的来自“几何体转邻接”的邻接 Bundle，用于跨网格接缝的无缝 UV 空间流体流动模拟"
+
+msgid "Optional Adjacency Bundle from Geometry to Adjacency for seamless UV-space pyro simulation across mesh seams"
+msgstr "可选的来自“几何体转邻接”的邻接 Bundle，用于跨网格接缝的无缝 UV 空间火焰烟雾模拟"
+
+msgid "Blend between 2D planar continuity (0) and 3D cylindrical axisymmetric plume continuity (1) for genuine mushroom cloud stem entrainment and anvil spreading"
+msgstr "在二维平面连续性（0）与三维圆柱轴对称羽流连续性（1）之间混合，产生真实的蘑菇云烟柱卷吸与云盖铺展效果"
+
+msgid "Normalized horizontal X axis center for axisymmetric plume projection"
+msgstr "轴对称羽流投影的归一化水平对称轴 X 坐标"
+
+
+msgid "Target Divergence"
+msgstr "目标散度"
+
+msgid "Optional target expansion divergence rate in 1/sec (e.g. from Pyro Combustion)"
+msgstr "可选的目标膨胀散度速率（单位：1/秒，例如来自火焰燃烧节点）"
+
+msgid "Kinematic momentum viscosity diffusing velocity shear layers (0 = inviscid)"
+msgstr "扩散速度剪切层的运动动量粘度（0 = 无粘性）"
+
+msgid "Sim Scale"
+msgstr "模拟缩放"
+
+msgid "Velocity and pressure solver resolution scale relative to Dye (lower is faster and produces silky vortex swirls while preserving full-resolution Dye)"
+msgstr "速度与压力求解器相对于染料（Dye）的分辨率缩放比例（越低速度越快并产生丝滑涡旋，同时保留全分辨率染料细节）"
+
+msgid "Enforce incompressible divergence-free velocity via GPU Multigrid"
+msgstr "通过 GPU 多重网格强制执行不可压缩无散度速度场"
+
+msgid "Bone Capture Correct"
+msgstr "骨骼绑定修正"
+
+msgid "Bone Capture Mirror"
+msgstr "骨骼绑定镜像"
+
+msgid "Bone Ragdoll Solver"
+msgstr "骨骼布娃娃解算器"
+
+msgid "Dem Bones Skinning Converter"
+msgstr "Dem Bones 蒙皮转换器"
+
+msgid "Mirror Armature"
+msgstr "镜像骨架"
+
+msgid "MotionClip Blend"
+msgstr "动作片段混合"
+
+msgid "MotionClip Create"
+msgstr "动作片段创建"
+
+msgid "MotionClip Evaluate"
+msgstr "动作片段求值"
+
+msgid "MotionClip Extract"
+msgstr "动作片段提取"
+
+msgid "MotionClip Extract Locomotion"
+msgstr "动作片段位移提取"
+
+msgid "MotionClip Pack"
+msgstr "动作片段打包"
+
+msgid "MotionClip Retime"
+msgstr "动作片段重定时"
+
+msgid "MotionClip Update"
+msgstr "动作片段更新"
+
+msgid "Orient Bones"
+msgstr "定向骨骼"
+
+msgid "Reverse Foot"
+msgstr "反向足部"
+
+msgid "Rig Doctor"
+msgstr "绑定诊断修复"
+
+msgid "Smooth Bone Motion"
+msgstr "平滑骨骼运动"
+
+msgid "Stabilize Joint"
+msgstr "稳定关节"
+
+msgid "Aim Mode"
+msgstr "瞄准模式"
+
+msgid "Align Axis to Normal"
+msgstr "轴向对齐法线"
+
+msgid "Align Root"
+msgstr "对齐根骨骼"
+
+msgid "Bulge"
+msgstr "隆起"
+
+msgid "Bulge Max"
+msgstr "隆起最大值"
+
+msgid "Bulge Min"
+msgstr "隆起最小值"
+
+msgid "Capsule Radius"
+msgstr "胶囊半径"
+
+msgid "Cycle Mode"
+msgstr "循环模式"
+
+msgid "Deformed Mesh"
+msgstr "形变网格"
+
+msgid "Extract XY"
+msgstr "提取 XY"
+
+msgid "Extract Yaw"
+msgstr "提取偏航"
+
+msgid "Extract Z"
+msgstr "提取 Z"
+
+msgid "Falloff Exponent"
+msgstr "衰减指数"
+
+msgid "Fix Cycles & Invalid Parents"
+msgstr "修复循环与无效父级"
+
+msgid "Fix Degenerate Transforms"
+msgstr "修复退化变换"
+
+msgid "Fix Duplicate Names"
+msgstr "修复重复名称"
+
+msgid "Flip Bone Names"
+msgstr "翻转骨骼名称"
+
+msgid "Floor Height"
+msgstr "地面高度"
+
+msgid "Foot Bank"
+msgstr "足部侧倾"
+
+msgid "Foot Roll"
+msgstr "足部滚动"
+
+msgid "Heel Pivot"
+msgstr "脚跟轴心"
+
+msgid "Input Mode"
+msgstr "输入模式"
+
+msgid "Joint Limit Angle"
+msgstr "关节限制角"
+
+msgid "Limit Max"
+msgstr "限制最大值"
+
+msgid "Limit Min"
+msgstr "限制最小值"
+
+msgid "Local Transform"
+msgstr "局部变换"
+
+msgid "Lock Height Tolerance"
+msgstr "锁定高度容差"
+
+msgid "Locomotion Path"
+msgstr "位移路径"
+
+msgid "Min Bone Length"
+msgstr "最小骨骼长度"
+
+msgid "MotionClip"
+msgstr "动作片段"
+
+msgid "MotionClip A"
+msgstr "动作片段 A"
+
+msgid "MotionClip B"
+msgstr "动作片段 B"
+
+msgid "Move Connected Children"
+msgstr "移动相连子级"
+
+msgid "Optimize Bones"
+msgstr "优化骨骼"
+
+msgid "Optimize Weights"
+msgstr "优化权重"
+
+msgid "Orthogonalize"
+msgstr "正交化"
+
+msgid "Pin Selection"
+msgstr "固定选区"
+
+msgid "Pose Stiffness"
+msgstr "姿态刚度"
+
+msgid "Position Weight"
+msgstr "位置权重"
+
+msgid "Project Axis Space"
+msgstr "投射轴空间"
+
+msgid "Prune Threshold"
+msgstr "修剪阈值"
+
+msgid "RMS Error"
+msgstr "RMS 误差"
+
+msgid "Regularization"
+msgstr "正则化"
+
+msgid "Relative Location"
+msgstr "相对位置"
+
+msgid "Release Distance"
+msgstr "释放距离"
+
+msgid "Rest Mesh"
+msgstr "静置网格"
+
+msgid "Rest Transform"
+msgstr "静置变换"
+
+msgid "Rotation Weight"
+msgstr "旋转权重"
+
+msgid "Search Tolerance"
+msgstr "搜索容差"
+
+msgid "Skinned Mesh"
+msgstr "蒙皮网格"
+
+msgid "Smooth Position"
+msgstr "平滑位置"
+
+msgid "Smooth Rotation"
+msgstr "平滑旋转"
+
+msgid "Smooth Scale"
+msgstr "平滑缩放"
+
+msgid "Solve Leg IK"
+msgstr "解算腿部 IK"
+
+msgid "Speed Threshold"
+msgstr "速度阈值"
+
+msgid "Target Mesh"
+msgstr "目标网格"
+
+msgid "Toe Break Angle"
+msgstr "脚趾折弯角"
+
+msgid "Toe Pivot"
+msgstr "脚趾轴心"
+
+msgid "Toe Raise"
+msgstr "脚趾抬起"
+
+msgid "Transition Frames"
+msgstr "过渡帧数"
+
+msgid "Up Vector"
+msgstr "向上矢量"
+
+msgid "Update Rest"
+msgstr "更新静置"
+
+msgid "Update World"
+msgstr "更新世界"
+
+msgid "Use Bulge Max"
+msgstr "使用隆起最大值"
+
+msgid "Use Bulge Min"
+msgstr "使用隆起最小值"
+
+msgid "Use Floor"
+msgstr "使用地面"
+
+msgid "Use Limits"
+msgstr "使用限制"
+
+msgid "Use Max X"
+msgstr "使用最大值 X"
+
+msgid "Use Max Y"
+msgstr "使用最大值 Y"
+
+msgid "Use Max Z"
+msgstr "使用最大值 Z"
+
+msgid "Use Min X"
+msgstr "使用最小值 X"
+
+msgid "Use Min Y"
+msgstr "使用最小值 Y"
+
+msgid "Use Min Z"
+msgstr "使用最小值 Z"
+
+msgid "Use Range"
+msgstr "使用范围"
+
+msgid "Use Stretch"
+msgstr "使用拉伸"
+
+msgid "Use Volume Max"
+msgstr "使用体积最大值"
+
+msgid "Use Volume Min"
+msgstr "使用体积最小值"
+
+msgid "Volume Max"
+msgstr "体积最大值"
+
+msgid "Weight Smoothness"
+msgstr "权重平滑度"
+
+msgid "World Transform"
+msgstr "世界变换"
+
+msgid "Aim a bone axis at a target while keeping an up axis upright"
+msgstr "将骨骼轴向瞄准目标，同时保持向上轴竖直朝上"
+
+msgid "Aim and stretch bones toward a target position with volume preservation"
+msgstr "朝目标位置瞄准并拉伸骨骼，同时维持体积"
+
+msgid "Align a chain of bones along a target curve"
+msgstr "沿目标曲线对齐一条骨骼链"
+
+msgid "Bake an entire frame range from an Armature object's Action into a MotionClip (Armature + per-bone trail Curves)"
+msgstr "将骨架物体动作的整个帧范围烘焙为动作片段（骨架 + 逐骨骼轨迹曲线）"
+
+msgid "Blend, additively layer, or sequence two MotionClips with name-based bone matching and partial-body masking"
+msgstr "基于名称匹配骨骼与局部身体遮罩，对两个动作片段进行混合、叠加分层或串联拼接"
+
+msgid "Clamp bone Euler rotations within min/max angular bounds"
+msgstr "将骨骼欧拉旋转钳制在最小/最大角度边界内"
+
+msgid "Clamp bone locations within min/max bounds"
+msgstr "将骨骼位置钳制在最小/最大边界内"
+
+msgid "Clamp bone scales within min/max bounds"
+msgstr "将骨骼缩放钳制在最小/最大边界内"
+
+msgid "Compute normalized per-vertex bone skinning weights with Heat Weight, Geodesic Voxel, Biharmonic (BBW), Proximity, or Rigid Shell binding"
+msgstr "使用热权重、测地线体素、双调和（BBW）、邻近度或刚性外壳绑定计算归一化的逐顶点骨骼蒙皮权重"
+
+msgid "Convert curve splines into hierarchical bone chains"
+msgstr "将曲线样条转换为层级骨骼链"
+
+msgid "Decompose a deformed mesh into optimal rigid bone transforms and sparse skinning weights (Le & Lewis, SIGGRAPH 2019)"
+msgstr "将形变网格分解为最优刚性骨骼变换与稀疏蒙皮权重（Le & Lewis, SIGGRAPH 2019）"
+
+msgid "Deform a mesh using an armature with Linear Blend, Dual Quaternion, or Optimized Centers of Rotation (OCoR) skinning"
+msgstr "使用骨架通过线性混合、双四元数或优化旋转中心（OCoR）蒙皮对网格进行变形"
+
+msgid "Edit or pose an Armature geometry interactively on a temporary armature object in the 3D Viewport (Edit Mode or Pose Mode). Press Esc, Enter, or Tab to commit the result back into the node"
+msgstr "在 3D 视图中的临时骨架物体上交互编辑或摆设骨架几何体姿态（编辑模式或姿态模式）。按 Esc、Enter 或 Tab 将结果提交回节点"
+
+msgid "Evaluate a MotionClip at a target frame with smooth TRS/SLERP interpolation and cycling"
+msgstr "在目标帧对动作片段求值，支持平滑 TRS/SLERP 插值与循环"
+
+msgid "Evaluate a classic reverse-foot roll hierarchy with optional 2-bone leg IK"
+msgstr "求值经典的反向足部滚动层级，并支持可选的双骨骼腿部 IK"
+
+msgid "Extract per-bone motion trail curves from a MotionClip for procedural editing"
+msgstr "从动作片段中提取逐骨骼运动轨迹曲线以进行程序化编辑"
+
+msgid "Extract root translation and yaw from a MotionClip into an in-place clip and a locomotion trajectory curve"
+msgstr "从动作片段中提取根骨骼平移与偏航旋转，拆分为原地动作片段与位移轨迹曲线"
+
+msgid "Find a bone's index in an armature by its name"
+msgstr "按名称在骨架中查找骨骼的索引"
+
+msgid "Lock slow near-floor joints in a Simulation Zone and solve parent leg IK to eliminate foot sliding"
+msgstr "在模拟区中锁定接近地面且运动缓慢的关节，并解算父级腿部 IK 以消除滑步"
+
+msgid "Maintain constant bone volume by compensating non-free scale axes"
+msgstr "通过补偿非自由缩放轴以保持骨骼体积恒定"
+
+msgid "Map one transform channel range of a target onto another bone channel"
+msgstr "将目标的一个变换通道范围映射到另一骨骼通道"
+
+msgid "Mirror an armature skeleton or pose across an axis without negative-determinant inversion"
+msgstr "沿轴向镜像骨架拓扑或姿态，避免负行列式翻转"
+
+msgid "Mirror per-vertex bone skinning weights across a symmetry plane with automatic left/right bone name flipping"
+msgstr "沿对称平面镜像逐顶点骨骼蒙皮权重，并自动翻转左/右骨骼名称"
+
+msgid "Pack an armature pose frame into a MotionClip GeometrySet"
+msgstr "将一帧骨架姿态打包进动作片段几何集（GeometrySet）"
+
+msgid "Recompute orthonormal right-handed bone frames with +Y along the bone axis"
+msgstr "重新计算以 +Y 沿骨骼轴向的右手正交规范骨骼坐标系"
+
+msgid "Reset selected bones' world transforms to their rest transforms"
+msgstr "将所选骨骼的世界变换重置为其静置变换"
+
+msgid "Retrieve the name of each bone in the armature"
+msgstr "获取骨架中每根骨骼的名称"
+
+msgid "Retrieve the parent bone index (-1 for root bones)"
+msgstr "获取父骨骼索引（根骨骼为 -1）"
+
+msgid "Retrieve the transform of each bone relative to its parent bone"
+msgstr "获取每根骨骼相对于其父骨骼的变换"
+
+msgid "Rotate bone locations around a target pivot point"
+msgstr "围绕目标轴心点旋转骨骼位置"
+
+msgid "Rotate bones around a single locked axis to aim toward a target"
+msgstr "绕单一锁定轴旋转骨骼以瞄准目标"
+
+msgid "Sanitize an armature into a valid, cycle-free, unique-named, orthogonalized skeleton"
+msgstr "将骨架清理修复为有效、无循环、名称唯一且正交化的骨骼结构"
+
+msgid "Set the name of selected bones in an armature"
+msgstr "设置骨架中所选骨骼的名称"
+
+msgid "Set the parent bone index of selected bones"
+msgstr "设置所选骨骼的父骨骼索引"
+
+msgid "Simulate articulated XPBD rigid-body bone dynamics with swing-twist joint limits, active pose stiffness, floor contact, and BVH mesh capsule collision"
+msgstr "模拟带摆动-扭转关节限制、主动姿态刚度、地面接触与 BVH 网格胶囊碰撞的关节链 XPBD 刚体骨骼动力学"
+
+msgid "Smooth, prune, cap influences, and normalize per-vertex bone skinning weight arrays"
+msgstr "平滑、修剪、限制最大影响数量并归一化逐顶点骨骼蒙皮权重数组"
+
+msgid "Snap or project bone positions onto a target mesh surface"
+msgstr "将骨骼位置吸附或投射到目标网格表面"
+
+msgid "Temporally smooth bone transforms in a Simulation Zone using linear translation and shortest-arc quaternion SLERP"
+msgstr "在模拟区中使用线性平移与最短弧四元数 SLERP 对骨骼变换进行时域平滑"
+
+msgid "Trim, time-scale, offset, reverse, resample, and cycle a MotionClip"
+msgstr "修剪、时间缩放、偏移、反转、重采样与循环动作片段"
+
+msgid "Write edited motion trail curves back into a MotionClip"
+msgstr "将编辑后的运动轨迹曲线写回动作片段"
+
+msgid "4x4 transform matrix to apply to selected bones"
+msgstr "要应用到所选骨骼的 4x4 变换矩阵"
+
+msgid "Active ragdoll spring stiffness driving bones toward Target Armature"
+msgstr "驱动骨骼朝向目标骨架运动的主动布娃娃弹簧刚度"
+
+msgid "Add the constrained transform as an offset onto the bone's existing transform"
+msgstr "将受约束的变换作为偏移量叠加到骨骼现有变换上"
+
+msgid "Align MotionClip B's starting root XY position and Z yaw to MotionClip A's ending root in Sequence mode"
+msgstr "在串联模式下将动作片段 B 的起始根骨骼 XY 位置和 Z 偏航对齐到动作片段 A 的结束根骨骼"
+
+msgid "Align a bone axis to the sampled surface normal"
+msgstr "将骨骼轴向对齐到采样表面法线"
+
+msgid "Align bone orientation with the curve tangent and normal"
+msgstr "使骨骼朝向与曲线切线和法线对齐"
+
+msgid "Allow bones in the IK chain to stretch toward distant targets"
+msgstr "允许 IK 链中的骨骼向远距离目标拉伸"
+
+msgid "Allow values outside [From Min, From Max] to continue linearly"
+msgstr "允许超出 [源最小值, 源最大值] 范围的值继续线性外推"
+
+msgid "Also match the target rotation in addition to position"
+msgstr "除位置外同时匹配目标旋转"
+
+msgid "Angular condition controlling when the pivot constraint is active"
+msgstr "控制轴心约束何时生效的角度条件"
+
+msgid "Angular velocity damping rate"
+msgstr "角速度阻尼率"
+
+msgid "Animated Armature object whose Action/Pose will be baked into a MotionClip"
+msgstr "要将其动作/姿态烘焙为动作片段的动画骨架物体"
+
+msgid "Apply constraint along the X axis"
+msgstr "沿 X 轴应用约束"
+
+msgid "Apply constraint along the Y axis"
+msgstr "沿 Y 轴应用约束"
+
+msgid "Apply constraint along the Z axis"
+msgstr "沿 Z 轴应用约束"
+
+msgid "Armature geometry (typically inside a Simulation Zone)"
+msgstr "骨架几何体（通常位于模拟区内）"
+
+msgid "Armature geometry to apply reverse-foot roll control to"
+msgstr "要应用反向足部滚动控制的骨架几何体"
+
+msgid "Armature geometry to mirror"
+msgstr "要镜像的骨架几何体"
+
+msgid "Armature geometry to process"
+msgstr "要处理的骨架几何体"
+
+msgid "Armature geometry to reset to its rest pose"
+msgstr "要重置为静置姿态的骨架几何体"
+
+msgid "Armature geometry to search"
+msgstr "要搜索的骨架几何体"
+
+msgid "Armature geometry to validate and repair"
+msgstr "要验证与修复的骨架几何体"
+
+msgid "Armature geometry whose bone frames will be oriented"
+msgstr "要定向其骨骼坐标系的骨架几何体"
+
+msgid "Armature geometry whose bone hierarchy will be modified"
+msgstr "要修改骨骼层级的骨架几何体"
+
+msgid "Armature geometry whose bone names will be modified"
+msgstr "要修改骨骼名称的骨架几何体"
+
+msgid "Armature providing initial rest and pose bones"
+msgstr "提供初始静置骨骼与姿态骨骼的骨架"
+
+msgid "Armature state (connect inside a Simulation Zone)"
+msgstr "骨架状态（在模拟区内连接）"
+
+msgid "Armature with optimized world_transform per bone matching Deformed Mesh"
+msgstr "包含匹配形变网格的每根骨骼最优 world_transform 的骨架"
+
+msgid "Attach the selected child's head to the parent tail"
+msgstr "将所选子骨骼的头部吸附连接到父骨骼尾部"
+
+msgid "Automatically solve 2-bone analytical IK on the parent leg chain"
+msgstr "自动对父级腿部骨骼链解算双骨骼解析 IK"
+
+msgid "Axis across which to mirror"
+msgstr "用于镜像的对称轴"
+
+msgid "Axis direction used in Project shrinkwrap mode"
+msgstr "投射缩裹模式下使用的轴方向"
+
+msgid "Base MotionClip to update"
+msgstr "要更新的基础动作片段"
+
+msgid "Behavior when evaluating outside the MotionClip frame range"
+msgstr "在动作片段帧范围之外求值时的行为"
+
+msgid "Blend factor between input pose and simulated ragdoll pose"
+msgstr "输入姿态与模拟布娃娃姿态之间的混合系数"
+
+msgid "Blend factor per smoothing step between vertex weights and neighbor average"
+msgstr "每步平滑时顶点权重与邻域平均值之间的混合系数"
+
+msgid "Blend or additive weight for Blend and Additive modes"
+msgstr "混合与叠加模式下的混合或叠加权重"
+
+msgid "Blend weight of contact pinning"
+msgstr "接触固定的混合权重"
+
+msgid "Blend weight of the curve edits onto the MotionClip"
+msgstr "曲线编辑应用到动作片段的混合权重"
+
+msgid "Blend weight of the reverse-foot rig"
+msgstr "反向足部绑定的混合权重"
+
+msgid "Blend weight of the smoothed pose"
+msgstr "平滑姿态的混合权重"
+
+msgid "Bones simulated by the ragdoll solver"
+msgstr "由布娃娃解算器模拟的骨骼"
+
+msgid "Bones to mirror"
+msgstr "要镜像的骨骼"
+
+msgid "Bones to orient"
+msgstr "要定向的骨骼"
+
+msgid "Bones to stabilize against floor sliding (e.g. foot bones)"
+msgstr "要防止地面滑步的骨骼（例如足部骨骼）"
+
+msgid "Bones whose motion trails to extract"
+msgstr "要提取运动轨迹的骨骼"
+
+msgid "Bones whose motion will be temporally smoothed"
+msgstr "要进行时域平滑的骨骼"
+
+msgid "Boolean selection mask of bones to affect"
+msgstr "用于指定受影响骨骼的布尔选择遮罩"
+
+msgid "Break parent cycles and reset out-of-range or self-referencing parents"
+msgstr "打破父级循环并重置越界或自引用的父级"
+
+msgid "Capsule capture radius around each bone segment (0 for unbounded)"
+msgstr "每段骨骼周围的胶囊绑定半径（0 表示无限制）"
+
+msgid "Choose between manual effector items or procedural lists"
+msgstr "在手动效应器项与程序化列表之间选择"
+
+msgid "Choose between manual foot items or procedural lists"
+msgstr "在手动足部项与程序化列表之间选择"
+
+msgid "Clamp maximum bulge scale factor"
+msgstr "钳制最大隆起缩放系数"
+
+msgid "Clamp maximum squash/stretch cross-section scale"
+msgstr "钳制最大挤压/拉伸横截面缩放"
+
+msgid "Clamp minimum bulge scale factor"
+msgstr "钳制最小隆起缩放系数"
+
+msgid "Clamp minimum squash/stretch cross-section scale"
+msgstr "钳制最小挤压/拉伸横截面缩放"
+
+msgid "Clean posed Armature geometry evaluated at the requested frame"
+msgstr "在请求帧求值得到的干净姿态骨架几何体"
+
+msgid "Clear stored lock state attributes and reinitialize from the current pose"
+msgstr "清除已存储的锁定状态属性并从当前姿态重新初始化"
+
+msgid "Clear stored previous-frame transforms and reset to the current pose"
+msgstr "清除已存储的上一帧变换并重置为当前姿态"
+
+msgid "Collide bone capsules against the horizontal floor plane"
+msgstr "使骨骼胶囊与水平地面平面发生碰撞"
+
+msgid "Collision capsule radius around each bone segment"
+msgstr "每段骨骼周围的碰撞胶囊半径"
+
+msgid "Combine copied scale additively with the bone's original scale"
+msgstr "将复制的缩放以叠加方式与骨骼原始缩放合并"
+
+msgid "Combined MotionClip geometry"
+msgstr "合并后的动作片段几何体"
+
+msgid "Convergence distance threshold at which the solver stops early"
+msgstr "解算器提前停止的收敛距离阈值"
+
+msgid "Coordinate space in which bone length is evaluated or modified"
+msgstr "用于求值或修改骨骼长度的坐标空间"
+
+msgid "Coordinate space in which the transform is applied (World, Local, or Rest)"
+msgstr "应用变换所处的坐标空间（世界、局部或静置）"
+
+msgid "Coordinate space of the projection axis"
+msgstr "投射轴所处的坐标空间"
+
+msgid "Current frame posed armature whose bone world transforms will be recorded"
+msgstr "要记录其骨骼世界变换的当前帧姿态骨架"
+
+msgid "Current posed 4x4 transform matrix of each bone in armature space"
+msgstr "每根骨骼在骨架空间中的当前姿态 4x4 变换矩阵"
+
+msgid "Current posed length of each bone along its +Y axis"
+msgstr "每根骨骼沿其 +Y 轴的当前姿态长度"
+
+msgid "Curve geometry whose segments become bone chains"
+msgstr "其分段将转换为骨骼链的曲线几何体"
+
+msgid "Destination transform channel written onto the constrained bone"
+msgstr "写入受约束骨骼的目标变换通道"
+
+msgid "Diagonal regularization for the sparse biharmonic linear system"
+msgstr "稀疏双调和线性系统的对角正则化项"
+
+msgid "Direction of weight mirroring across the symmetry plane"
+msgstr "跨对称平面镜像权重的方向"
+
+msgid "Discard any incoming MotionClip frames and start a fresh clip"
+msgstr "丢弃任何传入的动作片段帧并开始全新的片段"
+
+msgid "Distance falloff exponent controlling transition sharpness between bones"
+msgstr "控制骨骼间过渡锐利程度的距离衰减指数"
+
+msgid "Distance the animated bone must drift from its lock point to release"
+msgstr "动画骨骼偏离锁定点多少距离后解除锁定"
+
+msgid "Distribute chain bones evenly along the curve regardless of rest lengths"
+msgstr "忽略静置长度，沿曲线均匀分布骨骼链中的骨骼"
+
+msgid "Draw the bone display shape in wireframe mode"
+msgstr "以线框模式绘制骨骼显示形状"
+
+msgid "Edited per-bone motion trail curves (from MotionClip Extract)"
+msgstr "已编辑的逐骨骼运动轨迹曲线（来自“动作片段提取”）"
+
+msgid "Enable angular limits around the X axis"
+msgstr "启用绕 X 轴的角度限制"
+
+msgid "Enable angular limits around the Y axis"
+msgstr "启用绕 Y 轴的角度限制"
+
+msgid "Enable angular limits around the Z axis"
+msgstr "启用绕 Z 轴的角度限制"
+
+msgid "Enable lower bound clamping on the X axis"
+msgstr "启用 X 轴下界钳制"
+
+msgid "Enable lower bound clamping on the Y axis"
+msgstr "启用 Y 轴下界钳制"
+
+msgid "Enable lower bound clamping on the Z axis"
+msgstr "启用 Z 轴下界钳制"
+
+msgid "Enable pole target aiming for the IK chain bend plane"
+msgstr "为 IK 链弯曲平面启用极向目标瞄准"
+
+msgid "Enable upper bound clamping on the X axis"
+msgstr "启用 X 轴上界钳制"
+
+msgid "Enable upper bound clamping on the Y axis"
+msgstr "启用 Y 轴上界钳制"
+
+msgid "Enable upper bound clamping on the Z axis"
+msgstr "启用 Z 轴上界钳制"
+
+msgid "End frame when Use Range is enabled"
+msgstr "启用“使用范围”时的结束帧"
+
+msgid "Enforce bone angular limits during IK solving"
+msgstr "在 IK 解算期间强制执行骨骼角度限制"
+
+msgid "Ensure all bones have non-empty, unique names"
+msgstr "确保所有骨骼均具有非空且唯一的名称"
+
+msgid "Euler rotation order used for decomposing and recomposing rotations"
+msgstr "用于分解与重组旋转的欧拉旋转顺序"
+
+msgid "Evaluate Pivot Offset relative to the bone's own location"
+msgstr "相对于骨骼自身位置求值轴心偏移"
+
+msgid "Exponent applied to the copied scale values"
+msgstr "应用到复制缩放值的幂指数"
+
+msgid "Extract horizontal XY root translation into the Locomotion Path"
+msgstr "将水平 XY 根骨骼平移提取到位移路径中"
+
+msgid "Extract vertical Z root translation into the Locomotion Path"
+msgstr "将垂直 Z 根骨骼平移提取到位移路径中"
+
+msgid "Extract world-Z root yaw rotation into the Locomotion Path"
+msgstr "将世界 Z 轴根骨骼偏航旋转提取到位移路径中"
+
+msgid "Extracted per-bone motion trail curves with clip_frame and clip_transform attributes for procedural editing"
+msgstr "提取出的逐骨骼运动轨迹曲线，附带 clip_frame 与 clip_transform 属性用于程序化编辑"
+
+msgid "First frame to include in extracted curves when Use Range is enabled"
+msgstr "启用“使用范围”时包含在提取曲线中的首帧"
+
+msgid "First frame to sample from the Armature Action"
+msgstr "从骨架动作采样的首帧"
+
+msgid "Floor Z height in armature space"
+msgstr "骨架空间中的地面 Z 高度"
+
+msgid "Foot roll angle (negative = heel roll, positive = ball/toe roll)"
+msgstr "足部滚动角（负值 = 脚跟滚动，正值 = 前掌/脚趾滚动）"
+
+msgid "Frame offset added after Speed scaling"
+msgstr "在速度缩放之后添加的帧偏移"
+
+msgid "Frame shift added to all output keyframes"
+msgstr "添加到所有输出关键帧的帧平移量"
+
+msgid "Frame spacing when Resample is enabled"
+msgstr "启用重采样时的帧间隔"
+
+msgid "Frames-per-second metadata stored on the MotionClip"
+msgstr "存储在动作片段上的帧率（FPS）元数据"
+
+msgid "Generated armature with one bone per curve segment"
+msgstr "生成的骨架，每段曲线对应一根骨骼"
+
+msgid "Gravitational acceleration vector in armature space"
+msgstr "骨架空间中的重力加速度矢量"
+
+msgid "Heel roll pivot offset in local foot space from the foot head"
+msgstr "局部足部空间中相对于足骨头部的脚跟滚动轴心偏移"
+
+msgid "How bone cross-section scale (X/Z) compensates for stretching"
+msgstr "骨骼横截面缩放（X/Z）如何补偿拉伸"
+
+msgid "How bone lengths along +Y adapt to the curve length"
+msgstr "沿 +Y 轴的骨骼长度如何适配曲线长度"
+
+msgid "How child bones inherit scale from their parent bone"
+msgstr "子骨骼如何从父骨骼继承缩放"
+
+msgid "How repeated cycles are generated when Cycles > 1"
+msgstr "当循环次数 > 1 时如何生成重复循环"
+
+msgid "How the constrained transform is combined with the bone's original transform"
+msgstr "受约束变换与骨骼原始变换的组合方式"
+
+msgid "How the snapped point is placed relative to the target surface (On, Inside, Outside)"
+msgstr "吸附点相对于目标表面的放置方式（表面上、内部、外部）"
+
+msgid "How to compute each bone's +Y aim direction and roll frame"
+msgstr "如何计算每根骨骼的 +Y 瞄准方向与扭转坐标系"
+
+msgid "In-place stabilized MotionClip with extracted root locomotion removed"
+msgstr "移除已提取根位移后的原地稳定动作片段"
+
+msgid "Independent toe lift angle around the ball pivot"
+msgstr "绕前掌轴心的独立脚趾抬起角度"
+
+msgid "Index of each bone's parent (-1 for root bones)"
+msgstr "每根骨骼的父骨骼索引（根骨骼为 -1）"
+
+msgid "Index of the bone, or -1 if not found"
+msgstr "骨骼索引，未找到时为 -1"
+
+msgid "Index of the spline in the target Curves geometry to follow"
+msgstr "要跟随的目标曲线几何体中的样条索引"
+
+msgid "Inherit X axis rotation from the parent target"
+msgstr "从父级目标继承 X 轴旋转"
+
+msgid "Inherit X axis scale from the parent target"
+msgstr "从父级目标继承 X 轴缩放"
+
+msgid "Inherit X axis translation from the parent target"
+msgstr "从父级目标继承 X 轴平移"
+
+msgid "Inherit Y axis rotation from the parent target"
+msgstr "从父级目标继承 Y 轴旋转"
+
+msgid "Inherit Y axis scale from the parent target"
+msgstr "从父级目标继承 Y 轴缩放"
+
+msgid "Inherit Y axis translation from the parent target"
+msgstr "从父级目标继承 Y 轴平移"
+
+msgid "Inherit Z axis rotation from the parent target"
+msgstr "从父级目标继承 Z 轴旋转"
+
+msgid "Inherit Z axis scale from the parent target"
+msgstr "从父级目标继承 Z 轴缩放"
+
+msgid "Inherit Z axis translation from the parent target"
+msgstr "从父级目标继承 Z 轴平移"
+
+msgid "Input MotionClip from which root locomotion will be extracted"
+msgstr "要从中提取根骨骼位移的输入动作片段"
+
+msgid "Input MotionClip geometry"
+msgstr "输入动作片段几何体"
+
+msgid "Input geometry with the Armature component replaced by the stored edit result"
+msgstr "输入几何体，其中的骨架组件已替换为存储的编辑结果"
+
+msgid "Invert the X axis contribution"
+msgstr "反转 X 轴贡献"
+
+msgid "Invert the Y axis contribution"
+msgstr "反转 Y 轴贡献"
+
+msgid "Invert the Z axis contribution"
+msgstr "反转 Z 轴贡献"
+
+msgid "Keep original bones when mirroring in Skeleton mode"
+msgstr "在骨骼结构模式下镜像时保留原始骨骼"
+
+msgid "Knee pole target position in armature space when Use Pole Target is enabled"
+msgstr "启用“使用极向目标”时骨架空间中的膝盖极向目标位置"
+
+msgid "Laplacian 1-ring skin weight smoothness regularization strength"
+msgstr "拉普拉斯一环邻域蒙皮权重平滑正则化强度"
+
+msgid "Last frame to include in extracted curves when Use Range is enabled"
+msgstr "启用“使用范围”时包含在提取曲线中的末帧"
+
+msgid "Last frame to sample from the Armature Action"
+msgstr "从骨架动作采样的末帧"
+
+msgid "Left/right banking tilt around the foot forward axis"
+msgstr "绕足部前向轴的左右侧倾角度"
+
+msgid "Linear velocity damping rate"
+msgstr "线速度阻尼率"
+
+msgid "Local bone axis aligned with the curve tangent"
+msgstr "与曲线切线对齐的局部骨骼轴"
+
+msgid "Local bone axis aligned with the world or target up direction"
+msgstr "与世界或目标向上方向对齐的局部骨骼轴"
+
+msgid "Local bone axis kept fixed during Locked Track rotation"
+msgstr "锁定追踪旋转期间保持固定的局部骨骼轴"
+
+msgid "Local bone axis pointed toward the target"
+msgstr "指向目标的局部骨骼轴"
+
+msgid "Local rotation offset applied to the bone display shape"
+msgstr "应用到骨骼显示形状的局部旋转偏移"
+
+msgid "Local scale multiplier applied to the bone display shape"
+msgstr "应用到骨骼显示形状的局部缩放倍率"
+
+msgid "Lower bound of the destination channel range"
+msgstr "目标通道范围的下界"
+
+msgid "Lower bound of the source channel range"
+msgstr "源通道范围的下界"
+
+msgid "Mask of bones on MotionClip A affected by the blend (for partial-body blending)"
+msgstr "动作片段 A 上受混合影响的骨骼遮罩（用于局部身体混合）"
+
+msgid "Maximum allowed bulge scale multiplier"
+msgstr "允许的最大隆起缩放倍率"
+
+msgid "Maximum allowed value for each axis"
+msgstr "各轴允许的最大值"
+
+msgid "Maximum angular limit for each axis"
+msgstr "各轴的最大角度限制"
+
+msgid "Maximum cross-section scale multiplier"
+msgstr "最大横截面缩放倍率"
+
+msgid "Maximum distance for KDTree matching between mirrored vertex positions"
+msgstr "镜像顶点位置间 KDTree 匹配的最大距离"
+
+msgid "Maximum frame-to-frame motion to engage contact lock"
+msgstr "触发接触锁定的最大帧间运动量"
+
+msgid "Maximum non-zero bone influences retained per vertex"
+msgstr "每个顶点保留的最大非零骨骼影响数量"
+
+msgid "Maximum number of solver iterations per evaluation"
+msgstr "每次求值的最大解算器迭代次数"
+
+msgid "Maximum number of strongest bone influences kept per vertex"
+msgstr "每个顶点保留的最强骨骼影响数量上限"
+
+msgid "Maximum projection search distance (0 = unlimited)"
+msgstr "最大投射搜索距离（0 = 无限制）"
+
+msgid "Maximum stretch weight allowed for each bone in the IK chain"
+msgstr "IK 链中每根骨骼允许的最大拉伸权重"
+
+msgid "Maximum swing-twist cone angle relative to parent rest orientation"
+msgstr "相对于父级静置朝向的最大摆动-扭转锥角"
+
+msgid "Mesh carrying per-point bone capture attributes"
+msgstr "携带逐点骨骼绑定属性的网格"
+
+msgid "Mesh with mirrored bone name and weight array attributes"
+msgstr "带有镜像骨骼名称与权重数组属性的网格"
+
+msgid "Mesh with smoothed, pruned, capped, and normalized bone weights"
+msgstr "经过平滑、修剪、限制上限并归一化的骨骼权重网格"
+
+msgid "Minimum allowed bone length when repairing degenerate transforms"
+msgstr "修复退化变换时允许的最小骨骼长度"
+
+msgid "Minimum allowed bulge scale multiplier"
+msgstr "允许的最小隆起缩放倍率"
+
+msgid "Minimum allowed value for each axis"
+msgstr "各轴允许的最小值"
+
+msgid "Minimum angular limit for each axis"
+msgstr "各轴的最小角度限制"
+
+msgid "Minimum cross-section scale multiplier"
+msgstr "最小横截面缩放倍率"
+
+msgid "Mirror skeleton topology or mirror current pose across matching bones"
+msgstr "镜像骨骼拓扑或在匹配骨骼之间镜像当前姿态"
+
+msgid "MotionClip containing the reference armature and sorted per-frame samples"
+msgstr "包含参考骨架及排序后逐帧采样的动作片段"
+
+msgid "MotionClip geometry (Armature + per-bone motion trail Curves)"
+msgstr "动作片段几何体（骨架 + 逐骨骼运动轨迹曲线）"
+
+msgid "MotionClip geometry containing a reference armature and sampled keyframes"
+msgstr "包含参考骨架与采样关键帧的动作片段几何体"
+
+msgid "Name of the bone to find"
+msgstr "要查找的骨骼名称"
+
+msgid "Name of the foot bone driven by the reverse-foot hierarchy"
+msgstr "由反向足部层级驱动的足部骨骼名称"
+
+msgid "Name string of each bone in the armature"
+msgstr "骨架中每根骨骼的名称字符串"
+
+msgid "New bone name string to assign to selected bones"
+msgstr "要分配给所选骨骼的新骨骼名称字符串"
+
+msgid "New parent bone index to assign (-1 makes the bone a root)"
+msgstr "要分配的新父骨骼索引（-1 将骨骼设为根骨骼）"
+
+msgid "Non-linear clip combination mode"
+msgstr "非线性片段组合模式"
+
+msgid "Normalize remaining per-vertex bone weights to sum to 1.0"
+msgstr "将剩余逐顶点骨骼权重归一化使其总和为 1.0"
+
+msgid "Normalized position along the curve (0 = start, 1 = end)"
+msgstr "沿曲线的归一化位置（0 = 起点，1 = 终点）"
+
+msgid "Number of alternating bone-transform and skin-weight optimization passes"
+msgstr "交替进行骨骼变换与蒙皮权重优化的轮次数量"
+
+msgid "Number of bones in the Spline IK chain (0 = full chain to root)"
+msgstr "样条 IK 链中的骨骼数量（0 = 直至根骨骼的完整骨骼链）"
+
+msgid "Number of cycles to bake into the output MotionClip"
+msgstr "要烘焙到输出动作片段中的循环次数"
+
+msgid "Number of topological Laplacian weight smoothing iterations across mesh edges"
+msgstr "沿网格边进行的拓扑拉普拉斯权重平滑迭代次数"
+
+msgid "Offset of the rotation pivot relative to the target transform"
+msgstr "旋转轴心相对于目标变换的偏移"
+
+msgid "Operating mode for this node"
+msgstr "此节点的工作模式"
+
+msgid "Optional animated pose for pinned bones and active ragdoll drive"
+msgstr "用于固定骨骼与主动布娃娃驱动的可选动画姿态"
+
+msgid "Optional collision mesh in armature space"
+msgstr "骨架空间中的可选碰撞网格"
+
+msgid "Optional existing MotionClip to append into (e.g. from a Simulation Zone)"
+msgstr "可选的现有动作片段，用于向其追加帧（例如来自模拟区）"
+
+msgid "Optional name of the toe bone (defaults to first child of Foot Bone)"
+msgstr "脚趾骨骼的可选名称（默认为足部骨骼的第一个子级）"
+
+msgid "Optional preview of Rest Mesh deformed by the optimized bones and weights"
+msgstr "经优化后骨骼与权重变形的静置网格可选预览"
+
+msgid "Orient the floor plane using the target's rotation"
+msgstr "使用目标的旋转来定向地面平面"
+
+msgid "Original rest length (0 uses automatic bone rest length)"
+msgstr "原始静置长度（0 表示自动使用骨骼静置长度）"
+
+msgid "Overlap crossfade length in frames for Sequence mode"
+msgstr "串联模式下的重叠交叉淡入淡出帧数"
+
+msgid "Pinned bones follow the kinematic Target Armature pose"
+msgstr "固定骨骼跟随运动学目标骨架的姿态"
+
+msgid "Playback speed multiplier (>1 speeds up / shortens duration)"
+msgstr "播放速度倍率（>1 加速并缩短时长）"
+
+msgid "Playback speed multiplier applied to Frame"
+msgstr "应用于帧号的播放速度倍率"
+
+msgid "Point attribute storing the float array of normalized skinning weights"
+msgstr "存储归一化蒙皮权重浮点数组的点属性"
+
+msgid "Point attribute storing the string array of influencing bone names"
+msgstr "存储影响骨骼名称字符串数组的点属性"
+
+msgid "Poly curve storing per-frame extracted root positions and locomotion transforms"
+msgstr "存储逐帧提取的根骨骼位置与位移变换的多段线曲线"
+
+msgid "Positive roll angle at which weight transfers from ball to toe tip"
+msgstr "权重从前掌转移到脚趾尖的正向滚动角"
+
+msgid "Prefix used to name generated bones"
+msgstr "用于命名生成骨骼的前缀"
+
+msgid "Preserve the bone chain's initial offset from the curve start"
+msgstr "保留骨骼链相对于曲线起点的初始偏移"
+
+msgid "Primary MotionClip geometry (defines output skeleton hierarchy)"
+msgstr "主动作片段几何体（定义输出骨架层级）"
+
+msgid "Primary axis along which the bone position is projected onto the curve"
+msgstr "将骨骼位置投射到曲线上的主轴向"
+
+msgid "Primary scaling axis whose change is compensated by the other two axes"
+msgstr "主缩放轴，其变化将由另外两个轴进行补偿"
+
+msgid "Projection or nearest-surface method used to snap onto the target mesh"
+msgstr "用于吸附到目标网格的投射或最近表面方法"
+
+msgid "Re-orthogonalize bone transform axes into clean right-handed frames"
+msgstr "将骨骼变换轴重新正交化为干净的右手坐标系"
+
+msgid "Redistribute scale uniformly across all axes while preserving volume"
+msgstr "在保持体积的同时将缩放均匀重新分配到所有轴向"
+
+msgid "Reference up vector for aligning the bone Z/X plane"
+msgstr "用于对齐骨骼 Z/X 平面的参考向上矢量"
+
+msgid "Repair non-finite, zero-length, collinear, or inverted bone transforms"
+msgstr "修复非有限值、零长度、共线或翻转的骨骼变换"
+
+msgid "Resample the clip uniformly at Frame Step intervals"
+msgstr "按帧步长间隔均匀重采样片段"
+
+msgid "Reset simulation velocities and bone positions to Target/input pose"
+msgstr "将模拟速度与骨骼位置重置为目标/输入姿态"
+
+msgid "Rest mesh carrying optimized per-point bone_names and bone_weights arrays"
+msgstr "携带优化后逐点 bone_names 与 bone_weights 数组的静置网格"
+
+msgid "Rest-pose 4x4 transform matrix of each bone in armature space"
+msgstr "每根骨骼在骨架空间中的静置姿态 4x4 变换矩阵"
+
+msgid "Rest-pose length of each bone along its +Y axis"
+msgstr "每根骨骼沿其 +Y 轴的静置姿态长度"
+
+msgid "Rest-pose mesh to bind and optimize weights on"
+msgstr "用于绑定并优化权重的静置姿态网格"
+
+msgid "Restrict extracted curve points to [Start Frame, End Frame]"
+msgstr "将提取的曲线点限制在 [起始帧, 结束帧] 内"
+
+msgid "Retimed, trimmed, resampled, or cycled MotionClip geometry"
+msgstr "经重定时、修剪、重采样或循环处理后的动作片段几何体"
+
+msgid "Reverse the clip playback order"
+msgstr "反转片段播放顺序"
+
+msgid "Roll angle around the chain axis when using a pole target"
+msgstr "使用极向目标时绕骨骼链轴向的扭转角"
+
+msgid "Root bone for Loop Offset accumulation (empty uses primary root)"
+msgstr "用于循环偏移累积的根骨骼（留空则使用主根骨骼）"
+
+msgid "Root bone used for Sequence root alignment (empty uses primary root)"
+msgstr "用于串联根对齐的根骨骼（留空则使用主根骨骼）"
+
+msgid "Root-mean-square vertex distance between reconstructed LBS mesh and target"
+msgstr "重建 LBS 网格与目标之间的均方根顶点距离"
+
+msgid "Rotation method used to aim the stretched bone toward the target"
+msgstr "用于将拉伸骨骼瞄准目标的旋转方法"
+
+msgid "Sample frame number to record (replaces existing sample at the same frame)"
+msgstr "要记录的采样帧号（会替换同帧的已有采样）"
+
+msgid "Scale bone thickness/size by the sampled curve radius"
+msgstr "按采样的曲线半径缩放骨骼粗细/尺寸"
+
+msgid "Secondary MotionClip geometry matched to MotionClip A by bone name"
+msgstr "按骨骼名称与动作片段 A 匹配的次级动作片段几何体"
+
+msgid "Selection of target vertices to receive mirrored bone weights"
+msgstr "选择要接收镜像骨骼权重的目标顶点"
+
+msgid "Selection of vertices whose skinning weights are corrected"
+msgstr "选择要修正蒙皮权重的顶点"
+
+msgid "Side of the target plane on which the bone is constrained to stay"
+msgstr "骨骼被约束停留的目标平面一侧"
+
+msgid "Simulated armature with ragdoll state attributes on Bone domain"
+msgstr "在骨骼域上带有布娃娃状态属性的模拟骨架"
+
+msgid "Simulation time step in seconds"
+msgstr "模拟时间步长（秒）"
+
+msgid "Smooth bone axis scales"
+msgstr "平滑骨骼轴向缩放"
+
+msgid "Smooth bone head positions linearly"
+msgstr "线性平滑骨骼头部位置"
+
+msgid "Smooth bone orientations via shortest-arc quaternion SLERP"
+msgstr "通过最短弧四元数 SLERP 平滑骨骼朝向"
+
+msgid "Solve 2-bone analytical IK on the parent leg chain when a joint is locked"
+msgstr "当关节被锁定时，在父级腿部骨骼链上解算双骨骼解析 IK"
+
+msgid "Solve optimal rigid bone world transforms via weighted Kabsch Procrustes SVD"
+msgstr "通过加权 Kabsch Procrustes SVD 求解最优刚性骨骼世界变换"
+
+msgid "Source channel axis mapped to the destination X axis"
+msgstr "映射到目标 X 轴的源通道轴向"
+
+msgid "Source channel axis mapped to the destination Y axis"
+msgstr "映射到目标 Y 轴的源通道轴向"
+
+msgid "Source channel axis mapped to the destination Z axis"
+msgstr "映射到目标 Z 轴的源通道轴向"
+
+msgid "Source transform channel (Location, Rotation, or Scale) read from the target"
+msgstr "从目标读取的源变换通道（位置、旋转或缩放）"
+
+msgid "Start frame when Use Range is enabled"
+msgstr "启用“使用范围”时的起始帧"
+
+msgid "Step size in frames between consecutive samples"
+msgstr "相邻采样之间的帧步长"
+
+msgid "Strength of squash-and-stretch volume preservation"
+msgstr "挤压与拉伸体积维持的强度"
+
+msgid "Swap left/right naming conventions (.L/.R, _L/_R, Left/Right)"
+msgstr "互换左/右命名约定（.L/.R、_L/_R、Left/Right）"
+
+msgid "Symmetric mesh carrying per-point bone capture attributes"
+msgstr "携带逐点骨骼绑定属性的对称网格"
+
+msgid "Symmetry axis across which vertex positions and weights are mirrored"
+msgstr "用于镜像顶点位置与权重的对称轴"
+
+msgid "Target armature that receives motion"
+msgstr "接收运动的目标骨架"
+
+msgid "Target curve geometry that the bone chain conforms to"
+msgstr "骨骼链贴合的目标曲线几何体"
+
+msgid "Target curve geometry to clamp bone positions onto"
+msgstr "用于将骨骼位置钳制其上的目标曲线几何体"
+
+msgid "Target curve geometry to follow"
+msgstr "要跟随的目标曲线几何体"
+
+msgid "Target distance limit or surface offset"
+msgstr "目标距离限制或表面偏移"
+
+msgid "Target evaluation frame (fractional frames interpolate smoothly)"
+msgstr "目标求值帧号（小数帧将平滑插值）"
+
+msgid "Target mesh surface to shrinkwrap bone positions onto"
+msgstr "用于将骨骼位置缩裹吸附其上的目标网格表面"
+
+msgid "Target sculpted or simulated deformed mesh with matching vertex count"
+msgstr "顶点数匹配的目标雕刻或模拟形变网格"
+
+msgid "Target the bone tail position instead of the bone head"
+msgstr "以骨骼尾部位置而非头部位置为目标"
+
+msgid "Target transform defining the floor plane"
+msgstr "定义地面平面的目标变换"
+
+msgid "Target transform defining the pivot point"
+msgstr "定义轴心点的目标变换"
+
+msgid "Target transform whose channels drive the bone transform"
+msgstr "用其通道驱动骨骼变换的目标变换"
+
+msgid "Target transform whose location is tracked"
+msgstr "被追踪其位置的目标变换"
+
+msgid "Target volume factor preserved during scaling"
+msgstr "缩放期间维持的目标体积系数"
+
+msgid "Temporal smoothing weight (0 = raw current pose, higher = smoother)"
+msgstr "时域平滑权重（0 = 原始当前姿态，越高越平滑）"
+
+msgid "Toe tip roll pivot offset in local foot space from the toe tail"
+msgstr "局部足部空间中相对于脚趾尾部的脚趾尖滚动轴心偏移"
+
+msgid "Transform of each bone relative to its parent bone (world transform for root bones)"
+msgstr "每根骨骼相对于其父骨骼的变换（根骨骼为世界变换）"
+
+msgid "Treat the target curve as a closed loop when clamping"
+msgstr "钳制时将目标曲线视为闭合环路"
+
+msgid "Trim/crop the MotionClip to [Start Frame, End Frame]"
+msgstr "将动作片段修剪/裁剪到 [起始帧, 结束帧]"
+
+msgid "True if a bone with the given name exists"
+msgstr "如果存在指定名称的骨骼则为 True"
+
+msgid "Update rest transforms"
+msgstr "更新静置变换"
+
+msgid "Update world pose transforms"
+msgstr "更新世界姿态变换"
+
+msgid "Updated MotionClip geometry"
+msgstr "更新后的动作片段几何体"
+
+msgid "Upper bound of the destination channel range"
+msgstr "目标通道范围的上界"
+
+msgid "Upper bound of the source channel range"
+msgstr "源通道范围的上界"
+
+msgid "Use Pole Target to control the leg IK bend plane"
+msgstr "使用极向目标控制腿部 IK 弯曲平面"
+
+msgid "Use target's Z axis as up vector instead of world Z"
+msgstr "使用目标的 Z 轴作为向上矢量而非世界 Z 轴"
+
+msgid "Vertical tolerance around Floor Height within which contact lock can engage"
+msgstr "地面高度周围允许触发接触锁定的垂直容差"
+
+msgid "Viewport display shape style for selected bones"
+msgstr "所选骨骼的视口显示形状样式"
+
+msgid "Volume preservation axis mode during Stretch To"
+msgstr "拉伸到期间的体积维持轴模式"
+
+msgid "Volume-preservation bulge factor when bones stretch or squash"
+msgstr "骨骼拉伸或挤压时的体积维持隆起系数"
+
+msgid "Weight controlling how strongly the effector tracks the target position"
+msgstr "控制效应器追踪目标位置强度的权重"
+
+msgid "Weight controlling how strongly the effector tracks the target rotation"
+msgstr "控制效应器追踪目标旋转强度的权重"
+
+msgid "Whether child bones inherit rotation from their parent bone"
+msgstr "子骨骼是否从其父骨骼继承旋转"
+
+msgid "Whether to apply edited curve positions or full clip_transform matrices"
+msgstr "是应用编辑后的曲线位置还是完整的 clip_transform 矩阵"
+
+msgid "Whether to keep the bone inside, outside, or exactly on the target sphere"
+msgstr "是将骨骼保持在目标球体内部、外部还是表面上"
+
+msgid "Whether to replace the existing transform or multiply it"
+msgstr "是替换现有变换还是与其相乘"
+
+msgid "World-space position controlling the IK chain bend direction"
+msgstr "控制 IK 链弯曲方向的世界空间位置"
+
+msgid "World-space target position to point the bone toward"
+msgstr "骨骼指向的世界空间目标位置"
+
+msgid "World-space target position to stretch toward"
+msgstr "骨骼拉伸朝向的世界空间目标位置"
+
+msgid "World-space target position to track"
+msgstr "要追踪的世界空间目标位置"
+
+msgid "XPBD constraint substeps per simulation frame"
+msgstr "每模拟帧的 XPBD 约束子步数"
+
+msgid "Z height of the ground collision plane"
+msgstr "地面碰撞平面的 Z 高度"
+
+msgid "Add MotionClip B's pose delta (relative to its rest pose) onto MotionClip A"
+msgstr "将动作片段 B 的姿态增量（相对于其静置姿态）叠加到动作片段 A 上"
+
+msgid "Aim +Y toward the first child bone's head"
+msgstr "将 +Y 朝向第一个子骨骼的头部"
+
+msgid "Align Parent"
+msgstr "对齐父级"
+
+msgid "Align roll orientation to match the parent bone frame"
+msgstr "对齐扭转朝向以匹配父骨骼坐标系"
+
+msgid "Alternate forward and backward cycles"
+msgstr "交替进行正向与反向循环"
+
+msgid "Alternate forward and backward playback across the clip range"
+msgstr "在片段范围内交替进行正向与反向播放"
+
+msgid "Biharmonic"
+msgstr "双调和"
+
+msgid "Bind each connected mesh island rigidly (100% weight) to its single nearest bone"
+msgstr "将每个连通网格孤岛刚性绑定（100% 权重）到其最近的单一骨骼"
+
+msgid "Bounded Biharmonic Weights (BBW) solved via sparse biharmonic energy minimization"
+msgstr "通过稀疏双调和能量最小化求解的有界双调和权重（BBW）"
+
+msgid "Concatenate MotionClip B after MotionClip A with a smooth crossfade transition"
+msgstr "将动作片段 B 串联到动作片段 A 之后，并使用平滑交叉淡入淡出过渡"
+
+msgid "Copy and mirror weights from the +Axis side onto the -Axis side"
+msgstr "从 +轴 一侧复制并镜像权重到 -轴 一侧"
+
+msgid "Copy and mirror weights from the -Axis side onto the +Axis side"
+msgstr "从 -轴 一侧复制并镜像权重到 +轴 一侧"
+
+msgid "Crossfade or layer-blend MotionClip B onto MotionClip A using Factor"
+msgstr "使用系数将动作片段 B 交叉淡入淡出或分层混合到动作片段 A 上"
+
+msgid "Fast capsule and segment-distance falloff weight capture"
+msgstr "快速的胶囊与线段距离衰减权重绑定"
+
+msgid "Hold boundary poses"
+msgstr "保持边界姿态"
+
+msgid "Hold the first and last frame outside the clip range"
+msgstr "在片段范围外保持首帧与末帧"
+
+msgid "Keep bone +Y direction and align Z/X to Up Vector"
+msgstr "保持骨骼 +Y 方向并将 Z/X 对齐至向上矢量"
+
+msgid "Lists"
+msgstr "列表"
+
+msgid "Loop Offset"
+msgstr "循环偏移"
+
+msgid "Loop the clip while accumulating root locomotion across each cycle"
+msgstr "循环播放片段并在每个周期累积根骨骼位移"
+
+msgid "Manually add and configure items on the node"
+msgstr "在节点上手动添加与配置项"
+
+msgid "Mirror across the XY plane (flip Z)"
+msgstr "跨 XY 平面镜像（翻转 Z）"
+
+msgid "Mirror across the XY symmetry plane (Z axis)"
+msgstr "跨 XY 对称平面镜像（Z 轴）"
+
+msgid "Mirror across the XZ plane (flip Y)"
+msgstr "跨 XZ 平面镜像（翻转 Y）"
+
+msgid "Mirror across the XZ symmetry plane (Y axis)"
+msgstr "跨 XZ 对称平面镜像（Y 轴）"
+
+msgid "Mirror across the YZ plane (flip X)"
+msgstr "跨 YZ 平面镜像（翻转 X）"
+
+msgid "Mirror across the YZ symmetry plane (X axis)"
+msgstr "跨 YZ 对称平面镜像（X 轴）"
+
+msgid "Mirror current world pose transforms across matching L/R bones"
+msgstr "在匹配的左/右骨骼之间镜像当前世界姿态变换"
+
+msgid "Mirror skeleton topology and create mirrored bones"
+msgstr "镜像骨骼拓扑并创建镜像骨骼"
+
+msgid "Modify bone transform relative to parent world transform"
+msgstr "相对于父级世界变换修改骨骼变换"
+
+msgid "Modify rest_transform directly"
+msgstr "直接修改 rest_transform"
+
+msgid "Modify world_transform directly"
+msgstr "直接修改 world_transform"
+
+msgid "Multiply existing transform by input transform"
+msgstr "将现有变换乘以输入变换"
+
+msgid "Negative to Positive"
+msgstr "负向到正向"
+
+msgid "Pose and Rest"
+msgstr "姿态与静置"
+
+msgid "Positive to Negative"
+msgstr "正向到负向"
+
+msgid "Provide inputs procedurally via lists"
+msgstr "通过列表以程序化方式提供输入"
+
+msgid "Repeat the clip periodically"
+msgstr "周期性重复片段"
+
+msgid "Repeat while accumulating root locomotion across each cycle"
+msgstr "重复播放并在每个周期累积根骨骼位移"
+
+msgid "Replace existing transform"
+msgstr "替换现有变换"
+
+msgid "Rest"
+msgstr "静置"
+
+msgid "Rigid Shell"
+msgstr "刚性外壳"
+
+msgid "To Child"
+msgstr "朝向子级"
+
+msgid "To Vector"
+msgstr "朝向矢量"
+
+msgid "Update bone head positions from the edited curve positions while preserving rotation and scale"
+msgstr "根据编辑后的曲线位置更新骨骼头部位置，同时保留旋转与缩放"
+
+msgid "Update full bone transforms from the edited curve's clip_transform attribute"
+msgstr "根据编辑后曲线的 clip_transform 属性更新完整骨骼变换"
+
+msgid "Volume-preserving Dual Quaternion Skinning with antipodality correction"
+msgstr "带对极修正的保体积双四元数蒙皮"
+
+msgid "Wrap frame evaluation periodically across the clip range"
+msgstr "在片段范围内周期性环绕求值帧号"
+
+msgid "2nd-order bounded MacCormack advection"
+msgstr "二阶限幅 MacCormack 平流"
+
+msgid "3D Eddington multi-scattered firelight inside dark smoke billows"
+msgstr "暗烟团内部的 3D Eddington 多重火光散射"
+
+msgid "3D MacCormack advection, dissipation, and thermal cooling settings"
+msgstr "3D MacCormack 平流、消散与热冷却设置"
+
+msgid "3D Pyro volume state carried between simulation frames"
+msgstr "跨帧传递的 3D 火焰烟雾体积状态"
+
+msgid "3D Vorticity Confinement and Red-Black Multigrid projection settings"
+msgstr "3D 涡度约束与红黑多重网格投影设置"
+
+msgid "3D advection integration scheme"
+msgstr "3D 平流积分方案"
+
+msgid "3D box emitter volume"
+msgstr "3D 长方体发射器体积"
+
+msgid "3D control field modulating where dissipation occurs"
+msgstr "控制消散发生位置的 3D 控制场"
+
+msgid "3D cubic voxel grid resolution (width = height = depth)"
+msgstr "3D 立方体素网格分辨率（宽 = 高 = 深）"
+
+msgid "3D curl noise frequency across the unit domain"
+msgstr "单位域内的 3D 旋度噪波频率"
+
+msgid "3D curl-noise turbulence force strength"
+msgstr "3D 旋度噪波湍流力强度"
+
+msgid "3D direction toward key light source"
+msgstr "指向主光源的 3D 方向"
+
+msgid "3D directional key light, Eddington fire scattering, AO, and soot shading"
+msgstr "3D 主方向光、Eddington 火光散射、环境光遮蔽与炭烟着色"
+
+msgid "3D disturbance block spatial frequency across the domain"
+msgstr "域内 3D 扰动块空间频率"
+
+msgid "3D domain outer border boundary condition"
+msgstr "3D 模拟域外边界条件"
+
+msgid "3D emitter boundary erosion noise amplitude"
+msgstr "3D 发射器边界侵蚀噪波振幅"
+
+msgid "3D emitter radii along X, Y, Z"
+msgstr "沿 X、Y、Z 轴的 3D 发射器半径"
+
+msgid "3D emitter surface and velocity noise frequency"
+msgstr "3D 发射器表面与速度噪波频率"
+
+msgid "3D field modulating where fine disturbance details form"
+msgstr "调制精细扰动细节分布的 3D 控制场"
+
+msgid "3D field weighting where turbulence applies"
+msgstr "控制湍流作用强度的 3D 权重场"
+
+msgid "3D perspective raymarch camera framing the unit simulation box"
+msgstr "取景单位模拟盒的 3D 透视光线步进相机"
+
+msgid "3D procedural emitter geometry shape"
+msgstr "3D 程序化发射器几何形状"
+
+msgid "3D scalar field to dissipate"
+msgstr "要进行消散的 3D 标量场"
+
+msgid "3D spherical emitter volume"
+msgstr "3D 球形发射器体积"
+
+msgid "3D upward buoyancy direction (default +Y)"
+msgstr "3D 浮力上升方向（默认为 +Y）"
+
+msgid "3D velocity burst noise creating organic cauliflower lobes from frame 1"
+msgstr "3D 爆发速度噪波，从第 1 帧起生成自然的菜花状团簇"
+
+msgid "3D volume expansion divergence generated by combustion"
+msgstr "燃烧产生的 3D 体积膨胀散度"
+
+msgid "3D volumetric crevice ambient occlusion strength"
+msgstr "3D 体积缝隙环境光遮蔽强度"
+
+msgid "3D volumetric shaded smoke and flame RGBA (premultiplied)"
+msgstr "3D 体积着色烟雾与火焰 RGBA（预乘）"
+
+msgid "3D vorticity confinement creating billowing cauliflower smoke curls"
+msgstr "形成翻滚菜花状烟卷的 3D 涡度约束"
+
+msgid "3D voxel grid resolution, domain boundaries, and solid ground collision"
+msgstr "3D 体素网格分辨率、域边界及实体地面碰撞"
+
+msgid "3D voxel resolution when Volume is unlinked"
+msgstr "未连接体积时的 3D 体素分辨率"
+
+msgid "Add divergence-free 3D curl-noise turbulence to a Pyro Volume velocity"
+msgstr "向火焰烟雾体积速度场添加无散度 3D 旋度噪波湍流"
+
+msgid "Advect 3D Flame"
+msgstr "平流 3D 火焰"
+
+msgid "Advect 3D Fuel"
+msgstr "平流 3D 燃料"
+
+msgid "Advect 3D Pyro Volume fields using MacCormack or RK2 semi-Lagrangian"
+msgstr "使用 MacCormack 或 RK2 半拉格朗日法平流 3D 火焰烟雾体积场"
+
+msgid "Advect 3D Temperature"
+msgstr "平流 3D 温度"
+
+msgid "Advect 3D smoke Density"
+msgstr "平流 3D 烟雾密度"
+
+msgid "Advect Velocity, Density, Temperature, Fuel, and Flame"
+msgstr "平流速度、密度、温度、燃料与火焰"
+
+msgid "Advect Velocity, Density, Temperature, Fuel, and Flame through 3D space"
+msgstr "在三维空间中平流速度、密度、温度、燃料与火焰"
+
+msgid "Advection time step in seconds"
+msgstr "平流时间步长（秒）"
+
+msgid "All Fields"
+msgstr "所有场"
+
+msgid "Ambient Intensity"
+msgstr "环境光强度"
+
+msgid "Ambient fill intensity"
+msgstr "环境补光强度"
+
+msgid "Apply 3D thermal buoyancy and smoke gravity to a Pyro Volume velocity"
+msgstr "向火焰烟雾体积速度施加 3D 热浮力与烟雾重力"
+
+msgid "Apply disturbance uniformly"
+msgstr "均匀施加扰动"
+
+msgid "Apply turbulence uniformly across the 3D domain"
+msgstr "在 3D 域内均匀施加湍流"
+
+msgid "Blackbody incandescent flame emission brightness"
+msgstr "黑体炽热火焰发光亮度"
+
+msgid "Blend/overwrite existing field inside emitter"
+msgstr "在发射器内部混合/覆盖现有场"
+
+msgid "Burn 3D volumetric fuel above ignition temperature into flame, heat, soot, and expansion divergence"
+msgstr "将高于燃点的 3D 体积燃料燃烧为火焰、热量、炭烟与膨胀散度"
+
+msgid "CFL-substepped RK2 semi-Lagrangian"
+msgstr "CFL 子步 RK2 半拉格朗日"
+
+msgid "Camera FOV"
+msgstr "相机视野 (FOV)"
+
+msgid "Camera Pitch"
+msgstr "相机俯仰角"
+
+msgid "Camera Yaw"
+msgstr "相机偏航角"
+
+msgid "Camera distance from volume center"
+msgstr "相机距体积中心的距离"
+
+msgid "Camera look-at offset relative to domain center"
+msgstr "相机注视点相对域中心的偏移"
+
+msgid "Charcoal soot scattering albedo"
+msgstr "深炭烟雾散射反照率"
+
+msgid "Closed clamping domain border"
+msgstr "封闭钳制域边界"
+
+msgid "Combined 3D smoke and flame opacity"
+msgstr "组合的 3D 烟雾与火焰不透明度"
+
+msgid "Combustible fuel emission strength"
+msgstr "可燃燃料发射强度"
+
+msgid "Combustion time step in seconds"
+msgstr "燃烧时间步长（秒）"
+
+msgid "Conserve velocity speed and rotate direction toward disturbance (Houdini rotateTo)"
+msgstr "保持速度大小并旋转速度方向以对齐扰动（Houdini rotateTo）"
+
+msgid "Control Field"
+msgstr "控制场"
+
+msgid "Control Max"
+msgstr "控制上限"
+
+msgid "Control Min"
+msgstr "控制下限"
+
+msgid "Control value mapped to 0"
+msgstr "映射为 0 的控制场数值"
+
+msgid "Control value mapped to 1"
+msgstr "映射为 1 的控制场数值"
+
+msgid "Cool 3D Temperature"
+msgstr "冷却 3D 温度"
+
+msgid "Decay 3D Fuel"
+msgstr "衰减 3D 燃料"
+
+msgid "Directional 3D velocity injected inside emitter"
+msgstr "发射器内部注入的方向性 3D 速度"
+
+msgid "Dissipate 3D smoke Density"
+msgstr "消散 3D 烟雾密度"
+
+msgid "Dissipate or cool a 3D Pyro Volume field using Houdini control-field pow(1 - rate, dt)"
+msgstr "使用 Houdini 控制场幂衰减 pow(1 - rate, dt) 消散或冷却 3D 火焰烟雾场"
+
+msgid "Dissipate uniformly"
+msgstr "均匀消散"
+
+msgid "Dissipation rate per second (pow(1 - rate * ctrl, dt))"
+msgstr "每秒消散率 pow(1 - rate * ctrl, dt)"
+
+msgid "Dissipation time step in seconds"
+msgstr "消散时间步长（秒）"
+
+msgid "Disturbance integration time step in seconds"
+msgstr "扰动积分时间步长（秒）"
+
+msgid "Divergence Scale"
+msgstr "散度缩放"
+
+msgid "Domain border condition"
+msgstr "域边界条件"
+
+msgid "Downward gravity pull per unit smoke density"
+msgstr "单位烟雾密度受到的向下重力牵引"
+
+msgid "Emit 3D volumetric Density, Temperature, Fuel, Divergence, and burst Velocity into a Pyro Volume"
+msgstr "向火焰烟雾体积发射 3D 密度、温度、燃料、散度与爆发速度"
+
+msgid "Enable solid floor plane at the bottom of the 3D domain for blast skirt"
+msgstr "在 3D 域底部启用实体地面以形成冲击波地面裙边"
+
+msgid "Enforce incompressible divergence-free 3D velocity via GPU Multigrid"
+msgstr "通过 GPU 多重网格强制 3D 速度场无散不可压"
+
+msgid "Evolving noise phase offset"
+msgstr "随时间演化的噪波相位偏移"
+
+msgid "Explosive outward 3D radial velocity pulse"
+msgstr "向外的爆炸性 3D 径向速度脉冲"
+
+msgid "Exponential 3D velocity damping rate during advection"
+msgstr "平流期间的指数级 3D 速度阻尼率"
+
+msgid "Exponential damping rate applied during advection"
+msgstr "平流期间应用的指数衰减率"
+
+msgid "Exponential fade rate of existing flame intensity"
+msgstr "现有火焰强度的指数衰减率"
+
+msgid "Fade 3D Flame"
+msgstr "淡化 3D 火焰"
+
+msgid "Flame Decay"
+msgstr "火焰衰减"
+
+msgid "Force integration time step in seconds"
+msgstr "受力积分时间步长（秒）"
+
+msgid "Fuel consumption rate"
+msgstr "燃料消耗速率"
+
+msgid "Global emission multiplier (animate down to 0 after initial blast frames)"
+msgstr "全局发射乘数（初始爆炸帧后可动画降至 0）"
+
+msgid "Ground Collision"
+msgstr "地面碰撞"
+
+msgid "Ground Height"
+msgstr "地面高度"
+
+msgid "Ground-cut hemispherical blast emitter"
+msgstr "贴地半球形爆炸发射器"
+
+msgid "Hemisphere"
+msgstr "半球体"
+
+msgid "Horizontal camera orbit angle around the volume in degrees"
+msgstr "相机绕体积水平旋转偏航角（度）"
+
+msgid "Houdini gasDisturb2 angular disturbance strength carving 3D cauliflower tufts"
+msgstr "雕刻 3D 菜花状烟簇的 Houdini gasDisturb2 角度扰动强度"
+
+msgid "How source emission combines with existing volume fields"
+msgstr "源发射与现有体积场的叠加方式"
+
+msgid "Input 3D Pyro Volume bundle"
+msgstr "输入 3D 火焰烟雾体积包"
+
+msgid "Input 3D Pyro Volume bundle (creates a fresh volume if unlinked)"
+msgstr "输入 3D 火焰烟雾体积包（未连接时自动新建）"
+
+msgid "Input of a 3D volumetric Pyro Simulation zone carrying a Volume Bundle across frames"
+msgstr "3D 体积火焰烟雾模拟区域输入节点，跨帧传递体积包"
+
+msgid "Invert Control"
+msgstr "反转控制"
+
+msgid "Invert control weight so thin outer smoke dissipates faster than dense core"
+msgstr "反转控制权重，使外围薄烟比致密核心消散更快"
+
+msgid "Key directional light brightness"
+msgstr "主方向光亮度"
+
+msgid "Key light color"
+msgstr "主光颜色"
+
+msgid "Light Color"
+msgstr "灯光颜色"
+
+msgid "Light Intensity"
+msgstr "灯光强度"
+
+msgid "Minimum value clamp after dissipation"
+msgstr "消散后的最小值钳制"
+
+msgid "Modulate dissipation by 3D Density"
+msgstr "按 3D 密度调制消散"
+
+msgid "Modulate dissipation by 3D Fuel"
+msgstr "按 3D 燃料调制消散"
+
+msgid "Modulate dissipation by 3D Temperature"
+msgstr "按 3D 温度调制消散"
+
+msgid "Neutral ambient temperature baseline"
+msgstr "中性环境温度基准"
+
+msgid "Noise Amplitude"
+msgstr "噪波振幅"
+
+msgid "Noise seed / time offset"
+msgstr "噪波随机种子 / 时间偏移"
+
+msgid "Normalized 3D emitter center inside unit domain [0..1]^3"
+msgstr "单位域 [0..1]^3 内的归一化 3D 发射器中心"
+
+msgid "Normalized diffusion distance of fire glow inside smoke"
+msgstr "火光在烟雾内的归一化扩散距离"
+
+msgid "Normalized vertical position [0..0.45] of the solid ground floor"
+msgstr "实体地面的归一化垂直高度 [0..0.45]"
+
+msgid "Number of 3D Multigrid V-cycles per projection step"
+msgstr "每次投影执行的 3D 多重网格 V-Cycle 次数"
+
+msgid "Number of fractal curl noise octaves"
+msgstr "分形旋度噪波倍频层数"
+
+msgid "Number of perspective raymarching samples across the volume"
+msgstr "穿越体积的透视光线步进采样数"
+
+msgid "Number of solver substeps per frame"
+msgstr "每帧求解子步数"
+
+msgid "Octave amplitude falloff"
+msgstr "倍频振幅衰减系数"
+
+msgid "Open domain borders with zero pressure (Dirichlet p=0) allowing 3D outflow"
+msgstr "零压力开放边界 (Dirichlet p=0)，允许 3D 自由流出"
+
+msgid "Open outflow domain border"
+msgstr "开放流出域边界"
+
+msgid "Optional 2D preview projection of 3D Density"
+msgstr "可选的 3D 密度二维投影预览"
+
+msgid "Optional 2D preview projection of 3D Flame"
+msgstr "可选的 3D 火焰二维投影预览"
+
+msgid "Optional 2D preview projection of 3D Temperature"
+msgstr "可选的 3D 温度二维投影预览"
+
+msgid "Optional 2D preview projections (only evaluated when linked)"
+msgstr "可选二维预览投影（仅连接时求值）"
+
+msgid "Output 3D Pyro Volume bundle after controlled dissipation"
+msgstr "受控消散后的 3D 火焰烟雾体积包输出"
+
+msgid "Output 3D Pyro Volume bundle with 3D curl turbulence"
+msgstr "添加 3D 旋度湍流后的 3D 火焰烟雾体积包输出"
+
+msgid "Output 3D Pyro Volume bundle with advected field(s)"
+msgstr "平流处理后的 3D 火焰烟雾体积包输出"
+
+msgid "Output 3D Pyro Volume bundle with buoyancy velocity"
+msgstr "叠加浮力速度后的 3D 火焰烟雾体积包输出"
+
+msgid "Output 3D Pyro Volume bundle with emitted fields"
+msgstr "发射源场后的 3D 火焰烟雾体积包输出"
+
+msgid "Output 3D Pyro Volume bundle with velocity disturbance"
+msgstr "施加风场扰动后的 3D 火焰烟雾体积包输出"
+
+msgid "Output of a 3D volumetric Pyro Simulation zone solving vorticity, Multigrid projection, and 3D advection"
+msgstr "3D 体积火焰烟雾模拟区域输出节点，求解涡度、多重网格投影与 3D 平流"
+
+msgid "Outward expansion divergence injected during emission"
+msgstr "发射期间注入的向外膨胀散度"
+
+msgid "Preview Slice"
+msgstr "预览切片"
+
+msgid "Primary camera ray optical density"
+msgstr "主相机光线光学密度"
+
+msgid "Radial Burst"
+msgstr "径向爆发"
+
+msgid "Random seed / time jitter"
+msgstr "随机种子 / 时间抖动"
+
+msgid "Render 3D Pyro Volume with Eddington light scattering, directional shadows, 3D AO, and perspective raymarching"
+msgstr "使用 Eddington 多重散射、方向阴影、3D 环境光遮蔽与透视光线步进渲染 3D 火焰烟雾体积"
+
+msgid "Rotate Only"
+msgstr "仅旋转方向"
+
+msgid "Rotate/perturb 3D velocity direction with Houdini-style block disturbance for cauliflower plumes"
+msgstr "使用 Houdini 风格块扰动旋转/扰动 3D 速度方向以生成菜花状烟羽"
+
+msgid "Scatter Radius"
+msgstr "散射半径"
+
+msgid "Second-order limited 3D MacCormack advection preserving crisp billowing smoke"
+msgstr "二阶限幅 3D MacCormack 平流，保留锐利翻滚烟雾细节"
+
+msgid "Self-advect 3D Velocity field"
+msgstr "自平流 3D 速度场"
+
+msgid "Self-shadow optical density along light rays"
+msgstr "沿光线方向的自阴影光学密度"
+
+msgid "Simulation time step per frame in seconds"
+msgstr "每帧模拟时间步长（秒）"
+
+msgid "Sky / ambient fill color"
+msgstr "天空 / 环境补光颜色"
+
+msgid "Smoke density emission rate"
+msgstr "烟雾密度发射速率"
+
+msgid "Soot density generated per unit burned fuel"
+msgstr "燃烧单位燃料生成的炭烟密度"
+
+msgid "Target Field"
+msgstr "目标场"
+
+msgid "Target Offset"
+msgstr "目标偏移"
+
+msgid "Temperature multiplier for blackbody color ramp"
+msgstr "黑体色带温度乘数"
+
+msgid "Temperature released per unit burned fuel"
+msgstr "燃烧单位燃料释放的温度"
+
+msgid "Thermal cooling rate so outer smoke cools into dark billows while the core stays hot"
+msgstr "热冷却速率，使外层烟雾冷却成浓黑烟团而核心保持炽热"
+
+msgid "Thermal upward acceleration per unit temperature above ambient"
+msgstr "高于环境温度的单位温差所产生的上升加速度"
+
+msgid "Unconditionally stable CFL-substepped RK2 3D semi-Lagrangian advection"
+msgstr "无条件稳定的 CFL 子步 RK2 3D 半拉格朗日平流"
+
+msgid "Updated 3D Pyro Volume bundle after combustion"
+msgstr "燃烧反应后更新的 3D 火焰烟雾体积包"
+
+msgid "Velocity Noise"
+msgstr "速度噪波"
+
+msgid "Vertical 3D cylinder"
+msgstr "竖直 3D 圆柱体"
+
+msgid "Vertical camera elevation angle in degrees"
+msgstr "相机竖直仰角（度）"
+
+msgid "Vertical field of view in degrees"
+msgstr "竖直视野角度（度）"
+
+msgid "Weight disturbance by 3D Temperature"
+msgstr "按 3D 温度加权扰动"
+
+msgid "Weight disturbance by 3D smoke Density"
+msgstr "按 3D 烟雾密度加权扰动"
+
+msgid "Weight turbulence by 3D Temperature"
+msgstr "按 3D 温度加权湍流"
+
+msgid "Weight turbulence by 3D smoke Density"
+msgstr "按 3D 烟雾密度加权湍流"
+
+msgid "Which 3D field(s) to advect"
+msgstr "要进行平流的 3D 场"
+
+msgid "Z depth [0..1] for 2D slice preview, or < 0 for max depth projection"
+msgstr "二维切片预览的 Z 深度 [0..1]，小于 0 时执行最大深度投影"

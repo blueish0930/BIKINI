@@ -1,8 +1,8 @@
 # BIKINI
 
 BIKINI is a Blender branch for people who build things with nodes. It tracks Blender's daily builds
-and adds two new editors, one for textures and one for objects, plus a much wider set of geometry
-nodes. Feature notes, node documentation and the VEX Wrangle reference live on the documentation
+and adds a texture editor, a task editor, and a much wider set of geometry nodes — including a
+complete armature toolset. Feature notes, node documentation and the VEX Wrangle reference live on the documentation
 site; this repository is the source you can compile.
 
 - Documentation: <https://blueish0930.github.io/BIKINI/>
@@ -18,14 +18,16 @@ You build a texture as a graph — paint, SDF shapes, fractals, gradients, fluid
 rasterisation, baking, FFT — and the graph is evaluated on the GPU, so a large map such as an 8K
 set stays interactive while you change it in the editor.
 
-**An object editor.** The Object Editor is a node tree whose subject is the scene rather than the
-mesh. It creates and deletes objects and sets their transform, visibility, material slots,
-modifiers, parent and viewport display. Work that used to be a walk through property tabs becomes
-a graph you can read, copy and reuse.
+**A task editor.** The Task Editor is a node graph that executes rather than evaluates: it creates
+and converts objects, reads and writes properties, runs geometry and image node trees, calls
+operators, Python and shell commands, renders, and batches work with ForEach and Wedge loops.
+The scheduler pauses, resumes and logs every step, so a pipeline is something you can inspect
+instead of a script you have to trace.
 
 **Geometry nodes that reach further.** Much of the node set is aimed at effects that normally mean
 writing code: simulation, remeshing, parametrisation, geodesics, point-cloud reconstruction,
-optimal transport, sparse linear solvers, SDF and fractal primitives. That is what makes a paper's
+optimal transport, sparse linear solvers, SDF and fractal primitives. Armatures are geometry too:
+66 bone and rigging nodes cover constraints, capture, deformation, MotionClip and rigging helpers. That is what makes a paper's
 algorithm practical to rebuild as a graph. Bijective UV mapping, heat geodesics, RBF interpolation
 or quad remeshing are graph work here, not a plugin project.
 
@@ -60,8 +62,8 @@ Building BIKINI from this repository is described in [BUILDING.txt](BUILDING.txt
 
 # 中文
 
-BIKINI 是给用节点干活的人准备的 Blender 分支。它跟着 Blender 的每日构建走，在上面加了两个新编辑器
-——一个管纹理，一个管物体——以及范围大得多的几何节点。功能笔记、节点文档和 VEX Wrangle 参考都在
+BIKINI 是给用节点干活的人准备的 Blender 分支。它跟着 Blender 的每日构建走，在上面加了纹理编辑器、
+任务编辑器，以及范围大得多的几何节点——其中包括完整的骨骼工具。功能笔记、节点文档和 VEX Wrangle 参考都在
 文档站上；这个仓库是可以编译的源码。
 
 - 文档：<https://blueish0930.github.io/BIKINI/>
@@ -76,12 +78,13 @@ BIKINI 是给用节点干活的人准备的 Blender 分支。它跟着 Blender �
 SDF 形状、分形、渐变、流体、几何栅格化、烘焙、FFT——整张图在 GPU 上求值，所以 8K 这样的贴图集
 在编辑器里改参数时依然保持交互。
 
-**物体编辑器。** 物体编辑器的节点树管的是场景，不是网格。它负责创建和删除物体，设置变换、可见性、
-材质槽、修改器、父级和视图显示。以前要在属性面板里翻一圈才能做完的事，现在是一张能看懂、能复制、
-能复用的图。
+**任务编辑器。** 任务编辑器的节点图是显式执行的：创建与转换物体、读写属性、运行几何与图像节点树、
+调用操作符、Python 和命令行、渲染，并用 ForEach 与 Wedge 批量处理。调度器可以暂停、继续并记录
+每一步，管线变成能看懂的东西，而不是要追着读的脚本。
 
 **更进一步的几何节点。** 节点集里有很大一部分是冲着那些平时只能写代码的效果去的：模拟、重网格、
-参数化、测地距离、点云重建、最优传输、稀疏线性求解、SDF 与分形图元。正因为这些，把论文里的算法
+参数化、测地距离、点云重建、最优传输、稀疏线性求解、SDF 与分形图元。骨架也是几何：66 个骨骼与
+绑定节点覆盖约束、捕捉、变形、MotionClip 与绑定工具。正因为这些，把论文里的算法
 复现成一张图才变得可行——双射 UV、热测地、RBF 插值、四边重网格，在这里都是搭图的工作，而不是一个
 插件项目。
 

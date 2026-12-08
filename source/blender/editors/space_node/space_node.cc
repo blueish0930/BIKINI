@@ -49,6 +49,7 @@
 #include "BKE_idprop.hh"
 #include "BKE_layer.hh"
 #include "BKE_lib_id.hh"
+#include "BKE_library.hh"
 #include "BKE_lib_query.hh"
 #include "BKE_lib_remap.hh"
 #include "BKE_main.hh"
@@ -133,9 +134,10 @@
 
 namespace blender {
 
-/* Session memory: last node-editor tree type and last Image Process group. */
+/* Session memory: last node-editor tree type and last Image Process / Task Editor group. */
 static char g_last_node_tree_idname[64] = "";
 static int g_last_image_node_group_session_uid = 0;
+static int g_last_task_node_group_session_uid = 0;
 
 static void remember_node_editor_tree(const SpaceNode &snode)
 {
@@ -158,9 +160,31 @@ static void remember_node_editor_tree(const SpaceNode &snode)
      * does not re-stick the previous tree via ED_node_image_process_group_restore. */
     g_last_image_node_group_session_uid = 0;
   }
+
+  if (snode.selected_node_group && snode.selected_node_group->type == NTREE_TASK) {
+    g_last_task_node_group_session_uid = int(snode.selected_node_group->id.session_uid);
+  }
+  else if (snode.nodetree && snode.nodetree->type == NTREE_TASK) {
+    g_last_task_node_group_session_uid = int(snode.nodetree->id.session_uid);
+  }
+  else if (snode.edittree && snode.edittree->type == NTREE_TASK) {
+    g_last_task_node_group_session_uid = int(snode.edittree->id.session_uid);
+  }
+  else if (STREQ(snode.tree_idname, "TaskNodeTree")) {
+    /* User unlinked the active Task group (header X). Clear session memory so redraw
+     * does not re-stick the previous tree via ED_node_task_group_restore. */
+    g_last_task_node_group_session_uid = 0;
+  }
 }
 
 void ED_node_image_process_group_remember(const SpaceNode *snode)
+{
+  if (snode) {
+    remember_node_editor_tree(*snode);
+  }
+}
+
+void ED_node_task_group_remember(const SpaceNode *snode)
 {
   if (snode) {
     remember_node_editor_tree(*snode);
@@ -180,9 +204,27 @@ static bNodeTree *find_image_node_group_by_session_uid(Main *bmain, const int se
   return nullptr;
 }
 
+static bNodeTree *find_task_node_group_by_session_uid(Main *bmain, const int session_uid)
+{
+  if (!bmain || session_uid == 0) {
+    return nullptr;
+  }
+  for (bNodeTree &ntree : bmain->nodetrees) {
+    if (ntree.type == NTREE_TASK && int(ntree.id.session_uid) == session_uid) {
+      return &ntree;
+    }
+  }
+  return nullptr;
+}
+
 bNodeTree *ED_node_image_process_group_restore(Main *bmain)
 {
   return find_image_node_group_by_session_uid(bmain, g_last_image_node_group_session_uid);
+}
+
+bNodeTree *ED_node_task_group_restore(Main *bmain)
+{
+  return find_task_node_group_by_session_uid(bmain, g_last_task_node_group_session_uid);
 }
 
 /* ******************** tree path ********************* */
@@ -235,11 +277,12 @@ void ED_node_tree_start(ARegion *region, SpaceNode *snode, bNodeTree *ntree, ID 
   snode->id = id;
   snode->from = from;
 
-  if (ntree && ELEM(ntree->type, NTREE_IMAGE, NTREE_OBJECT)) {
+  if (ntree && ELEM(ntree->type, NTREE_IMAGE, NTREE_TASK)) {
     snode->selected_node_group = ntree;
   }
-  else if (STREQ(snode->tree_idname, "ImageNodeTree")) {
-    /* Explicit clear (unlink / empty start): drop Image group pointer so template_ID X sticks. */
+  else if (STREQ(snode->tree_idname, "ImageNodeTree") || STREQ(snode->tree_idname, "TaskNodeTree"))
+  {
+    /* Explicit clear (unlink / empty start): drop group pointer so template_ID X sticks. */
     snode->selected_node_group = nullptr;
   }
 
@@ -393,6 +436,10 @@ void ED_node_tree_path_get(SpaceNode *snode, char *value)
 void ED_node_set_active_viewer_key(SpaceNode *snode)
 {
   bNodeTreePath *path = snode->treepath.last();
+  /* Image Process changes the Viewer instance only on explicit activation. */
+  if (ED_node_is_image(snode)) {
+    return;
+  }
   if (snode->nodetree && path) {
     /* A change in active viewer may result in the change of the output node used by the
      * compositor, so we need to get notified about such changes. */
@@ -402,16 +449,6 @@ void ED_node_set_active_viewer_key(SpaceNode *snode)
       DEG_id_tag_update(&snode->nodetree->id, ID_RECALC_NTREE_OUTPUT);
       WM_main_add_notifier(NC_NODE, nullptr);
     }
-    /* Image Process: keep backdrop key in sync when path changes (enter/exit nest). */
-    if (snode->nodetree->type == NTREE_IMAGE &&
-        snode->nodetree->active_viewer_key.value != path->parent_key.value)
-    {
-      if (snode->runtime) {
-        snode->runtime->image_eval_dirty = true;
-      }
-      WM_main_add_notifier(NC_NODE | NA_EDITED, snode->nodetree);
-    }
-
     snode->nodetree->active_viewer_key = path->parent_key;
   }
 }
@@ -750,6 +787,9 @@ static std::optional<const ComputeContext *> compute_context_for_tree_path(
 
   for (const int i : tree_path.index_range().drop_back(1)) {
     bNodeTree *tree = tree_path[i]->nodetree;
+    if (tree == nullptr) {
+      return std::nullopt;
+    }
     const char *group_node_name = tree_path[i + 1]->node_name;
     const bNode *group_node = bke::node_find_node_by_name(*tree, group_node_name);
     if (group_node == nullptr) {
@@ -1107,6 +1147,15 @@ static void node_free(SpaceLink *sl)
 /* spacetype; init callback */
 static void node_init(wmWindowManager * /*wm*/, ScrArea * /*area*/) {}
 
+static bool node_task_dock_poll(const RegionPollParams *params)
+{
+  const SpaceNode *space = params->area->spacedata.first_as<SpaceNode>();
+  /* Old files can retain the former variable/debugger split regions. Keep their types
+   * registered for file compatibility, but give the entire column to the stacked panels. */
+  return STREQ(space->tree_idname, "TaskNodeTree") &&
+         params->region->regiontype == RGN_TYPE_CHANNELS;
+}
+
 static void node_exit(wmWindowManager *wm, ScrArea *area)
 {
   SpaceNode *snode = area->spacedata.first_as<SpaceNode>();
@@ -1152,76 +1201,6 @@ static void node_area_tag_image_process_dirty(SpaceNode *snode, ScrArea *area)
   ED_area_tag_refresh(area);
 }
 
-static bool image_node_is_time_dependent_type(const bNode &node)
-{
-  return node.is_type("GeometryNodeSimulationInput"_ustr) ||
-         node.is_type("GeometryNodeSimulationOutput"_ustr) ||
-         node.is_type("ImageNodeFluidSimInput"_ustr) ||
-         node.is_type("ImageNodeFluidSimOutput"_ustr) ||
-         node.is_type("ImageNodeSceneTime"_ustr) ||
-         node.is_type("ImageNodeSceneFrame"_ustr) || /* alias of Scene Time */
-         node.is_type("ImageNodeShaderToy"_ustr) ||  /* iTime from Scene Time */
-         node.is_type("ImageNodeCameraView"_ustr) || /* per-frame camera offscreen */
-         node.is_type("GeometryNodeInputSceneTime"_ustr) ||
-         node.is_type("CompositorNodeSceneTime"_ustr) ||
-         node.is_type("CompositorNodeTime"_ustr) ||
-         node.is_type("CompositorNodeMovieClip"_ustr) ||
-         node.is_type("CompositorNodeTrackPos"_ustr) ||
-         node.is_type("CompositorNodeStabilize"_ustr) ||
-         node.is_type("CompositorNodePlaneTrackDeform"_ustr) ||
-         node.is_type("CompositorNodeMovieDistortion"_ustr) ||
-         node.is_type("CompositorNodeKeyingScreen"_ustr);
-}
-
-/** True when walking backward from `terminal` hits a time-dependent node (or animated tree). */
-static bool image_terminal_demand_needs_frame(const bNodeTree &ntree, const bNode &terminal)
-{
-  ntree.ensure_topology_cache();
-  if (BKE_animdata_id_is_animated(&ntree.id)) {
-    return true;
-  }
-
-  Stack<const bNode *> stack;
-  Set<const bNode *> visited;
-  stack.push(&terminal);
-
-  while (!stack.is_empty()) {
-    const bNode *node = stack.pop();
-    if (!visited.add(node) || node->is_muted()) {
-      continue;
-    }
-
-    if (image_node_is_time_dependent_type(*node)) {
-      return true;
-    }
-
-    if (node->is_group() && node->id) {
-      /* Group body treated as opaque time dependency if the group tree is animated or has
-       * time nodes anywhere — conservative for nested demos. */
-      const bNodeTree &group = *reinterpret_cast<const bNodeTree *>(node->id);
-      if (BKE_animdata_id_is_animated(&group.id)) {
-        return true;
-      }
-      for (const bNode *gn : group.all_nodes()) {
-        if (!gn->is_muted() && image_node_is_time_dependent_type(*gn)) {
-          return true;
-        }
-      }
-    }
-
-    for (const bNodeSocket *input : node->input_sockets()) {
-      if (!input->is_available()) {
-        continue;
-      }
-      for (const bNodeSocket *from : input->logically_linked_sockets()) {
-        stack.push(&from->owner_node());
-      }
-    }
-  }
-
-  return false;
-}
-
 static bool image_node_is_viewer_type(const bNode &node)
 {
   return node.is_type("ImageNodeViewer"_ustr) || node.is_type("CompositorNodeViewer"_ustr);
@@ -1243,8 +1222,10 @@ static bool image_node_is_demand_terminal(const bNode &node)
   {
     return false;
   }
-  /* Active Viewer only (same as scheduler). */
-  if (image_node_is_viewer_type(node) && (node.flag & NODE_DO_OUTPUT) == 0) {
+  /* Active Viewer or any ImageNodeViewer with on-node preview enabled. */
+  if (image_node_is_viewer_type(node) && (node.flag & NODE_DO_OUTPUT) == 0 &&
+      (!node.is_type("ImageNodeViewer"_ustr) || (node.flag & NODE_PREVIEW) == 0))
+  {
     return false;
   }
   return true;
@@ -1355,25 +1336,6 @@ static Vector<int> image_tree_dirty_cook_terminals_forward(const bNodeTree &ntre
 }
 
 /**
- * Terminals (Viewer / Image Output) whose demand path needs the scene frame.
- * Used for partial frame cooks so Fluid preview does not re-evaluate independent modules.
- */
-static Vector<int> image_tree_frame_cook_terminals(const bNodeTree &ntree)
-{
-  ntree.ensure_topology_cache();
-  Vector<int> ids;
-  for (const bNode *node : ntree.all_nodes()) {
-    if (!image_node_is_demand_terminal(*node)) {
-      continue;
-    }
-    if (image_terminal_demand_needs_frame(ntree, *node)) {
-      ids.append(node->identifier);
-    }
-  }
-  return ids;
-}
-
-/**
  * Terminals whose demand graph includes any of the dirty node identifiers.
  * Used so editing one independent Image Output branch does not re-run Repeat/Sim multipass
  * on another branch. Combines forward (from dirty) and backward (from terminals) search.
@@ -1409,7 +1371,9 @@ static Vector<int> image_tree_active_viewer_terminals(const bNodeTree &ntree)
     if (!image_node_is_viewer_type(*node) || node->is_muted()) {
       continue;
     }
-    if ((node->flag & NODE_DO_OUTPUT) == 0) {
+    if ((node->flag & NODE_DO_OUTPUT) == 0 &&
+        (!node->is_type("ImageNodeViewer"_ustr) || (node->flag & NODE_PREVIEW) == 0))
+    {
       continue;
     }
     ids.append(node->identifier);
@@ -1463,11 +1427,35 @@ static void image_tree_merge_dirty_file_outputs(const bNodeTree &ntree,
 /** True when any demand terminal needs the scene frame. */
 static bool image_tree_demand_needs_frame(const bNodeTree &ntree)
 {
-  return !image_tree_frame_cook_terminals(ntree).is_empty() ||
+  return !ntreeImageNodesFrameCookTerminals(ntree).is_empty() ||
          BKE_animdata_id_is_animated(&ntree.id);
 }
 
-/** True when a notifier reference is this Image Process root / edit / selected group tree. */
+static bool node_tree_references_id_recursive(const bNodeTree &ntree,
+                                              const ID *ref,
+                                              Set<const bNodeTree *> &visited)
+{
+  if (!visited.add(&ntree)) {
+    return false;
+  }
+  if (&ntree.id == ref) {
+    return true;
+  }
+  for (const bNode &node : ntree.nodes) {
+    if (node.id && GS(node.id->name) == ID_NT) {
+      if (node.id == ref) {
+        return true;
+      }
+      const bNodeTree &child = *reinterpret_cast<const bNodeTree *>(node.id);
+      if (node_tree_references_id_recursive(child, ref, visited)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** True when a notifier reference is this Image Process root / edit / selected / referenced tree. */
 static bool image_process_notifier_targets_tree(const SpaceNode *snode, const void *reference)
 {
   if (!snode || !reference) {
@@ -1485,6 +1473,12 @@ static bool image_process_notifier_targets_tree(const SpaceNode *snode, const vo
   }
   if (snode->selected_node_group && ref == &snode->selected_node_group->id) {
     return true;
+  }
+  if (snode->nodetree) {
+    Set<const bNodeTree *> visited;
+    if (node_tree_references_id_recursive(*snode->nodetree, ref, visited)) {
+      return true;
+    }
   }
   return false;
 }
@@ -1516,11 +1510,12 @@ static void node_area_listener(const wmSpaceTypeListenerParams *params)
           break;
         }
         case ND_FRAME:
-          /* Image Process: refresh only — node_area_refresh does a *partial* frame cook for
-           * terminals whose demand path needs time (Fluid/Sim), not a full-tree dirty. */
+          /* Frame cooks are owned by the scene callback. Refresh context and overlays
+           * without dirtying or advancing the simulation again. */
           if (ED_node_is_image(snode)) {
             if (snode->nodetree && image_tree_demand_needs_frame(*snode->nodetree)) {
               ED_area_tag_refresh(area);
+              ED_region_tag_redraw(BKE_area_find_region_type(area, RGN_TYPE_WINDOW));
             }
           }
           else {
@@ -1570,7 +1565,7 @@ static void node_area_listener(const wmSpaceTypeListenerParams *params)
           node_area_tag_tree_recalc(snode, area);
         }
       }
-      else if (ED_node_is_geometry(snode) || ED_node_is_object(snode)) {
+      else if (ED_node_is_geometry(snode) || ED_node_is_task(snode)) {
         if (wmn->data == ND_MODIFIER) {
           /* Rather strict check: only redraw when the reference matches current editor's ID, */
           if (ED_node_is_geometry(snode) &&
@@ -1582,11 +1577,29 @@ static void node_area_listener(const wmSpaceTypeListenerParams *params)
           ED_area_tag_redraw(area);
         }
       }
+      else if (ED_node_is_image(snode)) {
+        if (ELEM(wmn->data, ND_MODIFIER, ND_TRANSFORM, ND_DRAW) && snode->nodetree) {
+          snode->nodetree->ensure_topology_cache();
+          bool has_scene_geo_node = false;
+          for (const bNode *n : snode->nodetree->all_nodes()) {
+            if (n->is_type("ImageNodeImportGeo"_ustr) ||
+                n->is_type("ImageNodeImportPoints"_ustr) ||
+                n->is_type("ImageNodeCameraView"_ustr))
+            {
+              has_scene_geo_node = true;
+              break;
+            }
+          }
+          if (has_scene_geo_node) {
+            node_area_tag_image_process_dirty(snode, area);
+          }
+        }
+      }
       break;
     case NC_SPACE:
       if (wmn->data == ND_SPACE_NODE) {
-        /* Space settings / path: refresh context, but do not force Image Process recook. */
-        if (ED_node_is_image(snode)) {
+        /* Space settings / path: refresh context, but do not force Image/Task recook. */
+        if (ED_node_is_image(snode) || ED_node_is_task(snode)) {
           ED_area_tag_refresh(area);
           ED_area_tag_redraw(area);
         }
@@ -1618,7 +1631,7 @@ static void node_area_listener(const wmSpaceTypeListenerParams *params)
           node_area_tag_tree_recalc(snode, area);
         }
       }
-      else if (wmn->action == NA_SELECTED) {
+      else if (wmn->action == NA_SELECTED || wmn->data == ND_DISPLAY) {
         ED_area_tag_redraw(area);
       }
       break;
@@ -1626,10 +1639,11 @@ static void node_area_listener(const wmSpaceTypeListenerParams *params)
       switch (wmn->data) {
         case ND_ANIMPLAY:
         case ND_ANIMATION_PLAYBACK:
-          /* Same as ND_FRAME: partial frame cook via refresh, not full dirty. */
+          /* Same as ND_FRAME: refresh after the scene-owned frame cook. */
           if (ED_node_is_image(snode)) {
             if (snode->nodetree && image_tree_demand_needs_frame(*snode->nodetree)) {
               ED_area_tag_refresh(area);
+              ED_region_tag_redraw(BKE_area_find_region_type(area, RGN_TYPE_WINDOW));
             }
           }
           else {
@@ -1720,7 +1734,11 @@ static void node_area_refresh(const bContext *C, ScrArea *area)
    * Viewer/Bake nodes — not only when backdrop is enabled. */
   SpaceNode *snode = CTX_wm_space_node(C);
   if (snode && ED_node_is_image(snode) && snode->nodetree && snode->runtime) {
-    if ((snode->flag & SNODE_BACKDRAW) || image_tree_needs_evaluation(*snode->nodetree)) {
+    const bool nested_viewer = snode->edittree && snode->edittree != snode->nodetree &&
+                               !image_tree_active_viewer_terminals(*snode->edittree).is_empty();
+    if ((snode->flag & SNODE_BACKDRAW) || nested_viewer ||
+        image_tree_needs_evaluation(*snode->nodetree))
+    {
       Main *bmain = CTX_data_main(C);
       Scene *scene = CTX_data_scene(C);
       if (bmain && scene) {
@@ -1735,16 +1753,21 @@ static void node_area_refresh(const bContext *C, ScrArea *area)
          * - Property edit → only terminals that demand-reach the dirty node(s).
          *   Independent Repeat→Image Output is NOT scheduled.
          * - Link/topology change or first cook → all demand terminals (or partial when ids known).
-         * - Frame-only → time-dependent terminals only. */
+         * - Frame-only → already evaluated by the scene frame-change callback. */
         Vector<int> cook_terminals;
         bool use_terminal_filter = false;
+        bool viewer_only = false;
 
         if (full_dirty) {
+          const uint edit_uid = snode->edittree ? snode->edittree->id.session_uid : ntree.id.session_uid;
+          /* Add the edit-tree entry before holding a reference into the dirty-state map. */
+          if (edit_uid != ntree.id.session_uid) {
+            image_process_tree_dirty_state(edit_uid);
+          }
           ImageProcessTreeDirtyState &dirty = image_process_tree_dirty_state(ntree.id.session_uid);
           /* Merge edit-tree dirty (nested group property edits). */
-          if (snode->edittree && snode->edittree != &ntree) {
-            ImageProcessTreeDirtyState &edit_dirty = image_process_tree_dirty_state(
-                snode->edittree->id.session_uid);
+          if (edit_uid != ntree.id.session_uid) {
+            const ImageProcessTreeDirtyState &edit_dirty = image_process_tree_dirty_state(edit_uid);
             if (edit_dirty.topology_dirty) {
               dirty.topology_dirty = true;
             }
@@ -1792,19 +1815,7 @@ static void node_area_refresh(const bContext *C, ScrArea *area)
            * Even when the previewed node also feeds Image Output, do not re-write Image
            * datablocks — that path downloads full textures and freezes the UI. */
           if (!first_cook && dirty.viewer_preview_only) {
-            cook_terminals = image_tree_active_viewer_terminals(ntree);
-            if (cook_terminals.is_empty()) {
-              image_process_tree_dirty_state_clear(ntree.id.session_uid);
-              if (snode->edittree) {
-                image_process_tree_dirty_state_clear(snode->edittree->id.session_uid);
-              }
-              snode->runtime->image_eval_dirty = false;
-              if (frame_changed) {
-                snode->runtime->image_eval_frame = cfra;
-              }
-              return;
-            }
-            use_terminal_filter = true;
+            viewer_only = true;
           }
           /* Known dirty nodes → partial cook of only demand-reaching terminals.
            * Applies to property edits AND structural edits on a known node (e.g. Rasterize
@@ -1827,7 +1838,7 @@ static void node_area_refresh(const bContext *C, ScrArea *area)
                * demand the dirty nodes. Do not fall back to the active Viewer when the
                * dirty nodes are unused: Ctrl+G of an unconnected branch would recook. */
               image_tree_merge_dirty_file_outputs(ntree, dirty_ids, cook_terminals);
-              if (cook_terminals.is_empty()) {
+              if (cook_terminals.is_empty() && !nested_viewer) {
                 /* No Viewer / Bake / File Output depends on the dirty nodes — nothing to show. */
                 image_process_tree_dirty_state_clear(ntree.id.session_uid);
                 if (snode->edittree) {
@@ -1839,7 +1850,7 @@ static void node_area_refresh(const bContext *C, ScrArea *area)
                 }
                 return;
               }
-              use_terminal_filter = true;
+              use_terminal_filter = !cook_terminals.is_empty();
             }
             /* else: first cook, or topology with unknown scope (no dirty ids) → full cook. */
           }
@@ -1848,16 +1859,18 @@ static void node_area_refresh(const bContext *C, ScrArea *area)
           if (!frame_changed) {
             return;
           }
-          cook_terminals = image_tree_frame_cook_terminals(ntree);
-          if (cook_terminals.is_empty()) {
-            snode->runtime->image_eval_frame = cfra;
-            return;
-          }
-          use_terminal_filter = true;
+          /* Scene frame-change evaluation owns time-dependent cooks, including when this
+           * editor is closed. Refreshing an editor must not advance simulation twice,
+           * but we must still redraw the window so the updated Viewer backdrop & previews show. */
+          snode->runtime->image_eval_frame = cfra;
+          ED_region_tag_redraw(BKE_area_find_region_type(area, RGN_TYPE_WINDOW));
+          return;
         }
 
-        const int2 resolution = int2(math::max(1, snode->image_resolution[0]),
-                                     math::max(1, snode->image_resolution[1]));
+        const int2 resolution = (ntree.image_resolution[0] > 0 && ntree.image_resolution[1] > 0) ?
+                                    int2(ntree.image_resolution[0], ntree.image_resolution[1]) :
+                                    int2(math::max(1, snode->image_resolution[0]),
+                                         math::max(1, snode->image_resolution[1]));
         bool used_gpu = false;
 
         if (use_terminal_filter) {
@@ -1867,7 +1880,9 @@ static void node_area_refresh(const bContext *C, ScrArea *area)
           compositor::image_process_clear_terminal_filter();
         }
 
-        ntreeImageNodesEvaluate(*bmain, *scene, ntree, &used_gpu, resolution);
+        const bool profile = (snode->overlay.flag & SN_OVERLAY_SHOW_OVERLAYS) &&
+                             (snode->overlay.flag & SN_OVERLAY_SHOW_TIMINGS);
+        ntreeImageNodesEvaluate(*bmain, *scene, ntree, &used_gpu, resolution, profile, viewer_only);
         compositor::image_process_clear_terminal_filter();
 
         image_process_tree_dirty_state_clear(ntree.id.session_uid);
@@ -1917,8 +1932,11 @@ static void node_buttons_region_init(wmWindowManager *wm, ARegion *region)
   WM_event_add_keymap_handler(&region->runtime->handlers, keymap);
 }
 
+static void node_task_variable_dropboxes_ensure();
+
 static void node_buttons_region_draw(const bContext *C, ARegion *region)
 {
+  node_task_variable_dropboxes_ensure();
   ED_region_panels(C, region);
 }
 
@@ -2251,6 +2269,84 @@ static std::string node_interface_item_drop_tooltip_all(bContext * /*C*/,
                                                         wmDropBox * /*drop*/)
 {
   return TIP_("Add Group Input");
+}
+
+static bool node_task_variable_drop_poll_base(bContext *C, wmDrag *drag)
+{
+  if (drag->type != WM_DRAG_RNA || !drag->poin) {
+    return false;
+  }
+  const PointerRNA &ptr = *static_cast<PointerRNA *>(drag->poin);
+  const SpaceNode *space = CTX_wm_space_node(C);
+  if (!RNA_struct_is_a(ptr.type, RNA_NodeTaskVariable) || !space || !space->edittree ||
+      space->edittree->type != NTREE_TASK || ptr.owner_id != &space->edittree->id ||
+      !ID_IS_EDITABLE(ptr.owner_id)) {
+    return false;
+  }
+  /* Reject stale collection items, e.g. after a variable was removed during a drag. */
+  for (int i = 0; i < space->edittree->task_variables_num; i++) {
+    if (&space->edittree->task_variables[i] == ptr.data) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool node_task_variable_drop_poll_get(bContext *C, wmDrag *drag, const wmEvent *event)
+{
+  return (event->modifier & KM_CTRL) && !(event->modifier & KM_ALT) &&
+         node_task_variable_drop_poll_base(C, drag);
+}
+
+static bool node_task_variable_drop_poll_set(bContext *C, wmDrag *drag, const wmEvent *event)
+{
+  return (event->modifier & KM_ALT) && node_task_variable_drop_poll_base(C, drag);
+}
+
+static bool node_task_variable_drop_poll_choose(bContext *C, wmDrag *drag, const wmEvent *event)
+{
+  return !(event->modifier & (KM_CTRL | KM_ALT)) &&
+         node_task_variable_drop_poll_base(C, drag);
+}
+
+static void node_task_variable_drop_copy(bContext *C, wmDrag *drag, wmDropBox *drop, int action)
+{
+  const PointerRNA &ptr = *static_cast<PointerRNA *>(drag->poin);
+  const NodeTaskVariable *variable = static_cast<NodeTaskVariable *>(ptr.data);
+  const SpaceNode *space = CTX_wm_space_node(C);
+  RNA_string_set(drop->ptr, "variable_name", variable->name);
+  RNA_string_set(drop->ptr, "tree_name", space->edittree->id.name + 2);
+  RNA_enum_set(drop->ptr, "action", action);
+}
+
+static void node_task_variable_drop_copy_choose(bContext *C, wmDrag *drag, wmDropBox *drop)
+{
+  node_task_variable_drop_copy(C, drag, drop, 0);
+}
+static void node_task_variable_drop_copy_get(bContext *C, wmDrag *drag, wmDropBox *drop)
+{
+  node_task_variable_drop_copy(C, drag, drop, 1);
+}
+static void node_task_variable_drop_copy_set(bContext *C, wmDrag *drag, wmDropBox *drop)
+{
+  node_task_variable_drop_copy(C, drag, drop, 2);
+}
+
+/* Built-in Python operators are registered after the initial space drop-box pass.
+ * Register this bridge on first UI draw, when its operator type is available. */
+static void node_task_variable_dropboxes_ensure()
+{
+  static bool registered = false;
+  if (registered || !WM_operatortype_find("NODE_OT_task_variable_drop", true)) return;
+  ListBaseT<wmDropBox> *lb = WM_dropboxmap_find("Node Editor", SPACE_NODE, RGN_TYPE_WINDOW);
+
+  WM_dropbox_add(lb, "NODE_OT_task_variable_drop", node_task_variable_drop_poll_choose,
+                node_task_variable_drop_copy_choose, nullptr, nullptr);
+  WM_dropbox_add(lb, "NODE_OT_task_variable_drop", node_task_variable_drop_poll_get,
+                node_task_variable_drop_copy_get, nullptr, nullptr);
+  WM_dropbox_add(lb, "NODE_OT_task_variable_drop", node_task_variable_drop_poll_set,
+                node_task_variable_drop_copy_set, nullptr, nullptr);
+  registered = true;
 }
 
 /* this region dropbox definition */
@@ -2685,6 +2781,17 @@ static void node_foreach_id(SpaceLink *space_link, LibraryForeachIDData *data)
     }
   }
 
+  if (path != nullptr && path->nodetree == nullptr) {
+    if (!is_readonly) {
+      for (bNodeTreePath *path_next; path; path = path_next) {
+        path_next = path->next;
+        BLI_remlink(&snode->treepath, path);
+        MEM_delete(path);
+      }
+    }
+    path = nullptr;
+  }
+
   if (path != nullptr) {
     for (path = path->next; path != nullptr; path = path->next) {
       BLI_assert(path->nodetree != nullptr);
@@ -2810,13 +2917,7 @@ static void node_asset_shelf_region_init(wmWindowManager *wm, ARegion *region)
   asset::shelf::region_init(wm, region);
 }
 
-/**
- * Persistent offscreen + GPUViewport for Camera View.
- * Reuse avoids create/destroy every cook; still uses proven ImBuf float readback (stable color).
- *
- * IMPORTANT: Do NOT free GPU resources in a static destructor — on Blender exit the GPU/DRW
- * context is already torn down and free() crashes. Leak at process exit is fine.
- */
+/** Persistent offscreen and viewport for Camera View. Released during GPU session cleanup. */
 struct ImageProcessCameraViewCache {
   GPUOffScreen *ofs = nullptr;
   GPUViewport *viewport = nullptr;
@@ -2825,7 +2926,7 @@ struct ImageProcessCameraViewCache {
 
   void free_gpu_runtime()
   {
-    /* Only call while a GPU context is active (resize path). */
+    /* Resize and session cleanup both run with a GPU context. */
     if (viewport) {
       GPU_viewport_free(viewport);
       viewport = nullptr;
@@ -2911,489 +3012,34 @@ static ImBuf *image_process_camera_view_draw_cached(Depsgraph *depsgraph,
                                                err_out);
 }
 
-/**
- * Isolated UV plane + ortho camera for Render Material.
- *
- * Material is copied into this Main (embedded nodetree + Color→Surface wrapped as Emission).
- * GPU offscreen is created per cook (nullptr ofs/viewport) so LookdevWorld is destroyed while
- * the ImBuf cache is still alive — do not persist GPUViewport across WM_exit.
- */
-struct ImageProcessRenderMaterialScratch {
-  Main *bmain = nullptr;
-  Scene *scene = nullptr;
-  ViewLayer *view_layer = nullptr;
-  Object *plane = nullptr;
-  Object *camera = nullptr;
-  Object *sun = nullptr;
-  Mesh *mesh = nullptr;
-  World *world = nullptr;
-  Material *mat_copy = nullptr;
-  Material *assigned_src = nullptr;
-  Depsgraph *depsgraph = nullptr;
-  Render *render = nullptr;
-  uint64_t shader_key = 0;
-  int cache_w = 0;
-  int cache_h = 0;
-  Vector<float> cache_pixels;
-};
-
-static ImageProcessRenderMaterialScratch &image_process_render_material_scratch()
+static bool image_process_camera_view_draw_gpu(Depsgraph *depsgraph,
+                                               Scene *scene,
+                                               eDrawType draw_type,
+                                               Object *camera,
+                                               int width,
+                                               int height,
+                                               eV3DOffscreenDrawFlag draw_flags,
+                                               int alpha_mode,
+                                               ImageProcessCameraViewGPUOut *r_out,
+                                               char err_out[256])
 {
-  static ImageProcessRenderMaterialScratch scratch;
-  return scratch;
-}
-
-static uint64_t hash_mix(uint64_t h, uint64_t v)
-{
-  h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
-  return h;
-}
-
-static uint64_t hash_float(uint64_t h, const float v)
-{
-  uint32_t bits = 0;
-  memcpy(&bits, &v, sizeof(bits));
-  return hash_mix(h, bits);
-}
-
-static uint64_t hash_material_shader(const Material *ma, const int cfra)
-{
-  uint64_t h = uint64_t(ma->id.session_uid);
-  h = hash_mix(h, uint64_t(uint32_t(cfra)));
-  h = hash_mix(h, uint64_t(ma->use_nodes));
-  h = hash_float(h, ma->r);
-  h = hash_float(h, ma->g);
-  h = hash_float(h, ma->b);
-  h = hash_float(h, ma->roughness);
-  h = hash_float(h, ma->metallic);
-  if (!ma->nodetree) {
-    return h;
-  }
-  bNodeTree &ntree = *ma->nodetree;
-  ntree.ensure_topology_cache();
-  h = hash_mix(h, uint64_t(ntree.all_nodes().size()));
-  h = hash_mix(h, uint64_t(ntree.all_links().size()));
-  for (const bNode *node : ntree.all_nodes()) {
-    h = hash_mix(h, uint64_t(node->type_legacy));
-    h = hash_mix(h, uint64_t(uint32_t(node->custom1)));
-    h = hash_mix(h, uint64_t(uint32_t(node->custom2)));
-    if (node->id) {
-      h = hash_mix(h, uint64_t(node->id->session_uid));
-    }
-    for (const bNodeSocket *sock : node->input_sockets()) {
-      if (!sock->default_value) {
-        continue;
-      }
-      switch (eNodeSocketDatatype(sock->type)) {
-        case SOCK_FLOAT:
-          h = hash_float(h, sock->default_value_typed<bNodeSocketValueFloat>()->value);
-          break;
-        case SOCK_INT:
-          h = hash_mix(h, uint64_t(uint32_t(sock->default_value_typed<bNodeSocketValueInt>()->value)));
-          break;
-        case SOCK_BOOLEAN:
-          h = hash_mix(h, uint64_t(sock->default_value_typed<bNodeSocketValueBoolean>()->value));
-          break;
-        case SOCK_VECTOR: {
-          const float *v = sock->default_value_typed<bNodeSocketValueVector>()->value;
-          h = hash_float(h, v[0]);
-          h = hash_float(h, v[1]);
-          h = hash_float(h, v[2]);
-          break;
-        }
-        case SOCK_RGBA: {
-          const float *v = sock->default_value_typed<bNodeSocketValueRGBA>()->value;
-          h = hash_float(h, v[0]);
-          h = hash_float(h, v[1]);
-          h = hash_float(h, v[2]);
-          h = hash_float(h, v[3]);
-          break;
-        }
-        default:
-          break;
-      }
-    }
-  }
-  return h;
-}
-
-static void wrap_non_shader_surface(Main *bmain, Material *mat)
-{
-  bNodeTree *ntree = mat->nodetree;
-  if (!ntree || !mat->use_nodes) {
-    return;
-  }
-  ntree->ensure_topology_cache();
-  Vector<bNodeLink *> to_wrap;
-  for (bNodeLink *link : ntree->all_links()) {
-    if (link->tosock && link->tosock->type == SOCK_SHADER && link->fromsock &&
-        link->fromsock->type != SOCK_SHADER && link->tonode &&
-        link->tonode->type_legacy == SH_NODE_OUTPUT_MATERIAL)
-    {
-      to_wrap.append(link);
-    }
-  }
-  if (to_wrap.is_empty()) {
-    return;
-  }
-  for (bNodeLink *link : to_wrap) {
-    bNode *fromnode = link->fromnode;
-    bNodeSocket *fromsock = link->fromsock;
-    bNode *tonode = link->tonode;
-    bNodeSocket *tosock = link->tosock;
-    bke::node_remove_link(ntree, *link);
-    bNode *emission = bke::node_add_static_node(nullptr, *ntree, SH_NODE_EMISSION);
-    bNodeSocket *color_in = bke::node_find_socket(*emission, SOCK_IN, "Color"_ustr);
-    bNodeSocket *str_in = bke::node_find_socket(*emission, SOCK_IN, "Strength"_ustr);
-    bNodeSocket *em_out = bke::node_find_socket(*emission, SOCK_OUT, "Emission"_ustr);
-    if (str_in) {
-      str_in->default_value_typed<bNodeSocketValueFloat>()->value = 1.0f;
-    }
-    if (fromnode && fromsock && color_in && em_out && tonode && tosock) {
-      bke::node_add_link(*ntree, *fromnode, *fromsock, *emission, *color_in);
-      bke::node_add_link(*ntree, *emission, *em_out, *tonode, *tosock);
-    }
-  }
-  BKE_ntree_update_after_single_tree_change(*bmain, *ntree);
-}
-
-static void replace_material_nodetree(Main *bmain, Material *dst, const Material *src)
-{
-  dst->use_nodes = src->use_nodes;
-  dst->r = src->r;
-  dst->g = src->g;
-  dst->b = src->b;
-  dst->a = src->a;
-  dst->roughness = src->roughness;
-  dst->metallic = src->metallic;
-  dst->spec = src->spec;
-  if (dst->nodetree) {
-    bke::node_tree_free_embedded_tree(dst->nodetree);
-    MEM_delete(dst->nodetree);
-    dst->nodetree = nullptr;
-  }
-  if (src->nodetree) {
-    dst->nodetree = bke::node_tree_copy_tree_ex(*src->nodetree, nullptr, false);
-    dst->nodetree->owner_id = &dst->id;
-  }
-  wrap_non_shader_surface(bmain, dst);
-}
-
-static Mesh *render_material_make_uv_plane_mesh(Main *bmain)
-{
-  Mesh *mesh_dst = BKE_mesh_add(bmain, "Plane");
-  /* 2x2 verts, size 2: a single quad on XY in [-1, 1] with UV 0-1. */
-  Mesh *mesh_src = geometry::create_grid_mesh(2, 2, 2.0f, 2.0f, "UVMap");
-  BKE_mesh_nomain_to_mesh(mesh_src, mesh_dst, nullptr);
-  mesh_dst->uv_maps_active_set("UVMap");
-  mesh_dst->uv_maps_default_set("UVMap");
-  return mesh_dst;
-}
-
-static void render_material_sync_object_matrix(Object *ob)
-{
-  if (!ob || !ob->runtime) {
-    return;
-  }
-  float mat[4][4];
-  BKE_object_to_mat4(ob, mat);
-  copy_m4_m4(ob->runtime->object_to_world.ptr(), mat);
-  invert_m4_m4(ob->runtime->world_to_object.ptr(), mat);
-}
-
-static bool render_material_ensure_scene(ImageProcessRenderMaterialScratch &s)
-{
-  if (s.bmain && s.scene && s.view_layer && s.plane && s.camera && s.depsgraph) {
-    return true;
-  }
-
-  s.bmain = BKE_main_new();
-  s.scene = BKE_scene_add(s.bmain, "RenderMaterial");
-  s.view_layer = static_cast<ViewLayer *>(s.scene->view_layers.first());
-  if (!s.view_layer) {
+  ImageProcessCameraViewCache &cache = image_process_camera_view_cache();
+  if (!cache.ensure(width, height, err_out) ||
+      !ED_view3d_draw_camera_to_offscreen(depsgraph,
+                                         scene,
+                                         draw_type,
+                                         camera,
+                                         draw_flags,
+                                         alpha_mode,
+                                         *cache.ofs,
+                                         *cache.viewport,
+                                         err_out))
+  {
     return false;
   }
-
-  STRNCPY_UTF8(s.scene->r.engine, RE_engine_id_BLENDER_EEVEE);
-  s.scene->r.alphamode = R_ALPHAPREMUL;
-  s.scene->display.shading.type = OB_MATERIAL;
-
-  s.world = BKE_world_add(s.bmain, "World");
-  s.world->horr = s.world->horg = s.world->horb = 0.0f;
-  s.world->sun_threshold = 0.0f;
-  s.world->flag &= ~WO_USE_SUN_SHADOW;
-  if (s.world->nodetree) {
-    bNodeTree &ntree = *s.world->nodetree;
-    bNode *background = bke::node_add_static_node(nullptr, ntree, SH_NODE_BACKGROUND);
-    bNode *output = bke::node_add_static_node(nullptr, ntree, SH_NODE_OUTPUT_WORLD);
-    if (background && output) {
-      bNodeSocket *bg_out = bke::node_find_socket(*background, SOCK_OUT, "Background"_ustr);
-      bNodeSocket *surf_in = bke::node_find_socket(*output, SOCK_IN, "Surface"_ustr);
-      bNodeSocket *col_in = bke::node_find_socket(*background, SOCK_IN, "Color"_ustr);
-      bNodeSocket *str_in = bke::node_find_socket(*background, SOCK_IN, "Strength"_ustr);
-      if (bg_out && surf_in) {
-        bke::node_add_link(ntree, *background, *bg_out, *output, *surf_in);
-      }
-      if (col_in) {
-        float *col = col_in->default_value_typed<bNodeSocketValueRGBA>()->value;
-        col[0] = col[1] = col[2] = 0.0f;
-        col[3] = 1.0f;
-      }
-      if (str_in) {
-        str_in->default_value_typed<bNodeSocketValueFloat>()->value = 0.0f;
-      }
-    }
-    BKE_ntree_update_after_single_tree_change(*s.bmain, ntree);
-  }
-  s.scene->world = s.world;
-
-  s.mesh = render_material_make_uv_plane_mesh(s.bmain);
-  s.plane = BKE_object_add_for_data(
-      s.bmain, s.scene, s.view_layer, OB_MESH, "Plane", &s.mesh->id, true);
-  s.plane->color[0] = s.plane->color[1] = s.plane->color[2] = s.plane->color[3] = 1.0f;
-  s.plane->loc[0] = s.plane->loc[1] = s.plane->loc[2] = 0.0f;
-  s.plane->rot[0] = s.plane->rot[1] = s.plane->rot[2] = 0.0f;
-  s.plane->scale[0] = s.plane->scale[1] = s.plane->scale[2] = 1.0f;
-  s.plane->rotmode = ROT_MODE_EUL;
-
-  s.camera = BKE_object_add(s.bmain, s.scene, s.view_layer, OB_CAMERA, "Camera");
-  Camera *cam = id_cast<Camera *>(s.camera->data);
-  s.camera->loc[0] = 0.0f;
-  s.camera->loc[1] = 0.0f;
-  s.camera->loc[2] = 1.0f;
-  s.camera->rot[0] = s.camera->rot[1] = s.camera->rot[2] = 0.0f;
-  s.camera->rotmode = ROT_MODE_EUL;
-  cam->type = CAM_ORTHO;
-  cam->ortho_scale = 2.0f;
-  cam->sensor_fit = CAMERA_SENSOR_FIT_AUTO;
-  cam->clip_start = 0.01f;
-  cam->clip_end = 100.0f;
-  cam->flag &= ~CAM_SHOWPASSEPARTOUT;
-  s.scene->camera = s.camera;
-
-  s.sun = BKE_object_add(s.bmain, s.scene, s.view_layer, OB_LAMP, "Sun");
-  Light *la = id_cast<Light *>(s.sun->data);
-  la->type = LA_SUN;
-  la->energy = 4.0f;
-  la->mode &= ~LA_SHADOW;
-  s.sun->loc[0] = 0.0f;
-  s.sun->loc[1] = 0.0f;
-  s.sun->loc[2] = 5.0f;
-  s.sun->rot[0] = s.sun->rot[1] = s.sun->rot[2] = 0.0f;
-  s.sun->rotmode = ROT_MODE_EUL;
-
-  BKE_view_layer_synced_ensure(*s.bmain, s.scene, s.view_layer);
-  for (Base &base : *BKE_view_layer_object_bases_get(s.view_layer)) {
-    base.flag |= BASE_ENABLED_AND_MAYBE_VISIBLE_IN_VIEWPORT | BASE_ENABLED_VIEWPORT |
-                 BASE_ENABLED_RENDER;
-  }
-  s.depsgraph = DEG_graph_new(s.bmain, s.scene, s.view_layer, DAG_EVAL_VIEWPORT);
-  DEG_graph_build_from_view_layer(s.depsgraph);
-  BKE_scene_graph_update_tagged(s.depsgraph, s.bmain);
-  return true;
-}
-
-static bool render_material_sync(ImageProcessRenderMaterialScratch &s,
-                                 Material *src,
-                                 const uint64_t shader_key)
-{
-  const bool new_id = (s.assigned_src != src) || (s.mat_copy == nullptr);
-  if (new_id) {
-    if (s.mesh && s.mesh->mat && s.mesh->totcol > 0) {
-      s.mesh->mat[0] = nullptr;
-    }
-    if (s.mat_copy) {
-      BKE_id_free(s.bmain, s.mat_copy);
-      s.mat_copy = nullptr;
-    }
-    s.mat_copy = id_cast<Material *>(BKE_id_copy_ex(
-        s.bmain, &src->id, nullptr, LIB_ID_CREATE_LOCAL | LIB_ID_COPY_NO_ANIMDATA));
-    if (!s.mat_copy) {
-      s.assigned_src = nullptr;
-      return false;
-    }
-    wrap_non_shader_surface(s.bmain, s.mat_copy);
-    BKE_object_material_assign_single_obdata(s.bmain, s.plane, s.mat_copy, 1);
-    s.plane->actcol = 1;
-    s.assigned_src = src;
-    DEG_graph_tag_relations_update(s.depsgraph);
-  }
-  else if (s.shader_key != shader_key) {
-    replace_material_nodetree(s.bmain, s.mat_copy, src);
-    DEG_id_tag_update(&s.mat_copy->id, ID_RECALC_SHADING);
-  }
-  s.shader_key = shader_key;
-  return s.mat_copy != nullptr;
-}
-
-/** Engine preview of the UV plane. Not the 3D Viewport lookdev (that showed studio HDRI). */
-static ImBuf *render_material_engine_preview(ImageProcessRenderMaterialScratch &s,
-                                             const int width,
-                                             const int height,
-                                             char err_out[256])
-{
-  render_material_sync_object_matrix(s.plane);
-  render_material_sync_object_matrix(s.camera);
-  render_material_sync_object_matrix(s.sun);
-
-  s.scene->r.xsch = width;
-  s.scene->r.ysch = height;
-  s.scene->r.size = 100;
-  s.scene->r.alphamode = R_ALPHAPREMUL;
-  s.scene->r.scemode |= R_BUTS_PREVIEW;
-  s.scene->r.scemode &= ~(R_MATNODE_PREVIEW | R_TEXNODE_PREVIEW | R_NO_IMAGE_LOAD);
-  STRNCPY_UTF8(s.scene->r.engine, RE_engine_id_BLENDER_EEVEE);
-  s.scene->display.render_aa = SCE_DISPLAY_AA_SAMPLES_8;
-
-  if (!s.render) {
-    s.render = RE_NewRender(&s);
-  }
-  RE_ClearResult(s.render);
-  RE_PreviewRender(s.render, s.bmain, s.scene);
-
-  RenderResult rr;
-  RE_AcquireResultImage(s.render, &rr, 0);
-  ImBuf *ibuf = nullptr;
-  if (rr.ibuf) {
-    ibuf = IMB_dupImBuf(rr.ibuf);
-  }
-  RE_ReleaseResultImage(s.render);
-
-  if (ibuf && !ibuf->float_buffer.data && ibuf->byte_buffer.data) {
-    IMB_float_from_byte(ibuf);
-  }
-  if (!ibuf || !ibuf->float_buffer.data) {
-    if (ibuf) {
-      IMB_freeImBuf(ibuf);
-    }
-    if (err_out) {
-      BLI_strncpy(err_out, "Render Material: engine preview produced no image", 256);
-    }
-    return nullptr;
-  }
-  return ibuf;
-}
-
-static ImBuf *image_process_render_material_draw(Main * /*user_bmain*/,
-                                                 Scene *user_scene,
-                                                 Material *material,
-                                                 int width,
-                                                 int height,
-                                                 char err_out[256])
-{
-  if (!material) {
-    if (err_out) {
-      BLI_strncpy(err_out, "Render Material: no material", 256);
-    }
-    return nullptr;
-  }
-  width = math::max(width, 1);
-  height = math::max(height, 1);
-
-  ImageProcessRenderMaterialScratch &s = image_process_render_material_scratch();
-  if (!render_material_ensure_scene(s)) {
-    if (err_out) {
-      BLI_strncpy(err_out, "Render Material: failed to create preview scene", 256);
-    }
-    return nullptr;
-  }
-
-  const int cfra = user_scene ? user_scene->r.cfra : 0;
-  if (user_scene) {
-    s.scene->r.cfra = user_scene->r.cfra;
-  }
-  s.scene->r.alphamode = R_ALPHAPREMUL;
-  s.scene->display.shading.type = OB_MATERIAL;
-
-  const uint64_t shader_key = hash_material_shader(material, cfra);
-  if (s.shader_key == shader_key && s.cache_w == width && s.cache_h == height &&
-      !s.cache_pixels.is_empty())
-  {
-    ImBuf *cached = IMB_allocImBuf(uint(width), uint(height), ImBufFlags::FloatData);
-    if (cached && cached->float_data_for_write()) {
-      memcpy(cached->float_data_for_write(),
-             s.cache_pixels.data(),
-             size_t(width) * size_t(height) * 4 * sizeof(float));
-      return cached;
-    }
-    if (cached) {
-      IMB_freeImBuf(cached);
-    }
-  }
-
-  s.plane->loc[0] = s.plane->loc[1] = s.plane->loc[2] = 0.0f;
-  s.plane->rot[0] = s.plane->rot[1] = s.plane->rot[2] = 0.0f;
-  s.plane->scale[0] = s.plane->scale[1] = s.plane->scale[2] = 1.0f;
-  s.camera->loc[0] = 0.0f;
-  s.camera->loc[1] = 0.0f;
-  s.camera->loc[2] = 1.0f;
-  s.camera->rot[0] = s.camera->rot[1] = s.camera->rot[2] = 0.0f;
-  Camera *cam = id_cast<Camera *>(s.camera->data);
-  cam->type = CAM_ORTHO;
-  cam->ortho_scale = 2.0f;
-
-  if (!render_material_sync(s, material, shader_key)) {
-    if (err_out) {
-      BLI_strncpy(err_out, "Render Material: failed to copy material", 256);
-    }
-    return nullptr;
-  }
-
-  DEG_id_tag_update(&s.plane->id, ID_RECALC_TRANSFORM | ID_RECALC_GEOMETRY | ID_RECALC_SHADING);
-  DEG_id_tag_update(&s.camera->id, ID_RECALC_TRANSFORM | ID_RECALC_PARAMETERS);
-  if (s.sun) {
-    DEG_id_tag_update(&s.sun->id, ID_RECALC_TRANSFORM);
-  }
-  if (s.mat_copy) {
-    DEG_id_tag_update(&s.mat_copy->id, ID_RECALC_SHADING);
-  }
-  BKE_scene_graph_update_tagged(s.depsgraph, s.bmain);
-
-  ImBuf *ibuf = render_material_engine_preview(s, width, height, err_out);
-  if (ibuf && ibuf->float_buffer.data) {
-    const int channels = (ibuf->channels > 0) ? ibuf->channels : 4;
-    if (ibuf->x == width && ibuf->y == height && channels == 4) {
-      s.cache_w = width;
-      s.cache_h = height;
-      s.cache_pixels.reinitialize(size_t(width) * size_t(height) * 4);
-      memcpy(s.cache_pixels.data(),
-             ibuf->float_buffer.data,
-             s.cache_pixels.size() * sizeof(float));
-    }
-  }
-  return ibuf;
-}
-
-static void render_material_scratch_free()
-{
-  ImageProcessRenderMaterialScratch &s = image_process_render_material_scratch();
-  s.cache_pixels.clear();
-  s.cache_w = s.cache_h = 0;
-  s.shader_key = 0;
-  if (s.render) {
-    RE_FreeRender(s.render);
-    s.render = nullptr;
-  }
-  if (s.mesh && s.mesh->mat && s.mesh->totcol > 0) {
-    s.mesh->mat[0] = nullptr;
-  }
-  s.mat_copy = nullptr;
-  s.assigned_src = nullptr;
-  if (s.depsgraph) {
-    DEG_graph_free(s.depsgraph);
-    s.depsgraph = nullptr;
-  }
-  if (s.bmain) {
-    BKE_main_free(s.bmain);
-    s.bmain = nullptr;
-  }
-  s.scene = nullptr;
-  s.view_layer = nullptr;
-  s.plane = nullptr;
-  s.camera = nullptr;
-  s.sun = nullptr;
-  s.world = nullptr;
-  s.mesh = nullptr;
+  r_out->color = GPU_offscreen_color_texture(cache.ofs);
+  r_out->size = int2(width, height);
+  return r_out->color != nullptr;
 }
 
 }  // namespace ed::space_node
@@ -3405,9 +3051,10 @@ void ED_spacetype_node()
 
   /* Image Process Camera View: same viewport offscreen API, with resource reuse. */
   image_process_view3d_fn = image_process_camera_view_draw_cached;
-  image_process_camera_view_render_gpu_fn = nullptr;
-  image_process_render_material_fn = image_process_render_material_draw;
-  image_process_render_material_free_fn = render_material_scratch_free;
+  image_process_camera_view_render_gpu_fn = image_process_camera_view_draw_gpu;
+  image_process_offscreen_free_fn = [] {
+    image_process_camera_view_cache().free_gpu_runtime();
+  };
 
   std::unique_ptr<SpaceType> st = std::make_unique<SpaceType>();
   ARegionType *art;
@@ -3510,6 +3157,20 @@ void ED_spacetype_node()
 
   node_tree_interface_panel_register(art);
   node_modal_keymap_panel_register(art);
+
+  /* One scrolling Task column, plus hidden legacy split-region types for saved layouts. */
+  for (const int type : {RGN_TYPE_CHANNELS, RGN_TYPE_TOOL_PROPS, RGN_TYPE_EXECUTE}) {
+    art = MEM_new_zeroed<ARegionType>("Task blueprint pane");
+    art->regionid = type;
+    art->prefsizex = 320;
+    art->prefsizey = type == RGN_TYPE_TOOL_PROPS ? 500 : 180;
+    art->keymapflag = ED_KEYMAP_UI;
+    art->poll = node_task_dock_poll;
+    art->listener = node_region_listener;
+    art->init = node_buttons_region_init;
+    art->draw = node_buttons_region_draw;
+    BLI_addhead(&st->regiontypes, art);
+  }
 
   /* regions: toolbar */
   art = MEM_new_zeroed<ARegionType>("spacetype view3d tools region");

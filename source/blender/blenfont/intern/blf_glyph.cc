@@ -1537,17 +1537,21 @@ void blf_glyph_draw(FontBLF *font, GlyphCacheBLF *gc, GlyphBLF *g, const int x, 
       int w = font->tex_size_max;
       int h = bitmap_len / w + 1;
 
+      gpu::Texture *texture = GPU_texture_create_2d(
+          __func__, w, h, 1, gpu::TextureFormat::UNORM_8, GPU_TEXTURE_USAGE_SHADER_READ, nullptr);
+      if (texture == nullptr) {
+        /* Keep cached glyphs drawable and let the new glyph retry on the next draw. */
+        return;
+      }
+
       gc->bitmap_len_alloc = w * h;
       gc->bitmap_result = static_cast<char *>(
           MEM_realloc_uninitialized(gc->bitmap_result, size_t(gc->bitmap_len_alloc)));
 
-      /* Keep in sync with the texture. */
       if (gc->texture) {
         GPU_texture_free(gc->texture);
       }
-      gc->texture = GPU_texture_create_2d(
-          __func__, w, h, 1, gpu::TextureFormat::UNORM_8, GPU_TEXTURE_USAGE_SHADER_READ, nullptr);
-
+      gc->texture = texture;
       gc->bitmap_len_landed = 0;
     }
 

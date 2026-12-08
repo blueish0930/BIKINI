@@ -15,7 +15,7 @@
  */
 GPU_SHADER_CREATE_INFO(compositor_geo_sdf_raster)
 VERTEX_IN(0, float2, pos_ndc)
-FRAGMENT_OUT(0, float4, out_occupancy)
+FRAGMENT_OUT(0, float, out_occupancy)
 VERTEX_SOURCE("compositor_geo_sdf_raster_vert.glsl")
 FRAGMENT_SOURCE("compositor_geo_sdf_raster_frag.glsl")
 DO_STATIC_COMPILATION()

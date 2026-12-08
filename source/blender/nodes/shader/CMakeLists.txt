@@ -71,6 +71,7 @@ set(SRC
   nodes/node_shader_light_path.cc
   nodes/node_shader_map_range.cc
   nodes/node_shader_mapping.cc
+  nodes/node_shader_material.cc
   nodes/node_shader_math.cc
   nodes/node_shader_mix.cc
   nodes/node_shader_mix_rgb.cc

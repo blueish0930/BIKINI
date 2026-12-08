@@ -43,7 +43,6 @@ static const EnumPropertyItem node_cryptomatte_layer_name_items[] = {
 #  include "NOD_image_points.hh"
 #  include "NOD_compositor_file_output.hh"
 #  include "NOD_image_bake.hh"
-#  include "NOD_image_fluid.hh"
 
 #  include "RE_engine.h"
 
@@ -1089,6 +1088,25 @@ static void def_cmp_viewer(BlenderRNA * /*brna*/, StructRNA *srna)
   RNA_def_property_update(prop, NC_NODE | ND_DISPLAY, nullptr);
 }
 
+static void def_img_viewer(BlenderRNA *brna, StructRNA *srna)
+{
+  def_cmp_viewer(brna, srna);
+
+  static const EnumPropertyItem preview_mode_items[] = {
+      {0, "CANVAS_SIZE", 0, "Canvas Size", "Frame the image on the editor canvas resolution"},
+      {1, "STRETCH", 0, "Stretch", "Stretch both X and Y to fill the preview box"},
+      {2, "FIT", 0, "Fit", "Fill the longer side of the preview box while keeping aspect ratio"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+  PropertyRNA *prop = RNA_def_property(srna, "preview_mode", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_sdna(prop, nullptr, "custom2");
+  RNA_def_property_enum_items(prop, preview_mode_items);
+  RNA_def_property_enum_default(prop, 0);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Preview Mode", "How the preview thumbnail fits inside the node");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
+}
+
 static void def_cmp_keyingscreen(BlenderRNA * /*brna*/, StructRNA *srna)
 {
   PropertyRNA *prop;
@@ -1378,7 +1396,7 @@ void RNA_def_nodes_compositor(BlenderRNA *brna)
   define("CompositorNode", "CompositorNodeGroup", def_group);
 
   /* BIKINI: Image (GPU Texture Editor) and Object node types defined in this file. */
-  define("ImageNode", "ImageNodeViewer", def_cmp_viewer);
+  define("ImageNode", "ImageNodeViewer", def_img_viewer);
 
   /* clang-format on */
 }

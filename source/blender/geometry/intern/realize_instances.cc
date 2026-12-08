@@ -23,6 +23,7 @@
 #include "BKE_attribute.hh"
 #include "BKE_curves.hh"
 #include "BKE_customdata.hh"
+#include "BKE_armature_geometry.hh"
 #include "BKE_geometry_nodes_gizmos_transforms.hh"
 #include "BKE_grease_pencil.hh"
 #include "BKE_grease_pencil_fills.hh"
@@ -297,6 +298,12 @@ struct GatherTasks {
   Vector<RealizeCurveTask> curve_tasks;
   Vector<RealizeGreasePencilTask> grease_pencil_tasks;
   Vector<RealizeEditDataTask> edit_data_tasks;
+
+  struct RealizeArmatureTask {
+    ImplicitSharingPtr<const bke::ArmatureComponent> component;
+    float4x4 transform;
+  };
+  Vector<RealizeArmatureTask> armature_tasks;
 
   /* Volumes only have very simple support currently. Only the first found volume is put into the
    * output. */
@@ -897,6 +904,16 @@ static void gather_realize_tasks_recursive(GatherTasksInfo &gather_info,
             component);
         if (edit_component->gizmo_edit_hints_ || edit_component->curves_edit_hints_) {
           gather_info.r_tasks.edit_data_tasks.append({edit_component, base_transform});
+        }
+        break;
+      }
+      case bke::GeometryComponent::Type::Armature: {
+        const auto *armature_component = static_cast<const bke::ArmatureComponent *>(component);
+        if (armature_component->get() != nullptr && armature_component->get()->bones_num() > 0) {
+          armature_component->add_user();
+          gather_info.r_tasks.armature_tasks.append(
+              {ImplicitSharingPtr<const bke::ArmatureComponent>(armature_component),
+               base_transform});
         }
         break;
       }
@@ -2858,6 +2875,116 @@ static void execute_realize_grease_pencil_tasks(
 
 /** \} */
 
+static void execute_realize_armature_tasks(const Span<GatherTasks::RealizeArmatureTask> tasks,
+                                           bke::GeometrySet &r_realized_geometry)
+{
+  if (tasks.is_empty()) {
+    return;
+  }
+
+  int total_bones = 0;
+  for (const GatherTasks::RealizeArmatureTask &task : tasks) {
+    total_bones += task.component->get()->bones_num();
+  }
+  if (total_bones == 0) {
+    return;
+  }
+
+  auto dst_armature = std::make_unique<bke::ArmatureGeometry>(total_bones);
+  MutableSpan<std::string> dst_names = dst_armature->names_for_write();
+  MutableSpan<int> dst_parents = dst_armature->parent_indices_for_write();
+  MutableSpan<float4x4> dst_rest = dst_armature->rest_transforms_for_write();
+  MutableSpan<float4x4> dst_world = dst_armature->world_transforms_for_write();
+
+  bool any_custom_shapes = false;
+  for (const GatherTasks::RealizeArmatureTask &task : tasks) {
+    if (!task.component->get()->custom_shape_geometries().is_empty()) {
+      any_custom_shapes = true;
+      break;
+    }
+  }
+  MutableSpan<int> dst_shape_geom_indices;
+  if (any_custom_shapes) {
+    dst_shape_geom_indices = dst_armature->bone_shape_geometry_indices_for_write();
+  }
+
+  bke::GeometrySet::GatheredAttributes custom_attrs;
+  for (const GatherTasks::RealizeArmatureTask &task : tasks) {
+    task.component->attributes()->foreach_attribute([&](const bke::AttributeIter &iter) {
+      if (ELEM(iter.name, "parent_index", "rest_transform", "world_transform")) {
+        return;
+      }
+      if (any_custom_shapes && iter.name == "bone_shape_geometry_index") {
+        return;
+      }
+      custom_attrs.add(iter.name, {iter.domain, iter.data_type});
+    });
+  }
+
+  int offset = 0;
+  for (const GatherTasks::RealizeArmatureTask &task : tasks) {
+    const bke::ArmatureGeometry &src = *task.component->get();
+    const int n = src.bones_num();
+    const int shape_geo_offset = dst_armature->custom_shape_geometries().size();
+    for (const bke::GeometrySet &shape_geo : src.custom_shape_geometries()) {
+      dst_armature->add_custom_shape_geometry(shape_geo);
+    }
+
+    const Span<std::string> src_names = src.names();
+    const Span<int> src_parents = src.parent_indices();
+    const Span<float4x4> src_rest = src.rest_transforms();
+    const Span<float4x4> src_world = src.world_transforms();
+    const VArray<int> src_shape_indices = any_custom_shapes ? src.bone_shape_geometry_indices() :
+                                                              VArray<int>();
+
+    for (const int i : IndexRange(n)) {
+      dst_names[offset + i] = src_names[i];
+      const int p = (i < src_parents.size()) ? src_parents[i] : -1;
+      dst_parents[offset + i] = (p >= 0 && p < n) ? (p + offset) : -1;
+      dst_rest[offset + i] = task.transform *
+                             ((i < src_rest.size()) ? src_rest[i] : float4x4::identity());
+      dst_world[offset + i] = task.transform *
+                              ((i < src_world.size()) ? src_world[i] : float4x4::identity());
+      if (any_custom_shapes) {
+        const int src_shape_idx = src_shape_indices[i];
+        dst_shape_geom_indices[offset + i] = (src_shape_idx >= 0) ?
+                                                 (src_shape_idx + shape_geo_offset) :
+                                                 -1;
+      }
+    }
+    offset += n;
+  }
+
+  bke::MutableAttributeAccessor dst_attributes = dst_armature->attributes_for_write();
+  for (const int attr_i : custom_attrs.names.index_range()) {
+    const StringRef name = custom_attrs.names[attr_i];
+    const bke::AttributeDomainAndType &kind = custom_attrs.kinds[attr_i];
+    bke::GSpanAttributeWriter dst_writer = dst_attributes.lookup_or_add_for_write_only_span(
+        name, kind.domain, kind.data_type);
+    if (!dst_writer) {
+      continue;
+    }
+    const CPPType &cpp_type = bke::attribute_type_to_cpp_type(kind.data_type);
+    int attr_offset = 0;
+    for (const GatherTasks::RealizeArmatureTask &task : tasks) {
+      const bke::ArmatureGeometry &src = *task.component->get();
+      const int n = src.bones_num();
+      GVArray src_attr = *src.attributes().lookup_or_default(
+          name, kind.domain, kind.data_type, nullptr);
+      GVArraySpan src_span{src_attr};
+      if (n > 0 && src_span.data() != nullptr) {
+        cpp_type.copy_construct_n(src_span.data(), dst_writer.span[attr_offset], n);
+      }
+      attr_offset += n;
+    }
+    dst_writer.finish();
+  }
+
+  dst_armature->tag_names_changed();
+  dst_armature->tag_topology_changed();
+  r_realized_geometry.replace_armature(dst_armature.release());
+}
+
 /* -------------------------------------------------------------------- */
 /** \name Edit Data
  * \{ */
@@ -3057,6 +3184,7 @@ RealizeInstancesResult realize_instances(bke::GeometrySet geometry_set,
                                         all_grease_pencils_info.attributes,
                                         result);
     execute_realize_edit_data_tasks(gather_info.r_tasks.edit_data_tasks, result.geometry);
+    execute_realize_armature_tasks(gather_info.r_tasks.armature_tasks, result.geometry);
   });
   if (gather_info.r_tasks.first_volume) {
     result.geometry.add(*gather_info.r_tasks.first_volume);

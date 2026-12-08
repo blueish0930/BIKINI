@@ -403,7 +403,7 @@ static IndexMask apply_row_filter(const SpreadsheetRowFilter &row_filter,
     }
   }
   else if (column_data.type().is<bke::InstanceReference>()) {
-    const StringRef value = row_filter.value_string;
+    const StringRef value = row_filter.value_string ? row_filter.value_string : "";
     return apply_filter_operation(
         column_data.typed<bke::InstanceReference>(),
         [&](const bke::InstanceReference cell) {
@@ -424,6 +424,14 @@ static IndexMask apply_row_filter(const SpreadsheetRowFilter &row_filter,
           BLI_assert_unreachable();
           return false;
         },
+        prev_mask,
+        memory);
+  }
+  else if (column_data.type().is<std::string>()) {
+    const StringRef value = row_filter.value_string ? row_filter.value_string : "";
+    return apply_filter_operation(
+        column_data.typed<std::string>(),
+        [&](const std::string &cell) { return cell == value; },
         prev_mask,
         memory);
   }

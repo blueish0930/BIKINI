@@ -731,6 +731,9 @@ void GPU_texture_swizzle_set(gpu::Texture *texture, const char swizzle[4])
 
 void GPU_texture_free(gpu::Texture *texture)
 {
+  if (texture == nullptr) {
+    return;
+  }
   Texture *tex = texture;
   tex->refcount--;
 

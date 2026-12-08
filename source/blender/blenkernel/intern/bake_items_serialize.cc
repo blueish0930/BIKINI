@@ -7,6 +7,7 @@
  */
 
 #include "BKE_anonymous_attribute_id.hh"
+#include "BKE_armature_geometry.hh"
 #include "BKE_attribute_legacy_convert.hh"
 #include "BKE_bake_attribute_field.hh"
 #include "BKE_bake_items_serialize.hh"
@@ -1178,6 +1179,41 @@ static std::optional<GeometrySet> load_geometry(const DictionaryValue &io_geomet
                                                 const BlobReadSharing &blob_sharing)
 {
   GeometrySet geometry;
+  if (const auto *io_armature = io_geometry.lookup_dict("armature")) {
+    const auto *io_names = io_armature->lookup_array("names");
+    const auto *io_attributes = io_armature->lookup_array("attributes");
+    if (!io_names || !io_attributes || io_names->elements().size() > INT_MAX) {
+      return std::nullopt;
+    }
+    auto armature = std::make_unique<ArmatureGeometry>();
+    armature->resize(io_names->elements().size());
+    MutableSpan<std::string> names = armature->names_for_write();
+    for (const int i : names.index_range()) {
+      const auto *name = io_names->elements()[i]->as_string_value();
+      if (!name) {
+        return std::nullopt;
+      }
+      names[i] = name->value();
+    }
+    auto attributes = armature->attributes_for_write();
+    if (!load_attributes(*io_attributes, attributes, blob_reader, blob_sharing)) {
+      return std::nullopt;
+    }
+    if (const auto *shapes = io_armature->lookup_array("custom_shapes")) {
+      for (const auto &shape : shapes->elements()) {
+        const auto *io_shape = shape->as_dictionary_value();
+        if (!io_shape) {
+          return std::nullopt;
+        }
+        std::optional<GeometrySet> geometry = load_geometry(*io_shape, blob_reader, blob_sharing);
+        if (!geometry) {
+          return std::nullopt;
+        }
+        armature->add_custom_shape_geometry(std::move(*geometry));
+      }
+    }
+    geometry.replace_armature(armature.release());
+  }
   if (io_geometry.lookup("mesh")) {
     Mesh *mesh = try_load_mesh(io_geometry, blob_reader, blob_sharing);
     if (!mesh) {
@@ -1346,6 +1382,21 @@ static std::shared_ptr<DictionaryValue> serialize_geometry_set(const GeometrySet
                                                                BlobWriteSharing &blob_sharing)
 {
   auto io_geometry = std::make_shared<DictionaryValue>();
+  if (const ArmatureGeometry *armature = geometry.get_armature()) {
+    auto io_armature = io_geometry->append_dict("armature");
+    auto io_names = io_armature->append_array("names");
+    for (const std::string &name : armature->names()) {
+      io_names->append_str(name);
+    }
+    io_armature->append("attributes",
+                       serialize_attributes(armature->attributes(), blob_writer, blob_sharing, {}));
+    if (!armature->custom_shape_geometries().is_empty()) {
+      auto io_shapes = io_armature->append_array("custom_shapes");
+      for (const GeometrySet &shape : armature->custom_shape_geometries()) {
+        io_shapes->append(serialize_geometry_set(shape, blob_writer, blob_sharing));
+      }
+    }
+  }
   if (geometry.has_mesh()) {
     const Mesh &mesh = *geometry.get_mesh();
     auto io_mesh = io_geometry->append_dict("mesh");

@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 #include "BLI_index_range.hh"
+#include "BLI_math_base.hh"
 #include "BLI_math_color_c.hh"
 #include "BLI_math_vector_types.hh"
 #include "BLI_task.hh"
@@ -121,9 +122,11 @@ static int2 compute_preview_size(int2 size)
 {
   const int greater_dimension_size = 128;
   if (size.x > size.y) {
-    return int2(greater_dimension_size, int(greater_dimension_size * (float(size.y) / size.x)));
+    return int2(greater_dimension_size,
+                math::max(1, int(greater_dimension_size * (float(size.y) / size.x))));
   }
-  return int2(int(greater_dimension_size * (float(size.x) / size.y)), greater_dimension_size);
+  return int2(math::max(1, int(greater_dimension_size * (float(size.x) / size.y))),
+              greater_dimension_size);
 }
 
 ImBuf *compute_preview(Context &context, const Result &input)

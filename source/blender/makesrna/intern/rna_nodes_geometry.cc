@@ -86,6 +86,8 @@ const EnumPropertyItem rna_enum_node_grease_pencil_stroke_type_items[] = {
 
 #ifdef RNA_RUNTIME
 
+#  include <cmath>
+
 #  include "NOD_geo_bake.hh"
 #  include "NOD_geo_capture_attribute.hh"
 #  include "NOD_geo_closure_to_list.hh"
@@ -106,7 +108,7 @@ namespace blender {
 using nodes::BakeItemsAccessor;
 using nodes::CaptureAttributeItemsAccessor;
 using nodes::ImageBakeItemsAccessor;
-using nodes::FluidColorItemsAccessor;
+using nodes::ImageCacheItemsAccessor;
 using nodes::ClosureToListItemsAccessor;
 using nodes::CombineListItemsAccessor;
 using nodes::FieldToGridItemsAccessor;
@@ -354,6 +356,89 @@ static const EnumPropertyItem *rna_ImageBakeImage_color_space_itemf(bContext * /
   return items;
 }
 
+static void rna_ImageCache_ensure_init(bNode *node)
+{
+  if (!(node->custom2 & nodes::IMAGE_CACHE_FLAG_PROPS_INIT)) {
+    node->custom1 = int16_t(nodes::ImageCacheBakeMode::Still);
+    node->custom2 |= nodes::IMAGE_CACHE_FLAG_PROPS_INIT;
+    node->custom3 = 1.0f;
+    node->custom4 = 60.0f;
+  }
+}
+
+static int rna_ImageCache_bake_mode_get(PointerRNA *ptr)
+{
+  bNode *node = ptr->data_as<bNode>();
+  if (!(node->custom2 & nodes::IMAGE_CACHE_FLAG_PROPS_INIT)) {
+    return int(nodes::ImageCacheBakeMode::Still);
+  }
+  return (node->custom1 == int16_t(nodes::ImageCacheBakeMode::Animation)) ?
+             int(nodes::ImageCacheBakeMode::Animation) :
+             int(nodes::ImageCacheBakeMode::Still);
+}
+
+static void rna_ImageCache_bake_mode_set(PointerRNA *ptr, int value)
+{
+  bNode *node = ptr->data_as<bNode>();
+  rna_ImageCache_ensure_init(node);
+  node->custom1 = int16_t(value == int(nodes::ImageCacheBakeMode::Animation) ?
+                              nodes::ImageCacheBakeMode::Animation :
+                              nodes::ImageCacheBakeMode::Still);
+}
+
+static bool rna_ImageCache_use_custom_range_get(PointerRNA *ptr)
+{
+  bNode *node = ptr->data_as<bNode>();
+  if (!(node->custom2 & nodes::IMAGE_CACHE_FLAG_PROPS_INIT)) {
+    return false;
+  }
+  return (node->custom2 & nodes::IMAGE_CACHE_FLAG_CUSTOM_RANGE) != 0;
+}
+
+static void rna_ImageCache_use_custom_range_set(PointerRNA *ptr, bool value)
+{
+  bNode *node = ptr->data_as<bNode>();
+  rna_ImageCache_ensure_init(node);
+  if (value) {
+    node->custom2 |= nodes::IMAGE_CACHE_FLAG_CUSTOM_RANGE;
+  }
+  else {
+    node->custom2 &= ~nodes::IMAGE_CACHE_FLAG_CUSTOM_RANGE;
+  }
+}
+
+static int rna_ImageCache_frame_start_get(PointerRNA *ptr)
+{
+  bNode *node = ptr->data_as<bNode>();
+  if (!(node->custom2 & nodes::IMAGE_CACHE_FLAG_PROPS_INIT)) {
+    return 1;
+  }
+  return int(std::lround(node->custom3));
+}
+
+static void rna_ImageCache_frame_start_set(PointerRNA *ptr, int value)
+{
+  bNode *node = ptr->data_as<bNode>();
+  rna_ImageCache_ensure_init(node);
+  node->custom3 = float(value);
+}
+
+static int rna_ImageCache_frame_end_get(PointerRNA *ptr)
+{
+  bNode *node = ptr->data_as<bNode>();
+  if (!(node->custom2 & nodes::IMAGE_CACHE_FLAG_PROPS_INIT)) {
+    return 60;
+  }
+  return int(std::lround(node->custom4));
+}
+
+static void rna_ImageCache_frame_end_set(PointerRNA *ptr, int value)
+{
+  bNode *node = ptr->data_as<bNode>();
+  rna_ImageCache_ensure_init(node);
+  node->custom4 = float(value);
+}
+
 static NodeEnumItem *rna_NodeMenuSwitchItems_new(ID *id,
                                                  bNode *node,
                                                  Main *bmain,
@@ -463,17 +548,14 @@ void rna_GeometryNodeModalKeymapItem_update(Main *bmain, Scene *scene, PointerRN
   rna_NodeTree_update_asset(bmain, scene, ptr);
 }
 
-/** Image Process Import Geo: only COP-Import Geo* locked Geometry groups. */
+/** Image Process Import Geometry: allow any standard GeometryNodeTree (exclude legacy Import Points). */
 static bool rna_ImageImportGeo_node_tree_poll(PointerRNA * /*ptr*/, const PointerRNA value)
 {
   const bNodeTree *ngroup = static_cast<const bNodeTree *>(value.data);
   if (!ngroup || ngroup->type != NTREE_GEOMETRY) {
     return false;
   }
-  if (nodes::image_points::is_import_geo_geometry_tree(*ngroup)) {
-    return true;
-  }
-  return nodes::image_points::is_import_geo_tree_name(ngroup->id.name + 2);
+  return !nodes::image_points::is_import_points_geometry_tree(*ngroup);
 }
 
 static void rna_ImageImportGeo_node_tree_set(PointerRNA *ptr,
@@ -483,24 +565,22 @@ static void rna_ImageImportGeo_node_tree_set(PointerRNA *ptr,
   bNode *node = ptr->data_as<bNode>();
   bNodeTree *ngroup = static_cast<bNodeTree *>(value.data);
 
-  if (ngroup) {
-    if (ngroup->type != NTREE_GEOMETRY ||
-        !(nodes::image_points::is_import_geo_geometry_tree(*ngroup) ||
-          nodes::image_points::is_import_geo_tree_name(ngroup->id.name + 2)))
-    {
-      return;
-    }
+  if (ngroup && (ngroup->type != NTREE_GEOMETRY ||
+                 nodes::image_points::is_import_points_geometry_tree(*ngroup)))
+  {
+    return;
+  }
+  if (node->id == reinterpret_cast<ID *>(ngroup)) {
+    return;
   }
 
   if (node->id) {
     id_us_min(node->id);
-    node->id = nullptr;
   }
   if (ngroup) {
-    node->id = &ngroup->id;
-    id_us_plus(node->id);
-    nodes::image_points::lock_import_geo_geometry_tree(*ngroup);
+    id_us_plus(&ngroup->id);
   }
+  node->id = reinterpret_cast<ID *>(ngroup);
 }
 
 /** Image Process Import Points: only COP-Import Point* locked Geometry groups. */
@@ -543,19 +623,6 @@ static void rna_ImageImportPoints_node_tree_set(PointerRNA *ptr,
     /* Ensure lock + fixed interface when user assigns an existing COP group. */
     nodes::image_points::lock_import_points_geometry_tree(*ngroup);
   }
-}
-
-/**
- * Solver param edits (slider drag while paused):
- * Do NOT wipe the GPU cache here — invalidate_after(INT_MIN) freed textures and
- * forced a cold multi-frame re-sim on every drag (lag + noise explosion).
- * execute_gpu_pavel detects solver_key mismatch, keeps the last GPU snapshot
- * for display-only (hold_display), and applies new params on the next real
- * frame advance or start-frame reseed.
- */
-static void rna_NodeImageFluid_solver_update(Main *bmain, Scene * /*scene*/, PointerRNA *ptr)
-{
-  rna_Node_update(bmain, nullptr, ptr);
 }
 
 }  // namespace blender
@@ -805,242 +872,10 @@ static void def_geo_simulation_input(BlenderRNA *brna, StructRNA *srna)
   def_common_zone_input(brna, srna);
 }
 
-static void def_image_fluid_sim_input(BlenderRNA *brna, StructRNA *srna)
+static void def_image_sim_zone_input(BlenderRNA *brna, StructRNA *srna)
 {
-  RNA_def_struct_sdna_from(srna, "NodeImageFluidSimInput", "storage");
+  RNA_def_struct_sdna_from(srna, "NodeImageSimZoneInput", "storage");
   def_common_zone_input(brna, srna);
-}
-
-static void rna_def_image_fluid_color_item(BlenderRNA *brna)
-{
-  StructRNA *srna = RNA_def_struct(brna, "NodeImageFluidColorItem", nullptr);
-  RNA_def_struct_ui_text(srna, "Fluid Color Item", "Color field simulated in the fluid zone");
-  RNA_def_struct_sdna(srna, "NodeImageFluidColorItem");
-  rna_def_node_item_array_socket_item_common(srna, "FluidColorItemsAccessor", false);
-}
-
-static void rna_def_image_fluid_color_items(BlenderRNA *brna)
-{
-  StructRNA *srna = RNA_def_struct(brna, "NodeImageFluidColorItems", nullptr);
-  RNA_def_struct_sdna(srna, "bNode");
-  RNA_def_struct_ui_text(srna, "Items", "Collection of fluid color fields");
-  rna_def_node_item_array_new_with_socket_and_name(
-      srna, "NodeImageFluidColorItem", "FluidColorItemsAccessor");
-  rna_def_node_item_array_common_functions(srna, "NodeImageFluidColorItem", "FluidColorItemsAccessor");
-}
-
-static const EnumPropertyItem rna_enum_image_fluid_boundary_items[] = {
-    {NODE_IMAGE_FLUID_BOUNDARY_OUTFLOW,
-     "OUTFLOW",
-     0,
-     "Flow Out",
-     "Open edge: fluid and dye leave the domain"},
-    {NODE_IMAGE_FLUID_BOUNDARY_WRAP,
-     "WRAP",
-     0,
-     "Wrap",
-     "Periodic edge: fluid re-enters on the opposite side"},
-    {NODE_IMAGE_FLUID_BOUNDARY_BOUNCE,
-     "BOUNCE",
-     0,
-     "Bounce",
-     "Solid wall: normal velocity is reflected"},
-    {0, nullptr, 0, nullptr, nullptr},
-};
-
-static void def_image_fluid_sim_output(BlenderRNA *brna, StructRNA *srna)
-{
-  PropertyRNA *prop;
-  rna_def_image_fluid_color_item(brna);
-  rna_def_image_fluid_color_items(brna);
-
-  RNA_def_struct_sdna_from(srna, "NodeImageFluidSimOutput", "storage");
-
-  prop = RNA_def_property(srna, "color_items", PROP_COLLECTION, PROP_NONE);
-  RNA_def_property_collection_sdna(prop, nullptr, "color_items", "color_items_num");
-  RNA_def_property_struct_type(prop, "NodeImageFluidColorItem");
-  RNA_def_property_ui_text(prop, "Color Items", "Color density fields advected by the fluid");
-  RNA_def_property_srna(prop, "NodeImageFluidColorItems");
-
-  prop = RNA_def_property(srna, "color_active_index", PROP_INT, PROP_UNSIGNED);
-  RNA_def_property_int_sdna(prop, nullptr, "color_active_index");
-  RNA_def_property_ui_text(prop, "Active Color Index", "Index of the active color field");
-  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
-  RNA_def_property_flag(prop, PROP_NO_DEG_UPDATE);
-  RNA_def_property_update(prop, NC_NODE, nullptr);
-
-  prop = RNA_def_property(srna, "cached_frames", PROP_INT, PROP_UNSIGNED);
-  RNA_def_property_int_sdna(prop, nullptr, "cached_frames");
-  RNA_def_property_range(prop, 1, INT_MAX);
-  RNA_def_property_ui_range(prop, 1, 500, 1, 0);
-  RNA_def_property_ui_text(
-      prop, "Cached Frames", "Number of recent fluid frames kept as a full dense cache");
-  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
-
-  prop = RNA_def_property(srna, "checkpoint_rate", PROP_INT, PROP_UNSIGNED);
-  RNA_def_property_int_sdna(prop, nullptr, "checkpoint_rate");
-  RNA_def_property_range(prop, 0, INT_MAX);
-  RNA_def_property_ui_range(prop, 0, 250, 1, 0);
-  RNA_def_property_ui_text(
-      prop, "Checkpoint Rate", "Store a checkpoint every N frames (0 disables checkpoints)");
-  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
-
-  /* --- Web demo param surface (paveldogreat.github.io/WebGL-Fluid-Simulation) --- */
-
-  prop = RNA_def_property(srna, "density_diffusion", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "dissipation");
-  RNA_def_property_range(prop, 0.0f, 4.0f);
-  RNA_def_property_ui_range(prop, 0.0f, 4.0f, 0.1f, 2);
-  RNA_def_property_ui_text(
-      prop,
-      "Density Dissipation",
-      "How fast the color/dye fades during advection. 0 = never, "
-      "1.0 = the WebGL Fluid default. Higher = dye disappears quickly");
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_NodeImageFluid_solver_update");
-
-  prop = RNA_def_property(srna, "velocity_diffusion", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "viscosity");
-  RNA_def_property_range(prop, 0.0f, 4.0f);
-  RNA_def_property_ui_range(prop, 0.0f, 4.0f, 0.1f, 2);
-  RNA_def_property_ui_text(
-      prop,
-      "Velocity Dissipation",
-      "How fast velocity decays during self-advection. 0 = inviscid, "
-      "0.2 = WebGL Fluid default. Higher = more damping");
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_NodeImageFluid_solver_update");
-
-  prop = RNA_def_property(srna, "pressure", PROP_FLOAT, PROP_FACTOR);
-  RNA_def_property_float_sdna(prop, nullptr, "buoyancy");
-  RNA_def_property_range(prop, 0.0f, 1.0f);
-  RNA_def_property_ui_text(
-      prop,
-      "Pressure",
-      "Warm-start decay factor for the pressure field. 0 = cold start, "
-      "0.8 = WebGL Fluid default, 1 = fully retain last pressure");
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_NodeImageFluid_solver_update");
-
-  prop = RNA_def_property(srna, "vorticity", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "vorticity");
-  RNA_def_property_range(prop, 0.0f, 50.0f);
-  RNA_def_property_ui_range(prop, 0.0f, 50.0f, 1.0f, 0);
-  RNA_def_property_ui_text(
-      prop,
-      "Vorticity",
-      "Curl confinement strength. 0 = none, 30 = WebGL Fluid default. "
-      "Adds small-scale swirl to the velocity field");
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_NodeImageFluid_solver_update");
-
-  prop = RNA_def_property(srna, "pressure_vcycles", PROP_INT, PROP_UNSIGNED);
-  RNA_def_property_int_sdna(prop, nullptr, "pressure_vcycles");
-  RNA_def_property_range(prop, 1, 6);
-  RNA_def_property_ui_range(prop, 1, 4, 1, 0);
-  RNA_def_property_ui_text(
-      prop,
-      "Pressure V-Cycles",
-      "Multigrid V-cycles per projection (3 default). Few cycles = hundreds of Jacobi iterations");
-  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_NodeImageFluid_solver_update");
-
-  prop = RNA_def_property(srna, "pressure_iterations", PROP_INT, PROP_UNSIGNED);
-  RNA_def_property_int_sdna(prop, nullptr, "pressure_iterations");
-  RNA_def_property_range(prop, 1, 200);
-  RNA_def_property_ui_range(prop, 1, 80, 1, 0);
-  RNA_def_property_ui_text(
-      prop,
-      "Pressure Iterations",
-      "Jacobi iterations on the coarsest multigrid level. 20 = default");
-  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_NodeImageFluid_solver_update");
-
-  prop = RNA_def_property(srna, "pressure_smooth_iterations", PROP_INT, PROP_UNSIGNED);
-  RNA_def_property_int_sdna(prop, nullptr, "pressure_smooth_iterations");
-  RNA_def_property_range(prop, 1, 8);
-  RNA_def_property_ui_range(prop, 1, 6, 1, 0);
-  RNA_def_property_ui_text(
-      prop,
-      "Pressure Smoothing",
-      "Jacobi pre/post smoothing per multigrid level (2 default)");
-  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_NodeImageFluid_solver_update");
-
-  prop = RNA_def_property(srna, "splat_radius", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "splat_radius");
-  RNA_def_property_range(prop, 0.01f, 1.0f);
-  RNA_def_property_ui_text(
-      prop, "Splat Radius",
-      "[Hidden: vestigial WebGL demo param]");
-  RNA_def_property_flag(prop, PROP_HIDDEN);
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_NodeImageFluid_solver_update");
-
-  prop = RNA_def_property(srna, "splat_force", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "splat_force");
-  RNA_def_property_range(prop, 0.0f, 20000.0f);
-  RNA_def_property_ui_range(prop, 0.0f, 10000.0f, 100.0f, 0);
-  RNA_def_property_ui_text(
-      prop,
-      "Velocity Scale",
-      "[Hidden: vestigial WebGL demo param]");
-  RNA_def_property_flag(prop, PROP_HIDDEN);
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_NodeImageFluid_solver_update");
-
-  prop = RNA_def_property(srna, "sim_resolution", PROP_INT, PROP_UNSIGNED);
-  RNA_def_property_int_sdna(prop, nullptr, "sim_resolution");
-  RNA_def_property_range(prop, 32, 512);
-  RNA_def_property_ui_range(prop, 32, 512, 1, 0);
-  RNA_def_property_ui_text(
-      prop,
-      "Sim Resolution",
-      "Velocity grid minimum edge, aspect-corrected like WebGL Fluid (default 128)");
-  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_NodeImageFluid_solver_update");
-
-  prop = RNA_def_property(srna, "dye_resolution", PROP_INT, PROP_UNSIGNED);
-  RNA_def_property_int_sdna(prop, nullptr, "dye_resolution");
-  RNA_def_property_range(prop, 128, 2048);
-  RNA_def_property_ui_range(prop, 128, 2048, 1, 0);
-  RNA_def_property_ui_text(
-      prop,
-      "Dye Resolution",
-      "Color grid minimum edge, aspect-corrected like WebGL Fluid (default 1024)");
-  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_NodeImageFluid_solver_update");
-
-  prop = RNA_def_property(srna, "dt_scale", PROP_FLOAT, PROP_NONE);
-  RNA_def_property_float_sdna(prop, nullptr, "dt_scale");
-  RNA_def_property_range(prop, 0.0f, 10.0f);
-  RNA_def_property_ui_range(prop, 0.0f, 10.0f, 0.1f, 2);
-  RNA_def_property_ui_text(
-      prop,
-      "Time Scale",
-      "Simulation speed multiplier (1 = real-time). High values use substeps (max 12) so the "
-      "slider keeps working past ~4x");
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_NodeImageFluid_solver_update");
-
-  prop = RNA_def_property(srna, "boundary_left", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "boundary_left");
-  RNA_def_property_enum_items(prop, rna_enum_image_fluid_boundary_items);
-  RNA_def_property_ui_text(prop, "Left Boundary", "Boundary mode for the left edge");
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_NodeImageFluid_solver_update");
-
-  prop = RNA_def_property(srna, "boundary_right", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "boundary_right");
-  RNA_def_property_enum_items(prop, rna_enum_image_fluid_boundary_items);
-  RNA_def_property_ui_text(prop, "Right Boundary", "Boundary mode for the right edge");
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_NodeImageFluid_solver_update");
-
-  prop = RNA_def_property(srna, "boundary_bottom", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "boundary_bottom");
-  RNA_def_property_enum_items(prop, rna_enum_image_fluid_boundary_items);
-  RNA_def_property_ui_text(prop, "Bottom Boundary", "Boundary mode for the bottom edge");
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_NodeImageFluid_solver_update");
-
-  prop = RNA_def_property(srna, "boundary_top", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "boundary_top");
-  RNA_def_property_enum_items(prop, rna_enum_image_fluid_boundary_items);
-  RNA_def_property_ui_text(prop, "Top Boundary", "Boundary mode for the top edge");
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_NodeImageFluid_solver_update");
 }
 
 static void def_geo_repeat_input(BlenderRNA *brna, StructRNA *srna)
@@ -1709,6 +1544,100 @@ static void rna_def_image_bake_items(BlenderRNA *brna)
   rna_def_node_item_array_common_functions(srna, "NodeImageBakeItem", "ImageBakeItemsAccessor");
 }
 
+static void rna_def_image_cache_item(BlenderRNA *brna)
+{
+  StructRNA *srna = RNA_def_struct(brna, "NodeImageCacheItem", nullptr);
+  RNA_def_struct_sdna(srna, "NodeGeometryBakeItem");
+  RNA_def_struct_ui_text(srna, "Cache Item", "Named socket item cached by the Cache node");
+
+  rna_def_node_item_array_socket_item_common(srna, "ImageCacheItemsAccessor", true);
+}
+
+static void rna_def_image_cache_items(BlenderRNA *brna)
+{
+  StructRNA *srna = RNA_def_struct(brna, "NodeImageCacheItems", nullptr);
+  RNA_def_struct_sdna(srna, "bNode");
+  RNA_def_struct_ui_text(srna, "Items", "Collection of cache items");
+
+  rna_def_node_item_array_new_with_socket_and_name(
+      srna, "NodeImageCacheItem", "ImageCacheItemsAccessor");
+  rna_def_node_item_array_common_functions(srna, "NodeImageCacheItem", "ImageCacheItemsAccessor");
+}
+
+static void def_image_cache(BlenderRNA *brna, StructRNA *srna)
+{
+  PropertyRNA *prop;
+
+  static const EnumPropertyItem bake_mode_items[] = {
+      {0, "ANIMATION", 0, "Animation", "Bake a frame range"},
+      {1, "STILL", 0, "Still", "Bake a single frame"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+
+  rna_def_image_cache_item(brna);
+  rna_def_image_cache_items(brna);
+
+  prop = RNA_def_property(srna, "bake_mode", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, bake_mode_items);
+  RNA_def_property_enum_funcs(
+      prop, "rna_ImageCache_bake_mode_get", "rna_ImageCache_bake_mode_set", nullptr);
+  RNA_def_property_ui_text(
+      prop, "Bake Mode", "Whether Cache stores a single still frame or an animation frame range");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
+
+  prop = RNA_def_property(srna, "use_custom_simulation_frame_range", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_funcs(
+      prop, "rna_ImageCache_use_custom_range_get", "rna_ImageCache_use_custom_range_set");
+  RNA_def_property_ui_text(
+      prop, "Custom Range", "Override the frame range from the scene");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
+
+  prop = RNA_def_property(srna, "frame_start", PROP_INT, PROP_TIME);
+  RNA_def_property_int_funcs(
+      prop, "rna_ImageCache_frame_start_get", "rna_ImageCache_frame_start_set", nullptr);
+  RNA_def_property_range(prop, -1048574, 1048574);
+  RNA_def_property_ui_text(prop, "Start Frame", "Frame where the baking starts");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
+
+  prop = RNA_def_property(srna, "frame_end", PROP_INT, PROP_TIME);
+  RNA_def_property_int_funcs(
+      prop, "rna_ImageCache_frame_end_get", "rna_ImageCache_frame_end_set", nullptr);
+  RNA_def_property_range(prop, -1048574, 1048574);
+  RNA_def_property_ui_text(prop, "End Frame", "Frame where the baking ends");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
+
+  RNA_def_struct_sdna_from(srna, "NodeGeometryBake", "storage");
+
+  prop = RNA_def_property(srna, "bake_items", PROP_COLLECTION, PROP_NONE);
+  RNA_def_property_collection_sdna(prop, nullptr, "items", "items_num");
+  RNA_def_property_struct_type(prop, "NodeImageCacheItem");
+  RNA_def_property_ui_text(prop, "Items", "Sockets cached by this node");
+  RNA_def_property_srna(prop, "NodeImageCacheItems");
+
+  prop = RNA_def_property(srna, "active_index", PROP_INT, PROP_UNSIGNED);
+  RNA_def_property_int_sdna(prop, nullptr, "active_index");
+  RNA_def_property_ui_text(prop, "Active Item Index", "Index of the active item");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_flag(prop, PROP_NO_DEG_UPDATE);
+  RNA_def_property_update(prop, NC_NODE, nullptr);
+
+  prop = RNA_def_property(srna, "active_item", PROP_POINTER, PROP_NONE);
+  RNA_def_property_struct_type(prop, "NodeImageCacheItem");
+  RNA_def_property_pointer_funcs(prop,
+                                 "rna_Node_ItemArray_active_get<ImageCacheItemsAccessor>",
+                                 "rna_Node_ItemArray_active_set<ImageCacheItemsAccessor>",
+                                 nullptr,
+                                 nullptr);
+  RNA_def_property_flag(prop, PROP_EDITABLE | PROP_NO_DEG_UPDATE);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Active Item", "Active cache item");
+  RNA_def_property_update(prop, NC_NODE, nullptr);
+}
+
 static void def_image_import_points(BlenderRNA * /*brna*/, StructRNA *srna)
 {
   PropertyRNA *prop;
@@ -1735,22 +1664,19 @@ static void def_image_import_geo(BlenderRNA * /*brna*/, StructRNA *srna)
 {
   PropertyRNA *prop;
 
-  /* Switchable among COP-Import Geo* locked Geometry groups only (search filter via poll). */
   prop = RNA_def_property(srna, "node_tree", PROP_POINTER, PROP_NONE);
   RNA_def_property_pointer_sdna(prop, nullptr, "id");
   RNA_def_property_struct_type(prop, "NodeTree");
   RNA_def_property_flag(prop, PROP_EDITABLE);
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
   RNA_def_property_pointer_funcs(prop,
                                  nullptr,
                                  "rna_ImageImportGeo_node_tree_set",
                                  nullptr,
                                  "rna_ImageImportGeo_node_tree_poll");
   RNA_def_property_ui_text(
-      prop,
-      "Node Group",
-      "COP Import Geo Geometry group (name COP-Import Geo[.N]). Search lists only those "
-      "groups. Group Output: Geometry");
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
+      prop, "Node Group", "Geometry Node Group datablock evaluated by Import Geometry");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_NodeGroup_update");
 }
 
 static void def_image_bake_image(BlenderRNA *brna, StructRNA *srna)
@@ -1759,12 +1685,12 @@ static void def_image_bake_image(BlenderRNA *brna, StructRNA *srna)
 
   static const EnumPropertyItem format_items[] = {
       {0, "PNG", 0, "PNG", "Portable Network Graphics"},
-      {1, "JPEG", 0, "JPEG", "JPEG"},
+      {1, "JPEG", 0, "JPEG", "JPEG (.jpg, lossy 8-bit)"},
       {2, "OPEN_EXR", 0, "OpenEXR", "OpenEXR (float)"},
-      {3, "TIFF", 0, "TIFF", "TIFF"},
+      {3, "TIFF", 0, "TIFF", "Tagged Image File Format (.tif)"},
       {4, "BMP", 0, "BMP", "Bitmap"},
-      {5, "TARGA", 0, "Targa", "Targa"},
-      {6, "WEBP", 0, "WebP", "WebP"},
+      {5, "TARGA", 0, "Targa", "Truevision Targa (.tga)"},
+      {6, "WEBP", 0, "WebP", "WebP (.webp)"},
       {7, "HDR", 0, "Radiance HDR", "Radiance HDR (float)"},
       {0, nullptr, 0, nullptr, nullptr},
   };
@@ -2604,6 +2530,24 @@ static void def_geo_menu_switch(BlenderRNA *brna, StructRNA *srna)
                            "exists for backward compatibility.");
 }
 
+static void def_geo_rig_items(BlenderRNA * /*brna*/, StructRNA *srna)
+{
+  RNA_def_struct_sdna_from(srna, "NodeCombineBundle", "storage");
+
+  PropertyRNA *prop = RNA_def_property(srna, "rig_items", PROP_COLLECTION, PROP_NONE);
+  RNA_def_property_collection_sdna(prop, nullptr, "items", "items_num");
+  RNA_def_property_struct_type(prop, "NodeCombineBundleItem");
+  RNA_def_property_srna(prop, "NodeCombineBundleItems");
+  RNA_def_property_ui_text(prop, "Rig Items", "Editable groups of related rig control sockets");
+
+  prop = RNA_def_property(srna, "rig_active_index", PROP_INT, PROP_UNSIGNED);
+  RNA_def_property_int_sdna(prop, nullptr, "active_index");
+  RNA_def_property_ui_text(prop, "Active Item Index", "Index of the active rig item");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_flag(prop, PROP_NO_DEG_UPDATE);
+  RNA_def_property_update(prop, NC_NODE, nullptr);
+}
+
 void RNA_def_nodes_geometry(BlenderRNA *brna)
 {
   const auto define = [&](const char *base_name,
@@ -2624,6 +2568,73 @@ void RNA_def_nodes_geometry(BlenderRNA *brna)
   define("GeometryNode", "GeometryNodeBake", rna_def_geo_bake);
   define("GeometryNode", "GeometryNodeBlurAttribute");
   define("GeometryNode", "GeometryNodeBoneInfo");
+  define("GeometryNode", "GeometryNodeInputBoneLength");
+  define("GeometryNode", "GeometryNodeSetBoneLength");
+  define("GeometryNode", "GeometryNodeInputBoneName");
+  define("GeometryNode", "GeometryNodeInputBoneRestTransform");
+  define("GeometryNode", "GeometryNodeInputBoneWorldTransform");
+  define("GeometryNode", "GeometryNodeInputBoneLocalTransform");
+  define("GeometryNode", "GeometryNodeInputBoneParentIndex");
+  define("GeometryNode", "GeometryNodeFindBone");
+  define("GeometryNode", "GeometryNodeCreateBone");
+  define("GeometryNode", "GeometryNodeCurveToArmature");
+  define("GeometryNode", "GeometryNodeEdgeToArmature");
+  define("GeometryNode", "GeometryNodeSetBoneName");
+  define("GeometryNode", "GeometryNodeSetBoneParent");
+  define("GeometryNode", "GeometryNodeSetBoneTransform");
+  define("GeometryNode", "GeometryNodeSetBoneShape");
+  define("GeometryNode", "GeometryNodeResetArmaturePose");
+  define("GeometryNode", "GeometryNodeBoneConstraintCopyLocation");
+  define("GeometryNode", "GeometryNodeBoneConstraintCopyRotation");
+  define("GeometryNode", "GeometryNodeBoneConstraintCopyScale");
+  define("GeometryNode", "GeometryNodeBoneConstraintCopyTransforms");
+  define("GeometryNode", "GeometryNodeBoneConstraintLimitLocation");
+  define("GeometryNode", "GeometryNodeBoneConstraintLimitRotation");
+  define("GeometryNode", "GeometryNodeBoneConstraintLimitScale");
+  define("GeometryNode", "GeometryNodeBoneConstraintLimitDistance");
+  define("GeometryNode", "GeometryNodeBoneConstraintMaintainVolume");
+  define("GeometryNode", "GeometryNodeBoneConstraintTransformation");
+  define("GeometryNode", "GeometryNodeBoneConstraintDampedTrack");
+  define("GeometryNode", "GeometryNodeBoneConstraintLockedTrack");
+  define("GeometryNode", "GeometryNodeBoneConstraintTrackTo");
+  define("GeometryNode", "GeometryNodeBoneConstraintStretchTo");
+  define("GeometryNode", "GeometryNodeBoneConstraintClampTo");
+  define("GeometryNode", "GeometryNodeBoneConstraintInverseKinematics");
+  define("GeometryNode", "GeometryNodeBoneConstraintSplineIK");
+  define("GeometryNode", "GeometryNodeBoneConstraintChildOf");
+  define("GeometryNode", "GeometryNodeBoneConstraintFloor");
+  define("GeometryNode", "GeometryNodeBoneConstraintFollowPath");
+  define("GeometryNode", "GeometryNodeBoneConstraintPivot");
+  define("GeometryNode", "GeometryNodeBoneConstraintShrinkwrap");
+  define("GeometryNode", "GeometryNodeBoneAnalyticalIK");
+  define("GeometryNode", "GeometryNodeBoneFullBodyIK", def_geo_rig_items);
+  define("GeometryNode", "GeometryNodeBoneRibbon");
+  define("GeometryNode", "GeometryNodeRetargetArmature", def_geo_rig_items);
+  define("GeometryNode", "GeometryNodeFootGrounding", def_geo_rig_items);
+  define("GeometryNode", "GeometryNodeSpringBone");
+  define("GeometryNode", "GeometryNodeBoneChainPBD");
+  define("GeometryNode", "GeometryNodeDeltaMush");
+  define("GeometryNode", "GeometryNodeRBFPoseDriver", def_geo_rig_items);
+  define("GeometryNode", "GeometryNodeBoneCapture");
+  define("GeometryNode", "GeometryNodeBoneCaptureCorrect");
+  define("GeometryNode", "GeometryNodeBoneCaptureMirror");
+  define("GeometryNode", "GeometryNodeBoneDeform");
+  define("GeometryNode", "GeometryNodeOrientBones");
+  define("GeometryNode", "GeometryNodeMirrorArmature");
+  define("GeometryNode", "GeometryNodeRigDoctor");
+  define("GeometryNode", "GeometryNodeReverseFoot");
+  define("GeometryNode", "GeometryNodeStabilizeJoint");
+  define("GeometryNode", "GeometryNodeSmoothBoneMotion");
+  define("GeometryNode", "GeometryNodeBoneRagdollSolver");
+  define("GeometryNode", "GeometryNodeDemBones");
+  define("GeometryNode", "GeometryNodeMotionClipCreate");
+  define("GeometryNode", "GeometryNodeMotionClipPack");
+  define("GeometryNode", "GeometryNodeMotionClipRetime");
+  define("GeometryNode", "GeometryNodeMotionClipEvaluate");
+  define("GeometryNode", "GeometryNodeMotionClipBlend");
+  define("GeometryNode", "GeometryNodeMotionClipExtractLocomotion");
+  define("GeometryNode", "GeometryNodeMotionClipExtract");
+  define("GeometryNode", "GeometryNodeMotionClipUpdate");
   define("GeometryNode", "GeometryNodeBoundBox");
   define("GeometryNode", "GeometryNodeCameraInfo");
   define("GeometryNode", "GeometryNodeCaptureAttribute", rna_def_geo_capture_attribute);
@@ -2873,11 +2884,13 @@ void RNA_def_nodes_geometry(BlenderRNA *brna)
   define("GeometryNode", "GeometryNodeFilletCurve");
   define("GeometryNode", "GeometryNodeFilterList");
   define("GeometryNode", "GeometryNodeFlipFaces");
+  define("GeometryNode", "GeometryNodeForceField");
   define("GeometryNode", "GeometryNodeForeachGeometryElementInput", def_geo_foreach_geometry_element_input);
   define("GeometryNode", "GeometryNodeForeachGeometryElementOutput", def_geo_foreach_geometry_element_output);
   define("GeometryNode", "GeometryNodeGeometryClip");
   define("GeometryNode", "GeometryNodeSelectElements");
   define("GeometryNode", "GeometryNodeEditElements");
+  define("GeometryNode", "GeometryNodeEditArmature");
   define("GeometryNode", "GeometryNodePython", def_geo_python);
   define("GeometryNode", "GeometryNodeWindingNumber");
   define("GeometryNode", "GeometryNodeWrangle", def_geo_wrangle);
@@ -3132,13 +3145,21 @@ void RNA_def_nodes_geometry(BlenderRNA *brna)
   define("GeometryNode", "GeometryNodeJoltFollowAnimation");
   define("GeometryNode", "GeometryNodeJoltSetRigidBody");
   define("GeometryNode", "GeometryNodeJoltSetConstraint");
+  define("GeometryNode", "GeometryNodeFlipContainer");
+  define("GeometryNode", "GeometryNodeFlipSource");
+  define("GeometryNode", "GeometryNodeFlipBoundary");
+  define("GeometryNode", "GeometryNodeFlipCollide");
   define("GeometryNode", "GeometryNodeFlipSolver");
+  define("GeometryNode", "GeometryNodeFlipSurface");
   define("GeometryNode", "GeometryNodeGroup", def_group);
 
   /* BIKINI: Image (GPU Texture Editor) and Object node types defined in this file. */
   define("ImageNode", "ImageNodeBakeImage", def_image_bake_image);
-  define("ImageNode", "ImageNodeFluidSimInput", def_image_fluid_sim_input);
-  define("ImageNode", "ImageNodeFluidSimOutput", def_image_fluid_sim_output);
+  define("ImageNode", "ImageNodeCache", def_image_cache);
+  define("ImageNode", "ImageNodePyroSimInput", def_image_sim_zone_input);
+  define("ImageNode", "ImageNodeFlowSimInput", def_image_sim_zone_input);
+  define("ImageNode", "ImageNodeReactionDiffusionInput", def_image_sim_zone_input);
+  define("ImageNode", "ImageNodeRippleInput", def_image_sim_zone_input);
   define("ImageNode", "ImageNodeImportPoints", def_image_import_points);
   define("ImageNode", "ImageNodeImportGeo", def_image_import_geo);
 

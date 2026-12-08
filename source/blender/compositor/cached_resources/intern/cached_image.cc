@@ -7,6 +7,7 @@
 #include <string>
 
 #include "BLI_hash.hh"
+#include "BLI_implicit_sharing.hh"
 #include "BLI_listbase.hh"
 #include "BLI_math_matrix.hh"
 #include "BLI_math_matrix_types.hh"
@@ -21,6 +22,7 @@
 #include "IMB_imbuf.hh"
 #include "IMB_imbuf_types.hh"
 #include "IMB_metadata.hh"
+#include "IMB_partial_update.hh"
 
 #include "BKE_cryptomatte.hh"
 #include "BKE_image.hh"
@@ -278,6 +280,16 @@ static ResultType get_pass_type(const RenderPass *render_pass)
   return ResultType::Float;
 }
 
+struct CachedImageTexture {
+  gpu::Texture *texture;
+
+  explicit CachedImageTexture(gpu::Texture *texture) : texture(texture) {}
+  ~CachedImageTexture()
+  {
+    GPU_texture_free(texture);
+  }
+};
+
 CachedImage::CachedImage(Context &context,
                          Image &image,
                          ImageUser &image_user,
@@ -318,6 +330,15 @@ CachedImage::CachedImage(Context &context,
   BKE_image_release_renderresult(nullptr, &image, render_result);
 
   ImBuf *image_buffer = BKE_image_acquire_ibuf(&image, &image_user_for_pass, nullptr);
+  if (!image_buffer) {
+    return;
+  }
+  if (context.is_image_process() && context.use_gpu()) {
+    IMB_refImBuf(image_buffer);
+    tracked_buffer_ = image_buffer;
+    IMB_partial_update_flush(image_buffer);
+    pixel_changeset_ = IMB_partial_update_changeset_id_current();
+  }
   ImBuf *linear_image_buffer = compute_linear_buffer(image_buffer);
 
   this->populate_meta_data(image_buffer);
@@ -328,13 +349,14 @@ CachedImage::CachedImage(Context &context,
     this->result.set_type(float_type(linear_image_buffer->channels));
   }
 
-  /* For GPU, we wrap the texture returned by IMB module and free it ourselves in destructor. For
-   * CPU, we allocate the result and copy to it from the image buffer. */
+  /* GPU and CPU results share ownership so invalidating the entry can't free a live input. */
   if (context.use_gpu()) {
     const GPUTextureCreateFlags flags = GPUTextureCreateFlags::HighBitDepth |
                                         GPUTextureCreateFlags::Premultiplied;
-    texture_ = IMB_create_gpu_texture("Image Texture", linear_image_buffer, flags);
-    this->result.share_data(texture_);
+    if (gpu::Texture *texture = IMB_create_gpu_texture("Image Texture", linear_image_buffer, flags)) {
+      this->result.share_data(
+          texture, ImplicitSharingPtr<>(new ImplicitSharedValue<CachedImageTexture>(texture)));
+    }
   }
   else {
     const int2 size = int2(image_buffer->x, image_buffer->y);
@@ -446,7 +468,19 @@ void CachedImage::populate_meta_data(const ImBuf *image_buffer)
 CachedImage::~CachedImage()
 {
   this->result.release();
-  GPU_TEXTURE_FREE_SAFE(texture_);
+  if (tracked_buffer_) {
+    IMB_freeImBuf(tracked_buffer_);
+  }
+}
+
+bool CachedImage::pixels_changed() const
+{
+  if (!tracked_buffer_) {
+    return false;
+  }
+  IMB_partial_update_flush(tracked_buffer_);
+  return IMB_partial_update_collect(tracked_buffer_, pixel_changeset_).kind !=
+         imbuf::partial_update::Changes::Kind::None;
 }
 
 /* --------------------------------------------------------------------
@@ -490,7 +524,8 @@ Result &CachedImageContainer::get(Context &context,
   const CachedImageKey key(image_user.layer, pass_name, view_name, image_user_for_frame.framenr);
 
   const std::string library_key = image.id.lib ? image.id.lib->id.name : "";
-  const std::string id_key = std::string(image.id.name) + library_key;
+  const std::string id_key = std::string(image.id.name) + library_key + ":" +
+                             std::to_string(image.id.session_uid);
   auto &cached_images_for_id = map_.lookup_or_add_default(id_key);
 
   /* Invalidate the cache for that image if it was changed since it was cached. */
@@ -500,6 +535,13 @@ Result &CachedImageContainer::get(Context &context,
     cached_images_for_id.clear();
   }
 
+  if (context.is_image_process()) {
+    if (const auto *cached = cached_images_for_id.lookup_ptr(key)) {
+      if (!(*cached)->result.is_allocated() || (*cached)->pixels_changed()) {
+        cached_images_for_id.remove(key);
+      }
+    }
+  }
   auto &cached_image = *cached_images_for_id.lookup_or_add_cb(key, [&]() {
     return std::make_unique<CachedImage>(context, image, image_user_for_frame, pass_name);
   });
@@ -508,6 +550,7 @@ Result &CachedImageContainer::get(Context &context,
   update_counts_.add_overwrite(id_key, image.runtime->update_count);
 
   cached_image.needed = true;
+  cached_image.result.set_context(context);
   return cached_image.result;
 }
 

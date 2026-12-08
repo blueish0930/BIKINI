@@ -561,7 +561,10 @@ void rna_collection_search_update_fn(
         data->target_prop);
     BLI_assert(search_flag & PROP_STRING_SEARCH_SUPPORTED);
 
-    const bool show_extra_info = (G.debug_value == 102);
+    const char *prop_id = RNA_property_identifier(data->target_prop);
+    const bool show_extra_info = (G.debug_value == 102) || STREQ(prop_id, "task_operator") ||
+                                 STREQ(prop_id, "task_property_path") ||
+                                 STREQ(prop_id, "task_modifier_name");
 
     RNA_property_string_search(C,
                                &data->target_ptr,

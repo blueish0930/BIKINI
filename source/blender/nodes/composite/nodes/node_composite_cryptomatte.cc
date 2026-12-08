@@ -45,6 +45,8 @@
 
 #include "NOD_node_extra_info.hh"
 
+#include "COM_context.hh"
+#include "COM_undefined_node_operation.hh"
 #include "COM_node_operation.hh"
 #include "COM_realize_on_domain_operation.hh"
 #include "COM_result.hh"
@@ -931,6 +933,9 @@ class CryptoMatteOperation : public BaseCryptoMatteOperation {
 
 static NodeOperation *get_compositor_operation(Context &context, const bNode &node)
 {
+  if (context.is_image_process()) {
+    return get_undefined_node_operation(context, node);
+  }
   return new CryptoMatteOperation(context, node);
 }
 
@@ -939,6 +944,7 @@ static void node_register()
   static bke::bNodeType ntype;
 
   cmp_node_type_base(&ntype, "CompositorNodeCryptomatteV2"_ustr, CMP_NODE_CRYPTOMATTE);
+  ntype.poll = cmp_node_poll_compositor_only;
   ntype.ui_name = "Cryptomatte";
   ntype.ui_description =
       "Generate matte for individual objects and materials using Cryptomatte render passes";
@@ -1052,6 +1058,9 @@ class LegacyCryptoMatteOperation : public BaseCryptoMatteOperation {
 
 static NodeOperation *get_compositor_operation(Context &context, const bNode &node)
 {
+  if (context.is_image_process()) {
+    return get_undefined_node_operation(context, node);
+  }
   return new LegacyCryptoMatteOperation(context, node);
 }
 
@@ -1060,6 +1069,7 @@ static void node_register()
   static bke::bNodeType ntype;
 
   cmp_node_type_base(&ntype, "CompositorNodeCryptomatte"_ustr, CMP_NODE_CRYPTOMATTE_LEGACY);
+  ntype.poll = cmp_node_poll_compositor_only;
   ntype.ui_name = "Cryptomatte (Legacy)";
   ntype.ui_description = "Deprecated. Use Cryptomatte Node instead";
   ntype.enum_name_legacy = "CRYPTOMATTE";

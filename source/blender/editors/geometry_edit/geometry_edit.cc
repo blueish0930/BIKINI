@@ -14,6 +14,9 @@
  * a temporary object, and the objects are selected in Object Mode.
  */
 
+#include "BKE_action.hh"
+#include "BKE_armature.hh"
+#include "BKE_armature_geometry.hh"
 #include "BKE_collection.hh"
 #include "BKE_context.hh"
 #include "BKE_curves.h"
@@ -33,14 +36,19 @@
 #include "BKE_screen.hh"
 
 #include "BLI_array.hh"
+#include "BLI_listbase.hh"
 #include "BLI_map.hh"
+#include "BLI_math_matrix_c.hh"
 #include "BLI_math_matrix.hh"
 #include "BLI_math_vector.hh"
+#include "BLI_string.hh"
 
 #include "DEG_depsgraph.hh"
 #include "DEG_depsgraph_build.hh"
 #include "DEG_depsgraph_query.hh"
 
+#include "DNA_action_types.h"
+#include "DNA_armature_types.h"
 #include "DNA_collection_types.h"
 #include "DNA_curves_types.h"
 #include "DNA_layer_types.h"
@@ -55,6 +63,7 @@
 #include "DNA_view3d_types.h"
 #include "DNA_windowmanager_types.h"
 
+#include "ED_armature.hh"
 #include "ED_curves.hh"
 #include "ED_geometry_edit.hh"
 #include "ED_mesh.hh"
@@ -740,6 +749,104 @@ static Object *add_pointcloud_object(Main &bmain,
       &bmain, &scene, &view_layer, OB_POINTCLOUD, name, &pointcloud->id, false);
 }
 
+static Object *add_armature_object(Main &bmain,
+                                   Scene &scene,
+                                   ViewLayer &view_layer,
+                                   const bke::ArmatureGeometry &src_armature,
+                                   const char *name)
+{
+  bArmature *arm = BKE_armature_add(&bmain, name);
+  const int bones_num = src_armature.bones_num();
+
+  if (bones_num > 0) {
+    arm->edbo = MEM_new_zeroed<ListBaseT<EditBone>>("edit_armature_edbo");
+    Array<EditBone *> ebones(bones_num, nullptr);
+    const Span<std::string> names = src_armature.names();
+    const Span<int> parents = src_armature.parent_indices();
+    const Span<float4x4> rest_mats = src_armature.rest_transforms();
+
+    for (const int i : IndexRange(bones_num)) {
+      EditBone *ebone = MEM_new<EditBone>("edit_armature_bone");
+      STRNCPY(ebone->name, names[i].empty() ? "Bone" : names[i].c_str());
+
+      const float4x4 &rest = rest_mats[i];
+      const float3 head = rest.location();
+      float3 y_axis(rest[1][0], rest[1][1], rest[1][2]);
+      float len = math::length(y_axis);
+      if (len < 1e-6f) {
+        y_axis = float3(0.0f, 1.0f, 0.0f);
+        len = 1.0f;
+      }
+      const float3 tail = head + y_axis;
+      copy_v3_v3(ebone->head, head);
+      copy_v3_v3(ebone->tail, tail);
+
+      float3x3 rot3 = math::normalize(float3x3(rest));
+      float roll = 0.0f;
+      mat3_to_vec_roll(rot3.ptr(), nullptr, &roll);
+      ebone->roll = roll;
+
+      ebone->rad_head = 0.1f * len;
+      ebone->rad_tail = 0.05f * len;
+      ebone->dist = 0.25f * len;
+      ebone->xwidth = 0.1f * len;
+      ebone->zwidth = 0.1f * len;
+      ebone->weight = 1.0f;
+      ebone->segments = 1;
+
+      BLI_addtail(arm->edbo, ebone);
+      ebones[i] = ebone;
+    }
+
+    for (const int i : IndexRange(bones_num)) {
+      const int p = parents[i];
+      if (p >= 0 && p < bones_num && p != i) {
+        ebones[i]->parent = ebones[p];
+      }
+    }
+
+    ED_armature_from_edit(&bmain, arm);
+    ED_armature_edit_free(arm);
+    BKE_armature_where_is(arm);
+  }
+
+  Object *ob = BKE_object_add_for_data(
+      &bmain, &scene, &view_layer, OB_ARMATURE, name, &arm->id, false);
+  BKE_pose_ensure(&bmain, ob, arm, false);
+
+  if (ob->pose && bones_num > 0) {
+    const Span<std::string> names = src_armature.names();
+    const Span<float4x4> rest_mats = src_armature.rest_transforms();
+    const Span<float4x4> world_mats = src_armature.world_transforms();
+    const Span<int> order = src_armature.topological_order();
+
+    /* First initialize pose_mat to rest arm_mat so parent lookups are valid. */
+    for (bPoseChannel &pchan : ob->pose->chanbase) {
+      if (const Bone *bone = pchan.bone_get(*arm)) {
+        copy_m4_m4(pchan.pose_mat, bone->arm_mat);
+      }
+    }
+
+    for (const int i : order) {
+      bPoseChannel *pchan = BKE_pose_channel_find_name(ob->pose, names[i].c_str());
+      if (!pchan) {
+        continue;
+      }
+      const float rest_len = std::max(bke::bone_length_from_transform(rest_mats[i]), 1e-6f);
+      const float4x4 pose_mat = world_mats[i] *
+                                math::from_scale<float4x4>(float3(1.0f / rest_len));
+      float chan_mat[4][4];
+      bke::PChanBoneConst pchanbone = {pchan, pchan->bone_get(*ob)};
+      BKE_armature_mat_pose_to_bone(pchanbone, pose_mat.ptr(), chan_mat);
+      BKE_pchan_apply_mat4(pchan, chan_mat, false);
+      copy_m4_m4(pchan->pose_mat, pose_mat.ptr());
+    }
+    ob->pose->flag |= POSE_RECALC;
+  }
+
+  return ob;
+}
+
 /** Remove a temporary object together with its data, unless something else took the data. */
 static void remove_session_object(bContext *C, Object *&ob)
 {
@@ -752,6 +859,9 @@ static void remove_session_object(bContext *C, Object *&ob)
     ID *data = static_cast<ID *>(ob->data);
     if (ob->mode & OB_MODE_EDIT) {
       object::editmode_exit_ex(bmain, scene, ob, object::EM_FREEDATA);
+    }
+    else if (ob->mode & OB_MODE_POSE) {
+      ED_object_posemode_exit_ex(bmain, ob);
     }
     object::base_free_and_unlink(bmain, scene, ob);
     if (data && data->us == 0) {
@@ -1118,6 +1228,7 @@ bool session_begin(bContext *C, const SessionParams &params, ReportList *reports
   const bool is_instances = params.component_type == ComponentType::Instance;
   const bool is_points = ELEM(
       params.component_type, ComponentType::PointCloud, ComponentType::Instance);
+  const bool is_armature = params.component_type == ComponentType::Armature;
 
   /* Whole curves and instances are selected as objects. */
   const bool as_objects = params.elements_as_objects &&
@@ -1132,7 +1243,9 @@ bool session_begin(bContext *C, const SessionParams &params, ReportList *reports
   else {
     has_data = (is_mesh && params.mesh && params.mesh->verts_num > 0) ||
                (is_curves && params.curves && params.curves->geometry.point_num > 0) ||
-               (is_points && params.pointcloud && params.pointcloud->totpoint > 0);
+               (is_points && params.pointcloud && params.pointcloud->totpoint > 0) ||
+               (is_armature && params.armature &&
+                (!params.armature->is_empty() || params.kind == SessionKind::ArmatureEdit));
   }
   if (!has_data) {
     BKE_report(reports, RPT_ERROR, "Nothing to edit in the Geometry input of the node");
@@ -1192,6 +1305,11 @@ bool session_begin(bContext *C, const SessionParams &params, ReportList *reports
     else if (is_curves) {
       ob = add_curves_object(
           *bmain, *scene, *view_layer, *params.curves, ".GN_GeometryEdit_Temp");
+    }
+    else if (is_armature) {
+      ob = add_armature_object(
+          *bmain, *scene, *view_layer, *params.armature, ".GN_GeometryEdit_Temp");
+      ob->dtx |= OB_DRAW_IN_FRONT;
     }
     else {
       ob = add_pointcloud_object(
@@ -1307,7 +1425,16 @@ bool session_begin(bContext *C, const SessionParams &params, ReportList *reports
   state.active = true;
 
   if (!as_objects) {
-    if (!object::editmode_enter_ex(bmain, scene, ob, 0)) {
+    if (params.kind == SessionKind::ArmaturePose) {
+      if (!ED_object_posemode_enter_ex(bmain, ob)) {
+        session_free_data(C, state);
+        BKE_report(reports, RPT_ERROR, "Failed to enter Pose Mode");
+        return false;
+      }
+      Depsgraph *depsgraph = CTX_data_ensure_evaluated_depsgraph(C);
+      BKE_pose_where_is(depsgraph, scene, ob);
+    }
+    else if (!object::editmode_enter_ex(bmain, scene, ob, 0)) {
       session_free_data(C, state);
       BKE_report(reports, RPT_ERROR, "Failed to enter Edit Mode");
       return false;
@@ -1483,6 +1610,49 @@ bool session_commit_result(bContext *C, ID **r_result)
     id_us_plus(result);
     BKE_libblock_rename(*bmain, *result, "EditElements");
     *r_result = result;
+  }
+
+  session_free_data(C, state);
+  session_tag_redraw(C);
+  return true;
+}
+
+bool session_commit_armature(bContext *C, bke::ArmatureGeometry &r_result)
+{
+  GeometryEditSession &state = session_state();
+  if (!state.active || !state.temp_object || state.temp_object->type != OB_ARMATURE ||
+      !ELEM(state.kind, SessionKind::ArmatureEdit, SessionKind::ArmaturePose))
+  {
+    return false;
+  }
+
+  Main *bmain = CTX_data_main(C);
+  Scene *scene = CTX_data_scene(C);
+  if (!bmain || !scene) {
+    session_free_data(C, state);
+    return false;
+  }
+
+  Object *ob = state.temp_object;
+  bArmature *arm = id_cast<bArmature *>(ob->data);
+  if (!arm) {
+    session_free_data(C, state);
+    return false;
+  }
+
+  if (ob->mode & OB_MODE_EDIT) {
+    object::editmode_exit_ex(bmain, scene, ob, object::EM_FREEDATA);
+    BKE_armature_where_is(arm);
+    BKE_pose_ensure(bmain, ob, arm, false);
+  }
+
+  Depsgraph *depsgraph = CTX_data_ensure_evaluated_depsgraph(C);
+  BKE_pose_where_is(depsgraph, scene, ob);
+
+  if (std::unique_ptr<bke::ArmatureGeometry> result =
+          bke::ArmatureGeometry::from_armature_object(*ob))
+  {
+    r_result = std::move(*result);
   }
 
   session_free_data(C, state);

@@ -20,7 +20,7 @@ _modules = [
     "node_add_menu_luxcore",
     "node_add_menu_texture",
     "node_add_menu_image",  # IMAGE_NODES_MVP
-    "node_add_menu_object",
+    "node_add_menu_task",
     "properties_animviz",
     "properties_constraint",
     "properties_data_armature",

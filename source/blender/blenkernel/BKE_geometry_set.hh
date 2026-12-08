@@ -30,6 +30,7 @@ struct PointCloud;
 struct Volume;
 struct GreasePencil;
 namespace bke {
+class ArmatureGeometry;
 struct AttributeDomainAndType;
 class AttributeAccessor;
 struct AttributeMetaData;
@@ -48,7 +49,7 @@ using BundlePtr = ImplicitSharingPtr<Bundle>;
 
 namespace bke {
 
-#define GEO_COMPONENT_TYPE_ENUM_SIZE 7
+#define GEO_COMPONENT_TYPE_ENUM_SIZE 8
 
 enum class GeometryOwnershipType {
   /* The geometry is owned. This implies that it can be changed. */
@@ -82,6 +83,7 @@ class GeometryComponent : public ImplicitSharingMixin {
     Curve = 4,
     Edit = 5,
     GreasePencil = 6,
+    Armature = 7,
   };
 
  private:
@@ -308,6 +310,12 @@ struct GeometrySet {
    */
   static GeometrySet from_grease_pencil(
       GreasePencil *grease_pencil, GeometryOwnershipType ownership = GeometryOwnershipType::Owned);
+  /**
+   * Create a new geometry set that only contains the given armature geometry.
+   */
+  static GeometrySet from_armature(std::unique_ptr<ArmatureGeometry> armature);
+  static GeometrySet from_armature(
+      ArmatureGeometry *armature, GeometryOwnershipType ownership = GeometryOwnershipType::Owned);
 
   /* Utility methods for access. */
   /**
@@ -338,6 +346,10 @@ struct GeometrySet {
    * Returns true when the geometry set has a Grease Pencil component that has grease pencil data.
    */
   bool has_grease_pencil() const;
+  /**
+   * Returns true when the geometry set has an armature component that has armature geometry.
+   */
+  bool has_armature() const;
   /**
    * Return true if the geometry set has any component that isn't empty.
    */
@@ -379,6 +391,10 @@ struct GeometrySet {
    * Returns a read-only Grease Pencil data-block or null.
    */
   const GreasePencil *get_grease_pencil() const;
+  /**
+   * Returns a read-only armature geometry or null.
+   */
+  const ArmatureGeometry *get_armature() const;
 
   /**
    * Returns a mutable mesh or null. No ownership is transferred.
@@ -416,6 +432,10 @@ struct GeometrySet {
    * Returns a mutable Grease Pencil data-block or null. No ownership is transferred.
    */
   GreasePencil *get_grease_pencil_for_write();
+  /**
+   * Returns a mutable armature geometry or null. No ownership is transferred.
+   */
+  ArmatureGeometry *get_armature_for_write();
 
   /* Utility methods for replacement. */
   /**
@@ -447,6 +467,11 @@ struct GeometrySet {
    */
   void replace_grease_pencil(GreasePencil *grease_pencil,
                              GeometryOwnershipType ownership = GeometryOwnershipType::Owned);
+  /**
+   * Clear the existing armature geometry and replace it with the given one.
+   */
+  void replace_armature(ArmatureGeometry *armature,
+                        GeometryOwnershipType ownership = GeometryOwnershipType::Owned);
 
   bool has_bundle() const;
   const nodes::Bundle *bundle() const;
@@ -844,6 +869,44 @@ class GreasePencilComponent : public GeometryComponent {
 
   std::optional<AttributeAccessor> attributes() const final;
   std::optional<MutableAttributeAccessor> attributes_for_write() final;
+};
+
+/**
+ * A geometry component that stores #ArmatureGeometry.
+ * Attributes are stored on the bone domain (`AttrDomain::Bone`).
+ */
+class ArmatureComponent : public GeometryComponent {
+ private:
+  ArmatureGeometry *armature_ = nullptr;
+  GeometryOwnershipType ownership_ = GeometryOwnershipType::Owned;
+
+ public:
+  ArmatureComponent();
+  ArmatureComponent(ArmatureGeometry *armature,
+                    GeometryOwnershipType ownership = GeometryOwnershipType::Owned);
+  ~ArmatureComponent() override;
+  GeometryComponentPtr copy() const override;
+
+  void clear() override;
+  bool has_armature() const;
+  void replace(ArmatureGeometry *armature,
+               GeometryOwnershipType ownership = GeometryOwnershipType::Owned);
+  ArmatureGeometry *release();
+
+  const ArmatureGeometry *get() const;
+  ArmatureGeometry *get_for_write();
+
+  bool is_empty() const final;
+
+  bool owns_direct_data() const override;
+  void ensure_owns_direct_data() override;
+
+  void count_memory(MemoryCounter &memory) const override;
+
+  std::optional<AttributeAccessor> attributes() const final;
+  std::optional<MutableAttributeAccessor> attributes_for_write() final;
+
+  static constexpr GeometryComponent::Type static_type = Type::Armature;
 };
 
 bool attribute_is_builtin_on_component_type(const GeometryComponent::Type type, StringRef name);

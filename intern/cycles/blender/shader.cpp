@@ -1326,6 +1326,16 @@ static ShaderInput *node_find_input_by_name(const blender::bNode &b_node,
       }
     }
 
+    /* Map passthrough constant input sockets to Cycles ValueNode / ColorNode "Input". */
+    if ((b_node.is_type("ShaderNodeValue"_ustr) && name == "Value") ||
+        (b_node.is_type("FunctionNodeInputBool"_ustr) && name == "Boolean") ||
+        (b_node.is_type("FunctionNodeInputInt"_ustr) && name == "Integer") ||
+        (b_node.is_type("ShaderNodeRGB"_ustr) && name == "Color") ||
+        (b_node.is_type("FunctionNodeInputVector"_ustr) && name == "Vector"))
+    {
+      name = "Input";
+    }
+
     input = node->input(name.c_str());
 
     if (!input) {
@@ -1389,6 +1399,18 @@ static ShaderOutput *node_find_output_by_name(blender::bNode &b_node,
        * that has an output called "Color". */
       if (name == "Vector") {
         name = "Color";
+        output = node->output(name.c_str());
+      }
+    }
+    else if (b_node.is_type("FunctionNodeInputBool"_ustr)) {
+      if (name == "Boolean") {
+        name = "Value";
+        output = node->output(name.c_str());
+      }
+    }
+    else if (b_node.is_type("FunctionNodeInputInt"_ustr)) {
+      if (name == "Integer") {
+        name = "Value";
         output = node->output(name.c_str());
       }
     }

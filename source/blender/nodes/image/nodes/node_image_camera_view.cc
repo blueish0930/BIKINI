@@ -9,11 +9,12 @@
  *
  * IMPORTANT: Image Process cooks under DRW_gpu_context_enable(). Offscreen draw also
  * enables that context and locks a non-recursive ticket mutex → nested enable DEADLOCKS.
- * Always drop the outer context before calling #image_process_view3d_fn. */
+ * Drop the outer context before drawing the camera offscreen. */
 
 #include <cstring>
 
 #include "BLI_math_base.hh"
+#include "BLI_math_matrix_types.hh"
 #include "BLI_math_vector_types.hh"
 #include "BLI_string_ref.hh"
 #include "BLI_task.hh"
@@ -34,6 +35,7 @@
 
 #include "DRW_engine.hh"
 
+#include "GPU_shader.hh"
 #include "GPU_texture.hh"
 
 #include "IMB_imbuf.hh"
@@ -139,7 +141,9 @@ class CameraViewOperation : public NodeOperation {
       return;
     }
 
-    if (!image_process_view3d_fn) {
+    const bool render_to_gpu = this->context().use_gpu() &&
+                               image_process_camera_view_render_gpu_fn;
+    if (!render_to_gpu && !image_process_view3d_fn) {
       this->allocate_transparent(out, domain);
       this->context().set_info_message("Camera View: offscreen render unavailable");
       return;
@@ -194,26 +198,45 @@ class CameraViewOperation : public NodeOperation {
     }
 
     char err_out[256] = "";
-    ImBuf *ibuf = image_process_view3d_fn(depsgraph,
-                                          &scene,
-                                          nullptr,
-                                          draw_type,
-                                          camera_eval,
-                                          render_size.x,
-                                          render_size.y,
-                                          ImBufFlags::FloatData,
-                                          draw_flags,
-                                          alpha_mode,
-                                          "",
-                                          nullptr,
-                                          nullptr,
-                                          err_out);
+    ImageProcessCameraViewGPUOut preview;
+    ImBuf *ibuf = nullptr;
+    if (render_to_gpu) {
+      image_process_camera_view_render_gpu_fn(depsgraph,
+                                              &scene,
+                                              draw_type,
+                                              camera_eval,
+                                              render_size.x,
+                                              render_size.y,
+                                              draw_flags,
+                                              alpha_mode,
+                                              &preview,
+                                              err_out);
+    }
+    else {
+      ibuf = image_process_view3d_fn(depsgraph,
+                                     &scene,
+                                     nullptr,
+                                     draw_type,
+                                     camera_eval,
+                                     render_size.x,
+                                     render_size.y,
+                                     ImBufFlags::FloatData,
+                                     draw_flags,
+                                     alpha_mode,
+                                     "",
+                                     nullptr,
+                                     nullptr,
+                                     err_out);
+    }
 
     if (had_drw_context) {
       DRW_gpu_context_enable();
     }
-
     g_camera_view_depth--;
+
+    if (render_to_gpu && preview.color && this->copy_gpu_preview_to_result(preview, out, domain)) {
+      return;
+    }
 
     if (!ibuf) {
       this->allocate_transparent(out, domain);
@@ -295,6 +318,46 @@ class CameraViewOperation : public NodeOperation {
     if (out.is_allocated() && out.cpu_data_for_write().data()) {
       std::memset(out.cpu_data_for_write().data(), 0, size_t(out.size_in_bytes()));
     }
+  }
+
+  bool copy_gpu_preview_to_result(const ImageProcessCameraViewGPUOut &preview,
+                                  Result &out,
+                                  const Domain &domain)
+  {
+    const bool direct_copy = preview.size == domain.data_size &&
+                             GPU_texture_format(preview.color) == out.get_gpu_texture_format();
+    gpu::Shader *shader = nullptr;
+    if (!direct_copy) {
+      shader = this->context().get_shader("compositor_realize_on_domain_float4", out.precision());
+      if (!shader) {
+        return false;
+      }
+    }
+
+    out.allocate_texture(domain);
+    if (direct_copy) {
+      GPU_texture_copy(out.gpu_texture(), preview.color);
+      return true;
+    }
+
+    const int2 size = out.domain().data_size;
+    const float2 inv_size = 1.0f / float2(size);
+    float3x3 transform = float3x3::identity();
+    transform[0][0] = inv_size.x;
+    transform[1][1] = inv_size.y;
+    transform[2] = float3(inv_size * 0.5f, 1.0f);
+
+    GPU_shader_bind(shader);
+    GPU_shader_uniform_mat3_as_mat4(shader, "transformation", transform.ptr());
+    GPUSamplerState sampler = GPUSamplerState::default_sampler();
+    sampler.filtering = GPU_SAMPLER_FILTERING_LINEAR;
+    GPU_texture_bind_ex(preview.color, sampler, GPU_shader_get_sampler_binding(shader, "input_tx"));
+    out.bind_as_image(shader, "domain_img");
+    compute_dispatch_threads_at_least(shader, size);
+    out.unbind_as_image();
+    GPU_texture_unbind(preview.color);
+    GPU_shader_unbind();
+    return true;
   }
 
   void copy_imbuf_to_result(ImBuf &ibuf, Result &out, const Domain &domain)

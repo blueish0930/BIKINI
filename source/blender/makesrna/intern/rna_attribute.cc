@@ -165,6 +165,8 @@ static EnumPropertyItem domain_item_instance{
     int(AttrDomain::Instance), "INSTANCE", ICON_EMPTY_AXIS, "Instance", ""};
 static EnumPropertyItem domain_item_layer{
     int(AttrDomain::Layer), "LAYER", ICON_OUTLINER_DATA_GP_LAYER, "Layer", "Grease Pencil layer"};
+static EnumPropertyItem domain_item_bone{
+    int(AttrDomain::Bone), "BONE", ICON_BONE_DATA, "Bone", "Armature bone"};
 
 const EnumPropertyItem rna_enum_attribute_domain_items[] = {
     domain_item_point,
@@ -174,6 +176,7 @@ const EnumPropertyItem rna_enum_attribute_domain_items[] = {
     domain_item_curve,
     domain_item_instance,
     domain_item_layer,
+    domain_item_bone,
     {},
 };
 
@@ -227,6 +230,7 @@ const EnumPropertyItem rna_enum_attribute_domain_without_corner_items[] = {
     domain_item_curve,
     domain_item_instance,
     domain_item_layer,
+    domain_item_bone,
     {},
 };
 
@@ -239,6 +243,7 @@ const EnumPropertyItem rna_enum_attribute_domain_with_auto_items[] = {
     domain_item_curve,
     domain_item_instance,
     domain_item_layer,
+    domain_item_bone,
     {},
 };
 

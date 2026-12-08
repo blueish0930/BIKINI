@@ -8,6 +8,7 @@
 
 #include <iostream>
 
+#include "BKE_armature_geometry.hh"
 #include "DNA_curves_types.h"
 #include "DNA_grease_pencil_types.h"
 #include "DNA_mesh_types.h"
@@ -144,6 +145,15 @@ void GeoNodeExecParams::check_input_geometry_set(UString identifier,
           }
         }
         message += RPT_("Grease Pencil");
+        break;
+      }
+      case GeometryComponent::Type::Armature: {
+        if (const bke::ArmatureGeometry *armature = geometry_set.get_armature()) {
+          if (armature->bones_num() == 0) {
+            continue;
+          }
+        }
+        message += RPT_("Armature");
         break;
       }
     }

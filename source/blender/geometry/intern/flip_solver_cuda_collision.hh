@@ -4,6 +4,8 @@
 
 #pragma once
 
+/* DEPRECATED (Phase 0 shim): Retained temporarily so unedited legacy `flip_solver.cc` and
+ * `flip_solver_cuda.cu` compile prior to Phase 1 landing. Superseded by `flip_cuda.hh`. */
 /* Plain host pointers used only during a CUDA substep upload. The owning MacGrid lives in the
  * FLIP solver; the CUDA runner never retains these pointers after the callback returns. */
 struct FlipCudaColliderFields {

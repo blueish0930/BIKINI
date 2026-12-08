@@ -325,6 +325,8 @@ static int attribute_domain_priority(const AttrDomain domain)
       return 0;
     case AttrDomain::Layer:
       return 1;
+    case AttrDomain::Bone:
+      return 1;
     case AttrDomain::Curve:
       return 2;
     case AttrDomain::Face:

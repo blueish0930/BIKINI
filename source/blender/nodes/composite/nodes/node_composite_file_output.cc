@@ -652,6 +652,7 @@ class FileOutputOperation : public NodeOperation {
       case ResultType::Text:
       case ResultType::Mask:
       case ResultType::Bundle:
+      case ResultType::Geometry:
       case ResultType::Closure:
         /* Not supported. */
         BLI_assert_unreachable();
@@ -704,6 +705,7 @@ class FileOutputOperation : public NodeOperation {
       case ResultType::Text:
       case ResultType::Mask:
       case ResultType::Bundle:
+      case ResultType::Geometry:
       case ResultType::Closure:
         /* Not supported. */
         BLI_assert_unreachable();

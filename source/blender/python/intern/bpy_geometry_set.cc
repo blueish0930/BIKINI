@@ -15,6 +15,8 @@
 
 #include <sstream>
 
+#include "BKE_armature_geometry.hh"
+#include "BKE_attribute_legacy_convert.hh"
 #include "BKE_duplilist.hh"
 #include "BKE_geometry_set.hh"
 #include "BKE_geometry_set_instances.hh"
@@ -330,6 +332,40 @@ static PyObject *BPy_GeometrySet_get_instance_references(BPy_GeometrySet *self)
 
 PyDoc_STRVAR(
     /* Wrap. */
+    bpy_geometry_set_get_armature_attributes_doc,
+    ".. method:: armature_attributes()\n"
+    "\n"
+    "   Return a list of ``(name, data_type, domain)`` tuples describing all attributes on\n"
+    "   the Armature component of this geometry set (on the ``BONE`` domain).\n"
+    "\n"
+    "   :rtype: list[tuple[str, str, str]]\n");
+static PyObject *BPy_GeometrySet_get_armature_attributes(BPy_GeometrySet *self)
+{
+  const bke::ArmatureGeometry *armature = self->geometry.get_armature();
+  if (!armature) {
+    return PyList_New(0);
+  }
+  PyObject *result = PyList_New(0);
+  const bke::AttributeAccessor attrs = armature->attributes();
+  attrs.foreach_attribute([&](const bke::AttributeIter &iter) {
+    const char *type_id = "FLOAT";
+    if (const std::optional<eCustomDataType> cd = bke::attr_type_to_custom_data_type(
+            iter.data_type))
+    {
+      RNA_enum_identifier(rna_enum_attribute_type_items, int(*cd), &type_id);
+    }
+    PyObject *tuple = PyTuple_New(3);
+    PyTuple_SET_ITEM(tuple, 0, PyC_UnicodeFromStdStr(std::string(iter.name)));
+    PyTuple_SET_ITEM(tuple, 1, PyUnicode_FromString(type_id ? type_id : "FLOAT"));
+    PyTuple_SET_ITEM(tuple, 2, PyUnicode_FromString("BONE"));
+    PyList_Append(result, tuple);
+    Py_DECREF(tuple);
+  });
+  return result;
+}
+
+PyDoc_STRVAR(
+    /* Wrap. */
     bpy_geometry_set_name_doc,
     "The name of the geometry set. It can be used for debugging purposes and is not unique.\n"
     "\n"
@@ -505,6 +541,10 @@ static PyMethodDef BPy_GeometrySet_methods[] = {
      reinterpret_cast<PyCFunction>(BPy_GeometrySet_get_instance_references),
      METH_NOARGS,
      bpy_geometry_set_get_instance_references_doc},
+    {"armature_attributes",
+     reinterpret_cast<PyCFunction>(BPy_GeometrySet_get_armature_attributes),
+     METH_NOARGS,
+     bpy_geometry_set_get_armature_attributes_doc},
     {nullptr, nullptr, 0, nullptr},
 };
 

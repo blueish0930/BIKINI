@@ -1,0 +1,32 @@
+/* SPDX-FileCopyrightText: 2026 Blender Authors
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later */
+
+#include "infos/compositor_pyro3d_infos.hh"
+
+COMPUTE_SHADER_CREATE_INFO(compositor_pyro3d_buoyancy)
+
+void main()
+{
+  int3 texel = int3(gl_GlobalInvocationID.xyz);
+  int3 size = imageSize(velocity_img);
+  if (any(greaterThanEqual(texel, size))) {
+    return;
+  }
+
+  float3 v = texelFetch(velocity_tx, texel, 0).xyz;
+  float dens = max(texelFetch(density_tx, texel, 0).x, 0.0f);
+  float temp = max(texelFetch(temperature_tx, texel, 0).x, 0.0f);
+
+  float3 dir = dir_dt.xyz;
+  float dt = dir_dt.w;
+  float buoyancy = force_params.x;
+  float gravity = force_params.y;
+  float ambient_t = force_params.z;
+
+  float thermal = max(temp - ambient_t, 0.0f);
+  float accel = buoyancy * thermal - gravity * dens;
+  v += dir * (accel * dt);
+
+  imageStore(velocity_img, texel, float4(v, 0.0f));
+}

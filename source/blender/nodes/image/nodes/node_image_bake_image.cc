@@ -30,6 +30,8 @@
 
 #include "BLO_read_write.hh"
 
+#include "BLT_translation.hh"
+
 #include "DNA_node_types.h"
 #include "DNA_scene_types.h"
 #include "DNA_space_types.h"
@@ -443,7 +445,8 @@ static bool result_to_rgba(Context &context,
   };
 
   if (result.is_single_value()) {
-    r_size = math::max(context.get_compositing_domain().data_size, int2(1));
+    /* A uniform input has no raster size. Bake a single pixel, independently of preview. */
+    r_size = int2(1);
     const int64_t n = int64_t(r_size.x) * r_size.y;
     r_rgba.reinitialize(n * 4);
     float4 c(0.0f, 0.0f, 0.0f, 1.0f);
@@ -521,22 +524,22 @@ class BakeImageOperation : public NodeOperation {
 
     const std::string directory = this->get_input("Path").get_single_value_default<std::string>();
     if (directory.empty()) {
-      this->add_warning(NodeWarningType::Error, "Bake Path is empty");
+      this->add_warning(NodeWarningType::Error, TIP_("Bake Path is empty"));
       return;
     }
     if (!bake_path_ok_for_write(this->context().get_main(), directory.c_str())) {
       this->add_warning(
           NodeWarningType::Error,
-          "Save the blend file first. Relative Path (//) needs a saved .blend location "
-          "(will not write next to the Blender executable). "
-          "Or set Path to an absolute directory");
+          TIP_("Save the blend file first. Relative Path (//) needs a saved .blend location "
+               "(will not write next to the Blender executable). "
+               "Or set Path to an absolute directory"));
       return;
     }
 
     if (storage.items_num < 1) {
       this->add_warning(NodeWarningType::Error,
-                        "Add at least one Image slot (drag onto the extend socket or use the "
-                        "Images list in the sidebar)");
+                        TIP_("Add at least one Image slot (drag onto the extend socket or use the "
+                             "Images list in the sidebar)"));
       return;
     }
 
@@ -553,18 +556,20 @@ class BakeImageOperation : public NodeOperation {
       }
       Result &input = this->get_input(identifier);
       if (!(input.is_allocated() || input.is_single_value())) {
-        this->add_warning(NodeWarningType::Error,
-                          fmt::format("Image slot \"{}\" has no data",
-                                      item.name ? item.name : identifier));
+        this->add_warning(
+            NodeWarningType::Error,
+            fmt::format(fmt::runtime(TIP_("Image slot \"{}\" has no data")),
+                        item.name ? item.name : identifier));
         continue;
       }
 
       Array<float> rgba;
       int2 size(1);
       if (!result_to_rgba(this->context(), input, rgba, size)) {
-        this->add_warning(NodeWarningType::Error,
-                          fmt::format("Failed to read image slot \"{}\"",
-                                      item.name ? item.name : identifier));
+        this->add_warning(
+            NodeWarningType::Error,
+            fmt::format(fmt::runtime(TIP_("Failed to read image slot \"{}\"")),
+                        item.name ? item.name : identifier));
         continue;
       }
 
@@ -575,15 +580,18 @@ class BakeImageOperation : public NodeOperation {
         written++;
       }
       else {
-        this->add_warning(NodeWarningType::Error, fmt::format("Failed to write \"{}\"", path));
+        this->add_warning(
+            NodeWarningType::Error,
+            fmt::format(fmt::runtime(TIP_("Failed to write \"{}\"")), path));
       }
     }
 
     if (written == 0) {
-      this->add_warning(NodeWarningType::Error, "Bake wrote no files");
+      this->add_warning(NodeWarningType::Error, TIP_("Bake wrote no files"));
     }
     else {
-      this->add_warning(NodeWarningType::Info, fmt::format("Wrote {} file(s)", written));
+      this->add_warning(NodeWarningType::Info,
+                        fmt::format(fmt::runtime(TIP_("Wrote {} file(s)")), written));
     }
   }
 };
@@ -657,7 +665,10 @@ static wmOperatorStatus image_process_bake_exec(bContext *C, wmOperator *op)
 
   bool used_gpu = false;
   int2 resolution(1024, 1024);
-  if (snode->image_resolution[0] > 0 && snode->image_resolution[1] > 0) {
+  if (ntree.image_resolution[0] > 0 && ntree.image_resolution[1] > 0) {
+    resolution = int2(ntree.image_resolution[0], ntree.image_resolution[1]);
+  }
+  else if (snode->image_resolution[0] > 0 && snode->image_resolution[1] > 0) {
     resolution = int2(snode->image_resolution[0], snode->image_resolution[1]);
   }
 

@@ -59,13 +59,6 @@ static bool has_viewer_node(const bNodeTree &node_group,
     if (&viewer_compute_context == zone_viewer_compute_context) {
       return true;
     }
-    /* --- IMAGE_NODES_MVP begin --- */
-    for (const bNode *node : node_group.nodes_by_type("ImageNodeViewer"_ustr)) {
-      if (node->flag & NODE_DO_OUTPUT && !node->is_muted()) {
-        return true;
-      }
-    }
-    /* --- IMAGE_NODES_MVP end --- */
   }
 
   /* Otherwise, we have to check node groups recursively. */
@@ -114,6 +107,17 @@ static bool has_file_output_recursive(const bNodeTree &node_group)
   if (image_process_bake_write_enabled()) {
     for (const bNode *node : node_group.nodes_by_type("ImageNodeBakeImage"_ustr)) {
       if (!node->is_muted()) {
+        return true;
+      }
+    }
+  }
+  /* Active Cache node bake target forces evaluation of the containing tree/group. */
+  if (image_process_cache_bake_active() &&
+      node_group.id.session_uid == image_process_cache_bake_tree_session_uid())
+  {
+    const int target_id = image_process_cache_bake_node_identifier();
+    for (const bNode *node : node_group.nodes_by_type("ImageNodeCache"_ustr)) {
+      if (!node->is_muted() && node->identifier == target_id) {
         return true;
       }
     }
@@ -348,6 +352,12 @@ static bool is_input_needed(const Context &context,
     return true;
   }
 
+  if (node.owner_tree().type == NTREE_IMAGE &&
+      image_process_should_skip_input(context, node, input))
+  {
+    return false;
+  }
+
   if (node.is_group_output()) {
     const Result *result = socket_result_fn(input);
     if (!result) {
@@ -446,14 +456,25 @@ static Stack<const bNode *> get_output_nodes(const Context &context,
             zone_viewer_compute_context, group_node->identifier, &group_node->owner_tree());
     const ComputeContext *viewer_compute_context = context.viewer_compute_context();
     if (flag_is_set(needed_side_effect_output_types, SideEffectOutputTypes::ViewerNode) &&
-        viewer_compute_context &&
-        has_viewer_node(child_tree,
-                        node_compute_context,
-                        *viewer_compute_context,
-                        context.compute_context_cache()))
+        viewer_compute_context)
     {
-      push_node_to_stack(*group_node);
-      continue;
+      if (context.is_image_process()) {
+        for (const ComputeContext *viewer_path = viewer_compute_context; viewer_path;
+             viewer_path = viewer_path->parent())
+        {
+          if (viewer_path->hash() == node_compute_context.hash()) {
+            push_node_to_stack(*group_node);
+            break;
+          }
+        }
+      }
+      else if (has_viewer_node(child_tree,
+                               node_compute_context,
+                               *viewer_compute_context,
+                               context.compute_context_cache()))
+      {
+        push_node_to_stack(*group_node);
+      }
     }
   }
 
@@ -476,6 +497,18 @@ static Stack<const bNode *> get_output_nodes(const Context &context,
    * Output modules). Empty filter = all terminals (full dirty edit). */
   const bool terminal_filter = node_group.type == NTREE_IMAGE &&
                                image_process_terminal_filter_active();
+  if (node_group.type == NTREE_IMAGE && !zone) {
+    const int ts_capture_id = image_process_timeshift_capture_node_id();
+    if (ts_capture_id != 0) {
+      for (const bNode *node : node_group.nodes_by_type("ImageNodeTimeShift"_ustr)) {
+        if (!node->is_muted() && node->identifier == ts_capture_id) {
+          node_stack.push(node);
+          break;
+        }
+      }
+      return node_stack;
+    }
+  }
   auto allow_terminal = [&](const bNode &node) -> bool {
     if (!terminal_filter) {
       return true;
@@ -524,6 +557,19 @@ static Stack<const bNode *> get_output_nodes(const Context &context,
         node_stack.push(node);
       }
     }
+    /* Force-schedule the active ImageNodeCache bake target even when unconnected downstream. */
+    if (image_process_cache_bake_active() &&
+        node_group.id.session_uid == image_process_cache_bake_tree_session_uid())
+    {
+      const int target_id = image_process_cache_bake_node_identifier();
+      for (const bNode *node : node_group.nodes_by_type("ImageNodeCache"_ustr)) {
+        if (!node->is_muted() && node->identifier == target_id &&
+            zones.get_zone_by_node(node->identifier) == zone)
+        {
+          node_stack.push(node);
+        }
+      }
+    }
   }
 
   /* Add Viewer node. */
@@ -557,18 +603,36 @@ static Stack<const bNode *> get_output_nodes(const Context &context,
       break;
     }
     /* --- IMAGE_NODES_MVP begin --- */
+    const bool need_previews = flag_is_set(needed_side_effect_output_types,
+                                           SideEffectOutputTypes::NodePreviews);
+    const bool in_viewer_context = compute_context.hash() == viewer_compute_context->hash();
+    const bool viewer_only = context.is_image_process() &&
+                             !flag_is_set(needed_side_effect_output_types,
+                                          SideEffectOutputTypes::FileOutputNode);
     for (const bNode *node : node_group.nodes_by_type("ImageNodeViewer"_ustr)) {
-      if (!(node->flag & NODE_DO_OUTPUT) || node->is_muted() || !allow_terminal(*node)) {
+      if (node->is_muted()) {
+        continue;
+      }
+      const bool is_active_viewer = in_viewer_context && (node->flag & NODE_DO_OUTPUT);
+      /* A nested Viewer is opt-in for this instance. The root can still preview multiple
+       * Viewers during a regular graph evaluation. */
+      const bool wants_preview = !viewer_only && !compute_context.parent() && need_previews &&
+                                 is_node_preview_needed(*node);
+      if (!is_active_viewer && !wants_preview) {
+        continue;
+      }
+      /* The editor's partial cook filter contains identifiers in the root tree. */
+      if (!compute_context.parent() && !allow_terminal(*node)) {
         continue;
       }
 
-      /* Only consider nodes in the same zone being scheduled. */
-      if (zones.get_zone_by_node(node->identifier) != zone) {
+      /* Image Process flattens zones (zone == nullptr), so viewers inside Repeat/Sim zones must
+       * also be scheduled at the root level. */
+      if (!context.is_image_process() && zones.get_zone_by_node(node->identifier) != zone) {
         continue;
       }
 
       node_stack.push(node);
-      break;
     }
     /* --- IMAGE_NODES_MVP end --- */
   }
@@ -928,8 +992,12 @@ static const bNode *zone_output_for_input_node(const bNodeTree &tree, const bNod
   else if (input_node.is_type("GeometryNodeRepeatInput"_ustr)) {
     output_id = static_cast<const NodeGeometryRepeatInput *>(input_node.storage)->output_node_id;
   }
-  else if (input_node.is_type("ImageNodeFluidSimInput"_ustr)) {
-    output_id = static_cast<const NodeImageFluidSimInput *>(input_node.storage)->output_node_id;
+  else if (input_node.is_type("ImageNodePyroSimInput"_ustr) ||
+           input_node.is_type("ImageNodeFlowSimInput"_ustr) ||
+           input_node.is_type("ImageNodeReactionDiffusionInput"_ustr) ||
+           input_node.is_type("ImageNodeRippleInput"_ustr))
+  {
+    output_id = static_cast<const NodeImageSimZoneInput *>(input_node.storage)->output_node_id;
   }
   else {
     return nullptr;
@@ -998,7 +1066,10 @@ Schedule compute_schedule(const Context &context,
       for (const bNode *node : cooked.nodes) {
         if (!node->is_type("GeometryNodeSimulationInput"_ustr) &&
             !node->is_type("GeometryNodeRepeatInput"_ustr) &&
-            !node->is_type("ImageNodeFluidSimInput"_ustr))
+            !node->is_type("ImageNodePyroSimInput"_ustr) &&
+            !node->is_type("ImageNodeFlowSimInput"_ustr) &&
+            !node->is_type("ImageNodeReactionDiffusionInput"_ustr) &&
+            !node->is_type("ImageNodeRippleInput"_ustr))
         {
           continue;
         }

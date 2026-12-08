@@ -22,6 +22,7 @@
  */
 
 #include <optional>
+#include <type_traits>
 
 #include "BLI_string.hh"
 #include "BLI_string_utils.hh"
@@ -363,6 +364,11 @@ template<typename Accessor>
   }
   if (r_new_item) {
     *r_new_item = item;
+  }
+  if constexpr (std::is_same_v<ItemT, NodeTaskScriptItem>) {
+    if (STREQ(storage_node.idname, "TaskNodePythonScript")) {
+      item->structure_type = src_socket->display_shape == SOCK_DISPLAY_SHAPE_LIST ? 1 : 0;
+    }
   }
 
   update_node_declaration_and_sockets(ntree, extend_node);

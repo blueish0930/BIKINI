@@ -39,6 +39,7 @@ enum class Domain : int8_t {
   Corner = 3,
   Instance = 4,
   Curve = 5,
+  Bone = 6,
 };
 
 struct Diagnostic {
@@ -70,6 +71,8 @@ struct PredeclaredName {
   Type type;
   /** Written `@name`. Otherwise a variable that the code does not declare. */
   bool at = false;
+  /** A writable Image Wrangle output that can be named by setpixel(). */
+  bool output = false;
 };
 
 /**

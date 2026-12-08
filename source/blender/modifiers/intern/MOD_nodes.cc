@@ -33,6 +33,7 @@
 #include "DNA_mesh_types.h"
 #include "DNA_modifier_types.h"
 #include "DNA_node_types.h"
+#include "DNA_object_force_types.h"
 #include "DNA_object_types.h"
 #include "DNA_pointcloud_types.h"
 #include "DNA_scene_types.h"
@@ -186,8 +187,19 @@ static void add_object_relation(const ModifierUpdateDepsgraphContext *ctx,
     }
   }
   if (object.type == OB_ARMATURE) {
-    if (info.pose) {
+    if (info.pose || info.geometry) {
       DEG_add_object_relation(ctx->node, &object, DEG_OB_COMP_EVAL_POSE, "Nodes Modifier");
+    }
+  }
+  if (object.pd != nullptr && object.pd->forcefield != PFIELD_NULL) {
+    DEG_add_object_relation(ctx->node, &object, DEG_OB_COMP_PARAMETERS, "Nodes Modifier");
+    if (object.pd->forcefield == PFIELD_FLUIDFLOW && object.pd->f_source != nullptr &&
+        object.pd->f_source != ctx->object)
+    {
+      DEG_add_object_relation(
+          ctx->node, object.pd->f_source, DEG_OB_COMP_TRANSFORM, "Nodes Modifier");
+      DEG_add_object_relation(
+          ctx->node, object.pd->f_source, DEG_OB_COMP_GEOMETRY, "Nodes Modifier");
     }
   }
 }
@@ -371,7 +383,8 @@ static void update_bakes_from_node_group(NodesModifierData &nmd)
     for (const bNestedNodeRef &ref : nmd.node_group->nested_node_refs_span()) {
       const bNode *node = nmd.node_group->find_nested_node(ref.id);
       if (node) {
-        if (ELEM(node->type_legacy, GEO_NODE_SIMULATION_OUTPUT, GEO_NODE_BAKE)) {
+        if (ELEM(node->type_legacy, GEO_NODE_SIMULATION_OUTPUT, GEO_NODE_BAKE) ||
+            node->is_type("GeometryNodeBoneDeform"_ustr)) {
           new_bake_ids.append(ref.id);
         }
       }
@@ -402,6 +415,11 @@ static void update_bakes_from_node_group(NodesModifierData &nmd)
       new_bake.frame_start = 1;
       new_bake.frame_end = 100;
       new_bake.bake_mode = NODES_MODIFIER_BAKE_MODE_STILL;
+      if (const bNode *node = nmd.node_group->find_nested_node(id);
+          node && node->is_type("GeometryNodeBoneDeform"_ustr))
+      {
+        new_bake.bake_target = NODES_MODIFIER_BAKE_TARGET_PACKED;
+      }
     }
   }
 

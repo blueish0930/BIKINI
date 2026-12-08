@@ -840,8 +840,17 @@ class ZoneOperator:
         "NodeClosureInput": (
             n_("Wrap nodes inside a closure that can be executed at a different part of the node-tree")
         ),
-        "ImageNodeFluidSimInput": (
-            n_("Black-box 2D fluid simulation (Stable Fluids + Multigrid pressure) across frames")
+        "ImageNodePyroSimInput": (
+            n_("Composable 2D Pyro simulation zone (Density, Temperature, Fuel, Velocity, Flame) across frames")
+        ),
+        "ImageNodeFlowSimInput": (
+            n_("2D Flow simulation zone (Velocity, Dye, Obstacles) across frames")
+        ),
+        "ImageNodeReactionDiffusionInput": (
+            n_("2D Gray-Scott Reaction-Diffusion simulation zone across frames")
+        ),
+        "ImageNodeRippleInput": (
+            n_("2D wave-equation Ripple simulation zone across frames")
         ),
     }
 
@@ -886,9 +895,14 @@ class NodeAddZoneOperator(ZoneOperator, NodeAddOperator):
             to_socket = next(s for s in output_node.inputs if s.type == 'GEOMETRY')
             tree.links.new(to_socket, from_socket)
 
-        # Fluid Simulation zone: connect every aligned state socket by default
+        # Simulation zones: connect every aligned state socket by default
         # (Color, Velocity, Temperature, Divergence, Collision, …).
-        if self.input_node_type == "ImageNodeFluidSimInput":
+        if self.input_node_type in {
+            "ImageNodePyroSimInput",
+            "ImageNodeFlowSimInput",
+            "ImageNodeReactionDiffusionInput",
+            "ImageNodeRippleInput",
+        }:
             for from_socket in input_node.outputs:
                 if from_socket.name in {"Delta Time"}:
                     continue

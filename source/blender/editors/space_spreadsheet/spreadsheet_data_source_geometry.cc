@@ -8,6 +8,7 @@
 #include "BLI_math_matrix.hh"
 #include "BLI_virtual_array.hh"
 
+#include "BKE_armature_geometry.hh"
 #include "BKE_wrangle_array.hh"
 #include "BKE_attribute.hh"
 #include "BKE_context.hh"
@@ -228,6 +229,11 @@ bool GeometryDataSource::display_attribute(const StringRef name,
        * spreadsheet isn't helpful. */
       return false;
     }
+    if (domain == bke::AttrDomain::Bone && name == "position") {
+      /* `position` is a virtual attribute mapped to `world_transform.location()`; avoid showing
+       * it as a redundant default column alongside `world_transform`. */
+      return false;
+    }
   }
   return true;
 }
@@ -245,6 +251,10 @@ void GeometryDataSource::foreach_default_column_ids(
   }
 
   if (component_->type() == bke::GeometryComponent::Type::GreasePencil) {
+    fn({const_cast<char *>("Name")}, false);
+  }
+
+  if (component_->type() == bke::GeometryComponent::Type::Armature) {
     fn({const_cast<char *>("Name")}, false);
   }
 
@@ -337,6 +347,23 @@ std::unique_ptr<ColumnValues> GeometryDataSource::get_column_values(
                 name = IFACE_("(Layer)");
               }
               return std::string(name);
+            }));
+      }
+    }
+  }
+  else if (component_->type() == bke::GeometryComponent::Type::Armature) {
+    if (const bke::ArmatureGeometry *armature =
+            static_cast<const bke::ArmatureComponent &>(*component_).get())
+    {
+      if (domain_ == bke::AttrDomain::Bone && STREQ(column_id.name, "Name")) {
+        const Span<std::string> names = armature->names();
+        return std::make_unique<ColumnValues>(
+            column_id.name,
+            VArray<std::string>::from_std_func(domain_num, [names](int64_t index) {
+              if (index < 0 || index >= names.size() || names[index].empty()) {
+                return std::string(IFACE_("(Bone)"));
+              }
+              return names[index];
             }));
       }
     }
@@ -1151,6 +1178,14 @@ bke::SocketValueVariant root_display_data_get(const SpaceSpreadsheet *sspreadshe
       return bke::SocketValueVariant::from(bke::GeometrySet::from_grease_pencil(
           &const_cast<GreasePencil &>(grease_pencil), bke::GeometryOwnershipType::ReadOnly));
     }
+    else if (object_orig->type == OB_ARMATURE) {
+      if (std::unique_ptr<bke::ArmatureGeometry> armature =
+              bke::ArmatureGeometry::from_armature_object(*object_orig))
+      {
+        return bke::SocketValueVariant::from(
+            bke::GeometrySet::from_armature(std::move(armature)));
+      }
+    }
     return {};
   }
 
@@ -1335,8 +1370,17 @@ std::unique_ptr<DataSource> data_source_from_geometry(const bContext *C, Object 
           root_geometry_set,
           Span{sspreadsheet->geometry_id.instance_ids,
                sspreadsheet->geometry_id.instance_ids_num});
+      SpreadsheetTableIDGeometry &geometry_id = sspreadsheet->geometry_id;
+      if (geometry_id.object_eval_state == SPREADSHEET_OBJECT_EVAL_STATE_VIEWER_NODE &&
+          geometry_id.geometry_item_type == SPREADSHEET_GEOMETRY_ITEM_TYPE_DOMAIN &&
+          geometry_set.has_armature() &&
+          !geometry_set.has(bke::GeometryComponent::Type(geometry_id.geometry_component_type)))
+      {
+        geometry_id.geometry_component_type = int8_t(bke::GeometryComponent::Type::Armature);
+        geometry_id.attribute_domain = int8_t(bke::AttrDomain::Bone);
+      }
       return data_source_from_geometry(std::move(geometry_set),
-                                       sspreadsheet->geometry_id,
+                                       geometry_id,
                                        object_eval,
                                        sspreadsheet->flag &
                                            SPREADSHEET_FLAG_SHOW_INTERNAL_ATTRIBUTES);

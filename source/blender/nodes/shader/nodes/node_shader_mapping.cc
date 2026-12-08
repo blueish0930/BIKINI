@@ -6,6 +6,13 @@
  * \ingroup shdnodes
  */
 
+#include "BLI_math_euler.hh"
+#include "BLI_math_matrix.hh"
+#include "BLI_math_vector.hh"
+
+#include "FN_multi_function_builder.hh"
+#include "NOD_multi_function.hh"
+
 #include "node_shader_util.hh"
 
 #include "UI_interface_layout.hh"
@@ -17,6 +24,7 @@ namespace nodes::node_shader_mapping_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
+  b.is_function_node();
   b.add_input<decl::Vector>("Vector"_ustr)
       .default_value({0.0f, 0.0f, 0.0f})
       .min(-FLT_MAX)
@@ -83,6 +91,68 @@ static void node_shader_update_mapping(bNodeTree *ntree, bNode *node)
       *ntree, *sock, ELEM(node->custom1, NODE_MAPPING_TYPE_POINT, NODE_MAPPING_TYPE_TEXTURE));
 }
 
+static void build_multi_function(NodeMultiFunctionBuilder &builder)
+{
+  const int mode = builder.node().custom1;
+  switch (mode) {
+    case NODE_MAPPING_TYPE_POINT: {
+      static auto fn = mf::build::SI4_SO<float3, float3, float3, float3, float3>(
+          "Mapping Point",
+          [](const float3 &vector,
+             const float3 &location,
+             const float3 &rotation,
+             const float3 &scale) {
+            const float3x3 rot = math::from_rotation<float3x3>(
+                math::EulerXYZ(rotation.x, rotation.y, rotation.z));
+            return (rot * (vector * scale)) + location;
+          });
+      builder.set_matching_fn(fn);
+      break;
+    }
+    case NODE_MAPPING_TYPE_TEXTURE: {
+      static auto fn = mf::build::SI4_SO<float3, float3, float3, float3, float3>(
+          "Mapping Texture",
+          [](const float3 &vector,
+             const float3 &location,
+             const float3 &rotation,
+             const float3 &scale) {
+            const float3x3 rot = math::from_rotation<float3x3>(
+                math::EulerXYZ(rotation.x, rotation.y, rotation.z));
+            return math::safe_divide(math::transpose(rot) * (vector - location), scale);
+          });
+      builder.set_matching_fn(fn);
+      break;
+    }
+    case NODE_MAPPING_TYPE_VECTOR: {
+      /* Location socket is unavailable in VECTOR mode -> 3-input MF matches available sockets. */
+      static auto fn = mf::build::SI3_SO<float3, float3, float3, float3>(
+          "Mapping Vector",
+          [](const float3 &vector, const float3 &rotation, const float3 &scale) {
+            const float3x3 rot = math::from_rotation<float3x3>(
+                math::EulerXYZ(rotation.x, rotation.y, rotation.z));
+            return rot * (vector * scale);
+          });
+      builder.set_matching_fn(fn);
+      break;
+    }
+    case NODE_MAPPING_TYPE_NORMAL: {
+      /* Location socket is unavailable in NORMAL mode -> 3-input MF matches available sockets. */
+      static auto fn = mf::build::SI3_SO<float3, float3, float3, float3>(
+          "Mapping Normal",
+          [](const float3 &vector, const float3 &rotation, const float3 &scale) {
+            const float3x3 rot = math::from_rotation<float3x3>(
+                math::EulerXYZ(rotation.x, rotation.y, rotation.z));
+            return math::normalize(rot * math::safe_divide(vector, scale));
+          });
+      builder.set_matching_fn(fn);
+      break;
+    }
+    default:
+      BLI_assert_unreachable();
+      break;
+  }
+}
+
 NODE_SHADER_MATERIALX_BEGIN
 #ifdef WITH_MATERIALX
 {
@@ -123,7 +193,7 @@ void register_node_type_sh_mapping()
 
   static bke::bNodeType ntype;
 
-  sh_node_type_base(&ntype, "ShaderNodeMapping"_ustr, SH_NODE_MAPPING);
+  common_node_type_base(&ntype, "ShaderNodeMapping"_ustr, SH_NODE_MAPPING);
   ntype.ui_name = "Mapping";
   ntype.ui_description = "Transform the input vector by applying translation, rotation, and scale";
   ntype.enum_name_legacy = "MAPPING";
@@ -131,6 +201,7 @@ void register_node_type_sh_mapping()
   ntype.declare = file_ns::node_declare;
   ntype.draw_buttons = file_ns::node_shader_buts_mapping;
   ntype.gpu_fn = file_ns::gpu_shader_mapping;
+  ntype.build_multi_function = file_ns::build_multi_function;
   ntype.updatefunc = file_ns::node_shader_update_mapping;
   ntype.materialx_fn = file_ns::node_shader_materialx;
 

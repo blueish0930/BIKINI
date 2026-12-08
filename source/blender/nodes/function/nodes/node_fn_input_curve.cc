@@ -55,11 +55,17 @@ static eNodeSocketCurveSubtype curve_subtype_from_channels(const int channels)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
+  const bool compact = b.tree_or_null() && b.tree_or_null()->type == NTREE_TASK;
+  if (compact) { b.use_custom_socket_order(); b.allow_any_socket_order(); }
+
   /* `node_or_null` marks the declaration context-dependent so custom1 can change the subtype. */
   const bNode *node = b.node_or_null();
   const eNodeSocketCurveSubtype subtype = curve_subtype_from_custom1(node ? node->custom1 : 0);
-  b.add_input<decl::Curve>("Curve"_ustr).subtype(subtype);
-  b.add_output<decl::Curve>("Curve"_ustr).subtype(subtype);
+  b.add_input<decl::Curve>("Curve"_ustr).subtype(subtype).optional_label(compact);
+  b.add_output<decl::Curve>("Curve"_ustr).subtype(subtype).optional_label(compact).align_with_previous(compact)
+      .custom_draw([](CustomSocketDrawParams &params) {
+        if (params.tree.type != NTREE_TASK) params.draw_standard(params.layout);
+      });
 }
 
 static bNodeSocket *find_curve_socket(ListBaseT<bNodeSocket> &sockets)

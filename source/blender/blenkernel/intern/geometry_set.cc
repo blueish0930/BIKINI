@@ -13,6 +13,7 @@
 #include "BLI_memory_counter.hh"
 #include "BLI_task.hh"
 
+#include "BKE_armature_geometry.hh"
 #include "BKE_attribute.hh"
 #include "BKE_curves.hh"
 #include "BKE_geometry_set.hh"
@@ -56,6 +57,8 @@ GeometryComponentPtr GeometryComponent::create(Type component_type)
       return GeometryComponentPtr(new GeometryComponentEditData());
     case Type::GreasePencil:
       return GeometryComponentPtr(new GreasePencilComponent());
+    case Type::Armature:
+      return GeometryComponentPtr(new ArmatureComponent());
   }
   BLI_assert_unreachable();
   return {};
@@ -206,6 +209,9 @@ std::optional<Bounds<float3>> GeometrySet::compute_boundbox_without_instances(
   if (const GreasePencil *grease_pencil = this->get_grease_pencil()) {
     bounds = bounds::merge(bounds, grease_pencil->bounds_min_max_eval(use_radius));
   }
+  if (const ArmatureGeometry *armature = this->get_armature()) {
+    bounds = bounds::merge(bounds, armature->bounds_min_max());
+  }
   return bounds;
 }
 
@@ -238,6 +244,9 @@ std::ostream &operator<<(std::ostream &stream, const GeometrySet &geometry_set)
   }
   if (const GreasePencil *grease_pencil = geometry_set.get_grease_pencil()) {
     parts.append(std::to_string(grease_pencil->layers().size()) + " Grease Pencil layers");
+  }
+  if (const ArmatureGeometry *armature = geometry_set.get_armature()) {
+    parts.append(std::to_string(armature->bones_num()) + " bones");
   }
   if (const PointCloud *pointcloud = geometry_set.get_pointcloud()) {
     parts.append(std::to_string(pointcloud->totpoint) + " points");
@@ -373,6 +382,12 @@ const GreasePencil *GeometrySet::get_grease_pencil() const
   return (component == nullptr) ? nullptr : component->get();
 }
 
+const ArmatureGeometry *GeometrySet::get_armature() const
+{
+  const ArmatureComponent *component = this->get_component<ArmatureComponent>();
+  return (component == nullptr) ? nullptr : component->get();
+}
+
 bool GeometrySet::has_pointcloud() const
 {
   const PointCloudComponent *component = this->get_component<PointCloudComponent>();
@@ -419,10 +434,17 @@ bool GeometrySet::has_grease_pencil() const
   return component != nullptr && component->has_grease_pencil();
 }
 
+bool GeometrySet::has_armature() const
+{
+  const ArmatureComponent *component = this->get_component<ArmatureComponent>();
+  return component != nullptr && component->has_armature();
+}
+
 bool GeometrySet::is_empty() const
 {
   return !(this->has_mesh() || this->has_curves() || this->has_pointcloud() ||
-           this->has_volume() || this->has_instances() || this->has_grease_pencil());
+           this->has_volume() || this->has_instances() || this->has_grease_pencil() ||
+           this->has_armature());
 }
 
 GeometrySet GeometrySet::from_mesh(Mesh *mesh, GeometryOwnershipType ownership)
@@ -472,6 +494,21 @@ GeometrySet GeometrySet::from_grease_pencil(GreasePencil *grease_pencil,
 {
   GeometrySet geometry_set;
   geometry_set.replace_grease_pencil(grease_pencil, ownership);
+  return geometry_set;
+}
+
+GeometrySet GeometrySet::from_armature(ArmatureGeometry *armature,
+                                       GeometryOwnershipType ownership)
+{
+  GeometrySet geometry_set;
+  geometry_set.replace_armature(armature, ownership);
+  return geometry_set;
+}
+
+GeometrySet GeometrySet::from_armature(std::unique_ptr<ArmatureGeometry> armature)
+{
+  GeometrySet geometry_set;
+  geometry_set.replace_armature(armature.release(), GeometryOwnershipType::Owned);
   return geometry_set;
 }
 
@@ -560,6 +597,20 @@ void GeometrySet::replace_grease_pencil(GreasePencil *grease_pencil,
   component.replace(grease_pencil, ownership);
 }
 
+void GeometrySet::replace_armature(ArmatureGeometry *armature, GeometryOwnershipType ownership)
+{
+  if (armature == nullptr) {
+    this->remove<ArmatureComponent>();
+    return;
+  }
+  if (armature == this->get_armature()) {
+    return;
+  }
+  this->remove<ArmatureComponent>();
+  ArmatureComponent &component = this->get_component_for_write<ArmatureComponent>();
+  component.replace(armature, ownership);
+}
+
 Mesh *GeometrySet::get_mesh_for_write()
 {
   MeshComponent *component = this->get_component_for_write_ptr<MeshComponent>();
@@ -623,6 +674,12 @@ GizmoEditHints *GeometrySet::get_gizmo_edit_hints_for_write()
 GreasePencil *GeometrySet::get_grease_pencil_for_write()
 {
   GreasePencilComponent *component = this->get_component_for_write_ptr<GreasePencilComponent>();
+  return component == nullptr ? nullptr : component->get_for_write();
+}
+
+ArmatureGeometry *GeometrySet::get_armature_for_write()
+{
+  ArmatureComponent *component = this->get_component_for_write_ptr<ArmatureComponent>();
   return component == nullptr ? nullptr : component->get_for_write();
 }
 
@@ -699,6 +756,10 @@ bool attribute_is_builtin_on_component_type(const GeometryComponent::Type type,
       static auto curves_component = GeometryComponent::create(GeometryComponent::Type::Curve);
       return grease_pencil_component->attributes()->is_builtin(name) ||
              curves_component->attributes()->is_builtin(name);
+    }
+    case GeometryComponent::Type::Armature: {
+      static auto component = GeometryComponent::create(type);
+      return component->attributes()->is_builtin(name);
     }
     case GeometryComponent::Type::Volume:
     case GeometryComponent::Type::Edit: {

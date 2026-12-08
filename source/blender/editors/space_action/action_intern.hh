@@ -48,7 +48,10 @@ void draw_channel_strips(bAnimContext *ac,
                          ARegion *region,
                          ListBaseT<bAnimListElem> *anim_data);
 
-void timeline_draw_cache(const SpaceAction *saction, const Object *ob, const Scene *scene);
+void timeline_draw_cache(const SpaceAction *saction,
+                         const Object *ob,
+                         const Scene *scene,
+                         const bScreen *screen = nullptr);
 
 /* ***************************************** */
 /* `action_select.cc` */

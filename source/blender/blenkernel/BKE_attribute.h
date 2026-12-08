@@ -44,7 +44,8 @@ enum AttrDomainMask : uint8_t {
   ATTR_DOMAIN_MASK_CORNER = (1 << 3),
   ATTR_DOMAIN_MASK_CURVE = (1 << 4),
   ATTR_DOMAIN_MASK_GREASE_PENCIL_LAYER = (1 << 6),
-  ATTR_DOMAIN_MASK_ALL = (1 << 7) - 1
+  ATTR_DOMAIN_MASK_BONE = (1 << 7),
+  ATTR_DOMAIN_MASK_ALL = (1 << 8) - 1
 };
 ENUM_OPERATORS(AttrDomainMask);
 

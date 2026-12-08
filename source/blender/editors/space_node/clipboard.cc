@@ -190,6 +190,16 @@ static bool node_has_cross_editor_expand(const bNode &node, const bNodeTree &dst
   if (dst_tree.type == NTREE_SHADER) {
     return node.is_type("GeometryNodeInputPosition"_ustr) ||
            node.is_type("GeometryNodeInputNormal"_ustr) || named_attribute_is_uv(node) ||
+           node.is_type("GeometryNodeImageTexture"_ustr) ||
+           node.is_type("CompositorNodeRGB"_ustr) || node.is_type("CompositorNodeImage"_ustr) ||
+           node.is_type("CompositorNodeRGBToBW"_ustr) ||
+           node.is_type("CompositorNodeImageCoordinates"_ustr);
+  }
+  if (dst_tree.type == NTREE_IMAGE) {
+    return node.is_type("ShaderNodeRGB"_ustr) || node.is_type("ShaderNodeTexCoord"_ustr) ||
+           node.is_type("ShaderNodeNewGeometry"_ustr) || node.is_type("ShaderNodeTexImage"_ustr) ||
+           node.is_type("ShaderNodeRGBToBW"_ustr) ||
+           node.is_type("GeometryNodeInputPosition"_ustr) || named_attribute_is_uv(node) ||
            node.is_type("GeometryNodeImageTexture"_ustr);
   }
   return false;
@@ -236,6 +246,7 @@ struct CrossEditorExpandCache {
   bNode *gn_self_object = nullptr;
   bNode *gn_object_info = nullptr;
   bNode *sh_tex_coord = nullptr;
+  bNode *img_coords = nullptr;
 };
 
 static bNodeSocket *sock_out(bNode &node, const UString id)
@@ -651,6 +662,156 @@ static bNode *expand_geo_to_shader_tex_coord(bNodeTree &tree,
   return &tex;
 }
 
+static bNode *convert_rgb_node(bNodeTree &tree,
+                               const bNode &src,
+                               const UString dst_idname,
+                               const float2 origin,
+                               Map<const bNodeSocket *, bNodeSocket *> &socket_map,
+                               Map<const bNodeSocket *, bNode *> &sock_nodes)
+{
+  bNode &dst = add_mapped_node(tree, dst_idname, origin, nullptr);
+  STRNCPY_UTF8(dst.name, src.name);
+  STRNCPY_UTF8(dst.label, src.label);
+  dst.width = src.width;
+  bke::node_unique_name(tree, dst);
+
+  const bNodeSocket *src_out = bke::node_find_socket(src, SOCK_OUT, "Color"_ustr);
+  bNodeSocket *dst_out = sock_out(dst, "Color"_ustr);
+  if (src_out && dst_out && src_out->default_value && dst_out->default_value) {
+    std::memcpy(dst_out->default_value_typed<bNodeSocketValueRGBA>()->value,
+                src_out->default_value_typed<bNodeSocketValueRGBA>()->value,
+                sizeof(float[4]));
+  }
+  const bNodeSocket *src_in = bke::node_find_socket(src, SOCK_IN, "Color"_ustr);
+  bNodeSocket *dst_in = sock_in(dst, "Color"_ustr);
+  if (src_in && dst_in && src_in->default_value && dst_in->default_value) {
+    std::memcpy(dst_in->default_value_typed<bNodeSocketValueRGBA>()->value,
+                src_in->default_value_typed<bNodeSocketValueRGBA>()->value,
+                sizeof(float[4]));
+    map_src_in(src, "Color"_ustr, dst, "Color"_ustr, socket_map, sock_nodes);
+  }
+  map_src_out(src, "Color"_ustr, dst, "Color"_ustr, socket_map, sock_nodes);
+  return &dst;
+}
+
+static bNode *convert_rgb_to_bw_node(bNodeTree &tree,
+                                     const bNode &src,
+                                     const bool to_image_editor,
+                                     const float2 origin,
+                                     Map<const bNodeSocket *, bNodeSocket *> &socket_map,
+                                     Map<const bNodeSocket *, bNode *> &sock_nodes)
+{
+  const UString dst_idname = to_image_editor ? "CompositorNodeRGBToBW"_ustr :
+                                               "ShaderNodeRGBToBW"_ustr;
+  const UString src_in_id = to_image_editor ? "Color"_ustr : "Image"_ustr;
+  const UString dst_in_id = to_image_editor ? "Image"_ustr : "Color"_ustr;
+
+  bNode &dst = add_mapped_node(tree, dst_idname, origin, nullptr);
+  STRNCPY_UTF8(dst.name, src.name);
+  STRNCPY_UTF8(dst.label, src.label);
+  dst.width = src.width;
+  bke::node_unique_name(tree, dst);
+
+  const bNodeSocket *src_in = bke::node_find_socket(src, SOCK_IN, src_in_id);
+  bNodeSocket *dst_in = sock_in(dst, dst_in_id);
+  if (src_in && dst_in && src_in->default_value && dst_in->default_value) {
+    std::memcpy(dst_in->default_value_typed<bNodeSocketValueRGBA>()->value,
+                src_in->default_value_typed<bNodeSocketValueRGBA>()->value,
+                sizeof(float[4]));
+  }
+  map_src_in(src, src_in_id, dst, dst_in_id, socket_map, sock_nodes);
+  map_src_out(src, "Val"_ustr, dst, "Val"_ustr, socket_map, sock_nodes);
+  return &dst;
+}
+
+static bNode *convert_to_compositor_image(bNodeTree &tree,
+                                          const bNode &src,
+                                          const float2 origin,
+                                          Map<const bNodeSocket *, bNodeSocket *> &socket_map,
+                                          Map<const bNodeSocket *, bNode *> &sock_nodes)
+{
+  bNode &dst = add_mapped_node(tree, "CompositorNodeImage"_ustr, origin, nullptr);
+  STRNCPY_UTF8(dst.name, src.name);
+  STRNCPY_UTF8(dst.label, src.label);
+  dst.width = src.width;
+  bke::node_unique_name(tree, dst);
+
+  Image *ima = nullptr;
+  if (const bNodeSocket *img_sock = bke::node_find_socket(src, SOCK_IN, "Image"_ustr)) {
+    if (const auto *val = img_sock->default_value_typed<bNodeSocketValueImage>()) {
+      ima = val->value;
+    }
+  }
+  if (!ima && src.id && GS(src.id->name) == ID_IM) {
+    ima = reinterpret_cast<Image *>(src.id);
+  }
+  if (ima) {
+    dst.id = &ima->id;
+    id_us_plus(dst.id);
+    if (dst.typeinfo->updatefunc) {
+      dst.typeinfo->updatefunc(&tree, &dst);
+    }
+  }
+  map_src_out(src, "Color"_ustr, dst, "Image"_ustr, socket_map, sock_nodes);
+  map_src_out(src, "Alpha"_ustr, dst, "Alpha"_ustr, socket_map, sock_nodes);
+  return &dst;
+}
+
+static bNode *convert_compositor_image_to_shader(
+    bNodeTree &tree,
+    const bNode &src,
+    const float2 origin,
+    Map<const bNodeSocket *, bNodeSocket *> &socket_map,
+    Map<const bNodeSocket *, bNode *> &sock_nodes)
+{
+  bNode &dst = add_mapped_node(tree, "ShaderNodeTexImage"_ustr, origin, nullptr);
+  STRNCPY_UTF8(dst.name, src.name);
+  STRNCPY_UTF8(dst.label, src.label);
+  dst.width = src.width;
+  bke::node_unique_name(tree, dst);
+
+  if (src.id && GS(src.id->name) == ID_IM) {
+    dst.id = src.id;
+    id_us_plus(dst.id);
+    if (bNodeSocket *img_sock = sock_in(dst, "Image"_ustr)) {
+      if (auto *val = img_sock->default_value_typed<bNodeSocketValueImage>()) {
+        val->value = reinterpret_cast<Image *>(src.id);
+        id_us_plus(src.id);
+      }
+    }
+  }
+  map_src_out(src, "Image"_ustr, dst, "Color"_ustr, socket_map, sock_nodes);
+  map_src_out(src, "Alpha"_ustr, dst, "Alpha"_ustr, socket_map, sock_nodes);
+  return &dst;
+}
+
+static bNode *expand_to_image_coordinates(bNodeTree &tree,
+                                          const bNode &src,
+                                          const float2 origin,
+                                          Map<const bNodeSocket *, bNodeSocket *> &socket_map,
+                                          Map<const bNodeSocket *, bNode *> &sock_nodes,
+                                          CrossEditorExpandCache &cache)
+{
+  bNode &coords = ensure_cached_node(
+      tree, cache.img_coords, "CompositorNodeImageCoordinates"_ustr, origin, nullptr);
+  if (src.is_type("ShaderNodeTexCoord"_ustr)) {
+    map_src_out(src, "UV"_ustr, coords, "Normalized"_ustr, socket_map, sock_nodes);
+    map_src_out(src, "Generated"_ustr, coords, "Normalized"_ustr, socket_map, sock_nodes);
+    map_src_out(src, "Object"_ustr, coords, "Uniform"_ustr, socket_map, sock_nodes);
+    map_src_out(src, "Window"_ustr, coords, "Normalized"_ustr, socket_map, sock_nodes);
+  }
+  else if (src.is_type("ShaderNodeNewGeometry"_ustr)) {
+    map_src_out(src, "Position"_ustr, coords, "Uniform"_ustr, socket_map, sock_nodes);
+  }
+  else if (src.is_type("GeometryNodeInputPosition"_ustr)) {
+    map_src_out(src, "Position"_ustr, coords, "Uniform"_ustr, socket_map, sock_nodes);
+  }
+  else if (named_attribute_is_uv(src)) {
+    map_src_out(src, "Attribute"_ustr, coords, "Normalized"_ustr, socket_map, sock_nodes);
+  }
+  return &coords;
+}
+
 static bool expand_node_for_dest(bNodeTree &dst_tree,
                                  const bNodeTree &src_tree,
                                  const bNode &src,
@@ -683,6 +844,43 @@ static bool expand_node_for_dest(bNodeTree &dst_tree,
     }
     else if (src.is_type("GeometryNodeImageTexture"_ustr)) {
       primary = convert_geo_image_texture(dst_tree, src, origin, socket_map, sock_nodes);
+    }
+    else if (src.is_type("CompositorNodeRGB"_ustr)) {
+      primary = convert_rgb_node(
+          dst_tree, src, "ShaderNodeRGB"_ustr, origin, socket_map, sock_nodes);
+    }
+    else if (src.is_type("CompositorNodeImage"_ustr)) {
+      primary = convert_compositor_image_to_shader(dst_tree, src, origin, socket_map, sock_nodes);
+    }
+    else if (src.is_type("CompositorNodeRGBToBW"_ustr)) {
+      primary = convert_rgb_to_bw_node(dst_tree, src, false, origin, socket_map, sock_nodes);
+    }
+    else if (src.is_type("CompositorNodeImageCoordinates"_ustr)) {
+      bNode &tex = ensure_cached_node(
+          dst_tree, cache.sh_tex_coord, "ShaderNodeTexCoord"_ustr, origin, nullptr);
+      map_src_out(src, "Normalized"_ustr, tex, "UV"_ustr, socket_map, sock_nodes);
+      map_src_out(src, "Uniform"_ustr, tex, "Object"_ustr, socket_map, sock_nodes);
+      primary = &tex;
+    }
+  }
+  else if (dst_tree.type == NTREE_IMAGE) {
+    if (src.is_type("ShaderNodeRGB"_ustr)) {
+      primary = convert_rgb_node(
+          dst_tree, src, "CompositorNodeRGB"_ustr, origin, socket_map, sock_nodes);
+    }
+    else if (src.is_type("ShaderNodeTexCoord"_ustr) ||
+             src.is_type("ShaderNodeNewGeometry"_ustr) ||
+             src.is_type("GeometryNodeInputPosition"_ustr) || named_attribute_is_uv(src))
+    {
+      primary = expand_to_image_coordinates(dst_tree, src, origin, socket_map, sock_nodes, cache);
+    }
+    else if (src.is_type("ShaderNodeTexImage"_ustr) ||
+             src.is_type("GeometryNodeImageTexture"_ustr))
+    {
+      primary = convert_to_compositor_image(dst_tree, src, origin, socket_map, sock_nodes);
+    }
+    else if (src.is_type("ShaderNodeRGBToBW"_ustr)) {
+      primary = convert_rgb_to_bw_node(dst_tree, src, true, origin, socket_map, sock_nodes);
     }
   }
   if (primary == nullptr) {
@@ -918,18 +1116,19 @@ static int node_copy_local(Main *bmain,
       }
     }
     else {
+      const eReportType rpt_type = (from_tree.type != to_tree.type) ? RPT_WARNING : RPT_ERROR;
       if (disabled_hint) {
         BKE_reportf(reports,
-                    RPT_ERROR,
-                    "Cannot add node %s into node tree %s: %s",
+                    rpt_type,
+                    "Skipped incompatible node %s for node tree %s: %s",
                     node->name,
                     to_tree.id.name + 2,
                     disabled_hint);
       }
       else {
         BKE_reportf(reports,
-                    RPT_ERROR,
-                    "Cannot add node %s into node tree %s",
+                    rpt_type,
+                    "Skipped incompatible node %s for node tree %s",
                     node->name,
                     to_tree.id.name + 2);
       }

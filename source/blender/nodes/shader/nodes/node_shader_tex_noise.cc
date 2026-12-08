@@ -123,41 +123,59 @@ static void sh_node_tex_noise_declare(NodeDeclarationBuilder &b)
       .default_value(0.0f)
       .description("Amount of distortion");
 
-  auto &tiling_panel = b.add_panel("Tiling"_ustr);
+  auto &tiling_panel = b.add_panel("Tiling"_ustr).default_closed(true);
+  tiling_panel.add_input<decl::Bool>("Tiling"_ustr)
+      .default_value(false)
+      .panel_toggle()
+      .description(
+          "Make the noise repeat seamlessly. Size is the integer wrap period of the "
+          "already-scaled coordinate (input * Scale), minimum 2");
+  auto enable_tiling = [](bNode &node) {
+    node_storage(node).tiling = 1;
+    if (bNodeSocket *sock = bke::node_find_socket(node, SOCK_IN, "Tiling"_ustr)) {
+      if (auto *val = sock->default_value_typed<bNodeSocketValueBoolean>()) {
+        val->value = true;
+      }
+    }
+  };
   auto &period_1d = tiling_panel.add_input<decl::Float>("Size"_ustr, "Period"_ustr)
                         .min(2.0f)
                         .max(10000.0f)
                         .default_value(5.0f)
+                        .usage_by_panel_toggle()
                         .description(
                             "Integer wrap period of the already-scaled W coordinate (after Scale). "
                             "Size 5 wraps a 5-cell lattice. Values are rounded; minimum 2")
-                        .make_available([](bNode &node) { node_storage(node).tiling = 1; });
+                        .make_available(enable_tiling);
   auto &period_2d = tiling_panel.add_input<decl::Vector>("Size"_ustr, "Period_2D"_ustr)
                         .dimensions(2)
                         .min(2.0f)
                         .max(10000.0f)
                         .default_value(float2{5.0f, 5.0f})
+                        .usage_by_panel_toggle()
                         .description(
                             "Integer wrap period of the already-scaled XY coordinate (after Scale). "
                             "Size 5 wraps a 5×5 cell lattice. Values are rounded; minimum 2")
-                        .make_available([](bNode &node) { node_storage(node).tiling = 1; });
+                        .make_available(enable_tiling);
   auto &period_3d = tiling_panel.add_input<decl::Vector>("Size"_ustr, "Period_3D"_ustr)
                         .dimensions(3)
                         .min(2.0f)
                         .max(10000.0f)
                         .default_value(float3{5.0f, 5.0f, 5.0f})
+                        .usage_by_panel_toggle()
                         .description(
                             "Integer wrap period of the already-scaled XYZ coordinate (after Scale). "
                             "Size 5 wraps a 5×5×5 cell lattice. Values are rounded; minimum 2")
-                        .make_available([](bNode &node) { node_storage(node).tiling = 1; });
+                        .make_available(enable_tiling);
   auto &period_w = tiling_panel.add_input<decl::Float>("W"_ustr, "Period_W"_ustr)
                        .min(2.0f)
                        .max(10000.0f)
                        .default_value(5.0f)
+                       .usage_by_panel_toggle()
                        .description(
                            "Integer wrap period of the already-scaled W coordinate (after Scale). "
                            "Values are rounded; minimum 2")
-                       .make_available([](bNode &node) { node_storage(node).tiling = 1; });
+                       .make_available(enable_tiling);
   period_1d.available(dimensions == 1);
   period_2d.available(dimensions == 2);
   period_3d.available(dimensions == 3 || dimensions == 4);
@@ -171,7 +189,6 @@ static void node_shader_buts_tex_noise(ui::Layout &layout, bContext * /*C*/, Poi
   if (ELEM(RNA_enum_get(ptr, "noise_type"), SHD_NOISE_FBM)) {
     layout.prop(ptr, "normalize", ui::ITEM_R_SPLIT_EMPTY_NAME, std::nullopt, ICON_NONE);
   }
-  layout.prop(ptr, "tiling", ui::ITEM_R_SPLIT_EMPTY_NAME, std::nullopt, ICON_NONE);
 }
 
 static void node_shader_init_tex_noise(bNodeTree *node_tree, bNode *node)
@@ -233,7 +250,6 @@ static int node_shader_gpu_tex_noise(GPUMaterial *mat,
   const NodeTexNoise &storage = node_storage(*node);
   float normalize = storage.normalize;
   float compute_color = out[1].hasoutput;
-  float tiling = storage.tiling ? 1.0f : 0.0f;
 
   const char *name = gpu_shader_get_name(storage.dimensions, storage.type);
   return GPU_stack_link(mat,
@@ -241,7 +257,6 @@ static int node_shader_gpu_tex_noise(GPUMaterial *mat,
                         name,
                         in,
                         out,
-                        GPU_constant(&tiling),
                         GPU_constant(&normalize),
                         GPU_constant(&compute_color));
 }
@@ -251,11 +266,10 @@ class NoiseFunction : public mf::MultiFunction {
   int dimensions_;
   int type_;
   bool normalize_;
-  bool tiling_;
 
  public:
-  NoiseFunction(int dimensions, int type, bool normalize, bool tiling)
-      : dimensions_(dimensions), type_(type), normalize_(normalize), tiling_(tiling)
+  NoiseFunction(int dimensions, int type, bool normalize)
+      : dimensions_(dimensions), type_(type), normalize_(normalize)
   {
     BLI_assert(dimensions >= 1 && dimensions <= 4);
     BLI_assert(type >= 0 && type <= 4);
@@ -315,6 +329,7 @@ class NoiseFunction : public mf::MultiFunction {
       builder.single_input<float>("Gain");
     }
     builder.single_input<float>("Distortion");
+    builder.single_input<bool>("Tiling");
     if (dimensions == 1) {
       builder.single_input<float>("Period");
     }
@@ -356,6 +371,7 @@ class NoiseFunction : public mf::MultiFunction {
                                     params.readonly_single_input<float>(param++, "Gain") :
                                     scale;
     const VArray<float> &distortion = params.readonly_single_input<float>(param++, "Distortion");
+    const VArray<bool> &tiling = params.readonly_single_input<bool>(param++, "Tiling");
     const VArray<float> period_1d = (dimensions_ == 1) ?
                                         params.readonly_single_input<float>(param++, "Period") :
                                         VArray<float>{};
@@ -377,7 +393,8 @@ class NoiseFunction : public mf::MultiFunction {
     const bool compute_factor = !r_factor.is_empty();
     const bool compute_color = !r_color.is_empty();
 
-    if (tiling_) {
+    const std::optional<bool> single_tiling = tiling.get_if_single();
+    if (!single_tiling.has_value() || *single_tiling) {
       /* BIKINI periodic noise: evaluated per element, the vectorized kernels have no period. */
       switch (dimensions_) {
         case 1: {
@@ -386,7 +403,7 @@ class NoiseFunction : public mf::MultiFunction {
             mask.foreach_index([&](const int64_t i) {
               const float s = scale[i];
               const float position = w[i] * s;
-              const float period = period_or_zero(tiling_, period_1d[i]);
+              const float period = period_or_zero(tiling[i], period_1d[i]);
               const float3 c = noise::perlin_float3_fractal_distorted(
                   position,
                   math::clamp(detail[i], 0.0f, 15.0f),
@@ -408,7 +425,7 @@ class NoiseFunction : public mf::MultiFunction {
             mask.foreach_index([&](const int64_t i) {
               const float s = scale[i];
               const float position = w[i] * s;
-              const float period = period_or_zero(tiling_, period_1d[i]);
+              const float period = period_or_zero(tiling[i], period_1d[i]);
               r_factor[i] = noise::perlin_fractal_distorted(position,
                                                             math::clamp(detail[i], 0.0f, 15.0f),
                                                             math::max(roughness[i], 0.0f),
@@ -429,8 +446,9 @@ class NoiseFunction : public mf::MultiFunction {
             mask.foreach_index([&](const int64_t i) {
               const float s = scale[i];
               const float2 position = float2(vector[i] * s);
-              const float2 period{period_or_zero(tiling_, period_2d[i].x),
-                                  period_or_zero(tiling_, period_2d[i].y)};
+              const bool ti = tiling[i];
+              const float2 period{period_or_zero(ti, period_2d[i].x),
+                                  period_or_zero(ti, period_2d[i].y)};
               const float3 c = noise::perlin_float3_fractal_distorted(
                   position,
                   math::clamp(detail[i], 0.0f, 15.0f),
@@ -452,8 +470,9 @@ class NoiseFunction : public mf::MultiFunction {
             mask.foreach_index([&](const int64_t i) {
               const float s = scale[i];
               const float2 position = float2(vector[i] * s);
-              const float2 period{period_or_zero(tiling_, period_2d[i].x),
-                                  period_or_zero(tiling_, period_2d[i].y)};
+              const bool ti = tiling[i];
+              const float2 period{period_or_zero(ti, period_2d[i].x),
+                                  period_or_zero(ti, period_2d[i].y)};
               r_factor[i] = noise::perlin_fractal_distorted(position,
                                                             math::clamp(detail[i], 0.0f, 15.0f),
                                                             math::max(roughness[i], 0.0f),
@@ -474,9 +493,10 @@ class NoiseFunction : public mf::MultiFunction {
             mask.foreach_index([&](const int64_t i) {
               const float s = scale[i];
               const float3 position = vector[i] * s;
-              const float3 period{period_or_zero(tiling_, period_3d[i].x),
-                                  period_or_zero(tiling_, period_3d[i].y),
-                                  period_or_zero(tiling_, period_3d[i].z)};
+              const bool ti = tiling[i];
+              const float3 period{period_or_zero(ti, period_3d[i].x),
+                                  period_or_zero(ti, period_3d[i].y),
+                                  period_or_zero(ti, period_3d[i].z)};
               const float3 c = noise::perlin_float3_fractal_distorted(
                   position,
                   math::clamp(detail[i], 0.0f, 15.0f),
@@ -498,9 +518,10 @@ class NoiseFunction : public mf::MultiFunction {
             mask.foreach_index([&](const int64_t i) {
               const float s = scale[i];
               const float3 position = vector[i] * s;
-              const float3 period{period_or_zero(tiling_, period_3d[i].x),
-                                  period_or_zero(tiling_, period_3d[i].y),
-                                  period_or_zero(tiling_, period_3d[i].z)};
+              const bool ti = tiling[i];
+              const float3 period{period_or_zero(ti, period_3d[i].x),
+                                  period_or_zero(ti, period_3d[i].y),
+                                  period_or_zero(ti, period_3d[i].z)};
               r_factor[i] = noise::perlin_fractal_distorted(position,
                                                             math::clamp(detail[i], 0.0f, 15.0f),
                                                             math::max(roughness[i], 0.0f),
@@ -525,10 +546,11 @@ class NoiseFunction : public mf::MultiFunction {
               const float position_w = w[i] * s;
               const float4 position{
                   position_vector[0], position_vector[1], position_vector[2], position_w};
-              const float4 period{period_or_zero(tiling_, period_3d[i].x),
-                                  period_or_zero(tiling_, period_3d[i].y),
-                                  period_or_zero(tiling_, period_3d[i].z),
-                                  period_or_zero(tiling_, period_w[i])};
+              const bool ti = tiling[i];
+              const float4 period{period_or_zero(ti, period_3d[i].x),
+                                  period_or_zero(ti, period_3d[i].y),
+                                  period_or_zero(ti, period_3d[i].z),
+                                  period_or_zero(ti, period_w[i])};
               const float3 c = noise::perlin_float3_fractal_distorted(
                   position,
                   math::clamp(detail[i], 0.0f, 15.0f),
@@ -553,10 +575,11 @@ class NoiseFunction : public mf::MultiFunction {
               const float position_w = w[i] * s;
               const float4 position{
                   position_vector[0], position_vector[1], position_vector[2], position_w};
-              const float4 period{period_or_zero(tiling_, period_3d[i].x),
-                                  period_or_zero(tiling_, period_3d[i].y),
-                                  period_or_zero(tiling_, period_3d[i].z),
-                                  period_or_zero(tiling_, period_w[i])};
+              const bool ti = tiling[i];
+              const float4 period{period_or_zero(ti, period_3d[i].x),
+                                  period_or_zero(ti, period_3d[i].y),
+                                  period_or_zero(ti, period_3d[i].z),
+                                  period_or_zero(ti, period_w[i])};
               r_factor[i] = noise::perlin_fractal_distorted(position,
                                                             math::clamp(detail[i], 0.0f, 15.0f),
                                                             math::max(roughness[i], 0.0f),
@@ -665,7 +688,6 @@ class NoiseFunction : public mf::MultiFunction {
     hash.add(dimensions_);
     hash.add(type_);
     hash.add(normalize_);
-    hash.add(tiling_);
   }
 };
 
@@ -673,7 +695,7 @@ static void sh_node_noise_build_multi_function(NodeMultiFunctionBuilder &builder
 {
   const NodeTexNoise &storage = node_storage(builder.node());
   builder.construct_and_set_matching_fn<NoiseFunction>(
-      storage.dimensions, storage.type, storage.normalize, storage.tiling != 0);
+      storage.dimensions, storage.type, storage.normalize);
 }
 
 NODE_SHADER_MATERIALX_BEGIN

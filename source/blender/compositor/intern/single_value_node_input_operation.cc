@@ -162,13 +162,7 @@ void SingleValueNodeInputOperation::execute()
       break;
     }
     case SOCK_BUNDLE: {
-      if (this->context().is_image_process()) {
-        /* Image Process maps Bundle sockets to ResultType::String cache keys. */
-        result.set_single_value(std::string(""));
-      }
-      else {
-        result.set_single_value(nodes::Bundle::create());
-      }
+      result.set_single_value(nodes::Bundle::create());
       break;
     }
     case SOCK_CLOSURE: {
@@ -180,10 +174,7 @@ void SingleValueNodeInputOperation::execute()
       /* An undefined socket, its value does not matter. */
       break;
     case SOCK_GEOMETRY:
-      /* Image Process maps Geometry sockets to ResultType::String (cache keys).
-       * Unlinked defaults must be empty strings — not float — or get_single_value_default
-       * <std::string> throws bad_variant_access (Point Stamp crash on Bake). */
-      result.set_single_value(std::string(""));
+      result.set_single_value(GeometryPtr());
       break;
     default:
       break;

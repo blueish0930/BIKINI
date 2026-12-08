@@ -135,6 +135,11 @@ class NODE_MT_shader_node_input_base(node_add_menu.NodeMenu):
         self.node_operator(layout, "ShaderNodeLightEvaluation", poll=object_eevee_shader_nodes_poll(context))
         self.node_operator(layout, "ShaderNodeLightInfo", poll=object_eevee_shader_nodes_poll(context))
         self.node_operator_with_outputs(
+            context, layout, "ShaderNodeMaterial",
+            ["Surface", "Volume", "Displacement", "Thickness"],
+            poll=object_material_shader_nodes_poll(context)
+        )
+        self.node_operator_with_outputs(
             context, layout, "ShaderNodeObjectInfo",
             ["Location", "Color", "Alpha", "Object Index", "Material Index", "Random"],
             poll=object_shader_nodes_poll(context)

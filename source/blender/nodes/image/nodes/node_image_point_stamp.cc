@@ -2,21 +2,25 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-/* Image Process: Point Stamp — instance stamp textures on points (rotation / size / id).
- * Perspective projection + Z-sorted occlusion, matching 3D Instance-on-Points plane look. */
+/* Image Process: Point Stamp — full-GPU instanced quad stamper with hardware blending,
+ * single-value or 2D-texture-sampled modifiers, per-point attributes, and on-demand MRT native Bundle.
+ * Accepts PointCloud, Mesh (verts), Curves (control points), and Instances. */
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
+#include <cstdint>
 #include <optional>
 #include <string>
 
 #include "BLI_array.hh"
 #include "BLI_color.hh"
 #include "BLI_color_types.hh"
+#include "BLI_listbase.hh"
 #include "BLI_map.hh"
-#include "BLI_math_matrix.hh"
+#include "BLI_math_base.hh"
+#include "BLI_math_euler.hh"
 #include "BLI_math_quaternion.hh"
+#include "BLI_math_rotation.hh"
 #include "BLI_math_vector.hh"
 #include "BLI_math_vector_types.hh"
 #include "BLI_string_ref.hh"
@@ -31,27 +35,36 @@
 #include "BKE_anonymous_attribute_id.hh"
 #include "BKE_attribute.hh"
 #include "BKE_curves.hh"
+#include "BKE_instances.hh"
 #include "BKE_mesh.hh"
 #include "BKE_node.hh"
 #include "BKE_node_runtime.hh"
 #include "BKE_node_tree_update.hh"
 #include "BKE_pointcloud.hh"
 
-#include "BLI_math_base.hh"
-
+#include "COM_bundle_item.hh"
 #include "COM_domain.hh"
 #include "COM_input_descriptor.hh"
 #include "COM_node_operation.hh"
 #include "COM_result.hh"
-#include "COM_undefined_node_operation.hh"
 #include "COM_utilities.hh"
 
-#include "NOD_geo_bundle.hh"
+#include "GPU_batch.hh"
+#include "GPU_framebuffer.hh"
+#include "GPU_shader.hh"
+#include "GPU_state.hh"
+#include "GPU_storage_buffer.hh"
+#include "GPU_texture.hh"
+
+#include "NOD_geometry_nodes_bundle_signature.hh"
+#include "NOD_image_geometry_cache.hh"
 #include "NOD_image_points.hh"
+#include "NOD_menu_value.hh"
 #include "NOD_socket_declarations.hh"
 #include "NOD_socket_declarations_geometry.hh"
-#include "NOD_socket_items.hh"
 
+#include "BLT_translation.hh"
+#include "RNA_types.hh"
 #include "UI_resources.hh"
 
 #include "node_image_util.hh"
@@ -67,7 +80,6 @@ using namespace blender::nodes::image_points;
 
 static bool attr_type_allowed(const bke::AttrType type)
 {
-  /* Bundle items are Color maps painted over each stamp region with the attribute value. */
   return ELEM(type,
               bke::AttrType::Float,
               bke::AttrType::Int32,
@@ -75,23 +87,19 @@ static bool attr_type_allowed(const bke::AttrType type)
               bke::AttrType::Float2,
               bke::AttrType::Float3,
               bke::AttrType::Float4,
-              bke::AttrType::ColorFloat);
+              bke::AttrType::ColorFloat,
+              bke::AttrType::ColorByte,
+              bke::AttrType::Quaternion);
 }
 
 static bool attr_name_for_bundle(const StringRef name)
 {
-  /* Skip internal/anonymous Capture Attribute IDs (.a_… / _a_…). Keep radius/size/id and all
-   * user Store Named Attribute names so Separate Bundle can expose them. */
   if (name.is_empty() || name.startswith(".") || name.startswith("_a_") ||
       bke::attribute_name_is_anonymous(name))
   {
     return false;
   }
-  /* Skip only pure topology / reserved names — keep "radius", "size", "id", custom attrs.
-   * Geometry "alpha" is skipped so the synthetic stamp coverage mask owns that Bundle slot. */
-  return name != "position" && name != "rotation" && name != attr_rotation && name != "Color" &&
-         name != "Bundle" && name != ".selection" && name != ".select_vert" &&
-         name != attr_alpha;
+  return name != "position" && name != "Color" && name != "Bundle";
 }
 
 struct AttrBundleItem {
@@ -99,7 +107,6 @@ struct AttrBundleItem {
   bke::AttrType type = bke::AttrType::Float;
 };
 
-/** Map attribute data type → Separate Bundle / hidden multi-output socket type. */
 static eNodeSocketDatatype socket_type_for_attr(const bke::AttrType data_type)
 {
   switch (data_type) {
@@ -111,8 +118,10 @@ static eNodeSocketDatatype socket_type_for_attr(const bke::AttrType data_type)
     case bke::AttrType::Float2:
     case bke::AttrType::Float3:
     case bke::AttrType::Float4:
+    case bke::AttrType::Quaternion:
       return SOCK_VECTOR;
     case bke::AttrType::ColorFloat:
+    case bke::AttrType::ColorByte:
     default:
       return SOCK_RGBA;
   }
@@ -126,6 +135,7 @@ static std::optional<int> vector_dimensions_for_attr(const bke::AttrType data_ty
     case bke::AttrType::Float3:
       return 3;
     case bke::AttrType::Float4:
+    case bke::AttrType::Quaternion:
       return 4;
     default:
       return std::nullopt;
@@ -134,12 +144,7 @@ static std::optional<int> vector_dimensions_for_attr(const bke::AttrType data_ty
 
 static Vector<AttrBundleItem> attributes_from_geometry(const bke::GeometrySet *geometry)
 {
-  /* Fixed leading order: radius → size → id, then remaining point attributes. */
-  std::optional<AttrBundleItem> radius_item;
-  std::optional<AttrBundleItem> size_item;
-  std::optional<AttrBundleItem> id_item;
-  Vector<AttrBundleItem> others;
-
+  Vector<AttrBundleItem> items;
   if (geometry) {
     std::optional<bke::AttributeAccessor> attrs;
     if (geometry->has_pointcloud()) {
@@ -156,101 +161,23 @@ static Vector<AttrBundleItem> attributes_from_geometry(const bke::GeometrySet *g
         if (iter.domain != bke::AttrDomain::Point) {
           return;
         }
-        if (!attr_type_allowed(iter.data_type)) {
+        if (!attr_type_allowed(iter.data_type) || !attr_name_for_bundle(iter.name)) {
           return;
         }
-        if (!attr_name_for_bundle(iter.name)) {
-          return;
-        }
-        AttrBundleItem item{std::string(iter.name), iter.data_type};
-        if (iter.name == "radius") {
-          radius_item = item;
-        }
-        else if (iter.name == attr_size) {
-          size_item = item;
-        }
-        else if (iter.name == attr_id) {
-          id_item = item;
-        }
-        else {
-          others.append(std::move(item));
-        }
+        items.append(AttrBundleItem{std::string(iter.name), iter.data_type});
       });
     }
+    else if (geometry->has_instances()) {
+      items.append(AttrBundleItem{std::string(attr_id), bke::AttrType::Int32});
+    }
   }
-
-  Vector<AttrBundleItem> items;
-  /* Fixed order: radius → size → id → alpha (stamp coverage mask) → other point attrs.
-   * Float/Vector maps have no alpha channel; "alpha" is 1 only on valid stamp texels. */
-  items.append(radius_item.value_or(AttrBundleItem{"radius", bke::AttrType::Float}));
-  items.append(size_item.value_or(AttrBundleItem{std::string(attr_size), bke::AttrType::Float2}));
-  items.append(id_item.value_or(AttrBundleItem{std::string(attr_id), bke::AttrType::Int32}));
-  items.append(AttrBundleItem{std::string(attr_alpha), bke::AttrType::Float});
-  items.extend(others);
   return items;
 }
 
-static Vector<std::string> attribute_names_from_geometry(const bke::GeometrySet *geometry)
-{
-  Vector<std::string> names;
-  for (const AttrBundleItem &item : attributes_from_geometry(geometry)) {
-    names.append(item.name);
-  }
-  return names;
-}
-
-/**
- * Resolve point geometry for Bundle signature during declare/update.
- *
- * NEVER evaluates the nested Geometry Node tree here: tree updates (link / Store Named Attribute
- * socket rebuild) re-enter declare while depsgraph/self-object context is missing, which crashed
- * Object Info (and similar) via DEG_object_transform_is_evaluated(null).
- *
- * Order: live COM cook cache → last successful Import Points cook geometry.
- */
 static bke::GeometrySet geometry_from_points_links(const bNode &node)
 {
-  auto geometry_from_import = [](const bNode &from) -> bke::GeometrySet {
-    if (!from.is_type("ImageNodeImportPoints"_ustr) || !from.id || GS(from.id->name) != ID_NT) {
-      return {};
-    }
-    const bNodeTree &geo_tree = *reinterpret_cast<const bNodeTree *>(from.id);
-    if (geo_tree.type != NTREE_GEOMETRY) {
-      return {};
-    }
-    /* Active cook: geometry is already in PointsGeometryCache (keyed from COM). Scan all entries
-     * only if needed — prefer last-import map which is tree-session keyed. */
-    if (const bke::GeometrySet *last = lookup_last_import_points_geometry(geo_tree)) {
-      return *last;
-    }
-    return {};
-  };
-
-  /* Prefer live cook cache when available (Import Points already stored under COM string key). */
-  if (PointsGeometryCache *cache = active_cache()) {
-    for (const bNodeSocket *socket : node.input_sockets()) {
-      if (socket->type != SOCK_GEOMETRY || !socket->is_available()) {
-        continue;
-      }
-      /* During cook, Point Stamp operation reads the linked key; declare path has no Result.
-       * Fall through to last-import geometry. */
-      UNUSED_VARS(cache, socket);
-    }
-  }
-
-  for (const bNodeSocket *socket : node.input_sockets()) {
-    if (socket->type != SOCK_GEOMETRY || !socket->is_available()) {
-      continue;
-    }
-    for (const bNodeLink *link : socket->directly_linked_links()) {
-      if (!link->is_used() || !link->fromnode) {
-        continue;
-      }
-      bke::GeometrySet geo = geometry_from_import(*link->fromnode);
-      if (!geo.is_empty()) {
-        return geo;
-      }
-    }
+  if (const bke::GeometrySet *geo = lookup_upstream_geometry_for_signature(node)) {
+    return *geo;
   }
   return {};
 }
@@ -270,16 +197,18 @@ static void node_declare(NodeDeclarationBuilder &b)
       .structure_type(StructureType::Single)
       .compositor_realization_mode(CompositorInputRealizationMode::None)
       .description(
-          "Point cloud from Import Points. Position XYZ in unit-square [0,1] (Z = depth). "
-          "Size: ≤1 = fraction of image; >1 = pixels at 1024 reference (stable when W×H changes)");
+          "Geometry providing stamp points (PointCloud, Mesh vertices, Curves control points). "
+          "Requires point attributes: 'scale' (Vector/Float), 'rotation' "
+          "(Rotation/Quaternion/Vector/Float), 'id' (Int). Optional: 'tint' (Color, default "
+          "white), 'alpha' (Float, default 1.0)");
 
   b.add_input<decl::Color>("Stamp"_ustr)
       .multi_input()
       .structure_type(StructureType::Dynamic)
       .compositor_realization_mode(CompositorInputRealizationMode::None)
       .description(
-          "Stamp textures (join multi-input). Color keeps RGB+A; Float masks → white×alpha. "
-          "Point samples stamp[id % n] on a 3D UV plane (rotation + size), perspective + Z sort");
+          "Stamp textures (multi-input). Color keeps premultiplied RGBA; Float masks become "
+          "white x alpha. Points select stamp[id % count]");
 
   bke::GeometrySet geo_for_sig;
   if (const bNode *node = b.node_or_null()) {
@@ -289,17 +218,41 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_output<decl::Color>("Color"_ustr)
       .structure_type(StructureType::Dynamic)
       .description(
-          "Stamped textures on points: perspective view of UV planes, occluded by point Z order");
+          "Stamped textures on points: full-GPU instanced perspective planes, Z-sorted alpha over");
 
-  /* Plain Bundle (not typed FlatBundle). Separate Bundle Sync rebuilds items from point attrs. */
   b.add_output<decl::Bundle>("Bundle"_ustr)
+      .create_signature([](const bNode &node) {
+        BundleSignature signature;
+        if (node.runtime && node.runtime->owner_tree) {
+          if (const auto cached = image_geometry_cache::lookup_node_bundle_signature(
+                  node.runtime->owner_tree->id.session_uid, node.identifier))
+          {
+            for (const image_geometry_cache::BundleAttrSigItem &item : *cached) {
+              if (BundleKey::from_str(item.name)) {
+                signature.add(item.name,
+                              eNodeSocketDatatype(item.socket_type),
+                              NodeSocketInterfaceStructureType::Dynamic);
+              }
+            }
+            if (!cached->is_empty()) {
+              return signature;
+            }
+          }
+        }
+        signature.add("Color", SOCK_RGBA, NodeSocketInterfaceStructureType::Dynamic);
+        const bke::GeometrySet geometry = geometry_from_points_links(node);
+        for (const AttrBundleItem &item : attributes_from_geometry(&geometry)) {
+          if (BundleKey::from_str(item.name)) {
+            signature.add(
+                item.name, socket_type_for_attr(item.type), NodeSocketInterfaceStructureType::Dynamic);
+          }
+        }
+        return signature;
+      })
       .structure_type(StructureType::Single)
-      .description(
-          "Per-attribute maps on stamp regions. Connect Separate Bundle and Sync to expand "
-          "items (float / vector / color match original attributes)");
+      .description("Native Bundle containing Color and per-attribute stamped maps");
 
-  /* Hidden multi-outputs carry attribute maps for COM / Separate Bundle / Bake.
-   * Types match original attributes. Only Color + Bundle are user-facing. */
+  /* Keep typed hidden output sockets for existing .blend compatibility. */
   for (const AttrBundleItem &item : attributes_from_geometry(
            geo_for_sig.is_empty() ? nullptr : &geo_for_sig))
   {
@@ -328,6 +281,7 @@ static void node_declare(NodeDeclarationBuilder &b)
             .description("Internal attribute map (hidden)");
         break;
       case bke::AttrType::Float4:
+      case bke::AttrType::Quaternion:
         b.add_output<decl::Vector>(UString(item.name))
             .dimensions(4)
             .structure_type(StructureType::Dynamic)
@@ -342,101 +296,21 @@ static void node_declare(NodeDeclarationBuilder &b)
   }
 }
 
-/** True if Separate Bundle storage already matches the desired attr list (avoids thrashing). */
-static bool separate_bundle_items_match(const NodeSeparateBundle &storage,
-                                        const Span<AttrBundleItem> items)
-{
-  if (storage.items_num != items.size()) {
-    return false;
-  }
-  for (const int i : items.index_range()) {
-    const NodeSeparateBundleItem &cur = storage.items[i];
-    if (!cur.name || StringRef(cur.name) != items[i].name) {
-      return false;
-    }
-    if (cur.socket_type != socket_type_for_attr(items[i].type)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-/**
- * Auto-sync linked Separate Bundle items from point attributes (plain Bundle path).
- * Only mutates when the item list actually changes — rebuild every cook was thrashing UI/DNA.
- */
-static void auto_sync_linked_separate_bundles(bNodeTree &ntree,
-                                              bNode &stamp_node,
-                                              const Span<AttrBundleItem> items)
-{
-  ntree.ensure_topology_cache();
-  bNodeSocket *bundle_out = nullptr;
-  for (bNodeSocket *socket : stamp_node.output_sockets()) {
-    if (socket->type == SOCK_BUNDLE) {
-      bundle_out = socket;
-      break;
-    }
-  }
-  if (!bundle_out) {
-    return;
-  }
-
-  for (bNodeLink *link : ntree.all_links()) {
-    if (link->fromsock != bundle_out || !link->tonode) {
-      continue;
-    }
-    bNode &to_node = *link->tonode;
-    if (!to_node.is_type("NodeSeparateBundle"_ustr)) {
-      continue;
-    }
-    auto &storage = *static_cast<NodeSeparateBundle *>(to_node.storage);
-    if (separate_bundle_items_match(storage, items)) {
-      continue;
-    }
-    Map<std::string, int> old_identifiers;
-    for (const int i : IndexRange(storage.items_num)) {
-      old_identifiers.add_new(StringRef(storage.items[i].name), storage.items[i].identifier);
-    }
-    socket_items::clear<SeparateBundleItemsAccessor>(to_node);
-    for (const AttrBundleItem &item : items) {
-      const eNodeSocketDatatype sock_type = socket_type_for_attr(item.type);
-      const std::optional<int> dims = vector_dimensions_for_attr(item.type);
-      NodeSeparateBundleItem &new_item =
-          *socket_items::add_item_with_socket_type_and_name<SeparateBundleItemsAccessor>(
-              ntree, to_node, sock_type, item.name.c_str(), dims);
-      new_item.structure_type = NodeSocketInterfaceStructureType::Dynamic;
-      if (const std::optional<int> id = old_identifiers.lookup_try(item.name)) {
-        new_item.identifier = *id;
-      }
-    }
-    BKE_ntree_update_tag_node_property(&ntree, &to_node);
-  }
-}
-
 static void node_update(bNodeTree *ntree, bNode *node)
 {
   if (!ntree || !node) {
     return;
   }
-  bke::GeometrySet geo = geometry_from_points_links(*node);
-  const Vector<AttrBundleItem> items = attributes_from_geometry(
-      geo.is_empty() ? nullptr : &geo);
-  auto_sync_linked_separate_bundles(*ntree, *node, items);
-
-  /* Only Color + Bundle are user-facing; attribute maps stay evaluable but hidden. */
-  for (bNodeSocket *sock : node->output_sockets()) {
-    if (!sock) {
+  for (bNodeSocket &sock : node->outputs) {
+    if (sock.type == SOCK_BUNDLE) {
+      sock.flag &= ~SOCK_HIDDEN;
       continue;
     }
-    if (sock->type == SOCK_BUNDLE) {
-      sock->flag &= ~SOCK_HIDDEN;
-      continue;
+    if (StringRef(sock.identifier) == "Color" || StringRef(sock.name) == "Color") {
+      sock.flag &= ~SOCK_HIDDEN;
     }
-    if (StringRef(sock->identifier) == "Color" || StringRef(sock->name) == "Color") {
-      sock->flag &= ~SOCK_HIDDEN;
-    }
-    else if (ELEM(sock->type, SOCK_RGBA, SOCK_FLOAT, SOCK_VECTOR, SOCK_INT, SOCK_BOOLEAN)) {
-      sock->flag |= SOCK_HIDDEN;
+    else if (ELEM(sock.type, SOCK_RGBA, SOCK_FLOAT, SOCK_VECTOR, SOCK_INT, SOCK_BOOLEAN)) {
+      sock.flag |= SOCK_HIDDEN;
     }
   }
 }
@@ -444,56 +318,65 @@ static void node_update(bNodeTree *ntree, bNode *node)
 /** \} */
 
 /* -------------------------------------------------------------------- */
-/** \name COM evaluation — perspective UV planes + Z occlusion + attribute maps
+/** \name Point Gathering
  * \{ */
 
-/** Camera distance along +Z looking toward -Z. At z=0 projection matches unit-square ortho. */
 static constexpr float stamp_camera_distance = 1.0f;
 
 struct PointStampData {
   float3 position;
-  math::Quaternion rotation;
-  float3 size;
-  int id;
-  /** Per-bundle-item solid color for this point (same order as attribute_names). */
-  Vector<Color> attr_colors;
+  math::Quaternion rotation = math::Quaternion::identity();
+  float2 size = float2(1.0f, 1.0f);
+  bool has_size = true;
+  float3 scale = float3(0.1f, 0.1f, 1.0f);
+  int id = 0;
+  float4 tint = float4(1.0f, 1.0f, 1.0f, 1.0f);
+  float alpha = 1.0f;
+  Vector<float4> attr_values;
 };
 
-static Color attribute_value_to_color(const bke::GAttributeReader &reader, const int index)
+static float4 attribute_value_to_float4(const bke::GAttributeReader &reader, const int index)
 {
   if (!reader || !reader.varray) {
-    return Color(0.0f, 0.0f, 0.0f, 1.0f);
+    return float4(0.0f, 0.0f, 0.0f, 1.0f);
   }
   const CPPType &type = reader.varray.type();
   if (type.is<float>()) {
     const float v = reader.varray.get<float>(index);
-    return Color(v, v, v, 1.0f);
+    return float4(v, v, v, 1.0f);
   }
   if (type.is<int>()) {
     const float v = float(reader.varray.get<int>(index));
-    return Color(v, v, v, 1.0f);
+    return float4(v, v, v, 1.0f);
   }
   if (type.is<bool>()) {
     const float v = reader.varray.get<bool>(index) ? 1.0f : 0.0f;
-    return Color(v, v, v, 1.0f);
+    return float4(v, v, v, 1.0f);
   }
   if (type.is<float2>()) {
     const float2 v = reader.varray.get<float2>(index);
-    return Color(v.x, v.y, 0.0f, 1.0f);
+    return float4(v.x, v.y, 0.0f, 1.0f);
   }
   if (type.is<float3>()) {
     const float3 v = reader.varray.get<float3>(index);
-    return Color(v.x, v.y, v.z, 1.0f);
+    return float4(v.x, v.y, v.z, 1.0f);
   }
   if (type.is<float4>()) {
-    const float4 v = reader.varray.get<float4>(index);
-    return Color(v.x, v.y, v.z, v.w);
+    return reader.varray.get<float4>(index);
   }
   if (type.is<ColorGeometry4f>()) {
     const ColorGeometry4f c = reader.varray.get<ColorGeometry4f>(index);
-    return Color(c.r, c.g, c.b, c.a);
+    return float4(c.r, c.g, c.b, c.a);
   }
-  return Color(0.0f, 0.0f, 0.0f, 1.0f);
+  if (type.is<ColorGeometry4b>()) {
+    const ColorGeometry4b c = reader.varray.get<ColorGeometry4b>(index);
+    return float4(c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, c.a / 255.0f);
+  }
+  if (type.is<math::Quaternion>()) {
+    const math::Quaternion q = reader.varray.get<math::Quaternion>(index);
+    return float4(q.x, q.y, q.z, q.w);
+  }
+  return float4(0.0f, 0.0f, 0.0f, 1.0f);
 }
 
 static Vector<PointStampData> gather_points(const bke::GeometrySet &geometry,
@@ -502,6 +385,8 @@ static Vector<PointStampData> gather_points(const bke::GeometrySet &geometry,
   Vector<PointStampData> points;
   std::optional<bke::AttributeAccessor> attrs;
   int count = 0;
+  bool from_instances = false;
+
   if (geometry.has_pointcloud()) {
     const PointCloud &pc = *geometry.get_pointcloud();
     attrs = pc.attributes();
@@ -513,41 +398,90 @@ static Vector<PointStampData> gather_points(const bke::GeometrySet &geometry,
     count = mesh.verts_num;
   }
   else if (geometry.has_curves()) {
-    /* Fallback if Import Points conversion was skipped — use curve control points. */
     const Curves &curves_id = *geometry.get_curves();
     const bke::CurvesGeometry &curves = curves_id.geometry.wrap();
     attrs = curves.attributes();
     count = curves.points_num();
   }
-  if (!attrs || count <= 0) {
+  else if (geometry.has_instances()) {
+    const bke::Instances &inst = *geometry.get_instances();
+    count = inst.instances_num();
+    from_instances = true;
+  }
+
+  if (count <= 0) {
+    return points;
+  }
+
+  if (from_instances) {
+    const bke::Instances &inst = *geometry.get_instances();
+    const Span<float4x4> tfs = inst.transforms();
+    points.reinitialize(count);
+    for (int i = 0; i < count; i++) {
+      PointStampData &pt = points[i];
+      pt.position = tfs[i].location();
+      pt.rotation = math::Quaternion::identity();
+      pt.size = float2(1.0f, 1.0f);
+      pt.has_size = true;
+      pt.scale = float3(0.1f, 0.1f, 1.0f);
+      pt.id = i;
+      pt.tint = float4(1.0f, 1.0f, 1.0f, 1.0f);
+      pt.alpha = 1.0f;
+      pt.attr_values.reinitialize(attr_names.size());
+      pt.attr_values.fill(float4(0.0f, 0.0f, 0.0f, 1.0f));
+      for (const int a : attr_names.index_range()) {
+        if (attr_names[a] == attr_id) {
+          pt.attr_values[a] = float4(float(pt.id), float(pt.id), float(pt.id), 1.0f);
+        }
+      }
+    }
     return points;
   }
 
   const VArraySpan<float3> positions = *attrs->lookup_or_default<float3>(
       "position", bke::AttrDomain::Point, float3(0.5f, 0.5f, 0.0f));
-  const VArray<math::Quaternion> rotations = *attrs->lookup_or_default<math::Quaternion>(
+
+  /* Rotation attribute: Quaternion, Float3 (XYZ Euler), or Float (Z angle). */
+  const std::optional<bke::AttributeMetaData> rot_meta = attrs->lookup_meta_data(attr_rotation);
+  const bool rot_is_quat = rot_meta && rot_meta->data_type == bke::AttrType::Quaternion;
+  const bool rot_is_euler = rot_meta && rot_meta->data_type == bke::AttrType::Float3;
+  const bool rot_is_float = rot_meta && rot_meta->data_type == bke::AttrType::Float;
+  const VArray<math::Quaternion> rot_quats = *attrs->lookup_or_default<math::Quaternion>(
       attr_rotation, bke::AttrDomain::Point, math::Quaternion::identity());
-  /* Size: 2D preferred (width, height) in pixels; float3 / float fallback; then radius. */
-  const std::optional<bke::AttributeMetaData> size_meta = attrs->lookup_meta_data(attr_size);
-  const bool size_is_float2 = size_meta && size_meta->data_type == bke::AttrType::Float2;
-  const bool size_is_float = size_meta && size_meta->data_type == bke::AttrType::Float;
-  const bool has_size = size_meta.has_value();
-  const VArray<float2> sizes2 = *attrs->lookup_or_default<float2>(
-      attr_size, bke::AttrDomain::Point, float2(64.0f));
-  const VArray<float3> sizes3 = *attrs->lookup_or_default<float3>(
-      attr_size, bke::AttrDomain::Point, float3(64.0f));
-  const VArray<float> sizes1 = *attrs->lookup_or_default<float>(
-      attr_size, bke::AttrDomain::Point, 64.0f);
-  /* GeometryNodePoints uses "radius" (unit space). Keep it and use as stamp size when "size"
-   * is absent so radius is not "lost" for stamping. */
-  const VArray<float> radii = *attrs->lookup_or_default<float>(
-      "radius", bke::AttrDomain::Point, 0.1f);
+  const VArray<float3> rot_eulers = *attrs->lookup_or_default<float3>(
+      attr_rotation, bke::AttrDomain::Point, float3(0.0f));
+  const VArray<float> rot_floats = *attrs->lookup_or_default<float>(
+      attr_rotation, bke::AttrDomain::Point, 0.0f);
+
+  /* Scale attribute: Float3, Float2, or Float (used directly as stamp size). */
+  const std::optional<bke::AttributeMetaData> scale_meta = attrs->lookup_meta_data("scale");
+  const bool scale_is_float3 = scale_meta && scale_meta->data_type == bke::AttrType::Float3;
+  const bool scale_is_float2 = scale_meta && scale_meta->data_type == bke::AttrType::Float2;
+  const bool scale_is_float = scale_meta && scale_meta->data_type == bke::AttrType::Float;
+  const VArray<float3> scales3 = *attrs->lookup_or_default<float3>(
+      "scale", bke::AttrDomain::Point, float3(1.0f));
+  const VArray<float2> scales2 = *attrs->lookup_or_default<float2>(
+      "scale", bke::AttrDomain::Point, float2(1.0f));
+  const VArray<float> scales1 = *attrs->lookup_or_default<float>(
+      "scale", bke::AttrDomain::Point, 1.0f);
+
+  /* ID attribute. */
   const VArray<int> ids = *attrs->lookup_or_default<int>(attr_id, bke::AttrDomain::Point, 0);
+
+  /* Tint attribute: ColorFloat, ColorByte, Float4, or Float3. */
+  const std::optional<bke::AttributeMetaData> tint_meta = attrs->lookup_meta_data("tint");
+  const bool has_tint = tint_meta.has_value();
+  const VArray<ColorGeometry4f> tints = *attrs->lookup_or_default<ColorGeometry4f>(
+      "tint", bke::AttrDomain::Point, ColorGeometry4f(1.0f, 1.0f, 1.0f, 1.0f));
+
+  /* Alpha attribute. */
+  const VArray<float> alphas = *attrs->lookup_or_default<float>(
+      attr_alpha, bke::AttrDomain::Point, 1.0f);
 
   Vector<bke::GAttributeReader> attr_readers;
   attr_readers.reserve(attr_names.size());
   for (const std::string &name : attr_names) {
-    attr_readers.append(attrs->lookup(name));
+    attr_readers.append(attrs->lookup(name, bke::AttrDomain::Point));
   }
 
   points.reinitialize(count);
@@ -555,535 +489,73 @@ static Vector<PointStampData> gather_points(const bke::GeometrySet &geometry,
     for (const int i : range) {
       PointStampData &pt = points[i];
       pt.position = positions[i];
-      pt.rotation = rotations[i];
-      if (has_size && size_is_float2) {
-        const float2 s = sizes2[i];
-        pt.size = float3(s.x, s.y, 0.0f);
+
+      if (rot_is_quat) {
+        pt.rotation = math::normalize(rot_quats[i]);
       }
-      else if (has_size && size_is_float) {
-        const float s = sizes1[i];
-        pt.size = float3(s, s, 0.0f);
+      else if (rot_is_euler) {
+        pt.rotation = math::to_quaternion(math::EulerXYZ(rot_eulers[i]));
       }
-      else if (has_size) {
-        pt.size = sizes3[i];
+      else if (rot_is_float) {
+        pt.rotation = math::to_quaternion(math::AxisAngle(float3(0.0f, 0.0f, 1.0f), rot_floats[i]));
       }
       else {
-        /* No "size": use radius. ≤1 = unit-square diameter; >1 = pixels at 1024 reference. */
-        const float r = math::max(radii[i], 1e-6f);
-        if (r <= 1.0f + 1e-5f) {
-          pt.size = float3(r * 2.0f, r * 2.0f, 0.0f);
-        }
-        else {
-          pt.size = float3(r, r, 0.0f);
-        }
+        pt.rotation = math::Quaternion::identity();
       }
+
+      /* Unit base size so 'scale' directly controls stamp size in canvas/world units. */
+      pt.size = float2(1.0f, 1.0f);
+      pt.has_size = true;
+
+      if (scale_is_float3) {
+        pt.scale = scales3[i];
+      }
+      else if (scale_is_float2) {
+        const float2 s2 = scales2[i];
+        pt.scale = float3(s2.x, s2.y, 1.0f);
+      }
+      else if (scale_is_float) {
+        const float s1 = scales1[i];
+        pt.scale = float3(s1, s1, s1);
+      }
+      else {
+        pt.scale = float3(1.0f, 1.0f, 1.0f);
+      }
+
       pt.id = ids[i];
-      pt.attr_colors.reinitialize(attr_names.size());
+      if (has_tint) {
+        const ColorGeometry4f c = tints[i];
+        pt.tint = float4(c.r, c.g, c.b, c.a);
+      }
+      else {
+        pt.tint = float4(1.0f, 1.0f, 1.0f, 1.0f);
+      }
+      pt.alpha = math::clamp(alphas[i], 0.0f, 1.0f);
+
+      pt.attr_values.reinitialize(attr_names.size());
       for (const int a : attr_names.index_range()) {
-        if (attr_names[a] == attr_id) {
-          const float v = float(pt.id);
-          pt.attr_colors[a] = Color(v, v, v, 1.0f);
-        }
-        else if (attr_names[a] == attr_size) {
-          pt.attr_colors[a] = Color(pt.size.x, pt.size.y, pt.size.z, 1.0f);
-        }
-        else if (attr_names[a] == attr_alpha) {
-          /* Coverage mask is painted per-pixel from stamp coverage, not a point attribute. */
-          pt.attr_colors[a] = Color(1.0f, 1.0f, 1.0f, 1.0f);
-        }
-        else if (attr_names[a] == "radius") {
-          const float r = radii[i];
-          pt.attr_colors[a] = Color(r, r, r, 1.0f);
-        }
-        else {
-          pt.attr_colors[a] = attribute_value_to_color(attr_readers[a], i);
-        }
+        pt.attr_values[a] = attribute_value_to_float4(attr_readers[a], i);
       }
     }
   });
   return points;
 }
 
-/** Project unit-space world point to pixel coords. Returns false if behind camera. */
-static bool project_world_to_pixel(const float3 &world,
-                                   const int2 res,
-                                   const float cam_dist,
-                                   float2 &r_pixel,
-                                   float &r_depth)
-{
-  const float denom = cam_dist - world.z;
-  if (denom <= 1e-5f) {
-    return false;
-  }
-  const float scale = cam_dist / denom;
-  const float2 ndc(0.5f + (world.x - 0.5f) * scale, 0.5f + (world.y - 0.5f) * scale);
-  r_pixel = float2(ndc.x * float(res.x), ndc.y * float(res.y));
-  r_depth = denom; /* Smaller = closer to camera. */
-  return true;
-}
-
-/**
- * Reference resolution for pixel-sized stamps.
- * Pixel size values (e.g. 64) mean "pixels at this reference", not at the current editor
- * resolution — so changing Image Process W×H only changes output pixel density, not layout.
- */
-static constexpr float stamp_size_reference_resolution = 1024.0f;
-
-/** Unit-space instance scale from size attribute (unit fraction if |s| ≤ 1, else pixels @ 1024). */
-static float3 size_to_unit_scale(const float3 &size, const int2 /*res*/)
-{
-  float3 s(math::abs(size.x), math::abs(size.y), math::abs(size.z));
-  if (s.y < 1e-8f) {
-    s.y = s.x;
-  }
-  if (s.z < 1e-8f) {
-    s.z = s.x;
-  }
-  /* Values > 1: pixels relative to fixed 1024² reference (resolution-independent layout).
-   * Values ≤ 1: already unit-square fractions of the image. */
-  if (math::max(s.x, s.y) > 1.0f + 1e-5f) {
-    const float ref = stamp_size_reference_resolution;
-    s.x /= ref;
-    s.y /= ref;
-    s.z /= ref;
-  }
-  return math::max(s, float3(1e-6f));
-}
-
-/** World position of local plane corner; local UV in [-0.5, 0.5]², z=0 in instance space. */
-static float3 plane_world_point(const PointStampData &pt,
-                                const float3 &unit_scale,
-                                const float lu,
-                                const float lv)
-{
-  const float3x3 rot = math::from_rotation<float3x3>(pt.rotation);
-  const float3 local(lu * unit_scale.x, lv * unit_scale.y, 0.0f);
-  return pt.position + rot * local;
-}
-
-static bool barycentric_weights(const float2 &p,
-                                const float2 &a,
-                                const float2 &b,
-                                const float2 &c,
-                                float3 &r_w)
-{
-  const float2 v0 = b - a;
-  const float2 v1 = c - a;
-  const float2 v2 = p - a;
-  const float d00 = math::dot(v0, v0);
-  const float d01 = math::dot(v0, v1);
-  const float d11 = math::dot(v1, v1);
-  const float d20 = math::dot(v2, v0);
-  const float d21 = math::dot(v2, v1);
-  const float denom = d00 * d11 - d01 * d01;
-  if (math::abs(denom) < 1e-20f) {
-    return false;
-  }
-  const float v = (d11 * d20 - d01 * d21) / denom;
-  const float w = (d00 * d21 - d01 * d20) / denom;
-  const float u = 1.0f - v - w;
-  r_w = float3(u, v, w);
-  constexpr float eps = -1e-3f;
-  return u >= eps && v >= eps && w >= eps;
-}
-
-/** Perspective-correct UV from projected triangle (clip_w = camera depth at corners). */
-static bool triangle_uv(const float2 &p,
-                        const float2 &s0,
-                        const float2 &s1,
-                        const float2 &s2,
-                        const float w0,
-                        const float w1,
-                        const float w2,
-                        const float2 &uv0,
-                        const float2 &uv1,
-                        const float2 &uv2,
-                        float2 &r_uv)
-{
-  float3 bw;
-  if (!barycentric_weights(p, s0, s1, s2, bw)) {
-    return false;
-  }
-  const float inv0 = 1.0f / math::max(w0, 1e-8f);
-  const float inv1 = 1.0f / math::max(w1, 1e-8f);
-  const float inv2 = 1.0f / math::max(w2, 1e-8f);
-  const float inv_w = bw.x * inv0 + bw.y * inv1 + bw.z * inv2;
-  if (inv_w <= 1e-12f) {
-    return false;
-  }
-  r_uv = (bw.x * uv0 * inv0 + bw.y * uv1 * inv1 + bw.z * uv2 * inv2) / inv_w;
-  return true;
-}
-
-/**
- * COM Color is premultiplied scene-linear. Sample stamp at UV in [0,1]².
- *
- * Stamp inputs use skip_type_conversion so Float masks stay Float (not converted to
- * Color(v,v,v,1) which paints opaque rectangles). Float → white mask with alpha = value.
- * Color → full RGBA (not alpha-only).
- */
-static Color sample_result(const Result &stamp, const float2 uv)
-{
-  if (!stamp.is_allocated()) {
-    return Color(0.0f, 0.0f, 0.0f, 0.0f);
-  }
-
-  auto sample_texel = [&](const int2 texel) -> Color {
-    switch (stamp.type()) {
-      case ResultType::Color: {
-        /* Full premultiplied color — keep RGB, do not collapse to alpha-only white. */
-        return stamp.load_pixel<Color, true>(texel);
-      }
-      case ResultType::Float: {
-        /* Mask (Ellipse etc.): premultiplied white, alpha = mask. */
-        const float a = math::clamp(stamp.load_pixel<float, true>(texel), 0.0f, 1.0f);
-        return Color(a, a, a, a);
-      }
-      case ResultType::Float3: {
-        const float3 v = stamp.load_pixel<float3, true>(texel);
-        return Color(v.x, v.y, v.z, 1.0f);
-      }
-      case ResultType::Float4: {
-        const float4 v = stamp.load_pixel<float4, true>(texel);
-        /* Treat as premultiplied if RGB already ≤ A; else premultiply straight RGBA. */
-        const float a = math::clamp(v.w, 0.0f, 1.0f);
-        if (a <= 0.0f) {
-          return Color(0.0f, 0.0f, 0.0f, 0.0f);
-        }
-        if (v.x <= a + 1e-4f && v.y <= a + 1e-4f && v.z <= a + 1e-4f) {
-          return Color(v.x, v.y, v.z, a);
-        }
-        return Color(v.x * a, v.y * a, v.z * a, a);
-      }
-      default:
-        return Color(0.0f, 0.0f, 0.0f, 0.0f);
-    }
-  };
-
-  if (stamp.is_single_value()) {
-    return sample_texel(int2(0));
-  }
-  const int2 size = stamp.domain().data_size;
-  if (size.x <= 0 || size.y <= 0) {
-    return Color(0.0f, 0.0f, 0.0f, 0.0f);
-  }
-  /* Bilinear sample in UV space for smoother stamps. */
-  const float u = math::clamp(uv.x, 0.0f, 1.0f) * float(size.x) - 0.5f;
-  const float v = math::clamp(uv.y, 0.0f, 1.0f) * float(size.y) - 0.5f;
-  const int x0 = math::clamp(int(math::floor(u)), 0, size.x - 1);
-  const int y0 = math::clamp(int(math::floor(v)), 0, size.y - 1);
-  const int x1 = math::min(x0 + 1, size.x - 1);
-  const int y1 = math::min(y0 + 1, size.y - 1);
-  const float fx = u - float(x0);
-  const float fy = v - float(y0);
-
-  const Color c00 = sample_texel(int2(x0, y0));
-  const Color c10 = sample_texel(int2(x1, y0));
-  const Color c01 = sample_texel(int2(x0, y1));
-  const Color c11 = sample_texel(int2(x1, y1));
-  auto to_f4 = [](const Color &c) { return float4(c.r, c.g, c.b, c.a); };
-  auto from_f4 = [](const float4 &v) { return Color(v.x, v.y, v.z, v.w); };
-  const float4 c0 = math::interpolate(to_f4(c00), to_f4(c10), fx);
-  const float4 c1 = math::interpolate(to_f4(c01), to_f4(c11), fx);
-  return from_f4(math::interpolate(c0, c1, fy));
-}
-
-/** Premultiplied-alpha Porter-Duff "over" (COM Color is premultiplied). */
-static void over_blend(Color &dst, const Color &src)
-{
-  if (src.a <= 0.0f) {
-    return;
-  }
-  const float inv_sa = 1.0f - math::clamp(src.a, 0.0f, 1.0f);
-  dst = Color(src.r + dst.r * inv_sa,
-              src.g + dst.g * inv_sa,
-              src.b + dst.b * inv_sa,
-              src.a + dst.a * inv_sa);
-}
-
-/* -------------------------------------------------------------------- */
-/** \name Tile rasterization (point stamps)
- *
- * Far→near ordered quads are binned into screen tiles; tiles run in parallel so many stamps
- * no longer serialize a single CPU loop. Within a tile, depth order is preserved for correct
- * Porter-Duff over.
- * \{ */
-
-static constexpr int stamp_tile_size = 64;
-
-/** Pre-projected stamp quad ready for tile rasterization. */
-struct StampPrim {
-  float2 screen[4];
-  float depth[4];
-  float inv_depth[4];
-  float mean_depth = 0.0f;
-  int x0 = 0, x1 = -1, y0 = 0, y1 = -1;
-  const Result *stamp = nullptr;
-  /** One solid Color per needed attribute output (same order as attr_outputs_needed). */
-  Vector<Color> attr_colors;
-};
-
-/**
- * Edge-function barycentrics (cheaper than full barycentric_weights each pixel).
- * Returns false if p is outside the triangle (with small epsilon).
- */
-static bool triangle_bary_edges(const float2 &p,
-                                const float2 &a,
-                                const float2 &b,
-                                const float2 &c,
-                                float3 &r_w)
-{
-  const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-  if (math::abs(area) < 1e-20f) {
-    return false;
-  }
-  const float inv_area = 1.0f / area;
-  const float w0 = ((b.x - p.x) * (c.y - p.y) - (b.y - p.y) * (c.x - p.x)) * inv_area;
-  const float w1 = ((c.x - p.x) * (a.y - p.y) - (c.y - p.y) * (a.x - p.x)) * inv_area;
-  const float w2 = 1.0f - w0 - w1;
-  constexpr float eps = -1e-3f;
-  if (w0 < eps || w1 < eps || w2 < eps) {
-    return false;
-  }
-  r_w = float3(w0, w1, w2);
-  return true;
-}
-
-static bool triangle_uv_fast(const float2 &p,
-                             const float2 &s0,
-                             const float2 &s1,
-                             const float2 &s2,
-                             const float inv0,
-                             const float inv1,
-                             const float inv2,
-                             const float2 &uv0,
-                             const float2 &uv1,
-                             const float2 &uv2,
-                             float2 &r_uv)
-{
-  float3 bw;
-  if (!triangle_bary_edges(p, s0, s1, s2, bw)) {
-    return false;
-  }
-  const float inv_w = bw.x * inv0 + bw.y * inv1 + bw.z * inv2;
-  if (inv_w <= 1e-12f) {
-    return false;
-  }
-  r_uv = (bw.x * uv0 * inv0 + bw.y * uv1 * inv1 + bw.z * uv2 * inv2) / inv_w;
-  return true;
-}
-
-/** Nearest-neighbor sample (much cheaper than bilinear for dense point clouds). */
-static Color sample_result_nearest(const Result &stamp, const float2 uv)
-{
-  if (!stamp.is_allocated()) {
-    return Color(0.0f, 0.0f, 0.0f, 0.0f);
-  }
-  if (stamp.is_single_value()) {
-    switch (stamp.type()) {
-      case ResultType::Color:
-        return stamp.load_pixel<Color, true>(int2(0));
-      case ResultType::Float: {
-        const float a = math::clamp(stamp.load_pixel<float, true>(int2(0)), 0.0f, 1.0f);
-        return Color(a, a, a, a);
-      }
-      case ResultType::Float3: {
-        const float3 v = stamp.load_pixel<float3, true>(int2(0));
-        return Color(v.x, v.y, v.z, 1.0f);
-      }
-      case ResultType::Float4: {
-        const float4 v = stamp.load_pixel<float4, true>(int2(0));
-        const float a = math::clamp(v.w, 0.0f, 1.0f);
-        if (a <= 0.0f) {
-          return Color(0.0f, 0.0f, 0.0f, 0.0f);
-        }
-        if (v.x <= a + 1e-4f && v.y <= a + 1e-4f && v.z <= a + 1e-4f) {
-          return Color(v.x, v.y, v.z, a);
-        }
-        return Color(v.x * a, v.y * a, v.z * a, a);
-      }
-      default:
-        return Color(0.0f, 0.0f, 0.0f, 0.0f);
-    }
-  }
-  const int2 size = stamp.domain().data_size;
-  if (size.x <= 0 || size.y <= 0) {
-    return Color(0.0f, 0.0f, 0.0f, 0.0f);
-  }
-  const int x = math::clamp(int(math::floor(math::clamp(uv.x, 0.0f, 1.0f) * float(size.x))),
-                            0,
-                            size.x - 1);
-  const int y = math::clamp(int(math::floor(math::clamp(uv.y, 0.0f, 1.0f) * float(size.y))),
-                            0,
-                            size.y - 1);
-  const int2 texel(x, y);
-  switch (stamp.type()) {
-    case ResultType::Color:
-      return stamp.load_pixel<Color, true>(texel);
-    case ResultType::Float: {
-      const float a = math::clamp(stamp.load_pixel<float, true>(texel), 0.0f, 1.0f);
-      return Color(a, a, a, a);
-    }
-    case ResultType::Float3: {
-      const float3 v = stamp.load_pixel<float3, true>(texel);
-      return Color(v.x, v.y, v.z, 1.0f);
-    }
-    case ResultType::Float4: {
-      const float4 v = stamp.load_pixel<float4, true>(texel);
-      const float a = math::clamp(v.w, 0.0f, 1.0f);
-      if (a <= 0.0f) {
-        return Color(0.0f, 0.0f, 0.0f, 0.0f);
-      }
-      if (v.x <= a + 1e-4f && v.y <= a + 1e-4f && v.z <= a + 1e-4f) {
-        return Color(v.x, v.y, v.z, a);
-      }
-      return Color(v.x * a, v.y * a, v.z * a, a);
-    }
-    default:
-      return Color(0.0f, 0.0f, 0.0f, 0.0f);
-  }
-}
-
-static void paint_stamp_in_rect(const StampPrim &prim,
-                                const int x0,
-                                const int x1,
-                                const int y0,
-                                const int y1,
-                                const int res_x,
-                                const bool need_color,
-                                MutableSpan<Color> color_pixels,
-                                MutableSpan<Array<Color>> attr_pixels,
-                                const Span<std::string> attr_outputs_needed)
-{
-  static const float2 tex_uv[4] = {
-      float2(0.0f, 0.0f), float2(1.0f, 0.0f), float2(1.0f, 1.0f), float2(0.0f, 1.0f)};
-
-  for (int y = y0; y <= y1; y++) {
-    for (int x = x0; x <= x1; x++) {
-      const float2 p(float(x) + 0.5f, float(y) + 0.5f);
-      float2 uv;
-      if (!triangle_uv_fast(p,
-                            prim.screen[0],
-                            prim.screen[1],
-                            prim.screen[2],
-                            prim.inv_depth[0],
-                            prim.inv_depth[1],
-                            prim.inv_depth[2],
-                            tex_uv[0],
-                            tex_uv[1],
-                            tex_uv[2],
-                            uv) &&
-          !triangle_uv_fast(p,
-                            prim.screen[0],
-                            prim.screen[2],
-                            prim.screen[3],
-                            prim.inv_depth[0],
-                            prim.inv_depth[2],
-                            prim.inv_depth[3],
-                            tex_uv[0],
-                            tex_uv[2],
-                            tex_uv[3],
-                            uv))
-      {
-        continue;
-      }
-      if (uv.x < 0.0f || uv.x > 1.0f || uv.y < 0.0f || uv.y > 1.0f) {
-        continue;
-      }
-
-      float cover = 1.0f;
-      Color stamp_sample(0.0f, 0.0f, 0.0f, 0.0f);
-      if (prim.stamp) {
-        stamp_sample = sample_result_nearest(*prim.stamp, uv);
-        cover = stamp_sample.a;
-        if (cover <= 0.0f) {
-          continue;
-        }
-      }
-      else if (attr_outputs_needed.is_empty()) {
-        continue;
-      }
-
-      const int64_t pix = int64_t(y) * res_x + x;
-      if (need_color && prim.stamp && stamp_sample.a > 0.0f) {
-        over_blend(color_pixels[pix], stamp_sample);
-      }
-
-      for (const int out_i : attr_outputs_needed.index_range()) {
-        if (out_i >= prim.attr_colors.size()) {
-          break;
-        }
-        const std::string &aname = attr_outputs_needed[out_i];
-        if (aname == attr_alpha) {
-          Color &dst = attr_pixels[out_i][pix];
-          const float m = math::max(dst.r, cover);
-          dst = Color(m, m, m, m);
-          continue;
-        }
-        const Color src = prim.attr_colors[out_i];
-        const float a = cover * math::clamp(src.a, 0.0f, 1.0f);
-        if (a <= 0.0f) {
-          continue;
-        }
-        over_blend(attr_pixels[out_i][pix], Color(src.r * a, src.g * a, src.b * a, a));
-      }
-    }
-  }
-}
-
 /** \} */
 
-/** Own a CPU copy of a stamp so load_pixel works after GPU inputs are released. */
-static Result stamp_to_cpu(Context &context, Result &stamp)
-{
-  if (stamp.is_single_value()) {
-    /* Keep as single; caller samples via load_pixel with CouldBeSingleValue. */
-    Result copy = context.create_result(stamp.type());
-    copy.allocate_single_value();
-    switch (stamp.type()) {
-      case ResultType::Color:
-        copy.set_single_value(stamp.get_single_value_default<Color>());
-        break;
-      case ResultType::Float:
-        copy.set_single_value(stamp.get_single_value_default<float>());
-        break;
-      case ResultType::Float3:
-        copy.set_single_value(stamp.get_single_value_default<float3>());
-        break;
-      case ResultType::Float4:
-        copy.set_single_value(stamp.get_single_value_default<float4>());
-        break;
-      default:
-        break;
-    }
-    return copy;
-  }
-  if (context.use_gpu()) {
-    return stamp.download_to_cpu();
-  }
-  /* Already on CPU — share underlying buffer into a result we own a reference on. */
-  Result copy = context.create_result(stamp.type());
-  copy.share_data(stamp);
-  return copy;
-}
+/* -------------------------------------------------------------------- */
+/** \name Full-GPU Point Stamp Operation
+ * \{ */
 
 class PointStampOperation : public NodeOperation {
  public:
   PointStampOperation(Context &context, const bNode &node) : NodeOperation(context, node)
   {
-    /* Points is a String cache key — never convert Color/Float into it (avoids convert shader
-     * crash when a wrong type is still linked). Descriptor is always declared for Points. */
     InputDescriptor &points_desc = this->get_input_descriptor("Points");
     points_desc.skip_type_conversion = true;
     points_desc.expects_single_value = true;
     points_desc.realization_mode = InputRealizationMode::None;
 
-    /* Multi-input stamps are pre-declared Stamp / Stamp__1..__31; sample in local UV, do not
-     * realize onto another stamp's domain (reconnect safety + correct unit-square mapping).
-     *
-     * Critical: skip Color type conversion. Without this, Float masks (Ellipse) are converted to
-     * Color(v,v,v,1) with opaque alpha → solid rectangular stamps. Color images stay Color so RGB
-     * is preserved (not collapsed to alpha-only white). */
     for (const int i : IndexRange(32)) {
       const std::string id = (i == 0) ? std::string("Stamp") : ("Stamp__" + std::to_string(i));
       InputDescriptor &desc = this->get_input_descriptor(id);
@@ -1100,60 +572,29 @@ class PointStampOperation : public NodeOperation {
   void execute() override
   {
     Result &color_out = this->get_result("Color");
-    Result *bundle_out = nullptr;
-    for (const bNodeSocket *socket : this->node().output_sockets()) {
-      if (socket->type == SOCK_BUNDLE && socket->is_available()) {
-        bundle_out = &this->get_result(socket->identifier);
-        break;
-      }
-    }
+    Result &bundle_out = this->get_result("Bundle");
+    const bool need_bundle = bundle_out.should_compute();
+    const bool need_color = color_out.should_compute() || need_bundle;
 
-    /* Resolve points geometry from cache key on the Points input. */
     const bke::GeometrySet *geometry = nullptr;
-    bke::GeometrySet empty;
-    bool points_input_ok = false;
+    const bke::GeometrySet empty;
+    const bool points_input_ok = this->has_input("Points");
     bool points_type_error = false;
-    if (this->has_input("Points")) {
-      Result &points_in = this->get_input("Points");
-      /* Geometry sockets map to String cache keys. Wrong type (e.g. Color miswired) or
-       * unlinked defaults that are not a real string must not crash evaluation. */
-      if (points_in.type() != ResultType::String ||
-          !(points_in.is_single_value() || points_in.is_allocated()))
-      {
-        points_type_error = true;
-        this->add_warning(
-            nodes::NodeWarningType::Error,
-            "Points expects geometry from Import Points (wrong socket type connected). "
-            "Evaluation stopped for this node");
-      }
-      else if (!points_in.is_single_value()) {
-        /* Allocated non-single (should not happen for Geometry keys) — treat as missing. */
-        points_type_error = true;
-        this->add_warning(nodes::NodeWarningType::Error,
-                          "Points input is not a geometry cache key from Import Points");
+    if (points_input_ok) {
+      const Result &points = this->get_input("Points");
+      if (points.type() == ResultType::Geometry && points.is_allocated()) {
+        geometry = points.get_single_value<GeometryPtr>().get();
       }
       else {
-        const std::string key = points_in.get_single_value_default<std::string>();
-        if (PointsGeometryCache *cache = active_cache()) {
-          geometry = cache->lookup(key);
-        }
-        points_input_ok = true;
-        if (!geometry && !key.empty() && key != points_result_type_name) {
-          this->add_warning(nodes::NodeWarningType::Warning,
-                            "Points data missing — check Import Points evaluation");
-        }
+        points_type_error = true;
+        this->add_warning(nodes::NodeWarningType::Error, TIP_("Points expects a geometry input"));
       }
-    }
-    else {
-      this->add_warning(nodes::NodeWarningType::Error, "Points input is not connected");
     }
     if (!geometry) {
       geometry = &empty;
     }
 
-    /* Multi-input stamps: map only real links (Stamp, Stamp__1, ...). Pre-declared slots beyond
-     * the link count are unlinked placeholders — do not treat them as stamps (would break id %).
-     * Always has_input before get_input so reconnect cannot crash. */
+    /* Gather connected multi-input Stamp textures (max 32, matching logical link order). */
     Vector<Result *> stamps;
     {
       const bNodeSocket *stamp_sock = nullptr;
@@ -1163,76 +604,42 @@ class PointStampOperation : public NodeOperation {
           break;
         }
       }
-      int link_count = 0;
-      if (stamp_sock) {
-        for (const bNodeLink *link : stamp_sock->directly_linked_links()) {
-          if (link && link->is_used() && !link->is_muted() && link->fromsock) {
-            link_count++;
+      const bool has_any_link = stamp_sock && stamp_sock->is_logically_linked();
+      if (has_any_link) {
+        for (const int i : IndexRange(32)) {
+          const std::string id = (i == 0) ? std::string("Stamp") : ("Stamp__" + std::to_string(i));
+          if (!this->has_input(id)) {
+            break;
+          }
+          Result &stamp = this->get_input(id);
+          if (!stamp.is_allocated()) {
+            continue;
+          }
+          if (ELEM(stamp.type(),
+                   ResultType::Color,
+                   ResultType::Float,
+                   ResultType::Float3,
+                   ResultType::Float4))
+          {
+            stamps.append(&stamp);
           }
         }
-      }
-      const int count = math::clamp(link_count, 0, 32);
-      for (const int i : IndexRange(count)) {
-        const std::string id = (i == 0) ? std::string("Stamp") : ("Stamp__" + std::to_string(i));
-        if (!this->has_input(id)) {
-          continue;
-        }
-        Result &stamp = this->get_input(id);
-        if (!stamp.is_allocated()) {
-          continue;
-        }
-        stamps.append(&stamp);
       }
     }
 
     const Domain domain = this->context().get_compositing_domain();
     const int2 res = math::max(domain.data_size, int2(1));
-    const float cam_dist = stamp_camera_distance;
 
-    const Vector<std::string> attr_names = attribute_names_from_geometry(
-        (points_input_ok && !points_type_error) ? geometry : nullptr);
-
-    Vector<PointStampData> points = (points_input_ok && !points_type_error) ?
-                                        gather_points(*geometry, attr_names) :
-                                        Vector<PointStampData>{};
-    /* Far → near by point Z (higher Z is closer to camera at +Z). */
-    std::sort(points.begin(), points.end(), [](const PointStampData &a, const PointStampData &b) {
-      return a.position.z < b.position.z;
-    });
-
-    Vector<Result> cpu_stamps;
-    Vector<const Result *> stamp_ptrs;
-    cpu_stamps.reserve(stamps.size());
-    if (!points_type_error) {
-      for (Result *stamp : stamps) {
-        if (!stamp || !stamp->is_allocated()) {
-          continue;
-        }
-        if (!ELEM(stamp->type(),
-                  ResultType::Color,
-                  ResultType::Float,
-                  ResultType::Float3,
-                  ResultType::Float4))
-        {
-          continue;
-        }
-        cpu_stamps.append(stamp_to_cpu(this->context(), *stamp));
-      }
-      stamp_ptrs.reserve(cpu_stamps.size());
-      for (Result &r : cpu_stamps) {
-        stamp_ptrs.append(&r);
-      }
+    const Vector<AttrBundleItem> attr_items = attributes_from_geometry(geometry);
+    Vector<std::string> attr_names;
+    Map<std::string, int> attr_name_to_src;
+    attr_names.reserve(attr_items.size());
+    for (const int i : attr_items.index_range()) {
+      attr_names.append(attr_items[i].name);
+      attr_name_to_src.add(attr_items[i].name, i);
     }
 
-    /* Manual Bake Image needs full Color + attr maps even when COM usage tracking misses
-     * Bundle (it is only a String cache key). */
-    const bool bake_write = compositor::image_process_bake_write_enabled();
-    const bool need_color = color_out.should_compute() || bake_write;
-    /* Only cook attribute maps that are actually needed (linked/hidden socket should_compute, or
-     * Bundle is requested / Bake is running). */
-    const bool need_bundle = (bundle_out && bundle_out->should_compute()) || bake_write;
     Vector<std::string> attr_outputs_needed;
-    attr_outputs_needed.reserve(attr_names.size());
     for (const std::string &name : attr_names) {
       bool needed = need_bundle;
       if (!needed && this->has_result(name)) {
@@ -1243,309 +650,477 @@ class PointStampOperation : public NodeOperation {
       }
     }
 
-    Array<Color> color_pixels;
-    Vector<Array<Color>> attr_pixels;
-    if (need_color) {
-      color_pixels.reinitialize(int64_t(res.x) * res.y);
-      color_pixels.fill(Color(0.0f, 0.0f, 0.0f, 0.0f));
-    }
-    attr_pixels.reinitialize(attr_outputs_needed.size());
-    for (Array<Color> &buf : attr_pixels) {
-      buf.reinitialize(int64_t(res.x) * res.y);
-      buf.fill(Color(0.0f, 0.0f, 0.0f, 0.0f));
+    if (!this->context().use_gpu() ||
+        GPU_shader_create_info_get("compositor_point_stamp") == nullptr)
+    {
+      this->allocate_empty_outputs(domain, need_color, need_bundle, attr_outputs_needed, attr_items, attr_name_to_src);
+      return;
     }
 
-    Map<std::string, int> attr_name_to_src;
-    for (const int i : attr_names.index_range()) {
-      attr_name_to_src.add(attr_names[i], i);
+    gpu::Shader *stamp_shader = this->context().get_shader("compositor_point_stamp");
+    if (!stamp_shader) {
+      this->allocate_empty_outputs(domain, need_color, need_bundle, attr_outputs_needed, attr_items, attr_name_to_src);
+      return;
     }
 
-    /* Tile-rasterize projected stamp quads in parallel (not one serial CPU loop per point). */
-    const bool do_paint = !points.is_empty() &&
-                          (need_color || !attr_outputs_needed.is_empty()) &&
-                          (!stamp_ptrs.is_empty() || !attr_outputs_needed.is_empty());
-    if (do_paint) {
-      /* 1) Project all points → primitives (parallel). */
-      Array<StampPrim> prims_raw(points.size());
-      Array<char> prim_valid(points.size(), 0);
-      threading::parallel_for(points.index_range(), 256, [&](const IndexRange range) {
-        for (const int i : range) {
-          const PointStampData &pt = points[i];
-          const float3 unit_scale = size_to_unit_scale(pt.size, res);
-          const float2 local_uv[4] = {float2(-0.5f, -0.5f),
-                                      float2(0.5f, -0.5f),
-                                      float2(0.5f, 0.5f),
-                                      float2(-0.5f, 0.5f)};
-
-          StampPrim prim;
-          bool all_ok = true;
-          for (const int c : IndexRange(4)) {
-            const float3 world = plane_world_point(pt, unit_scale, local_uv[c].x, local_uv[c].y);
-            if (!project_world_to_pixel(world, res, cam_dist, prim.screen[c], prim.depth[c])) {
-              all_ok = false;
-              break;
+    /* Validate required point attributes on non-empty geometry: scale, rotation, id. */
+    if (points_input_ok && !points_type_error && !geometry->is_empty()) {
+      std::optional<bke::AttributeAccessor> req_attrs;
+      int pt_count = 0;
+      if (geometry->has_pointcloud()) {
+        req_attrs = geometry->get_pointcloud()->attributes();
+        pt_count = geometry->get_pointcloud()->totpoint;
+      }
+      else if (geometry->has_mesh()) {
+        req_attrs = geometry->get_mesh()->attributes();
+        pt_count = geometry->get_mesh()->verts_num;
+      }
+      else if (geometry->has_curves()) {
+        req_attrs = geometry->get_curves()->geometry.wrap().attributes();
+        pt_count = geometry->get_curves()->geometry.wrap().points_num();
+      }
+      if (pt_count > 0 && req_attrs) {
+        std::string missing;
+        for (const StringRef req_name :
+             {StringRef("scale"), StringRef(attr_rotation), StringRef(attr_id)})
+        {
+          const std::optional<bke::AttributeMetaData> meta = req_attrs->lookup_meta_data(req_name);
+          if (!meta || meta->domain != bke::AttrDomain::Point) {
+            if (!missing.empty()) {
+              missing += ", ";
             }
-            prim.inv_depth[c] = 1.0f / math::max(prim.depth[c], 1e-8f);
+            missing += "'";
+            missing += req_name;
+            missing += "'";
           }
-          if (!all_ok) {
-            continue;
-          }
-
-          float min_x = prim.screen[0].x, max_x = prim.screen[0].x;
-          float min_y = prim.screen[0].y, max_y = prim.screen[0].y;
-          float depth_sum = 0.0f;
-          for (const int c : IndexRange(4)) {
-            min_x = math::min(min_x, prim.screen[c].x);
-            max_x = math::max(max_x, prim.screen[c].x);
-            min_y = math::min(min_y, prim.screen[c].y);
-            max_y = math::max(max_y, prim.screen[c].y);
-            depth_sum += prim.depth[c];
-          }
-          prim.mean_depth = depth_sum * 0.25f;
-          prim.x0 = math::clamp(int(std::floor(min_x)), 0, res.x - 1);
-          prim.x1 = math::clamp(int(std::ceil(max_x)), 0, res.x - 1);
-          prim.y0 = math::clamp(int(std::floor(min_y)), 0, res.y - 1);
-          prim.y1 = math::clamp(int(std::ceil(max_y)), 0, res.y - 1);
-          if (prim.x0 > prim.x1 || prim.y0 > prim.y1) {
-            continue;
-          }
-
-          if (!stamp_ptrs.is_empty()) {
-            const int stamp_i = math::mod_periodic(pt.id, int(stamp_ptrs.size()));
-            if (stamp_i >= 0 && stamp_i < stamp_ptrs.size()) {
-              prim.stamp = stamp_ptrs[stamp_i];
-            }
-          }
-
-          /* Pack only needed attribute colors (avoids per-pixel map lookup). */
-          prim.attr_colors.reinitialize(attr_outputs_needed.size());
-          for (const int out_i : attr_outputs_needed.index_range()) {
-            const std::string &aname = attr_outputs_needed[out_i];
-            if (aname == attr_alpha) {
-              prim.attr_colors[out_i] = Color(1.0f, 1.0f, 1.0f, 1.0f);
-              continue;
-            }
-            const int src_i = attr_name_to_src.lookup_default(aname, -1);
-            if (src_i >= 0 && src_i < pt.attr_colors.size()) {
-              prim.attr_colors[out_i] = pt.attr_colors[src_i];
-            }
-            else {
-              prim.attr_colors[out_i] = Color(0.0f, 0.0f, 0.0f, 0.0f);
-            }
-          }
-
-          prims_raw[i] = std::move(prim);
-          prim_valid[i] = 1;
         }
-      });
-
-      Vector<StampPrim> prims;
-      prims.reserve(points.size());
-      for (const int i : points.index_range()) {
-        if (prim_valid[i]) {
-          prims.append(std::move(prims_raw[i]));
+        if (!missing.empty()) {
+          this->add_warning(
+              nodes::NodeWarningType::Error,
+              std::string(TIP_("Points geometry is missing required point attributes")) + ": " +
+                  missing);
+          this->allocate_empty_outputs(
+              domain, need_color, need_bundle, attr_outputs_needed, attr_items, attr_name_to_src);
+          return;
         }
       }
-
-      /* Far → near (larger mean depth = farther under our camera convention? depth=denom =
-       * cam_dist - z; smaller depth = closer). Painter's algorithm: far first. */
-      std::sort(prims.begin(), prims.end(), [](const StampPrim &a, const StampPrim &b) {
-        return a.mean_depth > b.mean_depth;
-      });
-
-      /* 2) Bin primitives into screen tiles. */
-      const int tiles_x = (res.x + stamp_tile_size - 1) / stamp_tile_size;
-      const int tiles_y = (res.y + stamp_tile_size - 1) / stamp_tile_size;
-      const int tile_count = tiles_x * tiles_y;
-      Array<Vector<int>> tile_prims(tile_count);
-      for (const int pi : prims.index_range()) {
-        const StampPrim &prim = prims[pi];
-        const int tx0 = math::clamp(prim.x0 / stamp_tile_size, 0, tiles_x - 1);
-        const int tx1 = math::clamp(prim.x1 / stamp_tile_size, 0, tiles_x - 1);
-        const int ty0 = math::clamp(prim.y0 / stamp_tile_size, 0, tiles_y - 1);
-        const int ty1 = math::clamp(prim.y1 / stamp_tile_size, 0, tiles_y - 1);
-        for (int ty = ty0; ty <= ty1; ty++) {
-          for (int tx = tx0; tx <= tx1; tx++) {
-            tile_prims[ty * tiles_x + tx].append(pi);
-          }
-        }
-      }
-
-      /* 3) Rasterize tiles in parallel — each tile keeps far→near order for correct over. */
-      threading::parallel_for(IndexRange(tile_count), 1, [&](const IndexRange range) {
-        for (const int ti : range) {
-          const Vector<int> &list = tile_prims[ti];
-          if (list.is_empty()) {
-            continue;
-          }
-          const int tx = ti % tiles_x;
-          const int ty = ti / tiles_x;
-          const int tile_x0 = tx * stamp_tile_size;
-          const int tile_y0 = ty * stamp_tile_size;
-          const int tile_x1 = math::min(tile_x0 + stamp_tile_size - 1, res.x - 1);
-          const int tile_y1 = math::min(tile_y0 + stamp_tile_size - 1, res.y - 1);
-
-          for (const int pi : list) {
-            const StampPrim &prim = prims[pi];
-            const int x0 = math::max(prim.x0, tile_x0);
-            const int x1 = math::min(prim.x1, tile_x1);
-            const int y0 = math::max(prim.y0, tile_y0);
-            const int y1 = math::min(prim.y1, tile_y1);
-            if (x0 > x1 || y0 > y1) {
-              continue;
-            }
-            paint_stamp_in_rect(prim,
-                                x0,
-                                x1,
-                                y0,
-                                y1,
-                                res.x,
-                                need_color,
-                                color_pixels,
-                                attr_pixels,
-                                attr_outputs_needed);
-          }
-        }
-      });
     }
 
-    auto upload_color_buffer = [&](Result &output, const Span<Color> pixels, const bool force) {
-      if (!force && !output.should_compute()) {
-        return;
-      }
-      Result cpu = this->context().create_result(ResultType::Color);
-      cpu.allocate_texture(Domain(res), false, ResultStorageType::CPUImage);
-      parallel_for(res, [&](const int2 texel) {
-        cpu.store_pixel(texel, pixels[int64_t(texel.y) * res.x + texel.x]);
-      });
-      if (this->context().use_gpu()) {
-        Result gpu = cpu.upload_to_gpu(true);
-        output.share_data(gpu);
-        gpu.release();
+    Vector<PointStampData> points = (points_input_ok && !points_type_error) ?
+                                        gather_points(*geometry, attr_names) :
+                                        Vector<PointStampData>{};
+
+    /* Far -> near by point Z (higher Z is closer to camera at +Z). */
+    std::sort(points.begin(), points.end(), [](const PointStampData &a, const PointStampData &b) {
+      return a.position.z < b.position.z;
+    });
+
+    const bool do_draw = !points.is_empty() && (need_color || !attr_outputs_needed.is_empty()) &&
+                         (!stamps.is_empty() || !attr_outputs_needed.is_empty());
+    if (!do_draw) {
+      this->allocate_empty_outputs(domain, need_color, need_bundle, attr_outputs_needed, attr_items, attr_name_to_src);
+      return;
+    }
+
+    /* 1x1 fallback GPU texture for unbound sampler slots & single-value stamp inputs. */
+    const float4 zero_px(0.0f, 0.0f, 0.0f, 0.0f);
+    gpu::Texture *dummy_tx = GPU_texture_create_2d(
+        "point_stamp_dummy", 1, 1, 1, gpu::TextureFormat::SFLOAT_32_32_32_32, GPU_TEXTURE_USAGE_SHADER_READ, &zero_px.x);
+
+    Vector<gpu::Texture *> owned_single_textures;
+    Vector<gpu::Texture *> stamp_gpu_textures;
+    Vector<bool> stamp_is_float;
+    stamp_gpu_textures.reserve(stamps.size());
+    stamp_is_float.reserve(stamps.size());
+
+    for (Result *stamp : stamps) {
+      const bool is_flt = (stamp->type() == ResultType::Float);
+      stamp_is_float.append(is_flt);
+      if (stamp->is_single_value()) {
+        float4 px(0.0f);
+        if (stamp->type() == ResultType::Color) {
+          const Color c = stamp->get_single_value_default<Color>();
+          px = float4(c.r, c.g, c.b, c.a);
+        }
+        else if (stamp->type() == ResultType::Float) {
+          const float v = stamp->get_single_value_default<float>();
+          px = float4(v, v, v, v);
+        }
+        else if (stamp->type() == ResultType::Float3) {
+          const float3 v = stamp->get_single_value_default<float3>();
+          px = float4(v.x, v.y, v.z, 1.0f);
+        }
+        else if (stamp->type() == ResultType::Float4) {
+          px = stamp->get_single_value_default<float4>();
+        }
+        gpu::Texture *t = GPU_texture_create_2d(
+            "point_stamp_single", 1, 1, 1, gpu::TextureFormat::SFLOAT_32_32_32_32, GPU_TEXTURE_USAGE_SHADER_READ, &px.x);
+        owned_single_textures.append(t);
+        stamp_gpu_textures.append(t);
       }
       else {
-        output.share_data(cpu);
+        stamp_gpu_textures.append(stamp->gpu_texture() ? stamp->gpu_texture() : dummy_tx);
       }
-      cpu.release();
-    };
-
-    /** Upload attr map using the declared socket type (float/vec/color), not always Color. */
-    auto upload_typed_attr = [&](Result &output, const Span<Color> pixels) {
-      ResultType out_type = output.type();
-      /* Texture-only types; fall back to Color if a non-image type slipped through. */
-      if (!ELEM(out_type,
-                ResultType::Float,
-                ResultType::Float2,
-                ResultType::Float3,
-                ResultType::Float4,
-                ResultType::Int,
-                ResultType::Color))
-      {
-        out_type = ResultType::Color;
-      }
-      Result cpu = this->context().create_result(out_type);
-      cpu.allocate_texture(Domain(res), false, ResultStorageType::CPUImage);
-      parallel_for(res, [&](const int2 texel) {
-        const Color c = pixels[int64_t(texel.y) * res.x + texel.x];
-        const float inv_a = (c.a > 1e-8f) ? (1.0f / c.a) : 0.0f;
-        switch (out_type) {
-          case ResultType::Float:
-            cpu.store_pixel(texel, c.r * inv_a);
-            break;
-          case ResultType::Float2:
-            cpu.store_pixel(texel, float2(c.r, c.g) * inv_a);
-            break;
-          case ResultType::Float3:
-            cpu.store_pixel(texel, float3(c.r, c.g, c.b) * inv_a);
-            break;
-          case ResultType::Float4:
-            cpu.store_pixel(texel, float4(float3(c.r, c.g, c.b) * inv_a, c.a));
-            break;
-          case ResultType::Int:
-            cpu.store_pixel(texel, int(c.r * inv_a));
-            break;
-          case ResultType::Color:
-          default:
-            cpu.store_pixel(texel, c);
-            break;
-        }
-      });
-      if (this->context().use_gpu()) {
-        Result gpu = cpu.upload_to_gpu(true);
-        output.share_data(gpu);
-        gpu.release();
-      }
-      else {
-        output.share_data(cpu);
-      }
-      cpu.release();
-    };
-
-    if (need_color) {
-      upload_color_buffer(color_out, color_pixels, false);
     }
-    /* Only upload to sockets that exist on this operation. Attribute names from the cooked
-     * geometry can lag behind declare (new Store Named Attribute / radius) — get_result used
-     * to assert/crash when the socket was missing. Maps still go into stamp_attr_cache. */
+
+    /* Identity uniforms — all transforms/tint/alpha/id come from per-point attributes. */
+    const int tex_flags = 0;
+    const float u_size = 0.1f;
+    const float4 u_rot(0.0f, 0.0f, 0.0f, 1.0f); /* (x, y, z, w) */
+    const float4 u_scale(1.0f, 1.0f, 1.0f, 0.0f);
+    const int u_id = 0;
+    const float4 u_tint(1.0f, 1.0f, 1.0f, 1.0f);
+    const float u_alpha = 1.0f;
+    gpu::Texture *mod_tx[6] = {dummy_tx, dummy_tx, dummy_tx, dummy_tx, dummy_tx, dummy_tx};
+
+    /* Pack point transform SSBO (5 float4 per point). */
+    const int n_points = int(points.size());
+    Array<float4> point_data(n_points * 5);
+    for (int i = 0; i < n_points; i++) {
+      const PointStampData &pt = points[i];
+      point_data[i * 5 + 0] = float4(pt.position.x, pt.position.y, pt.position.z, pt.size.x);
+      point_data[i * 5 + 1] = float4(pt.rotation.x, pt.rotation.y, pt.rotation.z, pt.rotation.w);
+      point_data[i * 5 + 2] = float4(pt.scale.x, pt.scale.y, float(pt.id), pt.alpha);
+      point_data[i * 5 + 3] = pt.tint;
+      point_data[i * 5 + 4] = float4(pt.size.y, pt.has_size ? 1.0f : 0.0f, 0.0f, 0.0f);
+    }
+    gpu::StorageBuf *point_ssbo = GPU_storagebuf_create_ex(
+        size_t(point_data.size()) * sizeof(float4),
+        point_data.data(),
+        GPU_USAGE_STATIC,
+        "point_stamp_points");
+
+    /* Allocate Color MRT result and per-attribute RGBA MRT results. */
+    Result color_mrt = this->context().create_result(ResultType::Color);
+    color_mrt.allocate_texture(domain, true, ResultStorageType::GPUImage);
+
+    Vector<Result> attr_mrts;
+    attr_mrts.reserve(attr_outputs_needed.size());
     for (const int i : attr_outputs_needed.index_range()) {
-      if (!this->has_result(attr_outputs_needed[i])) {
-        continue;
-      }
-      Result &out = this->get_result(attr_outputs_needed[i]);
-      upload_typed_attr(out, attr_pixels[i]);
+      UNUSED_VARS(i);
+      Result r = this->context().create_result(ResultType::Color);
+      r.allocate_texture(domain, true, ResultStorageType::GPUImage);
+      attr_mrts.append(std::move(r));
     }
 
-    /* Publish attr maps for Separate Bundle / Bake Image COM (Bundle is only a String key).
-     * Always publish when cache is active so Bake can resolve maps by node key. */
-    const std::string stamp_key = stamp_node_cache_key(this->node());
-    if (StampAttrMapsCache *attr_cache = active_stamp_attr_cache()) {
-      StampAttrMaps maps;
-      maps.size = res;
-      for (const int i : attr_outputs_needed.index_range()) {
-        Array<float4> rgba(int64_t(res.x) * res.y);
-        const Span<Color> src = attr_pixels[i];
-        for (const int64_t p : src.index_range()) {
-          rgba[p] = float4(src[p].r, src[p].g, src[p].b, src[p].a);
+    /* Procedural 6-vertex quad batch (zero VBO allocation). */
+    gpu::Batch *quad_batch = GPU_batch_create_procedural(GPU_PRIM_TRIS, 6);
+
+    const GPUDepthTest prev_depth = GPU_depth_test_get();
+    const GPUFaceCullTest prev_cull = GPU_face_culling_get();
+    const GPUBlend prev_blend = GPU_blend_get();
+
+    /* Run multi-pass MRT: 4 attributes per pass (Pass 0 also writes Color). */
+    const int num_passes = math::max(1, (int(attr_outputs_needed.size()) + 3) / 4);
+    const int stamp_batches = math::max(1, (int(stamp_gpu_textures.size()) + 7) / 8);
+
+    Array<float4> attr_ssbo_data(n_points * 4);
+    gpu::StorageBuf *attr_ssbo = GPU_storagebuf_create_ex(
+        size_t(attr_ssbo_data.size()) * sizeof(float4),
+        nullptr,
+        GPU_USAGE_DYNAMIC,
+        "point_stamp_attrs");
+
+    for (int pass = 0; pass < num_passes; pass++) {
+      const int attr_base = pass * 4;
+      int attr_alpha_mask = 0;
+      gpu::Texture *att_tex[4] = {nullptr, nullptr, nullptr, nullptr};
+      int src_indices[4] = {-1, -1, -1, -1};
+
+      for (int slot = 0; slot < 4; slot++) {
+        const int ai = attr_base + slot;
+        if (ai < attr_outputs_needed.size()) {
+          att_tex[slot] = attr_mrts[ai].gpu_texture();
+          src_indices[slot] = attr_name_to_src.lookup_default(attr_outputs_needed[ai], -1);
         }
-        maps.maps.add_overwrite(attr_outputs_needed[i], std::move(rgba));
       }
-      for (const std::string &name : attr_names) {
-        if (!maps.maps.contains(name)) {
-          Array<float4> empty(int64_t(res.x) * res.y, float4(0.0f));
-          maps.maps.add_overwrite(name, std::move(empty));
+
+      for (int i = 0; i < n_points; i++) {
+        const PointStampData &pt = points[i];
+        for (int slot = 0; slot < 4; slot++) {
+          const int si = src_indices[slot];
+          attr_ssbo_data[i * 4 + slot] = (si >= 0 && si < pt.attr_values.size()) ?
+                                             pt.attr_values[si] :
+                                             float4(0.0f);
         }
       }
-      /* Stash stamped Color under "Color" so Bake Image Bundle can write Color.<ext>. */
-      if (!color_pixels.is_empty()) {
-        Array<float4> rgba(int64_t(res.x) * res.y);
-        for (const int64_t p : color_pixels.index_range()) {
-          rgba[p] = float4(
-              color_pixels[p].r, color_pixels[p].g, color_pixels[p].b, color_pixels[p].a);
+      GPU_storagebuf_update(attr_ssbo, attr_ssbo_data.data());
+
+      auto color_att = [](gpu::Texture *tex) {
+        return tex ? GPU_ATTACHMENT_TEXTURE(tex) : GPU_ATTACHMENT_NONE;
+      };
+      gpu::FrameBuffer *fb = nullptr;
+      GPU_framebuffer_ensure_config(
+          &fb,
+          {
+              GPU_ATTACHMENT_NONE,
+              color_att(pass == 0 ? color_mrt.gpu_texture() : nullptr),
+              color_att(att_tex[0]),
+              color_att(att_tex[1]),
+              color_att(att_tex[2]),
+              color_att(att_tex[3]),
+          });
+      GPU_framebuffer_bind(fb);
+      GPU_framebuffer_clear_color(fb, double4(0.0, 0.0, 0.0, 0.0));
+
+      GPU_clip_control_unit_range(false);
+      GPU_scissor_test(false);
+      GPU_depth_test(GPU_DEPTH_NONE);
+      GPU_face_culling(GPU_CULL_NONE);
+      GPU_blend(GPU_BLEND_ALPHA_PREMULT);
+
+      GPU_shader_bind(stamp_shader);
+      GPU_batch_set_shader(quad_batch, stamp_shader);
+      GPU_storagebuf_bind(point_ssbo, 0);
+      GPU_storagebuf_bind(attr_ssbo, 1);
+
+      /* Bind modifier textures using shader sampler bindings. */
+      static const char *mod_names[6] = {
+          "size_tx", "rotation_tx", "scale_tx", "index_tx", "tint_tx", "alpha_tx"};
+      for (int m = 0; m < 6; m++) {
+        const int binding = GPU_shader_get_sampler_binding(stamp_shader, mod_names[m]);
+        if (binding >= 0) {
+          GPU_texture_bind(mod_tx[m], binding);
         }
-        maps.maps.add_overwrite("Color", std::move(rgba));
       }
-      /* Manual bake must always leave a non-empty cache entry so Bake can write files. */
-      if (bake_write && maps.maps.is_empty()) {
-        Array<float4> empty(int64_t(res.x) * res.y, float4(0.0f));
-        maps.maps.add_overwrite("Color", std::move(empty));
+
+      GPU_shader_uniform_2iv(stamp_shader, "u_res", &res.x);
+      const float4 size_alpha_cam(u_size, u_alpha, stamp_camera_distance, 0.0f);
+      GPU_shader_uniform_4fv(stamp_shader, "u_size_alpha_cam", &size_alpha_cam.x);
+      GPU_shader_uniform_4fv(stamp_shader, "u_rot", &u_rot.x);
+      GPU_shader_uniform_4fv(stamp_shader, "u_scale", &u_scale.x);
+      GPU_shader_uniform_4fv(stamp_shader, "u_tint", &u_tint.x);
+      const int4 modes(u_id, tex_flags, 0, 0);
+      GPU_shader_uniform_int_ex(
+          stamp_shader, GPU_shader_get_uniform(stamp_shader, "u_modes"), 4, 1, &modes.x);
+
+      static const char *stamp_names[8] = {"stamp_tx0",
+                                           "stamp_tx1",
+                                           "stamp_tx2",
+                                           "stamp_tx3",
+                                           "stamp_tx4",
+                                           "stamp_tx5",
+                                           "stamp_tx6",
+                                           "stamp_tx7"};
+      for (int sb = 0; sb < stamp_batches; sb++) {
+        const int batch_off = sb * 8;
+        int float_mask = 0;
+        for (int k = 0; k < 8; k++) {
+          const int si = batch_off + k;
+          const int binding = GPU_shader_get_sampler_binding(stamp_shader, stamp_names[k]);
+          if (si < stamp_gpu_textures.size()) {
+            if (binding >= 0) {
+              GPU_texture_bind(stamp_gpu_textures[si], binding);
+            }
+            if (stamp_is_float[si]) {
+              float_mask |= (1 << k);
+            }
+          }
+          else if (binding >= 0) {
+            GPU_texture_bind(dummy_tx, binding);
+          }
+        }
+        const int4 stamp_info(int(stamp_gpu_textures.size()), batch_off, float_mask, attr_alpha_mask);
+        GPU_shader_uniform_int_ex(stamp_shader,
+                                  GPU_shader_get_uniform(stamp_shader, "u_stamp_info"),
+                                  4,
+                                  1,
+                                  &stamp_info.x);
+        GPU_shader_uniform_1i(stamp_shader, "u_instance_offset", 0);
+
+        GPU_batch_draw_advanced(quad_batch, 0, 6, 0, n_points);
       }
-      attr_cache->store(stamp_key, std::move(maps));
+
+      GPU_texture_unbind_all();
+      GPU_shader_unbind();
+      GPU_storagebuf_unbind(point_ssbo);
+      GPU_storagebuf_unbind(attr_ssbo);
+      GPU_framebuffer_restore();
+      GPU_framebuffer_free(fb);
     }
 
-    for (Result &r : cpu_stamps) {
+    GPU_depth_test(prev_depth);
+    GPU_face_culling(prev_cull);
+    GPU_blend(prev_blend);
+    GPU_batch_discard(quad_batch);
+    GPU_storagebuf_free(point_ssbo);
+    GPU_storagebuf_free(attr_ssbo);
+    GPU_texture_free(dummy_tx);
+    for (gpu::Texture *t : owned_single_textures) {
+      GPU_texture_free(t);
+    }
+
+    GPU_memory_barrier(GPUBarrier(GPU_BARRIER_FRAMEBUFFER | GPU_BARRIER_TEXTURE_FETCH |
+                                  GPU_BARRIER_SHADER_IMAGE_ACCESS));
+
+    /* Publish Color and extract typed attribute Results on GPU -> native Bundle. */
+    BundlePtr bundle = need_bundle ? Bundle::create() : BundlePtr();
+    const auto add_item = [&](const StringRef name, Result &value) {
+      if (bundle && value.is_allocated()) {
+        if (const std::optional<BundleKey> key = BundleKey::from_str(name)) {
+          bundle.ensure_mutable_inplace().add(
+              *key, BundleItem::new_bundle_item_value(context(), value));
+        }
+      }
+    };
+
+    if (need_color) {
+      if (color_out.should_compute()) {
+        color_out.share_data(color_mrt);
+      }
+      add_item("Color", color_mrt);
+    }
+    color_mrt.release();
+
+    for (const int i : attr_outputs_needed.index_range()) {
+      const std::string &name = attr_outputs_needed[i];
+      const AttrBundleItem &item = attr_items[attr_name_to_src.lookup(name)];
+      const ResultType type = socket_data_type_to_result_type(
+          socket_type_for_attr(item.type), vector_dimensions_for_attr(item.type).value_or(3));
+      const ResultPrecision precision = type == ResultType::Int ? ResultPrecision::Full :
+                                                                  context().get_precision();
+      Result extracted = context().create_result(type, precision);
+      this->extract_attr_gpu(attr_mrts[i], extracted, false);
+      attr_mrts[i].release();
+
+      if (this->has_result(name)) {
+        Result &out = this->get_result(name);
+        if (out.should_compute() && out.type() == type) {
+          out.share_data(extracted);
+        }
+      }
+      add_item(name, extracted);
+      extracted.release();
+    }
+
+    if (need_bundle) {
+      if (this->node().runtime && this->node().runtime->owner_tree) {
+        Vector<image_geometry_cache::BundleAttrSigItem> sig_items;
+        sig_items.append({"Color", int(SOCK_RGBA)});
+        for (const AttrBundleItem &item : attr_items) {
+          sig_items.append({item.name, int(socket_type_for_attr(item.type))});
+        }
+        image_geometry_cache::store_node_bundle_signature(
+            this->node().runtime->owner_tree->id.session_uid, this->node().identifier, sig_items);
+      }
+      bundle_out.allocate_single_value();
+      bundle_out.set_single_value(std::move(bundle));
+    }
+    this->allocate_default_remaining_outputs();
+  }
+
+ private:
+  void extract_attr_gpu(const Result &premul_rgba, Result &out, const bool is_alpha_mask)
+  {
+    if (out.type() == ResultType::Color) {
+      out.share_data(premul_rgba);
+      return;
+    }
+    const char *shader_name = nullptr;
+    if (is_alpha_mask) {
+      shader_name = "compositor_point_stamp_extract_alpha";
+    }
+    else {
+      switch (out.type()) {
+        case ResultType::Float:
+          shader_name = "compositor_point_stamp_extract_float";
+          break;
+        case ResultType::Float2:
+          shader_name = "compositor_point_stamp_extract_float2";
+          break;
+        case ResultType::Float3:
+          shader_name = "compositor_point_stamp_extract_float3";
+          break;
+        case ResultType::Float4:
+          shader_name = "compositor_point_stamp_extract_float4";
+          break;
+        case ResultType::Int:
+          shader_name = "compositor_point_stamp_extract_int";
+          break;
+        default:
+          out.share_data(premul_rgba);
+          return;
+      }
+    }
+    gpu::Shader *shader = this->context().get_shader(shader_name, out.precision());
+    if (!shader) {
+      out.allocate_invalid();
+      return;
+    }
+    GPU_shader_bind(shader);
+    premul_rgba.bind_as_texture(shader, "input_tx");
+    out.allocate_texture(premul_rgba.domain());
+    out.bind_as_image(shader, "output_img");
+    compute_dispatch_threads_at_least(shader, premul_rgba.domain().data_size);
+    premul_rgba.unbind_as_texture();
+    out.unbind_as_image();
+    GPU_shader_unbind();
+    GPU_memory_barrier(GPUBarrier(GPU_BARRIER_SHADER_IMAGE_ACCESS | GPU_BARRIER_TEXTURE_FETCH));
+  }
+
+  void allocate_empty_outputs(const Domain &domain,
+                              const bool need_color,
+                              const bool need_bundle,
+                              const Span<std::string> attr_outputs_needed,
+                              const Span<AttrBundleItem> attr_items,
+                              const Map<std::string, int> &attr_name_to_src)
+  {
+    BundlePtr bundle = need_bundle ? Bundle::create() : BundlePtr();
+    auto add_zero_item = [&](const StringRef name, const ResultType type) {
+      Result r = this->context().create_result(type);
+      r.allocate_single_value();
+      switch (type) {
+        case ResultType::Float:
+          r.set_single_value(0.0f);
+          break;
+        case ResultType::Int:
+          r.set_single_value(0);
+          break;
+        case ResultType::Float2:
+          r.set_single_value(float2(0.0f));
+          break;
+        case ResultType::Float3:
+          r.set_single_value(float3(0.0f));
+          break;
+        case ResultType::Float4:
+          r.set_single_value(float4(0.0f));
+          break;
+        case ResultType::Color:
+        default:
+          r.set_single_value(Color(0.0f, 0.0f, 0.0f, 0.0f));
+          break;
+      }
+      if (bundle) {
+        if (const std::optional<BundleKey> key = BundleKey::from_str(name)) {
+          bundle.ensure_mutable_inplace().add(
+              *key, BundleItem::new_bundle_item_value(this->context(), r));
+        }
+      }
+      if (this->has_result(name)) {
+        Result &out = this->get_result(name);
+        if (out.should_compute() && out.type() == type) {
+          out.share_data(r);
+        }
+      }
       r.release();
-    }
+    };
 
-    /* Always emit the Bundle key when requested or when Bake is writing (usage can miss Bundle). */
-    if (bundle_out && (bundle_out->should_compute() || bake_write)) {
-      bundle_out->allocate_single_value();
-      if (bundle_out->type() == ResultType::String) {
-        bundle_out->set_single_value(stamp_key);
-      }
+    UNUSED_VARS(domain);
+    if (need_color) {
+      add_zero_item("Color", ResultType::Color);
     }
-
-    /* Bundle UI sync is handled in node_update on graph edits — never tag/redeclare from COM
-     * cook (feedback loop with ntreeImageNodesEvaluate). */
+    for (const std::string &name : attr_outputs_needed) {
+      const AttrBundleItem &item = attr_items[attr_name_to_src.lookup(name)];
+      const ResultType type = socket_data_type_to_result_type(
+          socket_type_for_attr(item.type), vector_dimensions_for_attr(item.type).value_or(3));
+      add_zero_item(name, type);
+    }
+    if (need_bundle) {
+      Result &bundle_out = this->get_result("Bundle");
+      bundle_out.allocate_single_value();
+      bundle_out.set_single_value(std::move(bundle));
+    }
+    this->allocate_default_remaining_outputs();
   }
 };
 
@@ -1567,9 +1142,9 @@ static void node_register()
   img_node_type_base(&ntype, "ImageNodePointStamp"_ustr);
   ntype.ui_name = "Point Stamp";
   ntype.ui_description =
-      "Instance stamp textures as 3D UV planes on points (rotation, size.xy, id). Perspective "
-      "view with Z-sorted occlusion via tiled CPU rasterization. Bundle auto-syncs Separate "
-      "Bundle / Get Bundle Item maps from point attributes. Wrong Points type stops evaluation";
+      "Full-GPU instanced texture stamper on geometry points (PointCloud, Mesh, Curves, "
+      "Instances) with per-point attributes, single-value or 2D-texture modifiers, and Bundle "
+      "output";
   ntype.nclass = NODE_CLASS_OP_FILTER;
   ntype.declare = node_declare;
   ntype.updatefunc = node_update;

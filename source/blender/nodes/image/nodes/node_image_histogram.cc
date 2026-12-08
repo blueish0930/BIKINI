@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <string>
 
 #include "BLI_math_base.hh"
 #include "BLI_math_vector.hh"
@@ -23,6 +24,10 @@
 
 #include "BLT_translation.hh"
 
+#include "GPU_shader.hh"
+#include "GPU_state.hh"
+#include "GPU_storage_buffer.hh"
+
 #include "UI_interface.hh"
 #include "UI_interface_c.hh"
 #include "UI_interface_layout.hh"
@@ -33,6 +38,8 @@
 
 #include "COM_node_operation.hh"
 #include "COM_utilities.hh"
+
+#include "gpu_shader_create_info.hh"
 
 #include "node_image_util.hh"
 
@@ -343,6 +350,12 @@ class HistogramOperation : public NodeOperation {
       return;
     }
 
+    if (this->context().use_gpu() &&
+        this->execute_gpu(input, output, use_auto, clip, gamma, out_black, out_white, channel, luma, black, white))
+    {
+      return;
+    }
+
     Result input_cpu_storage = this->context().create_result(ResultType::Color);
     const Result *input_cpu = &input;
     if (this->context().use_gpu()) {
@@ -417,6 +430,255 @@ class HistogramOperation : public NodeOperation {
   }
 
  private:
+  static float ordered_to_float_cpu(const uint32_t o)
+  {
+    const uint32_t u = (o & 0x80000000u) != 0u ? (o & 0x7FFFFFFFu) : ~o;
+    float f = 0.0f;
+    memcpy(&f, &u, sizeof(float));
+    return f;
+  }
+
+  bool execute_gpu(Result &input,
+                   Result &output,
+                   const bool use_auto,
+                   const float clip,
+                   const float gamma,
+                   const float out_black,
+                   const float out_white,
+                   const HistogramChannel channel,
+                   const float3 &luma,
+                   float black,
+                   float white)
+  {
+    const Domain domain = this->compute_domain();
+    const int2 size = domain.data_size;
+    if (size.x <= 0 || size.y <= 0) {
+      return false;
+    }
+
+    gpu::Shader *range_sh = gte_cached_compute_shader("hist_range", []() -> gpu::Shader * {
+      using namespace blender::gpu::shader;
+      ShaderCreateInfo info("pyGPU_Shader");
+      info.local_group_size(16, 16);
+      info.push_constant(Type::int2_t, "sz");
+      info.push_constant(Type::float4_t, "luma_c");
+      info.sampler(0, ImageType::Float2D, "in_tx");
+      info.storage_buf(0, Qualifier::read_write, "uint", "minmax_buf[]");
+      info.compute_source_generated = R"GLSL(
+uint float_to_ordered(float f)
+{
+  uint u = floatBitsToUint(f == 0.0 ? 0.0 : f);
+  return (u & 0x80000000u) != 0u ? ~u : (u | 0x80000000u);
+}
+void main()
+{
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+  if (p.x >= sz.x || p.y >= sz.y) { return; }
+  vec4 c = texelFetch(in_tx, p, 0);
+  float l = dot(c.rgb, luma_c.xyz);
+  float mn = 1e30;
+  float mx = -1e30;
+  if (!isnan(c.r) && !isinf(c.r)) { mn = min(mn, c.r); mx = max(mx, c.r); }
+  if (!isnan(c.g) && !isinf(c.g)) { mn = min(mn, c.g); mx = max(mx, c.g); }
+  if (!isnan(c.b) && !isinf(c.b)) { mn = min(mn, c.b); mx = max(mx, c.b); }
+  if (!isnan(c.a) && !isinf(c.a)) { mn = min(mn, c.a); mx = max(mx, c.a); }
+  if (!isnan(l) && !isinf(l)) { mn = min(mn, l); mx = max(mx, l); }
+  if (mx >= mn) {
+    atomicMax(minmax_buf[0], ~float_to_ordered(mn));
+    atomicMax(minmax_buf[1], float_to_ordered(mx));
+  }
+}
+)GLSL";
+      return GPU_shader_create_from_info_python(
+          reinterpret_cast<const GPUShaderCreateInfo *>(&info));
+    });
+
+    gpu::Shader *bins_sh = gte_cached_compute_shader("hist_bins", []() -> gpu::Shader * {
+      using namespace blender::gpu::shader;
+      ShaderCreateInfo info("pyGPU_Shader");
+      info.local_group_size(16, 16);
+      info.push_constant(Type::int2_t, "sz");
+      info.push_constant(Type::float4_t, "luma_c");
+      info.push_constant(Type::float2_t, "dom");
+      info.sampler(0, ImageType::Float2D, "in_tx");
+      info.storage_buf(0, Qualifier::read_write, "uint", "bins[]");
+      info.compute_source_generated = R"GLSL(
+int to_bin(float f, float dmin, float span)
+{
+  if (isnan(f) || isinf(f)) { return 0; }
+  int b = int(((f - dmin) / span) * 255.0 + 0.5);
+  return clamp(b, 0, 255);
+}
+void main()
+{
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+  if (p.x >= sz.x || p.y >= sz.y) { return; }
+  vec4 c = texelFetch(in_tx, p, 0);
+  float span = max(dom.y - dom.x, 1e-8);
+  float l = dot(c.rgb, luma_c.xyz);
+  atomicAdd(bins[to_bin(l, dom.x, span)], 1u);
+  atomicAdd(bins[256 + to_bin(c.r, dom.x, span)], 1u);
+  atomicAdd(bins[512 + to_bin(c.g, dom.x, span)], 1u);
+  atomicAdd(bins[768 + to_bin(c.b, dom.x, span)], 1u);
+  atomicAdd(bins[1024 + to_bin(c.a, dom.x, span)], 1u);
+}
+)GLSL";
+      return GPU_shader_create_from_info_python(
+          reinterpret_cast<const GPUShaderCreateInfo *>(&info));
+    });
+
+    if (!range_sh || !bins_sh) {
+      return false;
+    }
+
+    /* Pass 1: GPU min/max (8-byte readback). */
+    gpu::StorageBuf *mm_ssbo = GPU_storagebuf_create_ex(
+        2 * sizeof(uint32_t), nullptr, GPU_USAGE_DYNAMIC, "hist_minmax");
+    GPU_storagebuf_clear_to_zero(mm_ssbo);
+    GPU_memory_barrier(GPU_BARRIER_SHADER_STORAGE);
+
+    const float4 luma4(luma.x, luma.y, luma.z, 0.0f);
+    GPU_shader_bind(range_sh);
+    GPU_shader_uniform_2iv(range_sh, "sz", size);
+    GPU_shader_uniform_4fv(range_sh, "luma_c", luma4);
+    input.bind_as_texture(range_sh, "in_tx");
+    GPU_storagebuf_bind(mm_ssbo, 0);
+    compute_dispatch_threads_at_least(range_sh, size);
+    GPU_storagebuf_unbind(mm_ssbo);
+    input.unbind_as_texture();
+    GPU_shader_unbind();
+    GPU_memory_barrier(GPU_BARRIER_SHADER_STORAGE | GPU_BARRIER_BUFFER_UPDATE);
+
+    uint32_t mm_raw[2] = {0, 0};
+    GPU_storagebuf_read(mm_ssbo, mm_raw);
+    GPU_storagebuf_free(mm_ssbo);
+
+    float data_min = (mm_raw[0] == 0u) ? 0.0f : ordered_to_float_cpu(~mm_raw[0]);
+    float data_max = (mm_raw[1] == 0u) ? 1.0f : ordered_to_float_cpu(mm_raw[1]);
+    if (!(data_max > data_min) || !std::isfinite(data_min) || !std::isfinite(data_max)) {
+      data_min = 0.0f;
+      data_max = 1.0f;
+    }
+    this->set_domain_from_data(data_min, data_max, black, white);
+
+    /* Pass 2: GPU 256-bin histogram (5 KB readback for UI widget & Auto Levels). */
+    gpu::StorageBuf *bins_ssbo = GPU_storagebuf_create_ex(
+        5 * 256 * sizeof(uint32_t), nullptr, GPU_USAGE_DYNAMIC, "hist_bins");
+    GPU_storagebuf_clear_to_zero(bins_ssbo);
+    GPU_memory_barrier(GPU_BARRIER_SHADER_STORAGE);
+
+    NodeImageHistogram &storage = this->mutable_storage();
+    const float2 dom(storage.hist.domain_min, storage.hist.domain_max);
+    GPU_shader_bind(bins_sh);
+    GPU_shader_uniform_2iv(bins_sh, "sz", size);
+    GPU_shader_uniform_4fv(bins_sh, "luma_c", luma4);
+    GPU_shader_uniform_2fv(bins_sh, "dom", dom);
+    input.bind_as_texture(bins_sh, "in_tx");
+    GPU_storagebuf_bind(bins_ssbo, 0);
+    compute_dispatch_threads_at_least(bins_sh, size);
+    GPU_storagebuf_unbind(bins_ssbo);
+    input.unbind_as_texture();
+    GPU_shader_unbind();
+    GPU_memory_barrier(GPU_BARRIER_SHADER_STORAGE | GPU_BARRIER_BUFFER_UPDATE);
+
+    uint32_t bins_all[5 * 256] = {0};
+    GPU_storagebuf_read(bins_ssbo, bins_all);
+    GPU_storagebuf_free(bins_ssbo);
+
+    this->store_histogram_display(
+        bins_all, bins_all + 256, bins_all + 512, bins_all + 768, bins_all + 1024);
+
+    if (use_auto) {
+      this->compute_auto_levels(
+          channel, bins_all, bins_all + 256, bins_all + 512, bins_all + 768, clip, black, white);
+      storage.hist.levels_black = black;
+      storage.hist.levels_white = white;
+    }
+    else {
+      black = storage.hist.levels_black;
+      white = storage.hist.levels_white;
+      if (white <= black) {
+        white = black + 1e-4f;
+      }
+    }
+    storage.hist.levels_gamma = gamma;
+
+    if (!output.should_compute()) {
+      return true;
+    }
+
+    /* Pass 3: GPU Levels remap directly to output texture. */
+    output.allocate_texture(domain);
+    const gpu::TextureFormat out_fmt = Result::gpu_texture_format(output.type(),
+                                                                  output.precision());
+    const std::string map_key = "hist_map:" + std::to_string(int(out_fmt));
+    gpu::Shader *map_sh = gte_cached_compute_shader(map_key, [&]() -> gpu::Shader * {
+      using namespace blender::gpu::shader;
+      ShaderCreateInfo info("pyGPU_Shader");
+      info.local_group_size(16, 16);
+      info.push_constant(Type::int2_t, "sz");
+      info.push_constant(Type::float4_t, "luma_c");
+      info.push_constant(Type::float4_t, "lvl0");
+      info.push_constant(Type::float4_t, "lvl1");
+      info.sampler(0, ImageType::Float2D, "in_tx");
+      info.image(0, out_fmt, Qualifier::write, ImageReadWriteType::Float2D, "out_img");
+      info.compute_source_generated = R"GLSL(
+float apply_lvl(float v, float blk, float wht, float inv_gamma, float ob, float ow)
+{
+  float t = clamp((v - blk) / max(wht - blk, 1e-6), 0.0, 1.0);
+  if (inv_gamma != 1.0 && t > 0.0) { t = pow(t, inv_gamma); }
+  return t * (ow - ob) + ob;
+}
+void main()
+{
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+  if (p.x >= sz.x || p.y >= sz.y) { return; }
+  vec4 v = texelFetch(in_tx, p, 0);
+  float blk = lvl0.x, wht = lvl0.y, inv_g = lvl0.z, ob = lvl0.w, ow = lvl1.x;
+  int ch = int(lvl1.y + 0.5);
+  if (ch == 1) { v.r = apply_lvl(v.r, blk, wht, inv_g, ob, ow); }
+  else if (ch == 2) { v.g = apply_lvl(v.g, blk, wht, inv_g, ob, ow); }
+  else if (ch == 3) { v.b = apply_lvl(v.b, blk, wht, inv_g, ob, ow); }
+  else if (ch == 4) {
+    float yin = dot(v.rgb, luma_c.xyz);
+    float yout = apply_lvl(yin, blk, wht, inv_g, ob, ow);
+    if (yin > 1e-6) { v.rgb *= (yout / yin); }
+    else { v.rgb = vec3(yout); }
+  }
+  else {
+    v.r = apply_lvl(v.r, blk, wht, inv_g, ob, ow);
+    v.g = apply_lvl(v.g, blk, wht, inv_g, ob, ow);
+    v.b = apply_lvl(v.b, blk, wht, inv_g, ob, ow);
+  }
+  imageStore(out_img, p, v);
+}
+)GLSL";
+      return GPU_shader_create_from_info_python(
+          reinterpret_cast<const GPUShaderCreateInfo *>(&info));
+    });
+    if (!map_sh) {
+      output.release();
+      return false;
+    }
+
+    const float inv_gamma = 1.0f / math::max(gamma, 1e-6f);
+    const float4 lvl0(black, white, inv_gamma, out_black);
+    const float4 lvl1(out_white, float(int(channel)), 0.0f, 0.0f);
+    GPU_shader_bind(map_sh);
+    GPU_shader_uniform_2iv(map_sh, "sz", size);
+    GPU_shader_uniform_4fv(map_sh, "luma_c", luma4);
+    GPU_shader_uniform_4fv(map_sh, "lvl0", lvl0);
+    GPU_shader_uniform_4fv(map_sh, "lvl1", lvl1);
+    input.bind_as_texture(map_sh, "in_tx");
+    output.bind_as_image(map_sh, "out_img");
+    compute_dispatch_threads_at_least(map_sh, size);
+    output.unbind_as_image();
+    input.unbind_as_texture();
+    GPU_shader_unbind();
+    GPU_memory_barrier(GPU_BARRIER_SHADER_IMAGE_ACCESS | GPU_BARRIER_TEXTURE_FETCH);
+    return true;
+  }
+
   NodeImageHistogram &mutable_storage()
   {
     return *const_cast<NodeImageHistogram *>(

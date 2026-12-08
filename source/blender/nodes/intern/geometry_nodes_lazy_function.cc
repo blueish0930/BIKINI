@@ -365,9 +365,10 @@ class LazyFunctionForGeometryNode : public LazyFunction {
       return;
     }
 
-    /* Select/Edit Elements must run so they can snapshot geometry for interactive edit. */
+    /* These nodes read or write state outside their socket inputs. */
     const bool skip_output_cache = node_.is_type("GeometryNodeSelectElements"_ustr) ||
-                                   node_.is_type("GeometryNodeEditElements"_ustr);
+                                   node_.is_type("GeometryNodeEditElements"_ustr) ||
+                                   node_.is_type("GeometryNodeBoneDeform"_ustr);
     const OutputCacheSite cache_site{&node_.owner_tree(), &node_};
     /* The node cooks in one pass once its inputs are there, and nothing is consumed before
      * that, so every earlier pass reaches the same decision without keeping it. */
@@ -4879,10 +4880,10 @@ struct GeometryNodesLazyFunctionBuilder {
     auto &lazy_function = scope_.construct<LazyFunctionForGeometryNode>(bnode, *lf_graph_info_);
     lf::FunctionNode &lf_node = graph_params.lf_graph.add_function(lazy_function);
 
-    /* Select/Edit Elements must be force-evaluable so Enter can cache input geometry even when
-     * the node is not linked to Group Output (lazy evaluation would otherwise skip it). */
+    /* Interactive editing and baking must run even when the node is not linked to Group Output. */
     if (bnode.is_type("GeometryNodeSelectElements"_ustr) ||
-        bnode.is_type("GeometryNodeEditElements"_ustr))
+        bnode.is_type("GeometryNodeEditElements"_ustr) ||
+        bnode.is_type("GeometryNodeBoneDeform"_ustr))
     {
       lazy_function.self_node = &lf_node;
       mapping_->possible_side_effect_node_map.add(bnode.identifier, &lf_node);

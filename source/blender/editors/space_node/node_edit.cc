@@ -79,7 +79,7 @@
 #include "NOD_geometry.hh"
 #include "NOD_geometry_nodes_output_cache.hh"
 #include "NOD_image.hh"
-#include "NOD_object.hh"
+#include "NOD_task.hh"
 #include "NOD_shader.h"
 #include "NOD_socket.hh"
 #include "NOD_texture.h"
@@ -126,23 +126,24 @@ bool composite_node_editable(bContext *C)
 
 void ED_node_set_tree_type(SpaceNode *snode, bke::bNodeTreeType *typeinfo)
 {
-  /* Snapshot Image Process group into session memory *before* Geometry tools overwrite
-   * selected_node_group (shared field). Returning to Image Process restores via session uid. */
+  /* Snapshot Image Process / Task Editor group into session memory *before* Geometry tools
+   * overwrite selected_node_group (shared field). Returning restores via session uid. */
   ED_node_image_process_group_remember(snode);
+  ED_node_task_group_remember(snode);
 
   bNodeTree *image_group_keep = nullptr;
-  bNodeTree *object_group_keep = nullptr;
+  bNodeTree *task_group_keep = nullptr;
   if (snode->selected_node_group && snode->selected_node_group->type == NTREE_IMAGE) {
     image_group_keep = snode->selected_node_group;
   }
   else if (snode->nodetree && snode->nodetree->type == NTREE_IMAGE) {
     image_group_keep = snode->nodetree;
   }
-  if (snode->selected_node_group && snode->selected_node_group->type == NTREE_OBJECT) {
-    object_group_keep = snode->selected_node_group;
+  if (snode->selected_node_group && snode->selected_node_group->type == NTREE_TASK) {
+    task_group_keep = snode->selected_node_group;
   }
-  else if (snode->nodetree && snode->nodetree->type == NTREE_OBJECT) {
-    object_group_keep = snode->nodetree;
+  else if (snode->nodetree && snode->nodetree->type == NTREE_TASK) {
+    task_group_keep = snode->nodetree;
   }
 
   if (typeinfo) {
@@ -152,12 +153,12 @@ void ED_node_set_tree_type(SpaceNode *snode, bke::bNodeTreeType *typeinfo)
     snode->tree_idname[0] = '\0';
   }
 
-  /* Reset members that store tree type-dependant values — except Image/Object group memory.
+  /* Reset members that store tree type-dependant values — except Image/Task group memory.
    * Geometry tool groups share selected_node_group; clearing other values on type switch
-   * avoids a geometry tool group sticky-overriding the Image/Object editor on return. */
+   * avoids a geometry tool group sticky-overriding the Image/Task editor on return. */
   snode->node_tree_sub_type = 0;
   if (snode->selected_node_group &&
-      !ELEM(snode->selected_node_group->type, NTREE_IMAGE, NTREE_OBJECT))
+      !ELEM(snode->selected_node_group->type, NTREE_IMAGE, NTREE_TASK))
   {
     snode->selected_node_group = nullptr;
   }
@@ -176,9 +177,9 @@ void ED_node_set_tree_type(SpaceNode *snode, bke::bNodeTreeType *typeinfo)
       snode->selected_node_group = image_group_keep;
     }
   }
-  else if (typeinfo && typeinfo->idname == "ObjectNodeTree"_ustr) {
-    if (!snode->selected_node_group || snode->selected_node_group->type != NTREE_OBJECT) {
-      snode->selected_node_group = object_group_keep;
+  else if (typeinfo && typeinfo->idname == "TaskNodeTree"_ustr) {
+    if (!snode->selected_node_group || snode->selected_node_group->type != NTREE_TASK) {
+      snode->selected_node_group = task_group_keep;
     }
   }
 }
@@ -208,9 +209,14 @@ bool ED_node_is_image(const SpaceNode *snode)
   return ntreeType_Image && snode->tree_idname == ntreeType_Image->idname;
 }
 
-bool ED_node_is_object(const SpaceNode *snode)
+bool ED_node_is_object(const SpaceNode * /*snode*/)
 {
-  return ntreeType_Object && snode->tree_idname == ntreeType_Object->idname;
+  return false;
+}
+
+bool ED_node_is_task(const SpaceNode *snode)
+{
+  return ntreeType_Task && snode->tree_idname == ntreeType_Task->idname;
 }
 
 bool ED_node_uses_viewer_backdrop(const SpaceNode *snode)
@@ -278,11 +284,18 @@ void snode_set_context(const bContext &C)
     return;
   }
 
-  /* Image Process: restore last group after editor/type switch (new SpaceNode or cleared
-   * selected_node_group shared with Geometry tools). Must run before get_from_context. */
+  /* Image Process / Task Editor: restore last group after editor/type switch (new SpaceNode or
+   * cleared selected_node_group shared with Geometry tools). Must run before get_from_context. */
   if (ED_node_is_image(snode) && bmain) {
     if (!snode->selected_node_group || snode->selected_node_group->type != NTREE_IMAGE) {
       if (bNodeTree *stored = ED_node_image_process_group_restore(bmain)) {
+        snode->selected_node_group = stored;
+      }
+    }
+  }
+  else if (ED_node_is_task(snode) && bmain) {
+    if (!snode->selected_node_group || snode->selected_node_group->type != NTREE_TASK) {
+      if (bNodeTree *stored = ED_node_task_group_restore(bmain)) {
         snode->selected_node_group = stored;
       }
     }
@@ -329,6 +342,11 @@ void snode_set_context(const bContext &C)
     snode->selected_node_group = ntree;
     ED_node_image_process_group_remember(snode);
   }
+  /* Task Editor: keep selected_node_group in sync with active tree for sticky restore. */
+  else if (ED_node_is_task(snode) && ntree && ntree->type == NTREE_TASK) {
+    snode->selected_node_group = ntree;
+    ED_node_task_group_remember(snode);
+  }
 
   /* Import Points nests a GeometryNodeTree under Image Process (path depth > 1). Never call
    * ED_node_tree_start when the root Image tree is unchanged — that would wipe the nest path and
@@ -343,6 +361,16 @@ void snode_set_context(const bContext &C)
     return;
   }
 
+  /* Task Editor: keep nested TaskNodeGroup treepath (depth > 1) intact when root is unchanged. */
+  if (ED_node_is_task(snode) && snode->nodetree && snode->nodetree->type == NTREE_TASK &&
+      ntree == snode->nodetree && snode->treepath.last() != nullptr &&
+      snode->treepath.last() != snode->treepath.first())
+  {
+    snode->id = id;
+    snode->from = from;
+    return;
+  }
+
   if (snode->nodetree != ntree || snode->id != id || snode->from != from ||
       (snode->treepath.last() == nullptr && ntree))
   {
@@ -350,6 +378,34 @@ void snode_set_context(const bContext &C)
     ARegion *region = BKE_area_find_region_type(area, RGN_TYPE_WINDOW);
     ED_node_tree_start(region, snode, ntree, id, from);
   }
+}
+
+bool image_process_activate_viewer(SpaceNode &snode, bNode &viewer, const bool force)
+{
+  const bNodeTreePath *path = snode.treepath.last();
+  if (!snode.nodetree || !path || !path->nodetree || viewer.is_muted()) {
+    return false;
+  }
+  bNodeTree &tree = *path->nodetree;
+  tree.ensure_topology_cache();
+  if (tree.node_by_id(viewer.identifier) != &viewer) {
+    return false;
+  }
+  bNodeTree &root = *snode.nodetree;
+  if (!force && root.active_viewer_key.value == path->parent_key.value &&
+      (viewer.flag & NODE_DO_OUTPUT))
+  {
+    return false;
+  }
+  for (bNode *node : tree.nodes_by_type("ImageNodeViewer"_ustr)) {
+    node->flag &= ~NODE_DO_OUTPUT;
+  }
+  viewer.flag |= NODE_DO_OUTPUT;
+  root.active_viewer_key = path->parent_key;
+  snode.runtime->image_eval_dirty = true;
+  image_process_tree_dirty_state(root.id.session_uid).viewer_preview_only = true;
+  WM_main_add_notifier(NC_SPACE | ND_SPACE_NODE, nullptr);
+  return true;
 }
 
 }  // namespace ed::space_node
@@ -469,25 +525,8 @@ void ED_node_set_active(
     }
   }
   else if (ntree->type == NTREE_IMAGE) {
-    /* Image Process Viewer: only one active output at a time. */
-    if (node->is_type("ImageNodeViewer"_ustr)) {
-      for (bNode *node_iter : ntree->all_nodes()) {
-        if (node_iter->is_type("ImageNodeViewer"_ustr)) {
-          node_iter->flag &= ~NODE_DO_OUTPUT;
-        }
-      }
-      node->flag |= NODE_DO_OUTPUT;
-      if (!was_output) {
-        if (snode && snode->runtime) {
-          snode->runtime->image_eval_dirty = true;
-        }
-        /* Viewer-only cook: do not re-run independent Image Output modules. */
-        ImageProcessTreeDirtyState &dirty = image_process_tree_dirty_state(ntree->id.session_uid);
-        dirty.viewer_preview_only = true;
-        dirty.dirty_node_ids.add(node->identifier);
-        BKE_ntree_update_tag_active_output_changed(ntree);
-        BKE_main_ensure_invariants(*bmain, ntree->id);
-      }
+    if (snode && node->is_type("ImageNodeViewer"_ustr)) {
+      ed::space_node::image_process_activate_viewer(*snode, *node);
     }
     else if (do_update) {
       BKE_main_ensure_invariants(*bmain, ntree->id);
@@ -1570,21 +1609,8 @@ static wmOperatorStatus node_activate_viewer_exec(bContext *C, wmOperator * /*op
     }
   }
   else if (node->is_type("ImageNodeViewer"_ustr)) {
-    for (bNode *other_node : ntree->all_nodes()) {
-      if (other_node->is_type("ImageNodeViewer"_ustr)) {
-        other_node->flag &= ~NODE_DO_OUTPUT;
-      }
-    }
-    node->flag |= NODE_DO_OUTPUT;
-    if (snode && snode->runtime) {
-      snode->runtime->image_eval_dirty = true;
-    }
-    /* Viewer-only cook: switching the active Viewer must not re-evaluate Image Output. */
-    ImageProcessTreeDirtyState &dirty = image_process_tree_dirty_state(ntree->id.session_uid);
-    dirty.viewer_preview_only = true;
-    dirty.dirty_node_ids.add(node->identifier);
-    WM_main_add_notifier(NC_NODE | NA_EDITED, &ntree->id);
-    WM_main_add_notifier(NC_SCENE | ND_NODES, nullptr);
+    return snode && image_process_activate_viewer(*snode, *node, true) ? OPERATOR_FINISHED :
+                                                                        OPERATOR_CANCELLED;
   }
   else if (node->is_type("GeometryNodeViewer"_ustr)) {
     /* Geometry nodes viewers don't rely on NODE_DO_OUTPUT flag alone. */

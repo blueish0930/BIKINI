@@ -54,7 +54,7 @@ add_subdirectory(geometry)
 add_subdirectory(shader)
 add_subdirectory(texture)
 add_subdirectory(image) # IMAGE_NODES_MVP
-add_subdirectory(object)
+add_subdirectory(task)
 
 set(INC
   PUBLIC .
@@ -62,7 +62,7 @@ set(INC
   function
   geometry
   image # IMAGE_NODES_MVP
-  object
+  task
   intern
   shader
   texture
@@ -154,7 +154,8 @@ set(SRC
   NOD_common.hh
   NOD_composite.hh
   NOD_image.hh # IMAGE_NODES_MVP
-  NOD_object.hh
+  NOD_image_preview.hh
+  NOD_task.hh
   NOD_compositor_gizmos.hh
   NOD_compositor_nodes_caller_ui.hh
   NOD_compositor_nodes_srna.hh
@@ -249,7 +250,7 @@ set(LIB
   bf_nodes_function
   bf_nodes_geometry
   bf_nodes_image # IMAGE_NODES_MVP
-  bf_nodes_object
+  bf_nodes_task
   bf_nodes_shader
   bf_nodes_texture
   PRIVATE bf::extern::xxhash

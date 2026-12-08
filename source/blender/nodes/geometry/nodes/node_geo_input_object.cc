@@ -11,16 +11,44 @@
 
 namespace blender::nodes::node_geo_input_object_cc {
 
+static bool input_is_live_linked(const bNode &node)
+{
+  const bNodeSocket *in = node.inputs.first();
+  if (!in) {
+    return false;
+  }
+  if (bke::node_tree_runtime::topology_cache_is_available(*in)) {
+    return in->is_logically_linked();
+  }
+  return in->link != nullptr && (in->link->flag & NODE_LINK_MUTED) == 0 &&
+         in->link->fromsock != nullptr;
+}
+
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.add_output<decl::Object>("Object"_ustr).custom_draw([](CustomSocketDrawParams &params) {
-    params.layout.alignment_set(ui::LayoutAlign::Expand);
-    params.layout.prop(&params.node_ptr, "object", ui::ITEM_R_SPLIT_EMPTY_NAME, "", ICON_NONE);
-  });
+  b.use_custom_socket_order();
+  b.allow_any_socket_order();
+
+  b.add_input<decl::Object>("Object"_ustr)
+      .hide_value()
+      .optional_label()
+      .custom_draw([](CustomSocketDrawParams &params) {
+        if (input_is_live_linked(params.node)) {
+          params.draw_standard(params.layout);
+          return;
+        }
+        params.layout.alignment_set(ui::LayoutAlign::Expand);
+        params.layout.prop(&params.node_ptr, "object", ui::ITEM_R_SPLIT_EMPTY_NAME, "", ICON_NONE);
+      });
+  b.add_output<decl::Object>("Object"_ustr).optional_label().align_with_previous();
 }
 
 static void node_geo_exec(GeoNodeExecParams params)
 {
+  if (input_is_live_linked(params.node())) {
+    params.set_output("Object"_ustr, params.extract_input<Object *>("Object"_ustr));
+    return;
+  }
   Object *object = reinterpret_cast<Object *>(params.node().id);
   params.set_output("Object"_ustr, object);
 }
@@ -33,8 +61,12 @@ class InputObjectOperation : public NodeOperation {
 
   void execute() override
   {
-    Object *object = reinterpret_cast<Object *>(this->node().id);
     Result &result = this->get_result("Object");
+    if (input_is_live_linked(this->node())) {
+      result.share_data(this->get_input("Object"));
+      return;
+    }
+    Object *object = reinterpret_cast<Object *>(this->node().id);
     result.allocate_single_value();
     result.set_single_value(object);
   }

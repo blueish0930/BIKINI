@@ -15,6 +15,7 @@
 
 #include "BLI_color.hh"
 #include "BLI_hash.hh"
+#include "BLI_listbase.hh"
 #include "BLI_map.hh"
 #include "BLI_set.hh"
 #include "BLI_math_matrix.hh"
@@ -53,6 +54,7 @@
 #include "BLT_translation.hh"
 
 #include "COM_algorithm_extract_alpha.hh"
+#include "COM_bundle_item.hh"
 #include "COM_node_operation.hh"
 #include "COM_utilities.hh"
 
@@ -60,9 +62,11 @@
 #include "DEG_depsgraph_query.hh"
 
 #include "GPU_batch.hh"
+#include "GPU_context.hh"
 #include "GPU_framebuffer.hh"
 #include "GPU_shader.hh"
 #include "GPU_state.hh"
+#include "GPU_storage_buffer.hh"
 #include "GPU_texture.hh"
 #include "GPU_vertex_buffer.hh"
 #include "GPU_vertex_format.hh"
@@ -73,12 +77,17 @@
 #include "RE_pipeline.h"
 #include "render_types.h"
 
-#include "NOD_geo_bundle.hh"
+#include "NOD_geometry_nodes_bundle_signature.hh"
 #include "NOD_geometry_nodes_bundle.hh"
+#include "NOD_image.hh"
+#include "NOD_image_geometry_cache.hh"
 #include "NOD_image_points.hh"
+#include "NOD_menu_value.hh"
 #include "NOD_socket_declarations.hh"
 #include "NOD_socket_declarations_geometry.hh"
-#include "NOD_socket_items.hh"
+
+#include "RNA_access.hh"
+#include "RNA_define.hh"
 
 #include "UI_interface.hh"
 #include "UI_interface_layout.hh"
@@ -93,20 +102,68 @@ namespace blender::nodes::node_image_rasterize_geometry_cc {
 
 using namespace blender::compositor;
 using namespace blender::nodes::image_points;
+using namespace blender::nodes::image_geometry_cache;
 
-enum class RasterizeMode : int { World = 0, UV = 1 };
+enum class RasterizeMode : int { World = 0, UV = 1, Camera = 2 };
+enum class UpAxis : int { ZUp = 0, YUp = 1 };
+enum class FitMode : int { Manual = 0, FitUniform = 1, Stretch = 2, FitX = 3, FitY = 4 };
+enum class FaceCullMode : int { None = 0, Back = 1, Front = 2 };
+enum class DepthMode : int { Closest = 0, Farthest = 1 };
 
 static const EnumPropertyItem mode_items[] = {
     {int(RasterizeMode::World),
      "WORLD",
      0,
      N_("World Space"),
-     N_("Orthographic projection along a world-space ray")},
+     N_("Orthographic projection along a world-space ray or auto-fitted bounds")},
     {int(RasterizeMode::UV),
      "UV",
      0,
      N_("UV Space"),
      N_("Unwrap the mesh onto the image using a UV map")},
+    {int(RasterizeMode::Camera),
+     "CAMERA",
+     0,
+     N_("Camera Space"),
+     N_("Project using a Blender Camera object (perspective or orthographic)")},
+    {0, nullptr, 0, nullptr, nullptr},
+};
+
+static const EnumPropertyItem up_axis_items[] = {
+    {int(UpAxis::ZUp), "Z_UP", 0, N_("Z-Up"), N_("Blender standard Z-up orientation")},
+    {int(UpAxis::YUp), "Y_UP", 0, N_("Y-Up"), N_("Y-up orientation (e.g. imported glTF/USD assets)")},
+    {0, nullptr, 0, nullptr, nullptr},
+};
+
+static const EnumPropertyItem fit_mode_items[] = {
+    {int(FitMode::Manual),
+     "MANUAL",
+     0,
+     N_("Manual"),
+     N_("Use Ray Origin, Ray Direction, and Size")},
+    {int(FitMode::FitUniform),
+     "FIT_UNIFORM",
+     0,
+     N_("Fit Uniform"),
+     N_("Auto-fit mesh bounds along Ray Direction preserving aspect ratio")},
+    {int(FitMode::Stretch),
+     "STRETCH",
+     0,
+     N_("Stretch"),
+     N_("Auto-fit mesh bounds along Ray Direction stretching to fill canvas")},
+    {0, nullptr, 0, nullptr, nullptr},
+};
+
+static const EnumPropertyItem face_cull_items[] = {
+    {int(FaceCullMode::None), "NONE", 0, N_("None"), N_("Render both front and back faces")},
+    {int(FaceCullMode::Back), "BACK", 0, N_("Back"), N_("Cull back-facing triangles")},
+    {int(FaceCullMode::Front), "FRONT", 0, N_("Front"), N_("Cull front-facing triangles")},
+    {0, nullptr, 0, nullptr, nullptr},
+};
+
+static const EnumPropertyItem depth_mode_items[] = {
+    {int(DepthMode::Closest), "CLOSEST", 0, N_("Closest"), N_("Keep surfaces closest to the viewer")},
+    {int(DepthMode::Farthest), "FARTHEST", 0, N_("Farthest"), N_("Keep surfaces farthest from the viewer")},
     {0, nullptr, 0, nullptr, nullptr},
 };
 
@@ -152,9 +209,36 @@ static std::string attributes_string_from_node(const bNode &node)
 
 static const Object *object_from_node(const bNode &node)
 {
-  for (const bNodeSocket *s : node.input_sockets()) {
-    if (s && s->is_available() && s->type == SOCK_OBJECT && StringRef(s->name) == "Object") {
-      return s->default_value_typed<bNodeSocketValueObject>()->value;
+  for (const bNodeSocket &s : node.inputs) {
+    if (s.type == SOCK_OBJECT && StringRef(s.identifier) == "Object" && s.default_value) {
+      if (const Object *ob = s.default_value_typed<bNodeSocketValueObject>()->value) {
+        return ob;
+      }
+    }
+  }
+  /* Pre-first-eval discovery: if linked to Import Geometry in Object mode, inspect its Object. */
+  if (node.runtime && node.runtime->owner_tree && node.runtime->owner_tree->runtime) {
+    node.runtime->owner_tree->ensure_topology_cache();
+    for (const bNodeSocket *s : node.input_sockets()) {
+      if (!s || s->type != SOCK_GEOMETRY || !s->is_available()) {
+        continue;
+      }
+      for (const bNodeLink *link : s->directly_linked_links()) {
+        if (!link || !link->is_used() || !link->fromnode) {
+          continue;
+        }
+        const bNode &from = *link->fromnode;
+        if (!from.is_type("ImageNodeImportGeo"_ustr)) {
+          continue;
+        }
+        for (const bNodeSocket &fs : from.inputs) {
+          if (fs.type == SOCK_OBJECT && StringRef(fs.identifier) == "Object" && fs.default_value) {
+            if (const Object *ob = fs.default_value_typed<bNodeSocketValueObject>()->value) {
+              return ob;
+            }
+          }
+        }
+      }
     }
   }
   return nullptr;
@@ -183,42 +267,7 @@ static bool geometry_input_is_linked(const bNode &node)
 /** Last cooked Import Geo / Import Points geometry linked into Rasterize Geometry. */
 static const bke::GeometrySet *imported_geometry_from_node(const bNode &node)
 {
-  /* owner_tree() requires a live topology cache; during liblink it is still null
-   * and crashed V1 on read (ACCESS_VIOLATION 0x2E8). */
-  if (!node.runtime || !node.runtime->owner_tree || !node.runtime->owner_tree->runtime) {
-    return nullptr;
-  }
-  node.runtime->owner_tree->ensure_topology_cache();
-  for (const bNodeSocket *input : node.input_sockets()) {
-    if (!input || input->type != SOCK_GEOMETRY || !input->is_available()) {
-      continue;
-    }
-    for (const bNodeLink *link : input->directly_linked_links()) {
-      if (!link || !link->is_used() || !link->fromnode) {
-        continue;
-      }
-      const bNode &from = *link->fromnode;
-      if (!from.id || GS(from.id->name) != ID_NT) {
-        continue;
-      }
-      if (!from.is_type("ImageNodeImportGeo"_ustr) &&
-          !from.is_type("ImageNodeImportPoints"_ustr))
-      {
-        continue;
-      }
-      const bNodeTree &geo_tree = *reinterpret_cast<const bNodeTree *>(from.id);
-      if (geo_tree.type != NTREE_GEOMETRY) {
-        continue;
-      }
-      if (const bke::GeometrySet *last = lookup_last_import_geo_geometry(geo_tree)) {
-        return last;
-      }
-      if (const bke::GeometrySet *last = lookup_last_import_points_geometry(geo_tree)) {
-        return last;
-      }
-    }
-  }
-  return nullptr;
+  return lookup_upstream_geometry_for_signature(node);
 }
 
 /* -------------------------------------------------------------------- */
@@ -570,184 +619,8 @@ static bool is_corner_vector_attr(const bke::AttrType type, const bke::AttrDomai
               bke::AttrType::Int32_2D);
 }
 
-/* -------------------------------------------------------------------- */
-/*  Projected triangle vertices (shared CPU prep for GPU/CPU raster)  */
-/* -------------------------------------------------------------------- */
-
-/** Max user attributes packed into the hardware raster MRT (matches shader). */
+/** Max user attributes rasterized per GPU hardware MRT pass (matches shader). */
 static constexpr int RASTER_GPU_ATTR_SLOTS = 4;
-
-struct ProjectedVert {
-  float3 ndc; /* xy NDC [-1,1], z depth [0,1] */
-  float3 world_pos;
-  float3 normal;
-  float4 attrs[RASTER_GPU_ATTR_SLOTS];
-};
-
-/**
- * Build triangle list in projected space. O(tris) — cheap compared to O(pixels) CPU fill.
- * Returns empty if mesh/UV unavailable.
- */
-static Vector<ProjectedVert> build_projected_verts(const Mesh *mesh,
-                                                   const float4x4 &object_to_world,
-                                                   RasterizeMode mode,
-                                                   float3 plane_pos,
-                                                   float3 plane_dir,
-                                                   float plane_size,
-                                                   const StringRef uv_map,
-                                                   int2 resolution,
-                                                   const Span<std::string> attr_names)
-{
-  Vector<ProjectedVert> out;
-  if (!mesh || mesh->verts_num == 0 || mesh->faces_num == 0) {
-    return out;
-  }
-
-  const float4x4 o2w = object_to_world;
-  bool inv_ok = false;
-  const float3x3 nm = math::transpose(math::invert(float3x3(o2w), inv_ok));
-  UNUSED_VARS(inv_ok);
-
-  const Span<float3> lpos = mesh->vert_positions();
-  const Span<float3> cnorm = mesh->corner_normals();
-  const Span<int> cv = mesh->corner_verts();
-  const Span<int3> tris = mesh->corner_tris();
-  const Span<int> tfaces = mesh->corner_tri_faces();
-
-  Array<float3> wpos(mesh->verts_num);
-  threading::parallel_for(IndexRange(mesh->verts_num), 1024, [&](const IndexRange r) {
-    for (const int i : r) {
-      wpos[i] = math::transform_point(o2w, lpos[i]);
-    }
-  });
-
-  Array<float2> uv_storage;
-  VArraySpan<float2> uvs;
-  bool have_uv = false;
-  if (mode == RasterizeMode::UV) {
-    const bke::AttributeAccessor attrs = mesh->attributes();
-    std::string uvn_own;
-    StringRefNull uvn;
-    if (!uv_map.is_empty()) {
-      uvn_own = uv_map;
-      uvn = uvn_own;
-    }
-    else {
-      uvn = mesh->active_or_default_uv_map_name();
-    }
-    if (!uvn.is_empty()) {
-      if (auto rd = attrs.lookup<float2>(uvn, bke::AttrDomain::Corner)) {
-        uvs = *rd;
-        have_uv = true;
-      }
-      else if (auto rd3 = attrs.lookup<float3>(uvn, bke::AttrDomain::Corner)) {
-        const VArraySpan<float3> v3 = *rd3;
-        uv_storage.reinitialize(v3.size());
-        for (const int64_t i : v3.index_range()) {
-          uv_storage[i] = float2(v3[i].x, v3[i].y);
-        }
-        uvs = VArraySpan(VArray<float2>::from_span(uv_storage.as_span()));
-        have_uv = true;
-      }
-      else if (auto rd_i2 = attrs.lookup<int2>(uvn, bke::AttrDomain::Corner)) {
-        const VArraySpan<int2> v2 = *rd_i2;
-        uv_storage.reinitialize(v2.size());
-        for (const int64_t i : v2.index_range()) {
-          uv_storage[i] = float2(float(v2[i].x), float(v2[i].y));
-        }
-        uvs = VArraySpan(VArray<float2>::from_span(uv_storage.as_span()));
-        have_uv = true;
-      }
-    }
-    if (!have_uv) {
-      return out;
-    }
-  }
-
-  float3 tang, bitang, pn;
-  const float hs = math::max(plane_size, 1e-6f) * 0.5f;
-  if (mode == RasterizeMode::World) {
-    pn = math::normalize(plane_dir);
-    if (math::length_squared(pn) < 1e-12f) {
-      pn = float3(0, 0, 1);
-    }
-    ortho_basis(pn, tang, bitang);
-  }
-
-  /* Depth scale: map positive plane distance into [0,1] for the hardware depth buffer. */
-  const float z_range = math::max(plane_size * 4.0f, 1e-3f);
-  const int ac = int(attr_names.size());
-  const int ac_gpu = math::min(ac, RASTER_GPU_ATTR_SLOTS);
-  /* Lookup each attribute once — not once per triangle (was a major CPU cost). */
-  const Vector<AttrSampleSrc> attr_srcs = build_attr_sample_srcs(*mesh, attr_names);
-  const float2 res_f(float(math::max(resolution.x, 1)), float(math::max(resolution.y, 1)));
-  const float inv_res_x = 1.0f / res_f.x;
-  const float inv_res_y = 1.0f / res_f.y;
-  const float inv_z_range = 1.0f / z_range;
-
-  out.reserve(tris.size() * 3);
-  for (const int ti : tris.index_range()) {
-    const int3 t = tris[ti];
-    const int v0 = cv[t[0]], v1 = cv[t[1]], v2 = cv[t[2]];
-    const float3 p0 = wpos[v0], p1 = wpos[v1], p2 = wpos[v2];
-    float3 n0 = nm * cnorm[t[0]], n1 = nm * cnorm[t[1]], n2 = nm * cnorm[t[2]];
-
-    float2 s0, s1, s2;
-    float z0, z1, z2;
-    if (mode == RasterizeMode::World) {
-      auto proj = [&](const float3 p, float2 &s, float &z) {
-        const float3 d = p - plane_pos;
-        z = math::dot(d, pn);
-        s.x = ((math::dot(d, tang) / hs) * 0.5f + 0.5f) * res_f.x;
-        s.y = ((math::dot(d, bitang) / hs) * 0.5f + 0.5f) * res_f.y;
-      };
-      proj(p0, s0, z0);
-      proj(p1, s1, z1);
-      proj(p2, s2, z2);
-    }
-    else {
-      s0 = float2(uvs[t[0]].x * res_f.x, uvs[t[0]].y * res_f.y);
-      s1 = float2(uvs[t[1]].x * res_f.x, uvs[t[1]].y * res_f.y);
-      s2 = float2(uvs[t[2]].x * res_f.x, uvs[t[2]].y * res_f.y);
-      z0 = p0.z;
-      z1 = p1.z;
-      z2 = p2.z;
-    }
-
-    /* Skip triangles fully behind the plane (matches CPU write() z < 0 reject). */
-    if (z0 < 0.0f && z1 < 0.0f && z2 < 0.0f) {
-      continue;
-    }
-
-    const int fi = tfaces[ti];
-    float4 a0[RASTER_GPU_ATTR_SLOTS] = {}, a1[RASTER_GPU_ATTR_SLOTS] = {},
-           a2[RASTER_GPU_ATTR_SLOTS] = {};
-    for (int a = 0; a < ac_gpu; a++) {
-      float4 vv[3];
-      sample_attribute_on_tri_cached(attr_srcs[a], *mesh, t, fi, vv);
-      a0[a] = vv[0];
-      a1[a] = vv[1];
-      a2[a] = vv[2];
-    }
-
-    auto emit = [&](const float2 s, const float z, const float3 p, const float3 n, const float4 *av) {
-      ProjectedVert v;
-      v.ndc.x = s.x * inv_res_x * 2.0f - 1.0f;
-      v.ndc.y = s.y * inv_res_y * 2.0f - 1.0f;
-      v.ndc.z = (z < 0.0f) ? 1.0f : math::clamp(z * inv_z_range, 0.0f, 1.0f);
-      v.world_pos = p;
-      v.normal = n;
-      for (int a = 0; a < RASTER_GPU_ATTR_SLOTS; a++) {
-        v.attrs[a] = av[a];
-      }
-      out.append(v);
-    };
-    emit(s0, z0, p0, n0, a0);
-    emit(s1, z1, p1, n1, a1);
-    emit(s2, z2, p2, n2, a2);
-  }
-  return out;
-}
 
 /* -------------------------------------------------------------------- */
 /*  Main rasterize (CPU fallback)                                       */
@@ -883,7 +756,34 @@ static bool attr_name_selectable(const StringRef name)
   if (bke::attribute_name_is_anonymous(name)) {
     return false;
   }
-  return !ELEM(name, "position", "normal", "id", "Type", "Bundle");
+  return !ELEM(name, "position", "normal", "Type", "Bundle");
+}
+
+/** Collect all rasterizable attributes on the mesh across Point, Edge, Face, and Corner domains. */
+static Vector<std::string> collect_all_mesh_attributes(const Mesh *mesh)
+{
+  Vector<std::string> names;
+  if (!mesh) {
+    return names;
+  }
+  mesh->attributes().foreach_attribute([&](const bke::AttributeIter &iter) {
+    if (!ELEM(iter.domain,
+              bke::AttrDomain::Point,
+              bke::AttrDomain::Edge,
+              bke::AttrDomain::Face,
+              bke::AttrDomain::Corner))
+    {
+      return;
+    }
+    if (!attr_name_selectable(iter.name)) {
+      return;
+    }
+    const std::string name(iter.name);
+    if (!names.contains(name)) {
+      names.append(name);
+    }
+  });
+  return names;
 }
 
 static std::string csv_from_selected(const Span<std::string> names)
@@ -1316,176 +1216,106 @@ static void draw_attributes_socket(CustomSocketDrawParams &params)
 /*  Node declaration                                                    */
 /* -------------------------------------------------------------------- */
 
+static RasterizeMode mode_from_node(const bNode *node)
+{
+  if (!node) {
+    return RasterizeMode::World;
+  }
+  for (const bNodeSocket &s : node->inputs) {
+    if (s.type == SOCK_MENU && StringRef(s.identifier) == "Mode" && s.default_value) {
+      return RasterizeMode(s.default_value_typed<bNodeSocketValueMenu>()->value);
+    }
+  }
+  return RasterizeMode::World;
+}
+
+static FitMode fit_mode_from_node(const bNode *node)
+{
+  if (!node) {
+    return FitMode::Manual;
+  }
+  for (const bNodeSocket &s : node->inputs) {
+    if (s.type == SOCK_MENU && StringRef(s.identifier) == "Fit Mode" && s.default_value) {
+      return FitMode(s.default_value_typed<bNodeSocketValueMenu>()->value);
+    }
+  }
+  return FitMode::Manual;
+}
+
 static void node_declare(NodeDeclarationBuilder &b)
 {
   b.use_custom_socket_order();
   b.allow_any_socket_order();
 
-  b.add_input<decl::Menu>("Mode"_ustr)
-      .default_value(RasterizeMode::World)
-      .static_items(mode_items)
-      .description("World Space: orthographic ray through the mesh. UV Space: unwrap with a UV map");
-  b.add_input<decl::Geometry>("Geometry"_ustr)
-      .structure_type(StructureType::Single)
-      .compositor_realization_mode(CompositorInputRealizationMode::None)
-      .description(
-          "Mesh from Import Geo. When connected, takes priority over Object. "
-          "Instances are realized by Import Geo");
-  b.add_input<decl::Object>("Object"_ustr).description(
-      "Scene object to rasterize when Geometry is unconnected");
-  b.add_input<decl::Vector>("Ray Origin"_ustr)
-      .default_value({0, 0, 0})
-      .subtype(PROP_TRANSLATION)
-      .usage_by_menu("Mode"_ustr, int(RasterizeMode::World))
-      .description("World-space origin of the orthographic projection");
-  b.add_input<decl::Vector>("Ray Direction"_ustr)
-      .default_value({0, 0, 1})
-      .usage_by_menu("Mode"_ustr, int(RasterizeMode::World))
-      .description("World-space ray direction (points toward the mesh)");
-  b.add_input<decl::Float>("Size"_ustr)
-      .default_value(2.0f)
-      .min(0)
-      .usage_by_menu("Mode"_ustr, int(RasterizeMode::World))
-      .description("World-space width of the rasterized view");
-  b.add_input<decl::String>("UV Map"_ustr)
-      .default_value("")
-      .usage_by_menu("Mode"_ustr, int(RasterizeMode::UV))
-      .custom_draw(draw_uv_map_socket)
-      .description("UV map name (Face Corner vectors on evaluated mesh)");
-  b.add_input<decl::String>("Attributes"_ustr)
-      .default_value("")
-      .custom_draw(draw_attributes_socket)
-      .description(
-          "Comma-separated attribute names. Multi-select checklist from Object mesh attributes");
+  const bNode *node = b.node_or_null();
+  const RasterizeMode mode = mode_from_node(node);
+  const FitMode fit_mode = fit_mode_from_node(node);
 
   b.add_output<decl::Vector>("Position"_ustr)
       .dimensions(3)
       .structure_type(StructureType::Dynamic)
-      .description("World-space position of the closest hit");
+      .description("World-space position of the surface hit");
   b.add_output<decl::Vector>("Normal"_ustr)
       .dimensions(3)
       .structure_type(StructureType::Dynamic)
-      .description("World-space shading normal of the closest hit");
+      .description("World-space shading normal of the surface hit");
   b.add_output<decl::Float>("Alpha"_ustr)
       .structure_type(StructureType::Dynamic)
       .description("Coverage (1 = hit, 0 = miss)");
   b.add_output<decl::Bundle>("Attributes"_ustr)
-      .structure_type(StructureType::Single)
-      .description("Rasterized mesh attributes as a Bundle");
-
-  /* Hidden typed outputs for COM + SeparateBundle auto-sync. */
-  Vector<std::string> attr_names;
-  const Object *object = nullptr;
-  const Mesh *imported_mesh = nullptr;
-  if (const bNode *node = b.node_or_null()) {
-    attr_names = parse_attribute_list(attributes_string_from_node(*node));
-    object = object_from_node(*node);
-    if (const bke::GeometrySet *geo = imported_geometry_from_node(*node)) {
-      imported_mesh = geo->get_mesh();
-    }
-  }
-  for (const std::string &name : attr_names) {
-    eNodeSocketDatatype st = SOCK_RGBA;
-    if (std::optional<bke::AttrType> at = attrtype_from_mesh(imported_mesh, name)) {
-      st = socket_type_for_attrtype(*at);
-    }
-    else if (std::optional<bke::AttrType> at = attrtype_from_object(object, name)) {
-      st = socket_type_for_attrtype(*at);
-    }
-    switch (st) {
-      case SOCK_FLOAT:
-        b.add_output<decl::Float>(UString(name)).structure_type(StructureType::Dynamic); break;
-      case SOCK_VECTOR:
-        b.add_output<decl::Vector>(UString(name)).dimensions(3).structure_type(StructureType::Dynamic); break;
-      default:
-        b.add_output<decl::Color>(UString(name)).structure_type(StructureType::Dynamic); break;
-    }
-  }
-}
-
-/* -------------------------------------------------------------------- */
-/*  Separate‑Bundle auto‑sync                                           */
-/* -------------------------------------------------------------------- */
-
-static void auto_sync_separate_bundles(bNodeTree &ntree, bNode &node,
-                                       const Span<std::string> names,
-                                       const Object *object,
-                                       const Mesh *imported_mesh = nullptr,
-                                       Depsgraph *dg = nullptr)
-{
-  ntree.ensure_topology_cache();
-  bNodeSocket *bundle_out = nullptr;
-  for (bNodeSocket *s : node.output_sockets()) {
-    if (s->type == SOCK_BUNDLE) { bundle_out = s; break; }
-  }
-  if (!bundle_out) { return; }
-
-  for (bNodeLink *lnk : ntree.all_links()) {
-    if (lnk->fromsock != bundle_out || !lnk->tonode) { continue; }
-    bNode &ton = *lnk->tonode;
-    if (!ton.is_type("NodeSeparateBundle"_ustr)) { continue; }
-    if (!ton.storage) {
-      continue;
-    }
-
-    auto &stor = *static_cast<NodeSeparateBundle *>(ton.storage);
-    bool match = (stor.items_num == int(names.size()));
-    if (match) {
-      for (int i : names.index_range()) {
-        eNodeSocketDatatype exp = SOCK_RGBA;
-        if (auto at = attrtype_from_object(object, names[i], dg)) {
-          exp = socket_type_for_attrtype(*at);
+      .create_signature([](const bNode &n) {
+        BundleSignature signature;
+        if (n.runtime && n.runtime->owner_tree) {
+          if (const auto cached = lookup_node_bundle_signature(
+                  n.runtime->owner_tree->id.session_uid, n.identifier))
+          {
+            for (const BundleAttrSigItem &item : *cached) {
+              if (BundleKey::from_str(item.name)) {
+                signature.add(item.name,
+                              eNodeSocketDatatype(item.socket_type),
+                              NodeSocketInterfaceStructureType::Dynamic);
+              }
+            }
+            if (!cached->is_empty()) {
+              return signature;
+            }
+          }
         }
-        if (!stor.items[i].name || StringRef(stor.items[i].name) != names[i] ||
-            stor.items[i].socket_type != exp)
-        { match = false; break; }
-      }
-    }
-    if (match) { continue; }
+        const Mesh *imported_mesh = nullptr;
+        if (const bke::GeometrySet *geo = imported_geometry_from_node(n)) {
+          imported_mesh = geo->get_mesh();
+        }
+        for (const std::string &name : collect_all_mesh_attributes(imported_mesh)) {
+          if (!BundleKey::from_str(name)) {
+            continue;
+          }
+          eNodeSocketDatatype st = SOCK_RGBA;
+          if (std::optional<bke::AttrType> at = attrtype_from_mesh(imported_mesh, name)) {
+            st = socket_type_for_attrtype(*at);
+          }
+          signature.add(name, st, NodeSocketInterfaceStructureType::Dynamic);
+        }
+        return signature;
+      })
+      .structure_type(StructureType::Single)
+      .description("All mesh attributes (Point, Edge, Face, Corner) rasterized into a Bundle");
 
-    Map<std::string, int> old_id;
-    for (int i : IndexRange(stor.items_num)) {
-      if (stor.items[i].name) {
-        old_id.add_overwrite(stor.items[i].name, stor.items[i].identifier);
-      }
-    }
-    socket_items::clear<SeparateBundleItemsAccessor>(ton);
-    for (const std::string &nm : names) {
-      eNodeSocketDatatype st = SOCK_RGBA;
-      if (auto at = attrtype_from_mesh(imported_mesh, nm)) {
-        st = socket_type_for_attrtype(*at);
-      }
-      else if (auto at = attrtype_from_object(object, nm, dg)) {
-        st = socket_type_for_attrtype(*at);
-      }
-      auto &it = *socket_items::add_item_with_socket_type_and_name<
-          SeparateBundleItemsAccessor>(
-          ntree, ton, st, nm.c_str(),
-          st == SOCK_VECTOR ? std::optional(3) : std::nullopt);
-      it.structure_type = NodeSocketInterfaceStructureType::Dynamic;
-      if (auto id = old_id.lookup_try(nm)) { it.identifier = *id; }
-    }
-    BKE_ntree_update_tag_node_property(&ntree, &ton);
-  }
+  b.add_input<decl::Geometry>("Geometry"_ustr)
+      .structure_type(StructureType::Single)
+      .compositor_realization_mode(CompositorInputRealizationMode::None)
+      .description(
+          "Mesh geometry from Import Geometry (optionally configured via Rasterize Setup)");
 }
+
+/* -------------------------------------------------------------------- */
+/*  Socket visibility                                                  */
+/* -------------------------------------------------------------------- */
 
 static void node_update(bNodeTree *ntree, bNode *node)
 {
   if (!ntree || !node) {
     return;
   }
-  const Object *object = object_from_node(*node);
-  const Mesh *imported_mesh = nullptr;
-  if (const bke::GeometrySet *geo = imported_geometry_from_node(*node)) {
-    imported_mesh = geo->get_mesh();
-  }
-  const Vector<std::string> names = parse_attribute_list(attributes_string_from_node(*node));
-
-  /* Separate Bundle item list only — do not create a temporary depsgraph here.
-   * Full scene graph updates during attribute multi-select re-entered Image Process
-   * evaluation and crashed (闪退). Types fall back to Color when unknown; re-eval fixes. */
-  auto_sync_separate_bundles(*ntree, *node, names, object, imported_mesh);
-
   /* Hide dynamic attribute outputs (they exist via declare + declaration rebuild).
    * Avoid manual node_add_socket / node_remove_socket here — that races with declare()
    * and the multi-select popup free path. */
@@ -1570,50 +1400,284 @@ static uint64_t rasterize_cache_key(const Object *object,
   return h;
 }
 
+/* -------------------------------------------------------------------- */
+/*  Quick Setups Operator & Node Buttons                                */
+/* -------------------------------------------------------------------- */
+
+static wmOperatorStatus rasterize_quick_setup_exec(bContext *C, wmOperator *op)
+{
+  SpaceNode *snode = CTX_wm_space_node(C);
+  if (!snode || !snode->edittree || snode->edittree->type != NTREE_IMAGE) {
+    return OPERATOR_CANCELLED;
+  }
+  bNode *node = bke::node_get_active(*snode->edittree);
+  if (!node || !node->is_type("ImageNodeRasterizeGeometry"_ustr)) {
+    return OPERATOR_CANCELLED;
+  }
+  const int preset = RNA_int_get(op->ptr, "preset");
+  auto set_menu = [&](const StringRef id, const int val) {
+    for (bNodeSocket &s : node->inputs) {
+      if (s.type == SOCK_MENU && StringRef(s.identifier) == id && s.default_value) {
+        s.default_value_typed<bNodeSocketValueMenu>()->value = val;
+      }
+    }
+  };
+  auto set_bool = [&](const StringRef id, const bool val) {
+    for (bNodeSocket &s : node->inputs) {
+      if (s.type == SOCK_BOOLEAN && StringRef(s.identifier) == id && s.default_value) {
+        s.default_value_typed<bNodeSocketValueBoolean>()->value = val ? 1 : 0;
+      }
+    }
+  };
+  auto set_vec = [&](const StringRef id, const float3 v) {
+    for (bNodeSocket &s : node->inputs) {
+      if (s.type == SOCK_VECTOR && StringRef(s.identifier) == id && s.default_value) {
+        float *dst = s.default_value_typed<bNodeSocketValueVector>()->value;
+        dst[0] = v.x;
+        dst[1] = v.y;
+        dst[2] = v.z;
+      }
+    }
+  };
+
+  if (preset == 0) {
+    /* UV Bake */
+    set_menu("Mode", int(RasterizeMode::UV));
+    set_bool("Flatten UV Z", true);
+    set_menu("Face Culling", int(FaceCullMode::None));
+  }
+  else if (preset == 1) {
+    /* Top-Down Fit */
+    set_menu("Mode", int(RasterizeMode::World));
+    set_menu("Fit Mode", int(FitMode::FitUniform));
+    set_vec("Ray Direction", float3(0.0f, 0.0f, -1.0f));
+    set_menu("Depth Mode", int(DepthMode::Closest));
+  }
+  else if (preset == 2) {
+    /* Camera Projection */
+    set_menu("Mode", int(RasterizeMode::Camera));
+    set_menu("Face Culling", int(FaceCullMode::Back));
+    set_menu("Depth Mode", int(DepthMode::Closest));
+  }
+
+  BKE_ntree_update_tag_node_property(snode->edittree, node);
+  WM_main_add_notifier(NC_NODE | NA_EDITED, &snode->edittree->id);
+  return OPERATOR_FINISHED;
+}
+
+static void NODE_OT_image_rasterize_quick_setup(wmOperatorType *ot)
+{
+  ot->name = "Rasterize Quick Setup";
+  ot->idname = "NODE_OT_image_rasterize_quick_setup";
+  ot->description = "Apply a quick projection preset to the active Rasterize Geometry node";
+  ot->exec = rasterize_quick_setup_exec;
+  ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
+  RNA_def_int(ot->srna, "preset", 0, 0, 2, "Preset", "0=UV Bake, 1=Top-Down Fit, 2=Camera", 0, 2);
+}
+
+static void node_operators()
+{
+  WM_operatortype_append(NODE_OT_image_rasterize_quick_setup);
+}
+
+static void node_draw_buttons(ui::Layout &layout, bContext * /*C*/, PointerRNA * /*ptr*/)
+{
+  ui::Layout &row = layout.row(true);
+  PointerRNA op0 = row.op("node.image_rasterize_quick_setup", IFACE_("UV Bake"), ICON_UV);
+  RNA_int_set(&op0, "preset", 0);
+  PointerRNA op1 = row.op("node.image_rasterize_quick_setup", IFACE_("Top Fit"), ICON_AXIS_TOP);
+  RNA_int_set(&op1, "preset", 1);
+  PointerRNA op2 = row.op("node.image_rasterize_quick_setup", IFACE_("Camera"), ICON_CAMERA_DATA);
+  RNA_int_set(&op2, "preset", 2);
+}
+
+/* -------------------------------------------------------------------- */
+/*  Standalone Cross-Cook GPU Result Cache & Pooled Depth Texture       */
+/* -------------------------------------------------------------------- */
+
+struct RasterizeGPUCacheEntry {
+  uint64_t key = 0;
+  int2 res = int2(0);
+  gpu::Texture *pos_tex = nullptr;
+  gpu::Texture *nor_tex = nullptr;
+  gpu::Texture *alpha_tex = nullptr;
+  Map<std::string, gpu::Texture *> attr_tex;
+
+  void release()
+  {
+    const bool gpu_alive = GPU_context_active_get() != nullptr;
+    auto drop = [&](gpu::Texture *&t) {
+      if (t) {
+        if (gpu_alive) {
+          GPU_texture_free(t);
+        }
+        t = nullptr;
+      }
+    };
+    drop(pos_tex);
+    drop(nor_tex);
+    drop(alpha_tex);
+    for (gpu::Texture *&t : attr_tex.values()) {
+      drop(t);
+    }
+    attr_tex.clear();
+    key = 0;
+    res = int2(0);
+  }
+};
+
+struct RasterizeGPUCacheState {
+  Map<int32_t, RasterizeGPUCacheEntry> entries;
+  gpu::Texture *pooled_depth = nullptr;
+  int2 pooled_depth_res = int2(0);
+  gpu::StorageBuf *dummy_ssbo = nullptr;
+};
+
+static RasterizeGPUCacheState &rasterize_gpu_cache()
+{
+  static RasterizeGPUCacheState *state = new RasterizeGPUCacheState();
+  return *state;
+}
+
+static gpu::Texture *acquire_pooled_depth(const int2 res)
+{
+  RasterizeGPUCacheState &state = rasterize_gpu_cache();
+  if (state.pooled_depth && state.pooled_depth_res == res) {
+    return state.pooled_depth;
+  }
+  if (state.pooled_depth && GPU_context_active_get() != nullptr) {
+    GPU_texture_free(state.pooled_depth);
+    state.pooled_depth = nullptr;
+  }
+  state.pooled_depth = GPU_texture_create_2d("gte_raster_depth",
+                                             res.x,
+                                             res.y,
+                                             1,
+                                             gpu::TextureFormat::SFLOAT_32_DEPTH,
+                                             GPU_TEXTURE_USAGE_ATTACHMENT,
+                                             nullptr);
+  state.pooled_depth_res = state.pooled_depth ? res : int2(0);
+  return state.pooled_depth;
+}
+
+static gpu::StorageBuf *acquire_dummy_ssbo()
+{
+  RasterizeGPUCacheState &state = rasterize_gpu_cache();
+  if (!state.dummy_ssbo && GPU_context_active_get() != nullptr) {
+    const float4 zero(0.0f);
+    state.dummy_ssbo = GPU_storagebuf_create_ex(
+        sizeof(float4), &zero.x, GPU_USAGE_STATIC, "gte_raster_dummy");
+  }
+  return state.dummy_ssbo;
+}
+
+void free_session_caches()
+{
+  RasterizeGPUCacheState &state = rasterize_gpu_cache();
+  for (RasterizeGPUCacheEntry &e : state.entries.values()) {
+    e.release();
+  }
+  state.entries.clear();
+  if (state.pooled_depth) {
+    if (GPU_context_active_get() != nullptr) {
+      GPU_texture_free(state.pooled_depth);
+    }
+    state.pooled_depth = nullptr;
+    state.pooled_depth_res = int2(0);
+  }
+  if (state.dummy_ssbo) {
+    if (GPU_context_active_get() != nullptr) {
+      GPU_storagebuf_free(state.dummy_ssbo);
+    }
+    state.dummy_ssbo = nullptr;
+  }
+  rasterize_result_caches().clear();
+}
+
+static float4x4 build_manual_world_view_proj(const float3 &plane_pos,
+                                             const float3 &plane_dir,
+                                             const float plane_size,
+                                             const int2 res)
+{
+  float3 forward = math::normalize(plane_dir);
+  if (math::length_squared(forward) < 1e-12f) {
+    forward = float3(0.0f, 0.0f, -1.0f);
+  }
+  /* Z-up right-handed ortho basis matching image_camera_ortho_bounds.
+   * For top-down forward=(0,0,-1): right=(1,0,0), true_up=(0,1,0). */
+  const float3 up_ref = (math::abs(forward.z) < 0.999f) ? float3(0.0f, 0.0f, 1.0f) :
+                                                          float3(0.0f, 1.0f, 0.0f);
+  const float3 right = math::normalize(math::cross(forward, up_ref));
+  const float3 true_up = math::normalize(math::cross(right, forward));
+
+  const float half_w = math::max(plane_size, 1e-6f) * 0.5f;
+  const float aspect = (res.y > 0) ? (float(res.x) / float(res.y)) : 1.0f;
+  const float half_h = half_w / math::max(aspect, 1e-6f);
+  const float z_half = math::max(plane_size * 10.0f, 100.0f);
+
+  /* Symmetric depth [-z_half, +z_half] -> NDC [-1, +1] so geometry centered on plane_pos is
+   * never half-clipped, and depth increases monotonically along forward (Closest = nearest). */
+  float4x4 m = float4x4::identity();
+  const float inv_hw = 1.0f / half_w;
+  const float inv_hh = 1.0f / half_h;
+  const float inv_zh = 1.0f / z_half;
+  m[0] = float4(right.x * inv_hw, true_up.x * inv_hh, forward.x * inv_zh, 0.0f);
+  m[1] = float4(right.y * inv_hw, true_up.y * inv_hh, forward.y * inv_zh, 0.0f);
+  m[2] = float4(right.z * inv_hw, true_up.z * inv_hh, forward.z * inv_zh, 0.0f);
+  m[3] = float4(-math::dot(plane_pos, right) * inv_hw,
+                -math::dot(plane_pos, true_up) * inv_hh,
+                -math::dot(plane_pos, forward) * inv_zh,
+                1.0f);
+  return m;
+}
+
 class RasterizeGeometryOperation : public NodeOperation {
  public:
   using NodeOperation::NodeOperation;
 
   void execute() override
   {
-    RasterizeMode mode = RasterizeMode(
-        get_input("Mode").get_single_value_default<MenuValue>().value);
-    const Object *object = get_input("Object").get_single_value_default<Object *>();
-    float3 plane_pos = get_input("Ray Origin").get_single_value_default<float3>();
-    float3 plane_dir = get_input("Ray Direction").get_single_value_default<float3>();
-    float plane_size = get_input("Size").get_single_value_default<float>();
-    std::string uv_map = get_input("UV Map").get_single_value_default<std::string>();
-    std::string attrs_str = get_input("Attributes").get_single_value_default<std::string>();
-
     const Domain dom = context().get_compositing_domain();
-    int2 res = math::max(int2(1), dom.data_size);
-    const Vector<std::string> attr_names = parse_attribute_list(attrs_str);
-
+    const int2 res = math::max(int2(1), dom.data_size);
     Depsgraph *dg = this->get_depsgraph_readonly();
 
-    const bool geo_linked = geometry_input_is_linked(this->node());
     const bke::GeometrySet *imported = nullptr;
-    if (geo_linked && this->has_input("Geometry")) {
-      Result &geo_in = this->get_input("Geometry");
-      if (geo_in.type() == ResultType::String && geo_in.is_single_value()) {
-        const std::string key = geo_in.get_single_value_default<std::string>();
-        if (PointsGeometryCache *cache = active_cache()) {
-          imported = cache->lookup(key);
-        }
+    if (this->has_input("Geometry")) {
+      const Result &geo_in = this->get_input("Geometry");
+      if (geo_in.type() == ResultType::Geometry && geo_in.is_allocated()) {
+        imported = geo_in.get_single_value<GeometryPtr>().get();
       }
     }
 
-    const Mesh *mesh = nullptr;
-    float4x4 object_to_world = float4x4::identity();
-    if (geo_linked) {
-      mesh = imported ? imported->get_mesh() : nullptr;
-    }
-    else {
-      auto [eval_mesh, obj_xf] = get_eval_mesh(object, dg);
-      mesh = eval_mesh;
-      if (obj_xf) {
-        object_to_world = obj_xf->object_to_world();
+    const RasterizeSetupData setup = lookup_rasterize_setup(imported).value_or(
+        RasterizeSetupData{});
+    const RasterizeMode mode = RasterizeMode(int(setup.space));
+    const FitMode fit_mode = FitMode(int(setup.fit_mode));
+    const float3 plane_pos = setup.ray_origin;
+    const float3 plane_dir = setup.ray_direction;
+    const float plane_size = setup.size;
+    const std::string uv_map = setup.uv_map;
+    const bool flatten_uv_z = setup.flatten_uv_z;
+    const Object *camera_ob = setup.camera;
+    const FaceCullMode face_cull = FaceCullMode(int(setup.face_cull));
+    const DepthMode depth_mode = DepthMode(int(setup.depth_mode));
+
+    const Mesh *mesh = imported ? imported->get_mesh() : nullptr;
+    const float4x4 object_to_world = float4x4::identity();
+    const Vector<std::string> attr_names = collect_all_mesh_attributes(mesh);
+
+    if (this->node().runtime && this->node().runtime->owner_tree) {
+      Vector<BundleAttrSigItem> sig_items;
+      sig_items.reserve(attr_names.size());
+      for (const std::string &name : attr_names) {
+        eNodeSocketDatatype st = SOCK_RGBA;
+        if (std::optional<bke::AttrType> at = attrtype_from_mesh(mesh, name)) {
+          st = socket_type_for_attrtype(*at);
+        }
+        sig_items.append(BundleAttrSigItem{name, int(st)});
       }
+      store_node_bundle_signature(
+          this->node().runtime->owner_tree->id.session_uid, this->node().identifier, sig_items);
     }
 
     if (context().use_gpu() &&
@@ -1621,7 +1685,8 @@ class RasterizeGeometryOperation : public NodeOperation {
     {
       if (gpu::Shader *shader = context().get_shader("compositor_rasterize_geometry")) {
         if (this->execute_gpu(shader,
-                              object,
+                              nullptr,
+                              camera_ob,
                               mesh,
                               object_to_world,
                               dg,
@@ -1630,6 +1695,12 @@ class RasterizeGeometryOperation : public NodeOperation {
                               plane_dir,
                               plane_size,
                               uv_map,
+                              flatten_uv_z,
+                              UpAxis::ZUp,
+                              fit_mode,
+                              false,
+                              face_cull,
+                              depth_mode,
                               res,
                               attr_names))
         {
@@ -1637,11 +1708,11 @@ class RasterizeGeometryOperation : public NodeOperation {
         }
       }
     }
-    this->execute_cpu(object,
+    this->execute_cpu(nullptr,
                       mesh,
                       object_to_world,
                       dg,
-                      mode,
+                      mode == RasterizeMode::UV ? RasterizeMode::UV : RasterizeMode::World,
                       plane_pos,
                       plane_dir,
                       plane_size,
@@ -1684,406 +1755,519 @@ class RasterizeGeometryOperation : public NodeOperation {
     return nullptr;
   }
 
-  /**
-   * Attr names actually consumed by Bundle → Separate Bundle / Get Bundle Item.
-   * Empty = no specific consumer found (caller may fall back conservatively).
-   */
-  static Vector<std::string> collect_bundle_consumer_attr_names(const bNode &raster_node)
+  Vector<std::string> requested_attributes(const Span<std::string> names, const bool need_bundle)
   {
-    Vector<std::string> names;
-    Set<std::string> seen;
-    auto add_name = [&](const char *n) {
-      if (!n || n[0] == '\0') {
-        return;
-      }
-      std::string s(n);
-      if (seen.add(s)) {
-        names.append(std::move(s));
-      }
-    };
-    for (const bNodeSocket *sock : raster_node.output_sockets()) {
-      if (!sock || sock->type != SOCK_BUNDLE) {
-        continue;
-      }
-      for (const bNodeLink *link : sock->directly_linked_links()) {
-        if (!link || !link->tonode) {
-          continue;
-        }
-        const bNode &ton = *link->tonode;
-        if (ton.is_type("NodeSeparateBundle"_ustr) && ton.storage) {
-          const auto &st = *static_cast<const NodeSeparateBundle *>(ton.storage);
-          for (int i = 0; i < st.items_num; i++) {
-            add_name(st.items[i].name);
-          }
-        }
-        else if (ton.is_type("NodeGetBundleItem"_ustr)) {
-          /* Path is a string socket (may be nested "a/b" — stamp maps use leaf). */
-          if (const bNodeSocket *path_sock = bke::node_find_enabled_input_socket(
-                  const_cast<bNode &>(ton), "Path"))
-          {
-            if (path_sock->type == SOCK_STRING) {
-              const char *path = path_sock->default_value_typed<bNodeSocketValueString>()->value;
-              if (path && path[0] != '\0') {
-                const char *leaf = path;
-                for (const char *p = path; *p; p++) {
-                  if (*p == '/') {
-                    leaf = p + 1;
-                  }
-                }
-                add_name(leaf);
-              }
-            }
-          }
-        }
+    Vector<std::string> requested;
+    for (const std::string &name : names) {
+      if ((need_bundle && BundleKey::from_str(name)) || this->should_compute_attr(name)) {
+        requested.append(name);
       }
     }
-    return names;
+    return requested;
   }
 
-  /** Hardware rasterize into MRT Result textures. Returns false → CPU fallback. */
+  ResultType attribute_result_type(const Mesh *mesh, const StringRef name) const
+  {
+    const std::optional<bke::AttrType> type = attrtype_from_mesh(mesh, name);
+    return type ? socket_data_type_to_result_type(socket_type_for_attrtype(*type)) :
+                  ResultType::Color;
+  }
+
+  void publish_attribute(const StringRef name, Result &value, BundlePtr &bundle)
+  {
+    if (this->should_compute_attr(name)) {
+      Result &output = this->get_result(name);
+      if (output.type() == value.type()) {
+        output.share_data(value);
+      }
+    }
+    if (bundle) {
+      if (const std::optional<BundleKey> key = BundleKey::from_str(name)) {
+        bundle.ensure_mutable_inplace().add(*key, BundleItem::new_bundle_item_value(context(), value));
+      }
+    }
+  }
+
+  void publish_bundle(BundlePtr bundle)
+  {
+    if (bundle) {
+      Result &output = this->get_result("Attributes");
+      output.allocate_single_value();
+      output.set_single_value(std::move(bundle));
+    }
+  }
+
+  /** Full-GPU VS projection + Multi-Pass MRT + Standalone GPU Result Cache. */
   bool execute_gpu(gpu::Shader *shader,
                    const Object *object,
+                   const Object *camera_ob,
                    const Mesh *mesh,
                    const float4x4 &object_to_world,
                    Depsgraph *dg,
-                   RasterizeMode mode,
+                   const RasterizeMode mode,
                    const float3 plane_pos,
                    const float3 plane_dir,
-                   float plane_size,
+                   const float plane_size,
                    const StringRef uv_map,
+                   const bool flatten_uv_z,
+                   const UpAxis up_axis,
+                   const FitMode fit_mode,
+                   const bool auto_normals,
+                   const FaceCullMode face_cull,
+                   const DepthMode depth_mode,
                    const int2 res,
                    const Span<std::string> attr_names)
   {
-    UNUSED_VARS(object, dg);
+    UNUSED_VARS(object);
     const Domain rdom(res);
-    const int attr_n_all = math::min(int(attr_names.size()), RASTER_GPU_ATTR_SLOTS);
-
     const bool need_pos = this->should_compute_out("Position");
     const bool need_nor = this->should_compute_out("Normal");
     const bool need_alpha = this->should_compute_out("Alpha");
-    /* Bundle → Separate Bundle reads StampAttrMapsCache, not hidden typed sockets. */
     const bool need_bundle = this->should_compute_out("Attributes");
+    const Vector<std::string> active_attrs = this->requested_attributes(attr_names, need_bundle);
 
-    /* Only raster/download attrs that are actually needed:
-     * - typed socket should_compute, or
-     * - named by a linked Separate Bundle / Get Bundle Item when Bundle is used.
-     * Previously need_bundle forced ALL selected attrs → multi-download every cook. */
-    const Vector<std::string> bundle_wanted =
-        need_bundle ? collect_bundle_consumer_attr_names(this->node()) : Vector<std::string>{};
-    const bool bundle_wants_all = need_bundle && bundle_wanted.is_empty();
-
-    Vector<std::string> active_attrs;
-    active_attrs.reserve(attr_n_all);
-    for (int i = 0; i < attr_n_all; i++) {
-      const bool typed = this->should_compute_attr(attr_names[i]);
-      bool via_bundle = false;
-      if (need_bundle) {
-        if (bundle_wants_all) {
-          via_bundle = true;
-        }
-        else {
-          for (const std::string &w : bundle_wanted) {
-            if (w == attr_names[i]) {
-              via_bundle = true;
-              break;
-            }
-          }
-        }
+    if (!mesh || mesh->verts_num == 0 || mesh->faces_num == 0) {
+      /* Empty mesh: publish cleared GPU outputs. */
+      if (need_pos) {
+        Result &out = get_result("Position");
+        out.allocate_single_value();
+        out.set_single_value(float3(0.0f));
       }
-      if (typed || via_bundle) {
-        active_attrs.append(attr_names[i]);
+      if (need_nor) {
+        Result &out = get_result("Normal");
+        out.allocate_single_value();
+        out.set_single_value(float3(0.0f));
       }
-    }
-    const int attr_n = math::min(int(active_attrs.size()), RASTER_GPU_ATTR_SLOTS);
-    const bool any_attr = attr_n > 0;
-    /* StampAttrMaps only when Bundle consumers need CPU maps. */
-    const bool need_stamp_maps = need_bundle && any_attr;
-
-    /* MRT requires equal-sized attachments. Use texture pool (from_pool=true) to avoid
-     * realloc cost every cook. Fixed shader has 7 color outs — fill unused with pool textures. */
-    Result pos_tex = context().create_result(ResultType::Float3);
-    Result nor_tex = context().create_result(ResultType::Float3);
-    Result alpha_color = context().create_result(ResultType::Color);
-    Result attr_tex[RASTER_GPU_ATTR_SLOTS] = {context().create_result(ResultType::Color),
-                                              context().create_result(ResultType::Color),
-                                              context().create_result(ResultType::Color),
-                                              context().create_result(ResultType::Color)};
-    pos_tex.allocate_texture(rdom, true, ResultStorageType::GPUImage);
-    nor_tex.allocate_texture(rdom, true, ResultStorageType::GPUImage);
-    alpha_color.allocate_texture(rdom, true, ResultStorageType::GPUImage);
-    for (int i = 0; i < RASTER_GPU_ATTR_SLOTS; i++) {
-      attr_tex[i].allocate_texture(rdom, true, ResultStorageType::GPUImage);
+      if (need_alpha) {
+        Result &out = get_result("Alpha");
+        out.allocate_single_value();
+        out.set_single_value(0.0f);
+      }
+      BundlePtr bundle = need_bundle ? Bundle::create() : BundlePtr();
+      this->publish_bundle(std::move(bundle));
+      this->allocate_default_remaining_outputs();
+      return true;
     }
 
-    gpu::Texture *depth_tx = GPU_texture_create_2d(__func__,
-                                                   res.x,
-                                                   res.y,
-                                                   1,
-                                                   gpu::TextureFormat::SFLOAT_32_DEPTH,
-                                                   GPU_TEXTURE_USAGE_ATTACHMENT,
-                                                   nullptr);
-    if (!depth_tx || !pos_tex.gpu_texture() || !nor_tex.gpu_texture() ||
-        !alpha_color.gpu_texture())
-    {
-      if (depth_tx) {
-        GPU_texture_free(depth_tx);
-      }
-      pos_tex.release();
-      nor_tex.release();
-      alpha_color.release();
-      for (int i = 0; i < RASTER_GPU_ATTR_SLOTS; i++) {
-        attr_tex[i].release();
-      }
+    /* 1) Fetch or upload persistent indexed GPU mesh from ImageGeometryCache. */
+    uint64_t mesh_hash = 0;
+    std::shared_ptr<GPUMeshCacheEntry> gpu_mesh = get_or_create_gpu_mesh(*mesh, &mesh_hash);
+    if (!gpu_mesh || !gpu_mesh->base_vbo || !gpu_mesh->ibo) {
       return false;
     }
 
-    /* Only sample active attrs into VBO (empty when previewing Position only). */
-    const Vector<ProjectedVert> verts = build_projected_verts(mesh,
-                                                              object_to_world,
-                                                              mode,
-                                                              plane_pos,
-                                                              plane_dir,
-                                                              plane_size,
-                                                              uv_map,
-                                                              res,
-                                                              active_attrs);
+    gpu::StorageBuf *dummy_ssbo = acquire_dummy_ssbo();
+    if (!dummy_ssbo) {
+      return false;
+    }
 
-    gpu::FrameBuffer *fb = nullptr;
-    GPU_framebuffer_ensure_config(
-        &fb,
-        {
-            GPU_ATTACHMENT_TEXTURE(depth_tx),
-            GPU_ATTACHMENT_TEXTURE(pos_tex.gpu_texture()),
-            GPU_ATTACHMENT_TEXTURE(nor_tex.gpu_texture()),
-            GPU_ATTACHMENT_TEXTURE(alpha_color.gpu_texture()),
-            GPU_ATTACHMENT_TEXTURE(attr_tex[0].gpu_texture()),
-            GPU_ATTACHMENT_TEXTURE(attr_tex[1].gpu_texture()),
-            GPU_ATTACHMENT_TEXTURE(attr_tex[2].gpu_texture()),
-            GPU_ATTACHMENT_TEXTURE(attr_tex[3].gpu_texture()),
-        });
-    GPU_framebuffer_bind(fb);
-    const double4 clear0(0.0, 0.0, 0.0, 0.0);
-    GPU_framebuffer_clear_color_depth(fb, clear0, 1.0f);
-
-    if (!verts.is_empty()) {
-      GPUVertFormat format = {0};
-      const uint a_ndc = GPU_vertformat_attr_add(
-          &format, "pos_ndc", gpu::VertAttrType::SFLOAT_32_32_32);
-      const uint a_wpos = GPU_vertformat_attr_add(
-          &format, "world_pos", gpu::VertAttrType::SFLOAT_32_32_32);
-      const uint a_nor = GPU_vertformat_attr_add(
-          &format, "normal", gpu::VertAttrType::SFLOAT_32_32_32);
-      const uint a_a0 = GPU_vertformat_attr_add(
-          &format, "attr0", gpu::VertAttrType::SFLOAT_32_32_32_32);
-      const uint a_a1 = GPU_vertformat_attr_add(
-          &format, "attr1", gpu::VertAttrType::SFLOAT_32_32_32_32);
-      const uint a_a2 = GPU_vertformat_attr_add(
-          &format, "attr2", gpu::VertAttrType::SFLOAT_32_32_32_32);
-      const uint a_a3 = GPU_vertformat_attr_add(
-          &format, "attr3", gpu::VertAttrType::SFLOAT_32_32_32_32);
-
-      const int n = int(verts.size());
-      /* Bulk SoA fill — GPU_vertbuf_attr_set-per-vertex was a major CPU bottleneck. */
-      Array<float3> ndc(n), wpos(n), nor(n);
-      Array<float4> a0(n), a1(n), a2(n), a3(n);
-      threading::parallel_for(IndexRange(n), 4096, [&](const IndexRange range) {
-        for (const int i : range) {
-          const ProjectedVert &v = verts[i];
-          ndc[i] = v.ndc;
-          wpos[i] = v.world_pos;
-          nor[i] = v.normal;
-          a0[i] = v.attrs[0];
-          a1[i] = v.attrs[1];
-          a2[i] = v.attrs[2];
-          a3[i] = v.attrs[3];
+    gpu::StorageBuf *uv_ssbo = dummy_ssbo;
+    if (mode == RasterizeMode::UV) {
+      uv_ssbo = gpu_mesh->ensure_uv_ssbo(*mesh, uv_map);
+      if (!uv_ssbo) {
+        /* Mesh lacks requested UV map: clear outputs cleanly on GPU. */
+        if (need_pos) {
+          Result &out = get_result("Position");
+          out.allocate_single_value();
+          out.set_single_value(float3(0.0f));
         }
-      });
+        if (need_nor) {
+          Result &out = get_result("Normal");
+          out.allocate_single_value();
+          out.set_single_value(float3(0.0f));
+        }
+        if (need_alpha) {
+          Result &out = get_result("Alpha");
+          out.allocate_single_value();
+          out.set_single_value(0.0f);
+        }
+        BundlePtr bundle = need_bundle ? Bundle::create() : BundlePtr();
+        this->publish_bundle(std::move(bundle));
+        this->allocate_default_remaining_outputs();
+        return true;
+      }
+    }
 
-      gpu::VertBuf *vbo = GPU_vertbuf_create_with_format(format);
-      GPU_vertbuf_data_alloc(*vbo, uint(n));
-      GPU_vertbuf_attr_fill(vbo, a_ndc, ndc.data());
-      GPU_vertbuf_attr_fill(vbo, a_wpos, wpos.data());
-      GPU_vertbuf_attr_fill(vbo, a_nor, nor.data());
-      GPU_vertbuf_attr_fill(vbo, a_a0, a0.data());
-      GPU_vertbuf_attr_fill(vbo, a_a1, a1.data());
-      GPU_vertbuf_attr_fill(vbo, a_a2, a2.data());
-      GPU_vertbuf_attr_fill(vbo, a_a3, a3.data());
+    /* 2) Build projection matrix (Camera / World Auto-Fit / World Manual). */
+    float4x4 view_proj = float4x4::identity();
+    bool clip_behind_plane = false;
+    if (mode == RasterizeMode::Camera) {
+      const Object *use_cam = camera_ob ? camera_ob : this->context().get_scene().camera;
+      const ImageCameraData cam = image_camera_from_object(use_cam, res, dg);
+      view_proj = cam.view_proj_matrix;
+    }
+    else if (mode == RasterizeMode::World) {
+      if (fit_mode == FitMode::Manual) {
+        view_proj = build_manual_world_view_proj(plane_pos, plane_dir, plane_size, res);
+        clip_behind_plane = false;
+      }
+      else {
+        /* Transform mesh local bounds to world bounds for auto-fit camera. */
+        float3 wbmin(FLT_MAX);
+        float3 wbmax(-FLT_MAX);
+        for (int i = 0; i < 8; i++) {
+          const float3 c((i & 1) ? gpu_mesh->bounds_max.x : gpu_mesh->bounds_min.x,
+                         (i & 2) ? gpu_mesh->bounds_max.y : gpu_mesh->bounds_min.y,
+                         (i & 4) ? gpu_mesh->bounds_max.z : gpu_mesh->bounds_min.z);
+          const float3 wc = math::transform_point(object_to_world, c);
+          wbmin = math::min(wbmin, wc);
+          wbmax = math::max(wbmax, wc);
+        }
+        const float3 up_vec = (up_axis == UpAxis::YUp) ? float3(0.0f, 1.0f, 0.0f) :
+                                                         float3(0.0f, 0.0f, 1.0f);
+        const int fit_idx = int(fit_mode) - 1; /* 0=FitUniform, 1=Stretch, 2=FitX, 3=FitY */
+        const ImageCameraData cam = image_camera_ortho_bounds(
+            wbmin, wbmax, plane_dir, up_vec, res, 1.05f, fit_idx);
+        view_proj = cam.view_proj_matrix;
+      }
+    }
 
+    /* 3) Compute GPU Result Cache key. */
+    uint64_t gkey = get_default_hash(mesh_hash, int(mode), res.x, res.y);
+    gkey = get_default_hash(gkey, flatten_uv_z, int(up_axis), int(fit_mode));
+    gkey = get_default_hash(gkey, auto_normals, int(face_cull), int(depth_mode));
+    gkey = get_default_hash(gkey, uv_map, clip_behind_plane);
+    for (int col = 0; col < 4; col++) {
+      gkey = get_default_hash(gkey,
+                              object_to_world[col].x,
+                              object_to_world[col].y,
+                              object_to_world[col].z,
+                              object_to_world[col].w);
+      gkey = get_default_hash(
+          gkey, view_proj[col].x, view_proj[col].y, view_proj[col].z, view_proj[col].w);
+    }
+    for (const std::string &a : active_attrs) {
+      gkey = get_default_hash(gkey, a);
+    }
+
+    RasterizeGPUCacheState &gcache = rasterize_gpu_cache();
+    RasterizeGPUCacheEntry &centry = gcache.entries.lookup_or_add_default(this->node().identifier);
+    bool gcache_hit = (centry.key == gkey && centry.res == res && centry.pos_tex &&
+                       centry.nor_tex && centry.alpha_tex);
+    if (gcache_hit) {
+      for (const std::string &a : active_attrs) {
+        if (!centry.attr_tex.contains(a)) {
+          gcache_hit = false;
+          break;
+        }
+      }
+    }
+
+    Result pos_tex = context().create_result(ResultType::Float3);
+    Result nor_tex = context().create_result(ResultType::Float3);
+    Result alpha_tex = context().create_result(ResultType::Float);
+    pos_tex.allocate_texture(rdom, true, ResultStorageType::GPUImage);
+    nor_tex.allocate_texture(rdom, true, ResultStorageType::GPUImage);
+    alpha_tex.allocate_texture(rdom, true, ResultStorageType::GPUImage);
+
+    Vector<Result> attr_results;
+    attr_results.reserve(active_attrs.size());
+    for (const int i : active_attrs.index_range()) {
+      UNUSED_VARS(i);
+      Result r = context().create_result(ResultType::Color);
+      r.allocate_texture(rdom, true, ResultStorageType::GPUImage);
+      attr_results.append(std::move(r));
+    }
+
+    if (gcache_hit) {
+      GPU_texture_copy(pos_tex.gpu_texture(), centry.pos_tex);
+      GPU_texture_copy(nor_tex.gpu_texture(), centry.nor_tex);
+      GPU_texture_copy(alpha_tex.gpu_texture(), centry.alpha_tex);
+      for (const int i : active_attrs.index_range()) {
+        GPU_texture_copy(attr_results[i].gpu_texture(), centry.attr_tex.lookup(active_attrs[i]));
+      }
+      GPU_memory_barrier(GPUBarrier(GPU_BARRIER_TEXTURE_FETCH | GPU_BARRIER_SHADER_IMAGE_ACCESS));
+    }
+    else {
+      /* Cache miss: run hardware multi-pass MRT rasterization using ImageGeometryCache VBO/IBO. */
+      gpu::Texture *depth_tx = acquire_pooled_depth(res);
+      if (!depth_tx || !pos_tex.gpu_texture() || !nor_tex.gpu_texture() ||
+          !alpha_tex.gpu_texture())
+      {
+        pos_tex.release();
+        nor_tex.release();
+        alpha_tex.release();
+        for (Result &r : attr_results) {
+          r.release();
+        }
+        return false;
+      }
+
+      /* Prepare transform SSBO (13 float4). */
+      bool inv_ok = false;
+      const float3x3 nm = math::transpose(math::invert(float3x3(object_to_world), inv_ok));
+      UNUSED_VARS(inv_ok);
+      float3 pn = math::normalize(plane_dir);
+      if (math::length_squared(pn) < 1e-12f) {
+        pn = float3(0.0f, 0.0f, 1.0f);
+      }
+      const float z_range = math::max(plane_size * 4.0f, 1e-3f);
+
+      float4 xform_data[13];
+      for (int c = 0; c < 4; c++) {
+        xform_data[0 + c] = object_to_world[c];
+        xform_data[4 + c] = view_proj[c];
+      }
+      xform_data[8] = float4(nm[0], 0.0f);
+      xform_data[9] = float4(nm[1], 0.0f);
+      xform_data[10] = float4(nm[2], 0.0f);
+      xform_data[11] = float4(plane_pos, z_range);
+      xform_data[12] = float4(pn, clip_behind_plane ? 1.0f : 0.0f);
+
+      gpu::StorageBuf *xform_ssbo = GPU_storagebuf_create_ex(
+          sizeof(xform_data), xform_data, GPU_USAGE_STATIC, "gte_raster_xform");
+
+      /* Gather cached attribute SSBOs (zero vertex re-packing). */
+      Vector<gpu::StorageBuf *> attr_ssbos;
+      attr_ssbos.reserve(active_attrs.size());
+      for (const std::string &name : active_attrs) {
+        gpu::StorageBuf *sb = gpu_mesh->ensure_attribute_ssbo(*mesh, name);
+        attr_ssbos.append(sb ? sb : dummy_ssbo);
+      }
+
+      /* Non-owning indexed batch referencing persistent GPUMeshCacheEntry VBO + IBO. */
       gpu::Batch *batch = GPU_batch_create_ex(
-          GPU_PRIM_TRIS, vbo, nullptr, GPU_BATCH_OWNS_VBO);
+          GPU_PRIM_TRIS, gpu_mesh->base_vbo, gpu_mesh->ibo, GPUBatchFlag(0));
+
+      auto color_att = [](gpu::Texture *tex) {
+        return tex ? GPU_ATTACHMENT_TEXTURE(tex) : GPU_ATTACHMENT_NONE;
+      };
 
       const GPUDepthTest prev_depth = GPU_depth_test_get();
       const bool prev_depth_mask = GPU_depth_mask_get();
-      GPU_depth_test(GPU_DEPTH_LESS);
-      GPU_depth_mask(true);
-      GPU_face_culling(GPU_CULL_NONE);
-      GPU_blend(GPU_BLEND_NONE);
+      const GPUFaceCullTest prev_cull = GPU_face_culling_get();
+      const GPUBlend prev_blend = GPU_blend_get();
 
-      GPU_batch_set_shader(batch, shader);
-      GPU_batch_draw(batch);
+      const GPUFaceCullTest hw_cull = (face_cull == FaceCullMode::Back) ? GPU_CULL_BACK :
+                                      (face_cull == FaceCullMode::Front) ? GPU_CULL_FRONT :
+                                                                           GPU_CULL_NONE;
+      const GPUDepthTest pass0_depth = (depth_mode == DepthMode::Farthest) ? GPU_DEPTH_GREATER_EQUAL :
+                                                                             GPU_DEPTH_LESS_EQUAL;
+      const float depth_clear = (depth_mode == DepthMode::Farthest) ? 0.0f : 1.0f;
+
+      /* --- Pass 0: Depth + Position + Normal + R-channel Alpha + first 4 attributes --- */
+      {
+        gpu::Texture *a_tex[4] = {nullptr, nullptr, nullptr, nullptr};
+        gpu::StorageBuf *a_sb[4] = {dummy_ssbo, dummy_ssbo, dummy_ssbo, dummy_ssbo};
+        int attr_mask = 0;
+        for (int s = 0; s < 4; s++) {
+          if (s < attr_results.size()) {
+            a_tex[s] = attr_results[s].gpu_texture();
+            a_sb[s] = attr_ssbos[s];
+            if (a_sb[s] != dummy_ssbo) {
+              attr_mask |= (1 << s);
+            }
+          }
+        }
+
+        gpu::FrameBuffer *fb = nullptr;
+        GPU_framebuffer_ensure_config(
+            &fb,
+            {
+                GPU_ATTACHMENT_TEXTURE(depth_tx),
+                GPU_ATTACHMENT_TEXTURE(pos_tex.gpu_texture()),
+                GPU_ATTACHMENT_TEXTURE(nor_tex.gpu_texture()),
+                GPU_ATTACHMENT_TEXTURE(alpha_tex.gpu_texture()),
+                color_att(a_tex[0]),
+                color_att(a_tex[1]),
+                color_att(a_tex[2]),
+                color_att(a_tex[3]),
+            });
+        /* Ensure write masks, scissor, and OpenGL [-1, 1] clip control are set BEFORE clearing
+         * depth + color and drawing (no-op on Vulkan which auto-patches gl_Position.z). */
+        GPU_clip_control_unit_range(false);
+        GPU_scissor_test(false);
+        GPU_color_mask(true, true, true, true);
+        GPU_depth_mask(true);
+        GPU_framebuffer_bind(fb);
+        GPU_framebuffer_clear_color_depth(fb, double4(0.0, 0.0, 0.0, 0.0), depth_clear);
+
+        GPU_depth_test(pass0_depth);
+        GPU_face_culling(hw_cull);
+        GPU_blend(GPU_BLEND_NONE);
+
+        GPU_shader_bind(shader);
+        GPU_batch_set_shader(batch, shader);
+        GPU_storagebuf_bind(xform_ssbo, 0);
+        GPU_storagebuf_bind(uv_ssbo, 1);
+        GPU_storagebuf_bind(a_sb[0], 2);
+        GPU_storagebuf_bind(a_sb[1], 3);
+        GPU_storagebuf_bind(a_sb[2], 4);
+        GPU_storagebuf_bind(a_sb[3], 5);
+
+        const int4 modes(int(mode), flatten_uv_z ? 1 : 0, auto_normals ? 1 : 0, attr_mask);
+        GPU_shader_uniform_int_ex(
+            shader, GPU_shader_get_uniform(shader, "u_modes"), 4, 1, &modes.x);
+
+        GPU_batch_draw(batch);
+        GPU_shader_unbind();
+
+        GPU_storagebuf_unbind(xform_ssbo);
+        GPU_storagebuf_unbind(uv_ssbo);
+        for (int s = 0; s < 4; s++) {
+          GPU_storagebuf_unbind(a_sb[s]);
+        }
+        GPU_framebuffer_restore();
+        GPU_framebuffer_free(fb);
+      }
+
+      /* --- Overflow Passes (Pass 1+): attrs 4..N reusing SFLOAT_32_DEPTH with DEPTH_EQUAL --- */
+      if (attr_results.size() > 4) {
+        gpu::Shader *attr_shader = context().get_shader("compositor_rasterize_geometry_attr_pass");
+        if (attr_shader) {
+          for (int base = 4; base < attr_results.size(); base += 4) {
+            gpu::Texture *a_tex[4] = {nullptr, nullptr, nullptr, nullptr};
+            gpu::StorageBuf *a_sb[4] = {dummy_ssbo, dummy_ssbo, dummy_ssbo, dummy_ssbo};
+            int attr_mask = 0;
+            for (int s = 0; s < 4; s++) {
+              const int idx = base + s;
+              if (idx < attr_results.size()) {
+                a_tex[s] = attr_results[idx].gpu_texture();
+                a_sb[s] = attr_ssbos[idx];
+                if (a_sb[s] != dummy_ssbo) {
+                  attr_mask |= (1 << s);
+                }
+              }
+            }
+
+            gpu::FrameBuffer *fb = nullptr;
+            GPU_framebuffer_ensure_config(&fb,
+                                          {
+                                              GPU_ATTACHMENT_TEXTURE(depth_tx),
+                                              color_att(a_tex[0]),
+                                              color_att(a_tex[1]),
+                                              color_att(a_tex[2]),
+                                              color_att(a_tex[3]),
+                                          });
+            GPU_framebuffer_bind(fb);
+            /* Clear ONLY color attachments; preserve Pass 0 depth buffer! */
+            GPU_framebuffer_clear_color(fb, double4(0.0, 0.0, 0.0, 0.0));
+
+            GPU_depth_test(GPU_DEPTH_EQUAL);
+            GPU_depth_mask(false);
+            GPU_face_culling(hw_cull);
+            GPU_blend(GPU_BLEND_NONE);
+
+            GPU_shader_bind(attr_shader);
+            GPU_batch_set_shader(batch, attr_shader);
+            GPU_storagebuf_bind(xform_ssbo, 0);
+            GPU_storagebuf_bind(uv_ssbo, 1);
+            GPU_storagebuf_bind(a_sb[0], 2);
+            GPU_storagebuf_bind(a_sb[1], 3);
+            GPU_storagebuf_bind(a_sb[2], 4);
+            GPU_storagebuf_bind(a_sb[3], 5);
+
+            const int4 modes(int(mode), flatten_uv_z ? 1 : 0, auto_normals ? 1 : 0, attr_mask);
+            GPU_shader_uniform_int_ex(
+                attr_shader, GPU_shader_get_uniform(attr_shader, "u_modes"), 4, 1, &modes.x);
+
+            GPU_batch_draw(batch);
+            GPU_shader_unbind();
+
+            GPU_storagebuf_unbind(xform_ssbo);
+            GPU_storagebuf_unbind(uv_ssbo);
+            for (int s = 0; s < 4; s++) {
+              GPU_storagebuf_unbind(a_sb[s]);
+            }
+            GPU_framebuffer_restore();
+            GPU_framebuffer_free(fb);
+          }
+        }
+      }
 
       GPU_depth_test(prev_depth);
       GPU_depth_mask(prev_depth_mask);
-
+      GPU_face_culling(prev_cull);
+      GPU_blend(prev_blend);
       GPU_batch_discard(batch);
+      GPU_storagebuf_free(xform_ssbo);
+
+      GPU_memory_barrier(GPUBarrier(GPU_BARRIER_FRAMEBUFFER | GPU_BARRIER_TEXTURE_FETCH |
+                                    GPU_BARRIER_SHADER_IMAGE_ACCESS));
+
+      /* Store standalone GPU textures into cross-cook cache (never pooled / never Result). */
+      centry.release();
+      const eGPUTextureUsage usage = GPU_TEXTURE_USAGE_SHADER_READ |
+                                     GPU_TEXTURE_USAGE_ATTACHMENT;
+      auto clone_standalone = [&](gpu::Texture *src) -> gpu::Texture * {
+        if (!src) {
+          return nullptr;
+        }
+        gpu::Texture *dst = GPU_texture_create_2d(
+            "gte_raster_cache", res.x, res.y, 1, GPU_texture_format(src), usage, nullptr);
+        if (dst) {
+          GPU_texture_copy(dst, src);
+        }
+        return dst;
+      };
+      centry.key = gkey;
+      centry.res = res;
+      centry.pos_tex = clone_standalone(pos_tex.gpu_texture());
+      centry.nor_tex = clone_standalone(nor_tex.gpu_texture());
+      centry.alpha_tex = clone_standalone(alpha_tex.gpu_texture());
+      for (const int i : active_attrs.index_range()) {
+        if (gpu::Texture *t = clone_standalone(attr_results[i].gpu_texture())) {
+          centry.attr_tex.add_overwrite(active_attrs[i], t);
+        }
+      }
+      /* Cap cache map size to avoid unbounded VRAM growth across many deleted nodes. */
+      if (gcache.entries.size() > 16) {
+        int32_t evict_key = 0;
+        bool found_evict = false;
+        for (const auto &item : gcache.entries.items()) {
+          if (item.key != this->node().identifier) {
+            evict_key = item.key;
+            found_evict = true;
+            break;
+          }
+        }
+        if (found_evict) {
+          gcache.entries.lookup(evict_key).release();
+          gcache.entries.remove(evict_key);
+        }
+      }
     }
 
-    GPU_framebuffer_restore();
-    GPU_framebuffer_free(fb);
-    GPU_texture_free(depth_tx);
-
-    /* Publish Position / Normal / Alpha. */
+    /* 4) Publish Position / Normal / R-channel Alpha / Attributes Bundle. */
     if (need_pos) {
-      Result &out = get_result("Position");
-      out.share_data(pos_tex);
+      get_result("Position").share_data(pos_tex);
     }
     if (need_nor) {
-      Result &out = get_result("Normal");
-      out.share_data(nor_tex);
+      get_result("Normal").share_data(nor_tex);
     }
     if (need_alpha) {
-      Result &out = get_result("Alpha");
-      extract_alpha(context(), alpha_color, out);
+      get_result("Alpha").share_data(alpha_tex);
     }
 
-    /* Publish attrs for Bundle consumers.
-     * Prefer GPU texture cache (share_data path, same cost class as Position) — CPU
-     * StampAttrMaps download was ~450ms vs ~100ms Position. */
-    const std::string key = stamp_node_cache_key(node());
-    if (need_stamp_maps) {
-      if (StampAttrGpuCache *gpu_cache = active_stamp_attr_gpu_cache()) {
-        StampAttrGpuMaps gpu_maps;
-        gpu_maps.size = res;
-        for (int i = 0; i < attr_n; i++) {
-          if (!attr_tex[i].is_allocated() || !attr_tex[i].gpu_texture()) {
-            continue;
-          }
-          StampAttrGpuTexture entry;
-          entry.texture = attr_tex[i].gpu_texture();
-          /* Hold a sharing ref so attr_tex.release() does not free the texture mid-cook. */
-          entry.sharing_info = attr_tex[i].sharing_info();
-          entry.size = res;
-          gpu_maps.maps.add_overwrite(active_attrs[i], std::move(entry));
-        }
-        if (!gpu_maps.maps.is_empty()) {
-          gpu_cache->store(key, std::move(gpu_maps));
-        }
+    BundlePtr bundle = need_bundle ? Bundle::create() : BundlePtr();
+    for (const int i : active_attrs.index_range()) {
+      const std::string &name = active_attrs[i];
+      const ResultType type = this->attribute_result_type(mesh, name);
+      Result value = context().create_result(type);
+      switch (type) {
+        case ResultType::Float:
+          this->color_to_float_gpu(attr_results[i], value);
+          break;
+        case ResultType::Float3:
+          this->color_to_vector_gpu(attr_results[i], value);
+          break;
+        default:
+          value.share_data(attr_results[i]);
+          break;
       }
-      else if (StampAttrMapsCache *stamp_cache = active_stamp_attr_cache()) {
-        /* CPU fallback when GPU attr cache unavailable. */
-        StampAttrMaps stamp_maps;
-        stamp_maps.size = res;
-        for (int i = 0; i < attr_n; i++) {
-          Result cpu = attr_tex[i].download_to_cpu();
-          Array<float4> rgba(int64_t(res.x) * int64_t(res.y));
-          parallel_for(res, [&](const int2 t) {
-            const Color c = cpu.load_pixel_zero<Color>(t);
-            const float4 v(c.r, c.g, c.b, c.a);
-            rgba[int64_t(t.y) * res.x + t.x] = float4(v.xyz() * v.w, v.w);
-          });
-          stamp_maps.maps.add_overwrite(active_attrs[i], std::move(rgba));
-          cpu.release();
-        }
-        stamp_cache->store(key, std::move(stamp_maps));
-      }
+      this->publish_attribute(name, value, bundle);
+      value.release();
     }
-
-    /* Hidden typed outputs (directly linked): always GPU share / convert — no download. */
-    for (int i = 0; i < attr_n; i++) {
-      if (!this->should_compute_attr(active_attrs[i]) || !this->has_result(active_attrs[i])) {
-        continue;
-      }
-      Result &out = get_result(active_attrs[i]);
-      if (out.type() == ResultType::Color) {
-        /* a≈1 for most mesh attrs → premul identity; share Color MRT. */
-        out.share_data(attr_tex[i]);
-      }
-      else if (out.type() == ResultType::Float3 || out.type() == ResultType::Float4) {
-        this->color_to_vector_gpu(attr_tex[i], out);
-      }
-      else if (out.type() == ResultType::Float) {
-        this->color_to_float_gpu(attr_tex[i], out);
-      }
-      else {
-        out.share_data(attr_tex[i]);
-      }
-    }
-
-    if (need_bundle) {
-      Result &out = get_result("Attributes");
-      out.allocate_single_value();
-      if (out.type() == ResultType::String) {
-        out.set_single_value(key);
-      }
-    }
+    this->publish_bundle(std::move(bundle));
+    this->allocate_default_remaining_outputs();
 
     pos_tex.release();
     nor_tex.release();
-    alpha_color.release();
-    for (int i = 0; i < RASTER_GPU_ATTR_SLOTS; i++) {
-      attr_tex[i].release();
+    alpha_tex.release();
+    for (Result &r : attr_results) {
+      r.release();
     }
     return true;
-  }
-
-  /** Premultiplied float4 map → typed Result (same rules as SeparateBundleImageOperation). */
-  void publish_attr_from_premul_map(Result &out, const Array<float4> &pixels, const int2 size)
-  {
-    const ResultType out_type = out.type();
-    Result cpu = context().create_result(out_type);
-    cpu.allocate_texture(Domain(size), false, ResultStorageType::CPUImage);
-    parallel_for(size, [&](const int2 texel) {
-      const float4 v = pixels[int64_t(texel.y) * size.x + texel.x];
-      const float inv_a = (v.w > 1e-8f) ? (1.0f / v.w) : 0.0f;
-      switch (out_type) {
-        case ResultType::Float:
-          cpu.store_pixel(texel, v.x * inv_a);
-          break;
-        case ResultType::Float2:
-          cpu.store_pixel(texel, float2(v.x, v.y) * inv_a);
-          break;
-        case ResultType::Float3:
-          cpu.store_pixel(texel, float3(v.x, v.y, v.z) * inv_a);
-          break;
-        case ResultType::Float4:
-          cpu.store_pixel(texel, float4(v.xyz() * inv_a, v.w));
-          break;
-        case ResultType::Color:
-        default:
-          cpu.store_pixel(texel, Color(v.x, v.y, v.z, v.w));
-          break;
-      }
-    });
-    if (context().use_gpu()) {
-      Result g = cpu.upload_to_gpu(true);
-      out.share_data(g);
-      g.release();
-    }
-    else {
-      out.share_data(cpu);
-    }
-    cpu.release();
-  }
-
-  void publish_color_premul_from_gpu(Result &src_color, Result &out)
-  {
-    Result cpu = src_color.download_to_cpu();
-    Result dst = context().create_result(ResultType::Color);
-    dst.allocate_texture(src_color.domain(), false, ResultStorageType::CPUImage);
-    parallel_for(src_color.domain().data_size, [&](const int2 t) {
-      const Color c = cpu.load_pixel_zero<Color>(t);
-      dst.store_pixel(t, Color(c.r * c.a, c.g * c.a, c.b * c.a, c.a));
-    });
-    if (context().use_gpu()) {
-      Result g = dst.upload_to_gpu(true);
-      out.share_data(g);
-      g.release();
-    }
-    else {
-      out.share_data(dst);
-    }
-    dst.release();
-    cpu.release();
   }
 
   bool should_compute_out(const StringRef id)
@@ -2125,6 +2309,7 @@ class RasterizeGeometryOperation : public NodeOperation {
     color_in.unbind_as_texture();
     float_out.unbind_as_image();
     GPU_shader_unbind();
+    GPU_memory_barrier(GPUBarrier(GPU_BARRIER_SHADER_IMAGE_ACCESS | GPU_BARRIER_TEXTURE_FETCH));
   }
 
   void color_to_vector_gpu(const Result &color_in, Result &vec_out)
@@ -2136,8 +2321,7 @@ class RasterizeGeometryOperation : public NodeOperation {
                            "compositor_convert_color_to_float3";
     gpu::Shader *shader = context().get_shader(info);
     if (!shader) {
-      /* Fallback: share as Color if convert missing (should not happen). */
-      vec_out.share_data(color_in);
+      vec_out.allocate_invalid();
       return;
     }
     GPU_shader_bind(shader);
@@ -2148,6 +2332,7 @@ class RasterizeGeometryOperation : public NodeOperation {
     color_in.unbind_as_texture();
     vec_out.unbind_as_image();
     GPU_shader_unbind();
+    GPU_memory_barrier(GPUBarrier(GPU_BARRIER_SHADER_IMAGE_ACCESS | GPU_BARRIER_TEXTURE_FETCH));
   }
 
   void execute_cpu(const Object *object,
@@ -2162,34 +2347,8 @@ class RasterizeGeometryOperation : public NodeOperation {
                    const int2 res,
                    const Span<std::string> attr_names)
   {
-    /* Same active-attr filter as GPU: avoid rasterizing every multi-selected attr when
-     * only Position or one Separate Bundle item is consumed. */
     const bool need_bundle = this->should_compute_out("Attributes");
-    const Vector<std::string> bundle_wanted =
-        need_bundle ? collect_bundle_consumer_attr_names(this->node()) : Vector<std::string>{};
-    const bool bundle_wants_all = need_bundle && bundle_wanted.is_empty();
-    Vector<std::string> active_attrs;
-    active_attrs.reserve(attr_names.size());
-    for (const std::string &name : attr_names) {
-      const bool typed = this->should_compute_attr(name);
-      bool via_bundle = false;
-      if (need_bundle) {
-        if (bundle_wants_all) {
-          via_bundle = true;
-        }
-        else {
-          for (const std::string &w : bundle_wanted) {
-            if (w == name) {
-              via_bundle = true;
-              break;
-            }
-          }
-        }
-      }
-      if (typed || via_bundle) {
-        active_attrs.append(name);
-      }
-    }
+    const Vector<std::string> active_attrs = this->requested_attributes(attr_names, need_bundle);
 
     const uint64_t cache_key = rasterize_cache_key(object,
                                                    mesh,
@@ -2286,75 +2445,38 @@ class RasterizeGeometryOperation : public NodeOperation {
         }
       }
     }
-    for (int i : buf.attr_names.index_range()) {
-      const bNodeSocket *sock = find_out(buf.attr_names[i]);
-      if (!sock || !sock->is_available() || !this->has_result(buf.attr_names[i])) {
-        continue;
-      }
-      Result &out = get_result(buf.attr_names[i]);
-      if (!out.should_compute() || i >= buf.attrs.size()) {
-        continue;
-      }
-      ResultType rt = out.type();
-      Result cpu = context().create_result(rt);
+    BundlePtr bundle = need_bundle ? Bundle::create() : BundlePtr();
+    for (const int i : buf.attr_names.index_range()) {
+      const std::string &name = buf.attr_names[i];
+      const ResultType type = this->attribute_result_type(mesh, name);
+      Result cpu = context().create_result(type);
       cpu.allocate_texture(rdom, false, ResultStorageType::CPUImage);
-      parallel_for(buf.size, [&](int2 t) {
-        float4 v = buf.attrs[i][buf.idx(t.x, t.y)];
-        switch (rt) {
+      parallel_for(buf.size, [&](const int2 texel) {
+        const float4 value = buf.attrs[i][buf.idx(texel.x, texel.y)];
+        switch (type) {
           case ResultType::Float:
-            cpu.store_pixel(t, v.x);
+            cpu.store_pixel(texel, value.x);
             break;
           case ResultType::Float3:
-            cpu.store_pixel(t, v.xyz());
-            break;
-          case ResultType::Color:
-            cpu.store_pixel(t, Color(v.x * v.w, v.y * v.w, v.z * v.w, v.w));
+            cpu.store_pixel(texel, value.xyz());
             break;
           default:
-            cpu.store_pixel(t, Color(v.x * v.w, v.y * v.w, v.z * v.w, v.w));
+            cpu.store_pixel(texel, Color(value.x * value.w, value.y * value.w, value.z * value.w, value.w));
             break;
         }
       });
       if (context().use_gpu()) {
-        Result g = cpu.upload_to_gpu(true);
-        out.share_data(g);
-        g.release();
+        Result gpu = cpu.upload_to_gpu(true);
+        this->publish_attribute(name, gpu, bundle);
+        gpu.release();
       }
       else {
-        out.share_data(cpu);
+        this->publish_attribute(name, cpu, bundle);
       }
       cpu.release();
     }
-    std::string key = stamp_node_cache_key(node());
-    if (need_bundle) {
-      if (StampAttrMapsCache *stamp_cache = active_stamp_attr_cache()) {
-        StampAttrMaps maps;
-        maps.size = buf.size;
-        for (int i : buf.attr_names.index_range()) {
-          if (i >= buf.attrs.size()) {
-            continue;
-          }
-          Array<float4> rgba(buf.attrs[i].size());
-          for (int64_t p : buf.attrs[i].index_range()) {
-            float4 v = buf.attrs[i][p];
-            rgba[p] = float4(v.xyz() * v.w, v.w);
-          }
-          maps.maps.add_overwrite(buf.attr_names[i], std::move(rgba));
-        }
-        stamp_cache->store(key, std::move(maps));
-      }
-    }
-    if (const bNodeSocket *sock = find_out("Attributes")) {
-      if (sock->is_available()) {
-        Result &out = get_result("Attributes");
-        if (out.should_compute()) {
-          out.allocate_single_value();
-          if (out.type() == ResultType::String) {
-            out.set_single_value(key);
-          }
-        }
-      }
-    }
+    this->publish_bundle(std::move(bundle));
+    this->allocate_default_remaining_outputs();
   }
 };
 
@@ -2370,11 +2492,11 @@ static void node_register()
   ntype.ui_name = "Rasterize Geometry";
   ntype.ui_description =
       "Rasterize mesh to image-space textures (GPU hardware raster + depth). "
-      "Geometry from Import Geo takes priority over Object. "
-      "Outputs Position, Normal, Alpha, and a Bundle of attributes.";
+      "Outputs Position, Normal, Alpha, and a Bundle of all mesh attributes.";
   ntype.nclass = NODE_CLASS_INPUT;
   ntype.declare = node_declare;
   ntype.updatefunc = node_update;
+  ntype.register_operators = node_operators;
   ntype.get_compositor_operation = get_compositor_operation;
   bke::node_register_type(ntype);
 }

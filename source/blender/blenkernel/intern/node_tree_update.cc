@@ -47,6 +47,7 @@
 #include "NOD_geo_wrangle.hh"
 #include "NOD_shader_wrangle.hh"
 #include "NOD_geometry_nodes_gizmos.hh"
+#include "NOD_fn_format_string.hh"
 #include "NOD_geometry_nodes_lazy_function.hh"
 #include "NOD_geometry_nodes_modal_events.hh"
 #include "NOD_geometry_nodes_output_cache.hh"
@@ -58,7 +59,6 @@
 #include "NOD_socket_declarations.hh"
 #include "NOD_sync_sockets.hh"
 #include "NOD_texture.h"
-#include "NOD_object.hh"
 
 #include "DEG_depsgraph_build.hh"
 #include "DEG_depsgraph_query.hh"
@@ -864,7 +864,7 @@ class NodeTreeMainUpdater {
 
     this->propagate_runtime_flags(ntree);
     /* Image trees reuse compositor/geometry menu sockets (Blur Type, Glare, Filter, …). */
-    if (ELEM(ntree.type, NTREE_GEOMETRY, NTREE_COMPOSIT, NTREE_SHADER, NTREE_IMAGE, NTREE_OBJECT)) {
+    if (ELEM(ntree.type, NTREE_GEOMETRY, NTREE_COMPOSIT, NTREE_SHADER, NTREE_IMAGE, NTREE_TASK)) {
       if (this->propagate_enum_definitions(ntree)) {
         result.interface_changed = true;
       }
@@ -888,6 +888,9 @@ class NodeTreeMainUpdater {
 
     if (ELEM(ntree.type, NTREE_GEOMETRY, NTREE_COMPOSIT, NTREE_IMAGE)) {
       this->update_socket_shapes(ntree);
+    }
+    else if (ntree.type == NTREE_TASK) {
+      this->update_task_socket_shapes(ntree);
     }
 
     if (ELEM(ntree.type, NTREE_GEOMETRY, NTREE_COMPOSIT, NTREE_IMAGE)) {
@@ -1019,8 +1022,15 @@ class NodeTreeMainUpdater {
         if (ntype.type_legacy == GEO_NODE_VIEWER) {
           this->remove_unused_geometry_nodes_viewer_sockets(ntree, *node);
         }
-        if (ELEM(ntype.type_legacy, SH_NODE_WRANGLE, IMG_NODE_WRANGLE)) {
+        if (ntype.type_legacy == SH_NODE_WRANGLE) {
           nodes::remove_unlinked_shader_wrangle_field_items(ntree, *node);
+        }
+        if (node->is_type("FunctionNodeFormatString"_ustr)) {
+          const bNodeSocket *fmt_sock = node->inputs.first();
+          const bool format_prop_edited = fmt_sock != nullptr && fmt_sock->runtime != nullptr &&
+                                          (fmt_sock->runtime->changed_flag &
+                                           NTREE_CHANGED_SOCKET_PROPERTY) != 0;
+          nodes::sync_format_string_items_from_format_socket(ntree, *node, format_prop_edited);
         }
         if (ntype.declare) {
           /* Should have been created when the node was registered. */
@@ -1056,14 +1066,18 @@ class NodeTreeMainUpdater {
     if (node.runtime->changed_flag & NTREE_CHANGED_NODE_PROPERTY) {
       return true;
     }
-    /* Context-dependent declarations (e.g. Delaunay Periodic hiding Domain sockets) read boolean
-     * socket values. A checkbox edit only tags the socket, not the node, so without this the
-     * sockets stay stale until something else rebuilds the node. */
-    if (node.typeinfo && node.typeinfo->static_declaration &&
-        node.typeinfo->static_declaration->is_context_dependent)
-    {
+    /* Context-dependent declarations and node update callbacks may read boolean or menu socket
+     * values to toggle socket availability (e.g. Delaunay Periodic, Lattice Deform, Compare,
+     * Time Shift, Rasterize Setup). Editing a socket value only tags the socket, not the node,
+     * so without this the sockets stay stale until something else rebuilds the node. */
+    const bool may_depend_on_socket_value =
+        node.typeinfo &&
+        ((node.typeinfo->static_declaration &&
+          node.typeinfo->static_declaration->is_context_dependent) ||
+         node.typeinfo->updatefunc != nullptr);
+    if (may_depend_on_socket_value) {
       for (const bNodeSocket &socket : node.inputs) {
-        if (socket.type == SOCK_BOOLEAN && socket.runtime &&
+        if (ELEM(socket.type, SOCK_BOOLEAN, SOCK_MENU) && socket.runtime &&
             (socket.runtime->changed_flag & NTREE_CHANGED_SOCKET_PROPERTY))
         {
           return true;
@@ -1081,6 +1095,15 @@ class NodeTreeMainUpdater {
       for (const bNodeSocket &socket : node.inputs) {
         if (socket.type == data_type && socket.runtime &&
             (socket.runtime->changed_flag & NTREE_CHANGED_SOCKET_PROPERTY))
+        {
+          return true;
+        }
+      }
+    }
+    if (node.is_type("FunctionNodeFormatString"_ustr)) {
+      if (const bNodeSocket *fmt_sock = node.inputs.first()) {
+        if (fmt_sock->type == SOCK_STRING && fmt_sock->runtime &&
+            (fmt_sock->runtime->changed_flag & NTREE_CHANGED_SOCKET_PROPERTY))
         {
           return true;
         }
@@ -1504,6 +1527,35 @@ class NodeTreeMainUpdater {
     }
   }
 
+  void update_task_socket_shapes(bNodeTree &ntree)
+  {
+    ntree.ensure_topology_cache();
+    for (bNode *node : ntree.all_nodes()) {
+      if (node->is_undefined()) {
+        continue;
+      }
+      auto set_shape = [](bNodeSocket *socket) {
+        if (STREQ(socket->idname, "NodeSocketTaskExec")) {
+          socket->display_shape = SOCK_DISPLAY_SHAPE_DIAMOND;
+        }
+        else if (socket->runtime && socket->runtime->declaration &&
+                 socket->runtime->declaration->structure_type == StructureType::List)
+        {
+          socket->display_shape = SOCK_DISPLAY_SHAPE_LIST;
+        }
+        else {
+          socket->display_shape = SOCK_DISPLAY_SHAPE_CIRCLE;
+        }
+      };
+      for (bNodeSocket *socket : node->input_sockets()) {
+        set_shape(socket);
+      }
+      for (bNodeSocket *socket : node->output_sockets()) {
+        set_shape(socket);
+      }
+    }
+  }
+
   void update_eval_dependencies(bNodeTree &ntree)
   {
     ntree.ensure_topology_cache();
@@ -1528,6 +1580,30 @@ class NodeTreeMainUpdater {
       ntree.runtime->modal_events = std::make_unique<nodes::ModalEventsInfo>(
           std::move(new_events));
     }
+  }
+
+  /* An exposed menu can gain its items after the interface is created. Keep existing valid
+   * selections and resolve missing single-selection defaults once the definition is known. */
+  static bool resolve_menu_default(bNodeSocketValueMenu &menu, const int preferred)
+  {
+    if ((menu.runtime_flag & NODE_MENU_MULTI_SELECTION) || !menu.enum_items ||
+        menu.enum_items->items.is_empty())
+    {
+      return false;
+    }
+    const auto has_identifier = [&](const int value) {
+      for (const RuntimeNodeEnumItem &item : menu.enum_items->items) {
+        if (item.identifier == value) {
+          return true;
+        }
+      }
+      return false;
+    };
+    if (has_identifier(menu.value)) {
+      return false;
+    }
+    menu.value = has_identifier(preferred) ? preferred : menu.enum_items->items.first().identifier;
+    return true;
   }
 
   bool propagate_enum_definitions(bNodeTree &ntree)
@@ -1617,9 +1693,11 @@ class NodeTreeMainUpdater {
           BLI_assert(STREQ(input.identifier, iosocket.identifier));
           if (input.is_available() && input.type == SOCK_MENU) {
             BLI_assert(STREQ(iosocket.socket_type, "NodeSocketMenu"));
-            this->update_socket_enum_definition(
-                *input.default_value_typed<bNodeSocketValueMenu>(),
-                *static_cast<bNodeSocketValueMenu *>(iosocket.socket_data));
+            auto &input_menu = *input.default_value_typed<bNodeSocketValueMenu>();
+            const auto &interface_menu = *static_cast<const bNodeSocketValueMenu *>(
+                iosocket.socket_data);
+            this->update_socket_enum_definition(input_menu, interface_menu);
+            resolve_menu_default(input_menu, interface_menu.value);
           }
         }
       }
@@ -1760,6 +1838,9 @@ class NodeTreeMainUpdater {
         /* Keep multi-selection runtime flag in sync with the interface DNA flag (load + toggles). */
         const bool multi = (iosocket.flag & NODE_INTERFACE_SOCKET_MENU_MULTI_SELECTION) != 0;
         SET_FLAG_FROM_TEST(dst.runtime_flag, multi, NODE_MENU_MULTI_SELECTION);
+        if (resolve_menu_default(dst, dst.value)) {
+          changed = true;
+        }
         for (bNode *input_node : group_input_nodes) {
           bNodeSocket &socket = input_node->output_socket(socket_i);
           if (socket.type == SOCK_MENU) {
@@ -1956,8 +2037,8 @@ class NodeTreeMainUpdater {
   void update_link_validation(bNodeTree &ntree)
   {
     const bNodeTreeZones *fallback_zones = nullptr;
-    if (ELEM(ntree.type, NTREE_GEOMETRY, NTREE_SHADER, NTREE_IMAGE, NTREE_COMPOSIT) && !ntree.zones() &&
-        ntree.runtime->last_valid_zones)
+    if (ELEM(ntree.type, NTREE_GEOMETRY, NTREE_SHADER, NTREE_IMAGE, NTREE_COMPOSIT) &&
+        !ntree.zones() && ntree.runtime->last_valid_zones)
     {
       fallback_zones = ntree.runtime->last_valid_zones.get();
     }
@@ -1971,6 +2052,8 @@ class NodeTreeMainUpdater {
     if (ntree.type == NTREE_SHADER) {
       shader_input_ancestors = shader_tree_tag_inputs_by_ancestor(ntree);
     }
+
+    Set<StringRef> seen_task_group_input_exec;
 
     for (bNodeLink &link : ntree.links) {
       if (!link.fromsock->is_available() || !link.tosock->is_available()) {
@@ -1992,14 +2075,27 @@ class NodeTreeMainUpdater {
       }
       const bNode &from_node = *link.fromnode;
       const bNode &to_node = *link.tonode;
-      if (from_node.runtime->toposort_left_to_right_index >
-          to_node.runtime->toposort_left_to_right_index)
+      const bool is_task_exec_link = (ntree.type == NTREE_TASK &&
+                                      STREQ(link.fromsock->idname, "NodeSocketTaskExec") &&
+                                      STREQ(link.tosock->idname, "NodeSocketTaskExec"));
+      if (!is_task_exec_link &&
+          from_node.runtime->toposort_left_to_right_index >
+              to_node.runtime->toposort_left_to_right_index)
       {
         link.flag &= ~NODE_LINK_VALID;
         ntree.runtime->link_errors.add(
             NodeLinkKey{link},
             NodeLinkError{TIP_("The links form a cycle which is not supported")});
         continue;
+      }
+      if (is_task_exec_link && from_node.is_group_input() && !(link.flag & NODE_LINK_MUTED)) {
+        if (!seen_task_group_input_exec.add(link.fromsock->identifier)) {
+          link.flag &= ~NODE_LINK_VALID;
+          ntree.runtime->link_errors.add(
+              NodeLinkKey{link},
+              NodeLinkError{TIP_("Group Input Exec pin can only be used once")});
+          continue;
+        }
       }
       if (ntree.typeinfo->validate_link) {
         const eNodeSocketDatatype from_type = link.fromsock->type;
@@ -2016,6 +2112,90 @@ class NodeTreeMainUpdater {
           continue;
         }
       }
+      if (ntree.type == NTREE_TASK) {
+        if (STREQ(link.tonode->idname, "TaskNodeSetObjectData") &&
+            STREQ(link.tosock->identifier, "Geometry"))
+        {
+          auto object_kind = [](const Object *object) {
+            if (!object) return 0;
+            if (object->type == OB_MESH) return 1;
+            if (ELEM(object->type, OB_CURVES_LEGACY, OB_CURVES, OB_SURF, OB_FONT)) return 2;
+            if (object->type == OB_POINTCLOUD) return 3;
+            return 4;
+          };
+          std::function<int(const bNode &, int)> target_kind;
+          target_kind = [&](const bNode &node, int depth) -> int {
+            if (depth > 16) return 0;
+            if (STREQ(node.idname, "TaskNodeCreateObject") || STREQ(node.idname, "TaskNodeConvertObject")) {
+              for (const bNodeSocket &socket : node.inputs) {
+                if (STREQ(socket.identifier, "Type") && socket.default_value) {
+                  const int value = socket.default_value_typed<bNodeSocketValueMenu>()->value;
+                  if (STREQ(node.idname, "TaskNodeConvertObject")) return value + 1;
+                  return value == 0 ? 1 : value == 1 ? 2 : value == 6 ? 3 : 4;
+                }
+              }
+            }
+            for (const bNodeSocket &socket : node.inputs) {
+              if (socket.type == SOCK_OBJECT && socket.default_value) {
+                if (const Object *object = socket.default_value_typed<bNodeSocketValueObject>()->value) return object_kind(object);
+              }
+            }
+            for (const bNodeLink &candidate : ntree.links) {
+              if (candidate.tonode == &node && candidate.fromsock->type == SOCK_OBJECT) {
+                if (const int kind = target_kind(*candidate.fromnode, depth + 1)) return kind;
+              }
+            }
+            return 0;
+          };
+          const bNode *source = link.fromnode;
+          for (int depth = 0; source->is_reroute() && depth < 16; depth++) {
+            const bNode *previous = source;
+            for (const bNodeLink &candidate : ntree.links) {
+              if (candidate.tonode == source) { source = candidate.fromnode; break; }
+            }
+            if (previous == source) break;
+          }
+          int from_kind = STREQ(source->idname, "TaskNodeCreatePrimitive") ? source->custom1 + 1 : 0;
+          if (STREQ(source->idname, "TaskNodeGetObjectData")) {
+            bool evaluated = false;
+            for (const bNodeSocket &socket : source->inputs) {
+              if (STREQ(socket.identifier, "Evaluated") && socket.default_value) {
+                evaluated = socket.default_value_typed<bNodeSocketValueBoolean>()->value;
+              }
+            }
+            if (!evaluated) from_kind = target_kind(*source, 0);
+          }
+          if (from_kind) {
+            const int to_kind = target_kind(*link.tonode, 0);
+            if (to_kind && to_kind != from_kind) {
+              link.flag &= ~NODE_LINK_VALID;
+              ntree.runtime->link_errors.add(NodeLinkKey{link}, NodeLinkError{TIP_("Geometry type mismatch; use Convert Object before Set Object Data")});
+              continue;
+            }
+          }
+        }
+        const bool from_virtual = STREQ(link.fromsock->idname, "NodeSocketVirtual");
+        const bool to_virtual = STREQ(link.tosock->idname, "NodeSocketVirtual");
+        if (!from_virtual && !to_virtual) {
+          const bool from_exec = STREQ(link.fromsock->idname, "NodeSocketTaskExec");
+          const bool to_exec = STREQ(link.tosock->idname, "NodeSocketTaskExec");
+          const bool from_settings = STREQ(link.fromsock->idname, "NodeSocketTaskSettings");
+          const bool to_settings = STREQ(link.tosock->idname, "NodeSocketTaskSettings");
+          if (from_settings != to_settings) {
+            link.flag &= ~NODE_LINK_VALID;
+            ntree.runtime->link_errors.add(NodeLinkKey{link},
+                NodeLinkError{TIP_("Settings sockets can only connect to Settings sockets")});
+            continue;
+          }
+          if (from_exec != to_exec) {
+            link.flag &= ~NODE_LINK_VALID;
+            ntree.runtime->link_errors.add(
+                NodeLinkKey{link},
+                NodeLinkError{TIP_("Exec sockets can only connect to Exec sockets")});
+            continue;
+          }
+        }
+      }
       if (fallback_zones) {
         if (!fallback_zones->link_between_sockets_is_allowed(*link.fromsock, *link.tosock)) {
           if (const bNodeTreeZone *from_zone = fallback_zones->get_zone_by_socket(*link.fromsock))
@@ -2029,10 +2209,12 @@ class NodeTreeMainUpdater {
           continue;
         }
       }
-      if (const char *error = this->get_structure_type_link_error(link)) {
-        link.flag &= ~NODE_LINK_VALID;
-        ntree.runtime->link_errors.add(NodeLinkKey{link}, NodeLinkError{error});
-        continue;
+      if (ntree.type != NTREE_TASK) {
+        if (const char *error = this->get_structure_type_link_error(link)) {
+          link.flag &= ~NODE_LINK_VALID;
+          ntree.runtime->link_errors.add(NodeLinkKey{link}, NodeLinkError{error});
+          continue;
+        }
       }
       if (ntree.type == NTREE_SHADER) {
         if (const char *error = shader_tree_link_error(link, shader_input_ancestors)) {
@@ -2356,6 +2538,12 @@ class NodeTreeMainUpdater {
             continue;
           }
           if (!link->is_available()) {
+            continue;
+          }
+          if (tree.type == NTREE_TASK &&
+              (STREQ(link->fromsock->idname, "NodeSocketTaskExec") ||
+               STREQ(link->tosock->idname, "NodeSocketTaskExec")))
+          {
             continue;
           }
           origin_sockets.append(link->fromsock);
@@ -2745,6 +2933,7 @@ class NodeTreeMainUpdater {
        * Those are the nodes that we want to store settings for at a higher level. */
       for (const UString idname : {"GeometryNodeSimulationOutput"_ustr,
                                    "GeometryNodeBake"_ustr,
+                                   "GeometryNodeBoneDeform"_ustr,
                                    "GeometryNodeTimeShift"_ustr})
       {
         for (const bNode *node : ntree.nodes_by_type(idname)) {
@@ -3087,20 +3276,6 @@ void BKE_ntree_update(Main &bmain,
     updater.update();
   }
   bmain.is_updating_node_trees = false;
-
-  /* Object Editor mutates scene objects. Must run only after the tree update has finished. */
-  bool eval_object_trees = !modified_trees.has_value();
-  if (modified_trees.has_value()) {
-    for (const bNodeTree *tree : *modified_trees) {
-      if (tree && tree->type == NTREE_OBJECT) {
-        eval_object_trees = true;
-        break;
-      }
-    }
-  }
-  if (eval_object_trees) {
-    ntreeObjectNodesEvaluateAll(bmain, nullptr);
-  }
 }
 
 void BKE_ntree_update_after_single_tree_change(Main &bmain,

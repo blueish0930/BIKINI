@@ -1234,9 +1234,7 @@ static bool group_input_poll(const bke::bNodeType * /*ntype*/,
       }
       return false;
     };
-    if (locked("import_points_locked", RPT_("Import Points trees have no Group Input")) ||
-        locked("import_geo_locked", RPT_("Import Geo trees have no Group Input")))
-    {
+    if (locked("import_points_locked", RPT_("Import Points trees have no Group Input"))) {
       return false;
     }
   }

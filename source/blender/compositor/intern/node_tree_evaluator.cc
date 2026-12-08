@@ -13,6 +13,7 @@
 
 #include "DNA_node_types.h"
 
+#include "BKE_compute_context_cache.hh"
 #include "BKE_node.hh"
 #include "BKE_node_runtime.hh"
 #include "BKE_node_tree_zones.hh"
@@ -79,6 +80,10 @@ void NodeTreeEvaluator::evaluate()
     }
 
     this->evaluate_node(*node);
+  }
+
+  if (!this->context().is_canceled() && !pixel_compile_unit_.is_empty()) {
+    this->evaluate_pixel_compile_unit();
   }
 }
 
@@ -195,11 +200,15 @@ NodeOperation *NodeTreeEvaluator::create_node_operation(const bNode &node)
     return get_group_node_operation(this->context(), node);
   }
 
-  /* Image Process schedules zone nodes as ordinary pass-through operations. Its flattened
-   * schedule does not create a ZoneOperation to provide inputs to zone boundary nodes. */
+  /* The Image Process schedule evaluates zone boundaries as ordinary nodes. Let the native
+   * simulation operations read and write feedback, with a pass-through fallback for boundaries
+   * that do not provide a compositor operation. */
   if (image && (bke::all_zone_input_node_types().contains(node.type_legacy) ||
                 bke::all_zone_output_node_types().contains(node.type_legacy)))
   {
+    if (node.typeinfo && node.typeinfo->get_compositor_operation) {
+      return node.typeinfo->get_compositor_operation(this->context(), node);
+    }
     return get_pass_through_matching_sockets_operation(this->context(), node);
   }
 
@@ -225,7 +234,34 @@ NodeOperation *NodeTreeEvaluator::create_node_operation(const bNode &node)
 void NodeTreeEvaluator::evaluate_node(const bNode &node)
 {
   NodeOperation *operation = this->create_node_operation(node);
-  operation->set_compute_context(compute_context_);
+  const ComputeContext *op_compute_context = &compute_context_;
+  if (this->context().is_image_process()) {
+    if (const bke::bNodeTreeZones *zones = node.owner_tree().zones()) {
+      if (const bke::bNodeTreeZone *node_zone = zones->get_zone_by_node(node.identifier)) {
+        const Vector<const bke::bNodeTreeZone *> zone_stack =
+            zones->get_zones_to_enter_from_root(node_zone);
+        const int iter = image_process_get_repeat_iteration();
+        for (const bke::bNodeTreeZone *z : zone_stack) {
+          if (!z || !z->output_node_id) {
+            continue;
+          }
+          if (node.identifier == z->input_node_id || node.identifier == z->output_node_id) {
+            continue;
+          }
+          const bNode &zone_out = *z->output_node();
+          if (zone_out.is_type("GeometryNodeRepeatOutput"_ustr)) {
+            op_compute_context = &this->context().compute_context_cache().for_repeat_zone(
+                op_compute_context, zone_out, iter);
+          }
+          else if (zone_out.is_type("GeometryNodeSimulationOutput"_ustr)) {
+            op_compute_context = &this->context().compute_context_cache().for_simulation_zone(
+                op_compute_context, zone_out);
+          }
+        }
+      }
+    }
+  }
+  operation->set_compute_context(*op_compute_context);
 
   node_operations_.add_new(&node, operation);
 
@@ -266,9 +302,33 @@ void NodeTreeEvaluator::map_node_operation_inputs_to_their_results(const bNode &
       continue;
     }
 
-    const bNodeSocket *output = get_output_linked_to_input(*input);
     const bool is_flattened_zone_input = this->context().is_image_process() &&
                                          bke::all_zone_input_node_types().contains(node.type_legacy);
+
+    if (input->is_multi_input()) {
+      int slot = 0;
+      if (!this->schedule().unneeded_inputs.contains(input) &&
+          !(is_node_tree_input_node(node) && !is_flattened_zone_input))
+      {
+        foreach_output_linked_to_input(*input, [&](const bNodeSocket &linked_output) {
+          if (slot >= 32 || !is_plausible_pointer(&linked_output)) {
+            return;
+          }
+          const std::string slot_id = (slot == 0) ? std::string(input->identifier) :
+                                                    (std::string(input->identifier) + "__" +
+                                                     std::to_string(slot));
+          Result &result = this->get_result_from_output_socket(linked_output);
+          operation->map_input_to_result(slot_id, &result);
+          slot++;
+        });
+      }
+      if (slot == 0) {
+        this->map_unlinked_input(*input, operation);
+      }
+      continue;
+    }
+
+    const bNodeSocket *output = get_output_linked_to_input(*input);
     if (!output || !is_plausible_pointer(output) ||
         this->schedule().unneeded_inputs.contains(input) ||
         (is_node_tree_input_node(node) && !is_flattened_zone_input))

@@ -554,9 +554,15 @@
 #define GEO_NODE_LINEAR_SOLVER 2169
 #define GEO_NODE_SELECT_ELEMENTS 2170
 #define GEO_NODE_EDIT_ELEMENTS 2171
-/** Image Process Fluid Simulation zone (Stable Fluids 2D black box). */
-#define IMG_NODE_FLUID_SIM_INPUT 2172
-#define IMG_NODE_FLUID_SIM_OUTPUT 2173
+/** Image Process paired Simulation Zones (Pyro, Flow, Reaction-Diffusion, Ripple). */
+#define IMG_NODE_PYRO_SIM_INPUT 2239
+#define IMG_NODE_PYRO_SIM_OUTPUT 2240
+#define IMG_NODE_FLOW_SIM_INPUT 2241
+#define IMG_NODE_FLOW_SIM_OUTPUT 2242
+#define IMG_NODE_REACTION_DIFFUSION_INPUT 2243
+#define IMG_NODE_REACTION_DIFFUSION_OUTPUT 2244
+#define IMG_NODE_RIPPLE_INPUT 2245
+#define IMG_NODE_RIPPLE_OUTPUT 2246
 /** Geometry Nodes: run a Python script on evaluate, then pass geometry through. */
 #define GEO_NODE_PYTHON 2174
 /** Image Process SDF Shape / Fractal Primitive. */
@@ -660,14 +666,12 @@
 #define GEO_NODE_APIC_SOLVER 2229
 /** Geometry Nodes: deterministic point-cloud FLIP liquid solver. */
 #define GEO_NODE_FLIP_SOLVER 2230
-/** GPU Texture Editor: Gaea-style terrain primitive / erosion / simulate / modify / derive. */
-#define IMG_NODE_TERRAIN_PRIMITIVE 2231
-#define IMG_NODE_TERRAIN_EROSION 2232
-#define IMG_NODE_TERRAIN_SIMULATE 2233
-#define IMG_NODE_TERRAIN_MODIFY 2234
-#define IMG_NODE_TERRAIN_DERIVE 2235
-#define IMG_NODE_TERRAIN_COLOR 2236
-#define IMG_NODE_TERRAIN_COMBINE 2237
+/** Geometry Nodes: Houdini-aligned SOP FLIP workflow suite (Container, Source, Boundary, Collide, Surface). */
+#define GEO_NODE_FLIP_CONTAINER 2231
+#define GEO_NODE_FLIP_SOURCE 2232
+#define GEO_NODE_FLIP_BOUNDARY 2233
+#define GEO_NODE_FLIP_COLLIDE 2234
+#define GEO_NODE_FLIP_SURFACE 2235
 /** GPU Texture Editor: VEX code that runs per pixel, the image counterpart of the Shader Wrangle. */
 #define IMG_NODE_WRANGLE 2238
 /** Cordless named portals in Shader / Compositor / Image (GPU Texture) editors. */
@@ -675,6 +679,8 @@
 #define SH_NODE_NAMED_PORTAL 2199
 #define CMP_NODE_STORE_NAMED_PORTAL 2200
 #define CMP_NODE_NAMED_PORTAL 2201
+
+/* 2250..2257 reserved: retired 2-node Task Zone types (replaced by single-node Task loops). */
 
 /* CGAL Geometry Nodes block: 2300鈥?599 reserved. */
 /* 2300 reserved: deleted CGAL Convex Hull (use native GeometryNodeConvexHull) */

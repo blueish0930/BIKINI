@@ -115,6 +115,7 @@ static void rna_SceneRender_get_frame_path(ID *id,
                                            int frame,
                                            bool preview,
                                            const char *view,
+                                           bool use_frame_number,
                                            char *filepath)
 {
   Scene *scene = reinterpret_cast<Scene *>(id);
@@ -147,7 +148,7 @@ static void rna_SceneRender_get_frame_path(ID *id,
         (frame == INT_MIN) ? rd->cfra : frame,
         &rd->im_format,
         (rd->scemode & R_EXTENSION) != 0,
-        true,
+        use_frame_number,
         suffix);
 
     if (!errors.is_empty()) {
@@ -339,6 +340,11 @@ void RNA_api_scene_render(StructRNA *srna)
                            FILE_MAX,
                            "View",
                            "The name of the view to use to replace the \"%\" chars");
+  RNA_def_boolean(func,
+                  "use_frame_number",
+                  true,
+                  "Use Frame Number",
+                  "Include frame numbering as for animation output; disable for a still render");
   parm = RNA_def_string_file_path(func,
                                   "filepath",
                                   nullptr,

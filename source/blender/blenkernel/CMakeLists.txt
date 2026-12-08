@@ -7,6 +7,7 @@ set(INC
   ../ikplugin
   ../makesrna
   ../modifiers
+  ../nodes/function/include
   ../nodes/geometry/include
   ../nodes/shader/include
   ../shader_fx
@@ -44,6 +45,8 @@ set(SRC
   intern/appdir.cc
   intern/armature.cc
   intern/armature_deform.cc
+  intern/armature_geometry.cc
+  intern/armature_geometry_attributes.cc
   intern/armature_selection.cc
   intern/armature_update.cc
   intern/asset.cc
@@ -126,6 +129,7 @@ set(SRC
   intern/fmodifier.cc
   intern/freestyle.cc
   intern/geometry_compare.cc
+  intern/geometry_component_armature.cc
   intern/geometry_component_curves.cc
   intern/geometry_component_edit_data.cc
   intern/geometry_component_grease_pencil.cc
@@ -337,6 +341,7 @@ set(SRC
   BKE_anonymous_attribute_make.hh
   BKE_appdir.hh
   BKE_armature.hh
+  BKE_armature_geometry.hh
   BKE_asset.hh
   BKE_asset_edit.hh
   BKE_attribute.h

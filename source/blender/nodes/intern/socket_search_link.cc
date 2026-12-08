@@ -150,6 +150,8 @@ void search_link_ops_for_declarations(GatherLinkSearchOpParams &params,
   Set<UString> socket_names;
   for (const int i : declarations.index_range()) {
     const SocketDeclaration &socket = *declarations[i];
+    if (params.node_tree().type == NTREE_TASK && params.other_socket().type == SOCK_CUSTOM &&
+        socket.socket_type != SOCK_CUSTOM) continue;
     if (!socket_names.add(socket.name)) {
       /* Don't add sockets with the same name to the search. Needed to support being called from
        * #search_link_ops_for_basic_node, which should have "okay" behavior for nodes with

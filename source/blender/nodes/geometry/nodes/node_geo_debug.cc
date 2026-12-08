@@ -444,7 +444,11 @@ static bool capture_on_component(GeometryComponent &component,
 
   AttrDomain used_domain;
   if (domain_or_auto == bke::AttrDomainSelection::Auto) {
-    if (const std::optional<AttrDomain> domain = bke::try_detect_field_domain(component, field)) {
+    if (component.type() == GeometryComponent::Type::Armature) {
+      used_domain = AttrDomain::Bone;
+    }
+    else if (const std::optional<AttrDomain> domain = bke::try_detect_field_domain(component, field))
+    {
       used_domain = *domain;
     }
     else {
@@ -597,7 +601,8 @@ static void node_geo_exec(GeoNodeExecParams params)
       for (const GeometryComponent::Type type : {GeometryComponent::Type::Mesh,
                                                  GeometryComponent::Type::PointCloud,
                                                  GeometryComponent::Type::Curve,
-                                                 GeometryComponent::Type::GreasePencil})
+                                                 GeometryComponent::Type::GreasePencil,
+                                                 GeometryComponent::Type::Armature})
       {
         if (geometry.has(type)) {
           capture(geometry.get_component_for_write(type));

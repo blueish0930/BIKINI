@@ -65,6 +65,7 @@
 #include "BKE_subdiv.hh"
 #include "BKE_tracking.hh" /* Free tracking clipboard. */
 
+#include "NOD_geo_edit_armature.hh"
 #include "NOD_geo_edit_elements.hh"
 #include "NOD_geo_select_elements.hh"
 #include "NOD_image.hh"
@@ -740,6 +741,7 @@ void WM_exit_ex(bContext *C, const bool do_python_exit, const bool do_user_exit_
    * is still alive so Mesh batch caches do not free after #GPU_exit (access violation). */
   nodes::select_elements_free_all_caches();
   nodes::edit_elements_free_all_caches();
+  nodes::edit_armature_free_all_caches();
 
   /* Delete GPU resources and context. The UI also uses GPU resources and so
    * is also deleted with the context active. */

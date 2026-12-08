@@ -415,8 +415,15 @@ class MatrixLowering {
       const Vector3 xyz = vector(output(attr, 1));
       q = normalize_rotation({xyz[0], xyz[1], xyz[2], &output(attr, 3)});
     } else if (n.is_type("FunctionNodeInputRotation"_ustr)) {
-      const auto &storage = *static_cast<const NodeInputRotation *>(n.storage);
-      q = euler({storage.rotation_euler[0], storage.rotation_euler[1], storage.rotation_euler[2]});
+      bNodeSocket *in_sock = n.inputs.first();
+      if (bNodeSocket *source = in_sock ? origin(*in_sock) : nullptr) {
+        q = rotation(*source);
+      }
+      else {
+        const auto &storage = *static_cast<const NodeInputRotation *>(n.storage);
+        q = euler(
+            {storage.rotation_euler[0], storage.rotation_euler[1], storage.rotation_euler[2]});
+      }
     } else if (n.is_type("FunctionNodeAxisAngleToRotation"_ustr)) {
       q = axis_angle_rotation(vector(input(n, 0)), scalar(input(n, 1)));
     } else if (n.is_type("FunctionNodeInvertRotation"_ustr)) {

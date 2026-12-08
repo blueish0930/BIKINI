@@ -13,15 +13,20 @@
 #include "DNA_space_types.h"
 
 #include "BKE_context.hh"
+#include "BKE_layer.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_main.hh"
 #include "BKE_node.hh"
 #include "BKE_node_runtime.hh"
 #include "BKE_node_tree_update.hh"
+#include "BKE_scene.hh"
 
 #include "COM_node_operation.hh"
 #include "COM_result.hh"
 #include "COM_utilities.hh"
+
+#include "RE_pipeline.h"
+#include "render_types.h"
 
 #include "ED_node.hh"
 #include "ED_screen.hh"
@@ -123,22 +128,27 @@ class ImportPointsOperation : public NodeOperation {
     bke::GeometrySet geometry;
     if (this->node().id && GS(this->node().id->name) == ID_NT) {
       const bNodeTree &geo_tree = *reinterpret_cast<const bNodeTree *>(this->node().id);
-      geometry = evaluate_import_points_tree(geo_tree);
+      const Scene &scene = this->context().get_scene();
+      Depsgraph *dg = nullptr;
+      if (Render *render = RE_GetSceneRender(&scene); render && render->pipeline_depsgraph) {
+        dg = render->pipeline_depsgraph;
+      }
+      else if (ViewLayer *vl = BKE_view_layer_default_view(&const_cast<Scene &>(scene))) {
+        Main &bmain = const_cast<Main &>(this->context().get_main());
+        dg = BKE_scene_get_depsgraph(&const_cast<Scene &>(scene), vl);
+        if (!dg) {
+          dg = BKE_scene_ensure_depsgraph(&bmain, &const_cast<Scene &>(scene), vl);
+        }
+        if (dg) {
+          BKE_scene_graph_update_tagged(dg, &bmain);
+        }
+      }
+      geometry = evaluate_import_points_tree(geo_tree, &scene, dg, &this->node());
     }
 
     /* Never tag Point Stamp from COM cook — that causes redeclare/recook feedback loops. */
 
-    if (PointsGeometryCache *cache = active_cache()) {
-      const std::string key = cache->store(std::move(geometry));
-      if (points_out.type() == ResultType::String) {
-        points_out.set_single_value(key);
-      }
-    }
-    else {
-      if (points_out.type() == ResultType::String) {
-        points_out.set_single_value(std::string(points_result_type_name));
-      }
-    }
+    points_out.set_single_value(std::make_shared<const bke::GeometrySet>(std::move(geometry)));
   }
 };
 

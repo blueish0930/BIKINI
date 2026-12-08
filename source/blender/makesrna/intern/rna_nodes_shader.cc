@@ -264,120 +264,6 @@ static const EnumPropertyItem rna_enum_node_fractal_primitive_items[] = {
     {0, nullptr, 0, nullptr, nullptr},
 };
 
-static const EnumPropertyItem rna_enum_node_terrain_primitive_items[] = {
-    {NODE_TERRAIN_PRIM_MOUNTAIN, "MOUNTAIN", 0, "Mountain", "Ridged mountain ready for erosion"},
-    {NODE_TERRAIN_PRIM_MOUNTAINOUS,
-     "MOUNTAINOUS",
-     0,
-     "Mountainous",
-     "Heterogeneous highland with light ridging"},
-    {NODE_TERRAIN_PRIM_MOUNTAIN_RANGE,
-     "MOUNTAIN_RANGE",
-     0,
-     "Mountain Range",
-     "Parallel ridges optimized for large-scale erosion"},
-    {NODE_TERRAIN_PRIM_RIDGE, "RIDGE", 0, "Ridge", "Crest axis with gaussian falloff"},
-    {NODE_TERRAIN_PRIM_CANYON, "CANYON", 0, "Canyon", "Highland cut by directional incision"},
-    {NODE_TERRAIN_PRIM_CRATER, "CRATER", 0, "Crater", "Impact crater with rim and floor"},
-    {NODE_TERRAIN_PRIM_DUNES, "DUNES", 0, "Dunes", "Asymmetric wind-shaped dune sea"},
-    {NODE_TERRAIN_PRIM_ISLAND, "ISLAND", 0, "Island", "Landmass falloff from Offset"},
-    {NODE_TERRAIN_PRIM_VOLCANO, "VOLCANO", 0, "Volcano", "Cone with caldera and rim"},
-    {NODE_TERRAIN_PRIM_SLUMP, "SLUMP", 0, "Slump", "Soft slumped hills"},
-    {NODE_TERRAIN_PRIM_PLATES, "PLATES", 0, "Plates", "Terraces with cliff edges"},
-    {NODE_TERRAIN_PRIM_CRACKS, "CRACKS", 0, "Cracks", "Cracks carved from a plateau"},
-    {NODE_TERRAIN_PRIM_RUGGED, "RUGGED", 0, "Rugged", "Slope-aware rocky breakup"},
-    {0, nullptr, 0, nullptr, nullptr},
-};
-
-static const EnumPropertyItem rna_enum_node_terrain_erosion_items[] = {
-    {NODE_TERRAIN_ERO_COMBINED,
-     "COMBINED",
-     0,
-     "Erosion",
-     "Hydraulic plus thermal (Gaea Erosion)"},
-    {NODE_TERRAIN_ERO_HYDRAULIC, "HYDRAULIC", 0, "Hydraulic", "Pipe-model hydraulic erosion"},
-    {NODE_TERRAIN_ERO_HYDRAULIC2,
-     "HYDRAULIC2",
-     0,
-     "Erosion2",
-     "Stronger downcutting and orographic rain"},
-    {NODE_TERRAIN_ERO_THERMAL, "THERMAL", 0, "Thermal", "Talus / debris thermal erosion"},
-    {NODE_TERRAIN_ERO_THERMAL2, "THERMAL2", 0, "Thermal2", "Thermal with diagonal neighbors"},
-    {NODE_TERRAIN_ERO_HYDROFIX,
-     "HYDROFIX",
-     0,
-     "HydroFix",
-     "Prep: fill pits for continuous drainage (not an erosion algorithm)"},
-    {NODE_TERRAIN_ERO_EASY, "EASY", 0, "Easy Erosion", "Fewer controls, curated defaults"},
-    {NODE_TERRAIN_ERO_WIZARD, "WIZARD", 0, "Wizard", "Duration-driven wrapper with extra thermal"},
-    {0, nullptr, 0, nullptr, nullptr},
-};
-
-static const EnumPropertyItem rna_enum_node_terrain_simulate_items[] = {
-    {NODE_TERRAIN_SIM_SNOW, "SNOW", 0, "Snow", "Snow fall, melt and slope adhesion"},
-    {NODE_TERRAIN_SIM_SNOWFIELD, "SNOWFIELD", 0, "Snowfield", "Broad settled snow"},
-    {NODE_TERRAIN_SIM_DUSTING, "DUSTING", 0, "Dusting", "Thin dusting of snow or sediment"},
-    {NODE_TERRAIN_SIM_RIVERS, "RIVERS", 0, "Rivers", "Carve a drainage / river network"},
-    {NODE_TERRAIN_SIM_SEA, "SEA", 0, "Sea", "Water plane and coastal erosion"},
-    {NODE_TERRAIN_SIM_LAKE, "LAKE", 0, "Lake", "Fill basins into lakes"},
-    {NODE_TERRAIN_SIM_SEDIMENTS, "SEDIMENTS", 0, "Sediments", "Deposit in concavities"},
-    {NODE_TERRAIN_SIM_CRUMBLE, "CRUMBLE", 0, "Crumble", "Collapse from edges and convexity"},
-    {NODE_TERRAIN_SIM_GLACIER, "GLACIER", 0, "Glacier", "High-altitude glacial flow"},
-    {NODE_TERRAIN_SIM_ANASTOMOSIS,
-     "ANASTOMOSIS",
-     0,
-     "Anastomosis",
-     "Branching flow-style extraction"},
-    {0, nullptr, 0, nullptr, nullptr},
-};
-
-static const EnumPropertyItem rna_enum_node_terrain_modify_items[] = {
-    {NODE_TERRAIN_MOD_TERRACE, "TERRACE", 0, "Terrace", "Stepped terraces"},
-    {NODE_TERRAIN_MOD_STRATIFY, "STRATIFY", 0, "Stratify", "Broken rock strata"},
-    {NODE_TERRAIN_MOD_WARP, "WARP", 0, "Warp", "Domain warp"},
-    {NODE_TERRAIN_MOD_SLOPE_WARP, "SLOPE_WARP", 0, "Slope Warp", "Warp along slope"},
-    {NODE_TERRAIN_MOD_FOLD, "FOLD", 0, "Fold", "Tectonic-style folding"},
-    {NODE_TERRAIN_MOD_THERMAL_SHAPER, "THERMAL_SHAPER", 0, "Thermal Shaper", "Fast convexity/concavity"},
-    {NODE_TERRAIN_MOD_STEPS, "STEPS", 0, "Steps", "Hard steps"},
-    {NODE_TERRAIN_MOD_SANDSTONE, "SANDSTONE", 0, "Sandstone", "Layered sandstone"},
-    {NODE_TERRAIN_MOD_CLAMP, "CLAMP", 0, "Clamp", "Clamp height range"},
-    {NODE_TERRAIN_MOD_RECURVE, "RECURVE", 0, "Recurve", "Inflate / deflate by curvature"},
-    {0, nullptr, 0, nullptr, nullptr},
-};
-
-static const EnumPropertyItem rna_enum_node_terrain_derive_items[] = {
-    {NODE_TERRAIN_DRV_SLOPE, "SLOPE", 0, "Slope", "Slope mask"},
-    {NODE_TERRAIN_DRV_CURVATURE, "CURVATURE", 0, "Curvature", "Convex peaks and ridges"},
-    {NODE_TERRAIN_DRV_FLOW, "FLOW", 0, "Flow", "Local downhill flow"},
-    {NODE_TERRAIN_DRV_HEIGHT, "HEIGHT", 0, "Height", "Height range mask"},
-    {NODE_TERRAIN_DRV_PEAKS, "PEAKS", 0, "Peaks", "Peak isolation"},
-    {NODE_TERRAIN_DRV_OCCLUSION, "OCCLUSION", 0, "Occlusion", "Cavity / sedimentary occlusion"},
-    {NODE_TERRAIN_DRV_ANGLE, "ANGLE", 0, "Angle", "Aspect / facing mask"},
-    {NODE_TERRAIN_DRV_SOIL, "SOIL", 0, "Soil", "Soil that settles in concavities"},
-    {0, nullptr, 0, nullptr, nullptr},
-};
-
-static const EnumPropertyItem rna_enum_node_terrain_color_items[] = {
-    {NODE_TERRAIN_COL_SATMAP, "SATMAP", 0, "SatMap", "Satellite-style height + slope coloring"},
-    {NODE_TERRAIN_COL_WEATHERING, "WEATHERING", 0, "Weathering", "Dirt and wear in low slopes"},
-    {NODE_TERRAIN_COL_SUPERCOLOR, "SUPERCOLOR", 0, "Super Color", "Flow and peak variation"},
-    {NODE_TERRAIN_COL_WATERCOLOR, "WATERCOLOR", 0, "Water Color", "Colorize water bodies"},
-    {0, nullptr, 0, nullptr, nullptr},
-};
-
-static const EnumPropertyItem rna_enum_node_terrain_combine_items[] = {
-    {NODE_TERRAIN_CMB_MIX, "MIX", 0, "Mix", "Linear blend"},
-    {NODE_TERRAIN_CMB_ADD, "ADD", 0, "Add", "Add B onto A"},
-    {NODE_TERRAIN_CMB_SUBTRACT, "SUBTRACT", 0, "Subtract", "A minus B"},
-    {NODE_TERRAIN_CMB_MULTIPLY, "MULTIPLY", 0, "Multiply", "Multiply heights"},
-    {NODE_TERRAIN_CMB_MAX, "MAX", 0, "Max", "Keep the higher surface"},
-    {NODE_TERRAIN_CMB_MIN, "MIN", 0, "Min", "Keep the lower surface"},
-    {NODE_TERRAIN_CMB_SCREEN, "SCREEN", 0, "Screen", "Screen blend"},
-    {NODE_TERRAIN_CMB_OVERLAY, "OVERLAY", 0, "Overlay", "Overlay blend"},
-    {NODE_TERRAIN_CMB_HYPOT, "HYPOT", 0, "Hypot", "Hypotenuse combine"},
-    {0, nullptr, 0, nullptr, nullptr},
-};
-
 static const EnumPropertyItem rna_enum_node_tex_dimensions_items[] = {
     {1, "1D", 0, "1D", "Use the scalar value W as input"},
     {2, "2D", 0, "2D", "Use the 2D vector (X, Y) as input. The Z component is ignored."},
@@ -1029,82 +915,6 @@ static void def_fractal_primitive(BlenderRNA * /*brna*/, StructRNA *srna)
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_ShaderNode_socket_update");
 }
 
-static void def_terrain_enum(StructRNA *srna,
-                             const char *identifier,
-                             const char *ui_name,
-                             const char *ui_desc,
-                             const EnumPropertyItem *items)
-{
-  PropertyRNA *prop = RNA_def_property(srna, identifier, PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "custom1");
-  RNA_def_property_enum_items(prop, items);
-  RNA_def_property_ui_text(prop, ui_name, ui_desc);
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_ShaderNode_socket_update");
-}
-
-static void def_terrain_primitive(BlenderRNA * /*brna*/, StructRNA *srna)
-{
-  def_terrain_enum(srna,
-                   "primitive_type",
-                   "Type",
-                   "Terrain generator",
-                   rna_enum_node_terrain_primitive_items);
-}
-
-static void def_terrain_erosion(BlenderRNA * /*brna*/, StructRNA *srna)
-{
-  def_terrain_enum(srna,
-                   "erosion_type",
-                   "Type",
-                   "Hydraulic / thermal / hydro-fix variant",
-                   rna_enum_node_terrain_erosion_items);
-}
-
-static void def_terrain_simulate(BlenderRNA * /*brna*/, StructRNA *srna)
-{
-  def_terrain_enum(srna,
-                   "simulate_type",
-                   "Type",
-                   "Snow, water, debris or vegetation-style simulation",
-                   rna_enum_node_terrain_simulate_items);
-}
-
-static void def_terrain_modify(BlenderRNA * /*brna*/, StructRNA *srna)
-{
-  def_terrain_enum(srna,
-                   "modify_type",
-                   "Type",
-                   "Terrace, warp, fold and other modifiers",
-                   rna_enum_node_terrain_modify_items);
-}
-
-static void def_terrain_derive(BlenderRNA * /*brna*/, StructRNA *srna)
-{
-  def_terrain_enum(srna,
-                   "derive_type",
-                   "Type",
-                   "Mask derived from the heightfield",
-                   rna_enum_node_terrain_derive_items);
-}
-
-static void def_terrain_color(BlenderRNA * /*brna*/, StructRNA *srna)
-{
-  def_terrain_enum(srna,
-                   "color_type",
-                   "Type",
-                   "How to colorize the terrain",
-                   rna_enum_node_terrain_color_items);
-}
-
-static void def_terrain_combine(BlenderRNA * /*brna*/, StructRNA *srna)
-{
-  def_terrain_enum(srna,
-                   "combine_type",
-                   "Mode",
-                   "Heightfield blend mode",
-                   rna_enum_node_terrain_combine_items);
-}
-
 const EnumPropertyItem sh_tex_prop_interpolation_items[] = {
     {SHD_INTERP_LINEAR, "Linear", 0, "Linear", "Linear interpolation"},
     {SHD_INTERP_CLOSEST, "Closest", 0, "Closest", "No interpolation (sample closest texel)"},
@@ -1300,20 +1110,6 @@ static void def_image_camera_view(BlenderRNA * /*brna*/, StructRNA *srna)
       prop,
       "Annotations",
       "Include scene Annotation (grease pencil) strokes drawn in the 3D Viewport");
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
-}
-
-static void def_image_render_material(BlenderRNA * /*brna*/, StructRNA *srna)
-{
-  PropertyRNA *prop;
-
-  prop = RNA_def_property(srna, "material", PROP_POINTER, PROP_NONE);
-  RNA_def_property_pointer_sdna(prop, nullptr, "id");
-  RNA_def_property_struct_type(prop, "Material");
-  RNA_def_property_flag(prop, PROP_EDITABLE | PROP_ID_REFCOUNT);
-  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
-  RNA_def_property_ui_text(
-      prop, "Material", "Material temporarily assigned to a UV plane and rendered to Color");
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
 }
 
@@ -2340,6 +2136,18 @@ static void def_sh_tex_white_noise(BlenderRNA * /*brna*/, StructRNA *srna)
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_ShaderNode_socket_update");
 }
 
+static void def_sh_material(BlenderRNA * /*brna*/, StructRNA *srna)
+{
+  PropertyRNA *prop = RNA_def_property(srna, "material", PROP_POINTER, PROP_NONE);
+  RNA_def_property_pointer_sdna(prop, nullptr, "id");
+  RNA_def_property_struct_type(prop, "Material");
+  RNA_def_property_flag(prop, PROP_EDITABLE | PROP_ID_REFCOUNT);
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_ui_text(
+      prop, "Material", "Material whose shader node tree outputs are evaluated");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update_relations");
+}
+
 static void def_sh_object_transform(BlenderRNA * /*brna*/, StructRNA *srna)
 {
   PropertyRNA *prop = RNA_def_property(srna, "object", PROP_POINTER, PROP_NONE);
@@ -3114,6 +2922,7 @@ void def_geo_wrangle(BlenderRNA *brna, StructRNA *srna)
       {GEO_NODE_WRANGLE_FACE, "FACE", 0, "Face", "Run the script once per mesh face"},
       {GEO_NODE_WRANGLE_CORNER, "CORNER", 0, "Corner", "Run the script once per face corner"},
       {GEO_NODE_WRANGLE_CURVE, "CURVE", 0, "Curve", "Run the script once per curve/spline"},
+      {GEO_NODE_WRANGLE_BONE, "BONE", 0, "Bone", "Run the script once per armature bone"},
       {GEO_NODE_WRANGLE_INSTANCE, "INSTANCE", 0, "Instance", "Run the script once per instance"},
       {0, nullptr, 0, nullptr, nullptr},
   };
@@ -3302,7 +3111,8 @@ static void def_image_wrangle(BlenderRNA *brna, StructRNA *srna)
 
   {
     StructRNA *item_srna = RNA_def_struct(brna, "NodeImageWrangleInputItem", nullptr);
-    RNA_def_struct_ui_text(item_srna, "Image Wrangle Input Item", "");
+    RNA_def_struct_ui_text(
+        item_srna, "Image Wrangle Input Item", "Named Field input socket on an Image Wrangle node");
     RNA_def_struct_sdna(item_srna, "NodeShaderWrangleItem");
     rna_def_node_item_array_socket_item_common(item_srna, "ImageWrangleInputItemsAccessor", true);
   }
@@ -3310,7 +3120,7 @@ static void def_image_wrangle(BlenderRNA *brna, StructRNA *srna)
     StructRNA *items_srna = RNA_def_struct(brna, "NodeImageWrangleInputItems", nullptr);
     RNA_def_struct_sdna(items_srna, "bNode");
     RNA_def_struct_ui_text(
-        items_srna, "Input Items", "Wrangle inputs: compiled constants and images");
+        items_srna, "Input Items", "Named Field inputs accepting images or single values");
     rna_def_node_item_array_new_with_socket_and_name(
         items_srna, "NodeImageWrangleInputItem", "ImageWrangleInputItemsAccessor");
     rna_def_node_item_array_common_functions(
@@ -3318,7 +3128,8 @@ static void def_image_wrangle(BlenderRNA *brna, StructRNA *srna)
   }
   {
     StructRNA *item_srna = RNA_def_struct(brna, "NodeImageWrangleOutputItem", nullptr);
-    RNA_def_struct_ui_text(item_srna, "Image Wrangle Output Item", "");
+    RNA_def_struct_ui_text(
+        item_srna, "Image Wrangle Output Item", "Named output socket written by an Image Wrangle node");
     RNA_def_struct_sdna(item_srna, "NodeShaderWrangleItem");
     rna_def_node_item_array_socket_item_common(item_srna, "ImageWrangleOutputItemsAccessor", true);
   }
@@ -3351,6 +3162,8 @@ static void def_image_wrangle(BlenderRNA *brna, StructRNA *srna)
   prop = RNA_def_property(srna, "input_items", PROP_COLLECTION, PROP_NONE);
   RNA_def_property_collection_sdna(prop, nullptr, "input_items.items", "input_items.items_num");
   RNA_def_property_struct_type(prop, "NodeImageWrangleInputItem");
+  RNA_def_property_ui_text(
+      prop, "Input Items", "Named Field inputs read in code via @Name");
   RNA_def_property_srna(prop, "NodeImageWrangleInputItems");
 
   prop = RNA_def_property(srna, "output_items", PROP_COLLECTION, PROP_NONE);
@@ -3517,6 +3330,7 @@ void RNA_def_nodes_shader(BlenderRNA *brna)
   define("ShaderNode", "ShaderNodeLightPath");
   define("ShaderNode", "ShaderNodeMapping", def_sh_mapping);
   define("ShaderNode", "ShaderNodeMapRange", def_map_range);
+  define("ShaderNode", "ShaderNodeMaterial", def_sh_material);
   define("ShaderNode", "ShaderNodeMath", def_math);
   define("ShaderNode", "ShaderNodeMix", def_sh_mix);
   define("ShaderNode", "ShaderNodeMixRGB", def_mix_rgb);
@@ -3614,13 +3428,20 @@ void RNA_def_nodes_shader(BlenderRNA *brna)
   define("ImageNode", "ImageNodeDivergence");
   define("ImageNode", "ImageNodeFlip");
   define("ImageNode", "ImageNodeFFT");
+  define("ImageNode", "ImageNodeSetResolution");
+  define("ImageNode", "ImageNodeTextureTiling");
   define("ImageNode", "ImageNodeGradient");
   define("ImageNode", "ImageNodeIslandUV");
-  define("ImageNode", "ImageNodeIslandPadding");
   define("ImageNode", "ImageNodeHeightToNormal");
   define("ImageNode", "ImageNodeNormalToHeight");
+  define("ImageNode", "ImageNodeNormalBlend");
+  define("ImageNode", "ImageNodePointsFromBlobs");
+  define("ImageNode", "ImageNodeSegmentByConnectivity");
+  define("ImageNode", "ImageNodeStatisticsByID");
   define("ImageNode", "ImageNodePointStamp");
   define("ImageNode", "ImageNodeRasterizeGeometry");
+  define("ImageNode", "ImageNodeRasterizeCurves");
+  define("ImageNode", "ImageNodeRasterizeSetup");
   define("ImageNode", "ImageNodeGeoSDF");
   define("ImageNode", "ImageNodeSDFShape", def_sdf_shape);
   define("ImageNode", "ImageNodeFractalPrimitive", def_fractal_primitive);
@@ -3629,19 +3450,58 @@ void RNA_def_nodes_shader(BlenderRNA *brna)
   define("ImageNode", "ImageNodeWriteAtPixel");
   define("ImageNode", "ImageNodeHistogram", def_image_histogram);
   define("ImageNode", "ImageNodeCameraView", def_image_camera_view);
-  define("ImageNode", "ImageNodeRenderMaterial", def_image_render_material);
   define("ImageNode", "ImageNodeShaderToy", def_image_shadertoy);
   define("ImageNode", "ImageNodeWrangle", def_image_wrangle);
-  define("ImageNode", "ImageNodeTerrainPrimitive", def_terrain_primitive);
-  define("ImageNode", "ImageNodeTerrainErosion", def_terrain_erosion);
-  define("ImageNode", "ImageNodeTerrainSimulate", def_terrain_simulate);
-  define("ImageNode", "ImageNodeTerrainModify", def_terrain_modify);
-  define("ImageNode", "ImageNodeTerrainDerive", def_terrain_derive);
-  define("ImageNode", "ImageNodeTerrainColor", def_terrain_color);
-  define("ImageNode", "ImageNodeTerrainCombine", def_terrain_combine);
   define("ImageNode", "ImageNodeSceneTime");
   define("ImageNode", "ImageNodeSceneFrame"); /* alias of Scene Time */
   define("ImageNode", "ImageNodeFileOutput");
+  define("ImageNode", "ImageNodePyroSimOutput");
+  define("ImageNode", "ImageNodeFlowSimOutput");
+  define("ImageNode", "ImageNodeReactionDiffusionOutput");
+  define("ImageNode", "ImageNodeRippleOutput");
+  define("ImageNode", "ImageNodeAttrSampleAdjacency");
+  define("ImageNode", "ImageNodeBend");
+  define("ImageNode", "ImageNodeCompare");
+  define("ImageNode", "ImageNodeCurl");
+  define("ImageNode", "ImageNodeCurvature");
+  define("ImageNode", "ImageNodeDenoiseTVD");
+  define("ImageNode", "ImageNodeDistortAdjacency");
+  define("ImageNode", "ImageNodeEikonal");
+  define("ImageNode", "ImageNodeExtrapolateAdjacency");
+  define("ImageNode", "ImageNodeExtrapolatePixels");
+  define("ImageNode", "ImageNodeFillConnected");
+  define("ImageNode", "ImageNodeFilterFrequencies");
+  define("ImageNode", "ImageNodeFlowBlock");
+  define("ImageNode", "ImageNodeFont");
+  define("ImageNode", "ImageNodeGeoToAdjacency");
+  define("ImageNode", "ImageNodeHeightToAO");
+  define("ImageNode", "ImageNodeHeightToCaustics");
+  define("ImageNode", "ImageNodeHeightToShadow");
+  define("ImageNode", "ImageNodeLatticeDeform");
+  define("ImageNode", "ImageNodeNonDivergent");
+  define("ImageNode", "ImageNodeOceanEvaluate");
+  define("ImageNode", "ImageNodeOceanSpectrum");
+  define("ImageNode", "ImageNodePolarCoordinates");
+  define("ImageNode", "ImageNodePrefixSum");
+  define("ImageNode", "ImageNodePyroAdvect");
+  define("ImageNode", "ImageNodePyroBuoyancy");
+  define("ImageNode", "ImageNodePyroCombustion");
+  define("ImageNode", "ImageNodePyroDissipate");
+  define("ImageNode", "ImageNodePyroDisturbance");
+  define("ImageNode", "ImageNodePyroEmit");
+  define("ImageNode", "ImageNodePyroLight");
+  define("ImageNode", "ImageNodePyroTurbulence");
+  define("ImageNode", "ImageNodeReactionDiffusion");
+  define("ImageNode", "ImageNodeRipple");
+  define("ImageNode", "ImageNodeSmoothFill");
+  define("ImageNode", "ImageNodeSolvePoisson");
+  define("ImageNode", "ImageNodeSpaceTransformAdjacency");
+  define("ImageNode", "ImageNodeSphereSample");
+  define("ImageNode", "ImageNodeStarGlow");
+  define("ImageNode", "ImageNodeStreakBlur");
+  define("ImageNode", "ImageNodeSwirl");
+  define("ImageNode", "ImageNodeTimeShift");
+  define("ImageNode", "ImageNodeTransform3D");
 
   /* clang-format on */
 }

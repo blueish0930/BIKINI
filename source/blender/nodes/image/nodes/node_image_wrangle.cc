@@ -7,17 +7,19 @@
  *
  * Image Wrangle (GPU Texture Editor): VEX code that runs once per pixel as a compute shader.
  *
- * Used like the Shader Wrangle: the sockets of the Field panel are images that the code reads
- * like variables, by the name of the socket, an output is written by assigning its name, and
- * Compile creates the single values of the Constant panel from chf/chi/chv/chb/chc.
+ * Used like the Shader Wrangle: read Field sockets with `@Name` or a typed attribute prefix.
+ * Field sockets accept images and single values. Write an output by assigning its name.
  *
  * The values of the pixel the code runs on are read and written with `@`, like attributes:
  * `@ix`, `@iy`, `@X`, `@Y`, `@uv` and `@P`, and the size of the image `@resx` and `@resy`
  * (see #builtin_names). There is no geometry, so any other `@name` is an error, and so is a
  * name without `@` that is neither a socket nor a declared variable.
  *
- * The name of an image input is its value at the pixel the code runs on. Any other pixel is
- * `pixel(name, x, y)`, with integer coordinates that are clamped to the image.
+ * `pixel(name, x, y)` reads one integer texel; `buffer(name, x, y)` bilinearly samples
+ * the same native raster in floating point pixel coordinates. Both clamp by default;
+ * `buffer(name, x, y, "repeat")` wraps across the texture boundary.
+ * `setpixel(output, x, y, value [, mode])` writes to an arbitrary pixel of an output
+ * (`"set"`, `"sum"`, `"min"`, or `"max"`).
  */
 
 #include <algorithm>
@@ -26,8 +28,9 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
-#include <optional>
 #include <string>
+
+#include <fmt/format.h>
 
 #include "MEM_guardedalloc.h"
 
@@ -42,6 +45,7 @@
 #include "BLI_vector.hh"
 
 #include "BKE_context.hh"
+#include "BKE_main.hh"
 #include "BKE_node.hh"
 #include "BKE_node_runtime.hh"
 #include "BKE_node_tree_update.hh"
@@ -58,6 +62,8 @@
 #include "ED_screen.hh"
 
 #include "GPU_shader.hh"
+#include "GPU_state.hh"
+#include "GPU_storage_buffer.hh"
 #include "GPU_texture.hh"
 
 #include "WM_api.hh"
@@ -203,6 +209,18 @@ static void collect_matches(const StringRef token,
   r_all.clear();
   r_matches.clear();
   vex::gather_completions(r_owned, r_all, true);
+  using expression::CompletionCategory;
+  using expression::CompletionKind;
+  r_all.append({"pixel", "Image", CompletionCategory::Float, CompletionKind::Function, "pixel",
+                "pixel(input, int x, int y)", true});
+  r_all.append({"buffer", "Image", CompletionCategory::Float, CompletionKind::Function, "buffer",
+                "buffer(input, float x, float y [, \"repeat\"])", true});
+  r_all.append({"setpixel", "Image", CompletionCategory::Float, CompletionKind::Function, "setpixel",
+                "setpixel(output, int x, int y, value [, \"set\"|\"sum\"|\"min\"|\"max\"])", true});
+  r_all.append({"image_width", "Image", CompletionCategory::Variable, CompletionKind::Function,
+                "image_width", "image_width(input)", true});
+  r_all.append({"image_height", "Image", CompletionCategory::Variable, CompletionKind::Function,
+                "image_height", "image_height(input)", true});
   for (const expression::CompletionItem &item : r_all) {
     if (item_matches_token(item, token, is_member, show_all)) {
       r_matches.append(&item);
@@ -437,7 +455,7 @@ static Vector<vex::PredeclaredName> wrangle_names(const bNode &node)
         continue;
       }
       names.append(
-          {item.name, socket_to_vex_type(eNodeSocketDatatype(item.socket_type)), false});
+          {item.name, socket_to_vex_type(eNodeSocketDatatype(item.socket_type)), false, true});
     }
   }
   for (const BuiltinName &builtin : builtin_names) {
@@ -449,7 +467,29 @@ static Vector<vex::PredeclaredName> wrangle_names(const bNode &node)
 static vex::CompileOutput wrangle_compile(const bNode &node, const char *code)
 {
   const Vector<vex::PredeclaredName> names = wrangle_names(node);
-  return vex::compile_image_wrangle(code ? code : "", names);
+  vex::CompileOutput compiled = vex::compile_image_wrangle(code ? code : "", names);
+  if (!compiled.program || compiled.program->gpu_ch.is_empty()) {
+    return compiled;
+  }
+  const NodeShaderWrangle &storage = node_storage(node);
+  for (const vex::Program::GpuCh &channel : compiled.program->gpu_ch) {
+    bool legacy = false;
+    for (const int i : IndexRange(storage.input_items.items_num)) {
+      const NodeShaderWrangleItem &item = storage.input_items.items[i];
+      if (shader_wrangle_item_kind(item) == SH_NODE_WRANGLE_ITEM_CONSTANT && item.name &&
+          channel.name == item.name)
+      {
+        legacy = true;
+        break;
+      }
+    }
+    if (!legacy) {
+      compiled.program.reset();
+      compiled.error = "Read '" + channel.name + "' through a Field input with @" + channel.name;
+      break;
+    }
+  }
+  return compiled;
 }
 
 /** \a arg is the node, the types of its sockets decide what the code means. */
@@ -556,131 +596,6 @@ static void wrangle_fix_vector_socket_dimensions(bNode &node)
 /** \name Channel scan / Compile
  * \{ */
 
-struct ChannelParmRef {
-  std::string name;
-  eNodeSocketDatatype type = SOCK_FLOAT;
-};
-
-static bool wrangle_is_ident_char(const char c)
-{
-  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
-}
-
-static std::optional<eNodeSocketDatatype> wrangle_channel_fn_type(const StringRef ident)
-{
-  if (ident == "chf" || ident == "ch") {
-    return SOCK_FLOAT;
-  }
-  if (ident == "chi") {
-    return SOCK_INT;
-  }
-  if (ident == "chv") {
-    return SOCK_VECTOR;
-  }
-  if (ident == "chb") {
-    return SOCK_BOOLEAN;
-  }
-  if (ident == "chc") {
-    return SOCK_RGBA;
-  }
-  return std::nullopt;
-}
-
-static Vector<ChannelParmRef> wrangle_scan_channel_parms(const StringRef src)
-{
-  Vector<ChannelParmRef> out;
-  const int n = int(src.size());
-  int i = 0;
-  while (i < n) {
-    if (src[i] == '/' && i + 1 < n && src[i + 1] == '/') {
-      i += 2;
-      while (i < n && src[i] != '\n') {
-        i++;
-      }
-      continue;
-    }
-    if (src[i] == '/' && i + 1 < n && src[i + 1] == '*') {
-      i += 2;
-      while (i + 1 < n && !(src[i] == '*' && src[i + 1] == '/')) {
-        i++;
-      }
-      i = std::min(i + 2, n);
-      continue;
-    }
-    if (src[i] == '"' || src[i] == '\'') {
-      const char q = src[i];
-      i++;
-      while (i < n && src[i] != q) {
-        if (src[i] == '\\' && i + 1 < n) {
-          i += 2;
-        }
-        else {
-          i++;
-        }
-      }
-      if (i < n) {
-        i++;
-      }
-      continue;
-    }
-    if (wrangle_is_ident_char(src[i]) && (i == 0 || !wrangle_is_ident_char(src[i - 1]))) {
-      const int ident_start = i;
-      while (i < n && wrangle_is_ident_char(src[i])) {
-        i++;
-      }
-      const StringRef ident = src.substr(ident_start, i - ident_start);
-      const std::optional<eNodeSocketDatatype> type = wrangle_channel_fn_type(ident);
-      if (!type) {
-        continue;
-      }
-      int j = i;
-      while (j < n && ELEM(src[j], ' ', '\t')) {
-        j++;
-      }
-      if (j >= n || src[j] != '(') {
-        continue;
-      }
-      j++;
-      while (j < n && ELEM(src[j], ' ', '\t')) {
-        j++;
-      }
-      if (j >= n || (src[j] != '"' && src[j] != '\'')) {
-        continue;
-      }
-      const char q = src[j];
-      j++;
-      std::string inner;
-      while (j < n && src[j] != q) {
-        if (src[j] == '\\' && j + 1 < n) {
-          inner += src[j + 1];
-          j += 2;
-        }
-        else {
-          inner += src[j];
-          j++;
-        }
-      }
-      if (j >= n || inner.empty()) {
-        continue;
-      }
-      i = j + 1;
-      bool seen = false;
-      for (const ChannelParmRef &prev : out) {
-        if (prev.name == inner) {
-          seen = true;
-          break;
-        }
-      }
-      if (!seen) {
-        out.append({std::move(inner), *type});
-      }
-      continue;
-    }
-    i++;
-  }
-  return out;
-}
-
 static void wrangle_commit_run_code(NodeShaderWrangle &storage)
 {
   const char *code = storage.code ? storage.code : "";
@@ -695,75 +610,8 @@ static wmOperatorStatus wrangle_compile_exec(bContext *C, wmOperator *op)
   if (!node_ptr) {
     return OPERATOR_CANCELLED;
   }
-  bNodeTree *ntree = reinterpret_cast<bNodeTree *>(node_ptr.owner_id);
   bNode &node = *static_cast<bNode *>(node_ptr.data);
-  NodeShaderWrangle &storage = node_storage(node);
-  wrangle_commit_run_code(storage);
-  const char *code = storage.code ? storage.code : "";
-  const Vector<ChannelParmRef> wanted = wrangle_scan_channel_parms(code);
-
-  socket_items::SocketItemsRef ref = ImageWrangleInputItemsAccessor::get_items_from_node(node);
-  if (*ref.items_num > 0) {
-    dna::array::remove_if<NodeShaderWrangleItem>(
-        ref.items,
-        ref.items_num,
-        [&](const NodeShaderWrangleItem &item) -> bool {
-          if (shader_wrangle_item_kind(item) != SH_NODE_WRANGLE_ITEM_CONSTANT) {
-            return false;
-          }
-          if (item.name == nullptr || item.name[0] == '\0') {
-            return true;
-          }
-          for (const ChannelParmRef &parm : wanted) {
-            if (parm.name == item.name) {
-              return false;
-            }
-          }
-          return true;
-        },
-        ImageWrangleInputItemsAccessor::destruct_item);
-  }
-  if (ref.active_index) {
-    *ref.active_index = std::clamp(*ref.active_index, 0, std::max(*ref.items_num - 1, 0));
-  }
-
-  for (const ChannelParmRef &parm : wanted) {
-    socket_items::SocketItemsRef live = ImageWrangleInputItemsAccessor::get_items_from_node(node);
-    NodeShaderWrangleItem *existing = nullptr;
-    bool name_taken = false;
-    for (const int i : IndexRange(*live.items_num)) {
-      NodeShaderWrangleItem &item = (*live.items)[i];
-      if (!(item.name && parm.name == item.name)) {
-        continue;
-      }
-      if (shader_wrangle_item_kind(item) == SH_NODE_WRANGLE_ITEM_CONSTANT) {
-        existing = &item;
-      }
-      else {
-        name_taken = true;
-      }
-      break;
-    }
-    if (existing) {
-      existing->socket_type = parm.type;
-      existing->kind = SH_NODE_WRANGLE_ITEM_CONSTANT;
-      continue;
-    }
-    if (name_taken) {
-      continue;
-    }
-    NodeShaderWrangleItem *item =
-        socket_items::add_item_with_socket_type_and_name<ImageWrangleInputItemsAccessor>(
-            *ntree, node, parm.type, parm.name.c_str());
-    if (item) {
-      MEM_delete(item->name);
-      item->name = BLI_strdup(parm.name.c_str());
-      item->kind = SH_NODE_WRANGLE_ITEM_CONSTANT;
-    }
-  }
-
-  nodes::remove_unlinked_shader_wrangle_field_items(*ntree, node);
-
+  wrangle_commit_run_code(node_storage(node));
   socket_items::ops::update_after_node_change(C, node_ptr);
   return OPERATOR_FINISHED;
 }
@@ -790,6 +638,20 @@ static void wrangle_draw_message(ui::Layout &layout, const StringRef text, const
   }
   if (red) {
     layout.red_alert_set(false);
+  }
+}
+
+static void wrangle_draw_compile_status(ui::Layout &layout, const bNode &node, const char *code)
+{
+  const vex::CompileOutput compiled = wrangle_compile(node, code);
+  if (!compiled.program && !compiled.error.empty()) {
+    wrangle_draw_message(layout, compiled.error, ICON_ERROR, true);
+  }
+  else if (compiled.program && !compiled.program->gpu_ok && !compiled.program->gpu_error.empty()) {
+    wrangle_draw_message(layout, compiled.program->gpu_error, ICON_ERROR, true);
+  }
+  else if (!compiled.warning.empty()) {
+    wrangle_draw_message(layout, compiled.warning, ICON_INFO, false);
   }
 }
 
@@ -865,13 +727,7 @@ static void node_layout(ui::Layout &layout, bContext * /*C*/, PointerRNA *ptr)
   wrangle_apply_code_editor_flags(block, buttons_before, &node);
   const char *code = storage.code ? storage.code : "";
   if (code[0] != '\0') {
-    const vex::CompileOutput compiled = wrangle_compile(node, code);
-    if (!compiled.program && !compiled.error.empty()) {
-      wrangle_draw_message(layout, compiled.error, ICON_ERROR, true);
-    }
-    else if (!compiled.warning.empty()) {
-      wrangle_draw_message(layout, compiled.warning, ICON_INFO, false);
-    }
+    wrangle_draw_compile_status(layout, node, code);
   }
 }
 
@@ -881,10 +737,8 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.allow_any_socket_order();
   b.add_default_layout();
 
-  auto &constant_panel = b.add_panel("Constant"_ustr)
-                             .description("Single values from chf/chi/chv/chb/chc created by Compile");
   auto &field_panel = b.add_panel("Field"_ustr).description(
-      "Images read per pixel; the code uses the name of the socket");
+      "Inputs captured as named attributes; read with @Name or a typed prefix such as f@ or v@");
 
   const bNodeTree *tree = b.tree_or_null();
   if (bNode *node_mut = const_cast<bNode *>(b.node_or_null())) {
@@ -920,27 +774,13 @@ static void node_declare(NodeDeclarationBuilder &b)
 
     for (const int i : IndexRange(storage.input_items.items_num)) {
       const NodeShaderWrangleItem &item = storage.input_items.items[i];
-      if (shader_wrangle_item_kind(item) != SH_NODE_WRANGLE_ITEM_CONSTANT) {
-        continue;
-      }
-      const eNodeSocketDatatype socket_type = eNodeSocketDatatype(item.socket_type);
-      const UString identifier{ImageWrangleInputItemsAccessor::socket_identifier_for_item(item)};
-      const UString name{item.name ? item.name : ""};
-      constant_panel.add_input(socket_type, name, identifier)
-          .socket_name_ptr(&tree->id, *ImageWrangleInputItemsAccessor::item_srna, &item, "name")
-          .structure_type(StructureType::Single);
-    }
-
-    for (const int i : IndexRange(storage.input_items.items_num)) {
-      const NodeShaderWrangleItem &item = storage.input_items.items[i];
-      if (shader_wrangle_item_kind(item) != SH_NODE_WRANGLE_ITEM_FIELD) {
-        continue;
-      }
       const eNodeSocketDatatype socket_type = eNodeSocketDatatype(item.socket_type);
       const UString identifier{ImageWrangleFieldItemsAccessor::socket_identifier_for_item(item)};
       const UString name{item.name ? item.name : ""};
       field_panel.add_input(socket_type, name, identifier)
-          .structure_type(StructureType::Dynamic)
+          .description("Input captured as a named attribute or uniform; read in code with @Name")
+          .structure_type(shader_wrangle_item_kind(item) == SH_NODE_WRANGLE_ITEM_CONSTANT ?
+                              StructureType::Single : StructureType::Dynamic)
           .socket_name_ptr(&tree->id, *ImageWrangleFieldItemsAccessor::item_srna, &item, "name")
           .custom_draw([i](CustomSocketDrawParams &params) {
             socket_items::ui::draw_item_socket_with_remove<ImageWrangleFieldItemsAccessor>(params,
@@ -1051,18 +891,6 @@ static void node_extra_info(NodeExtraInfoParams &parameters)
   }
 }
 
-static void node_update(bNodeTree *ntree, bNode *node)
-{
-  if (ntree == nullptr || node == nullptr || node->storage == nullptr) {
-    return;
-  }
-  const int before = node_storage(*node).input_items.items_num;
-  nodes::remove_unlinked_shader_wrangle_field_items(*ntree, *node);
-  if (node_storage(*node).input_items.items_num != before) {
-    nodes::update_node_declaration_and_sockets(*ntree, *node);
-  }
-}
-
 static bool node_insert_link(bke::NodeInsertLinkParams &params)
 {
   bNodeSocket *sock = nullptr;
@@ -1102,6 +930,7 @@ static bool node_insert_link(bke::NodeInsertLinkParams &params)
 struct WrangleEditPopupArg {
   bNode *node = nullptr;
   bNodeTree *ntree = nullptr;
+  uint32_t ntree_session_uid = 0;
   int32_t node_identifier = 0;
   TextboxState editor_state;
   ui::CodeSearchState search;
@@ -1110,13 +939,28 @@ struct WrangleEditPopupArg {
   float font_pt = 0.0f;
 };
 
-static bNode *wrangle_live_edit_node(WrangleEditPopupArg *arg)
+static bNode *wrangle_live_edit_node(bContext *C, WrangleEditPopupArg *arg)
 {
-  if (!arg || !arg->ntree || arg->node_identifier <= 0) {
+  if (!arg || arg->ntree_session_uid == 0 || arg->node_identifier <= 0) {
+    return nullptr;
+  }
+  Main *bmain = C ? CTX_data_main(C) : nullptr;
+  bNodeTree *live_tree = nullptr;
+  if (bmain != nullptr) {
+    for (bNodeTree &ntree : bmain->nodetrees) {
+      if (ntree.id.session_uid == arg->ntree_session_uid) {
+        live_tree = &ntree;
+        break;
+      }
+    }
+  }
+  arg->ntree = live_tree;
+  if (live_tree == nullptr) {
+    arg->node = nullptr;
     return nullptr;
   }
   /* Node delete frees storage; the popup keeps `arg->node` across redraws. */
-  bNode *node = arg->ntree->node_by_id(arg->node_identifier);
+  bNode *node = live_tree->node_by_id(arg->node_identifier);
   arg->node = node;
   return node;
 }
@@ -1124,10 +968,10 @@ static bNode *wrangle_live_edit_node(WrangleEditPopupArg *arg)
 static ui::Block *wrangle_edit_popup(bContext *C, ARegion *region, void *arg_v)
 {
   WrangleEditPopupArg *arg = static_cast<WrangleEditPopupArg *>(arg_v);
-  if (!arg || !arg->ntree) {
+  if (!arg) {
     return nullptr;
   }
-  bNode *live_node = wrangle_live_edit_node(arg);
+  bNode *live_node = wrangle_live_edit_node(C, arg);
   if (!live_node || !live_node->storage) {
     ui::Block *gone = ui::block_begin(
         C, region, "image_wrangle_code_editor", ui::EmbossType::Emboss);
@@ -1223,12 +1067,8 @@ static ui::Block *wrangle_edit_popup(bContext *C, ARegion *region, void *arg_v)
   ui::code_editor_draw_tools(layout, tools_ptr, arg->search, arg->editor_state);
 
   const char *code = storage.code ? storage.code : "";
-  const vex::CompileOutput compiled = wrangle_compile(*live_node, code);
-  if (!compiled.program && !compiled.error.empty()) {
-    wrangle_draw_message(layout, compiled.error, ICON_ERROR, true);
-  }
-  else if (!compiled.warning.empty()) {
-    wrangle_draw_message(layout, compiled.warning, ICON_INFO, false);
+  if (code[0] != '\0') {
+    wrangle_draw_compile_status(layout, *live_node, code);
   }
 
   PointerRNA node_ptr = RNA_pointer_create_discrete(&arg->ntree->id, RNA_Node, live_node);
@@ -1256,6 +1096,7 @@ static wmOperatorStatus wrangle_edit_invoke(bContext *C, wmOperator *op, const w
   WrangleEditPopupArg *arg = MEM_new<WrangleEditPopupArg>(__func__);
   arg->node = static_cast<bNode *>(node_ptr.data);
   arg->ntree = reinterpret_cast<bNodeTree *>(node_ptr.owner_id);
+  arg->ntree_session_uid = arg->ntree ? arg->ntree->id.session_uid : 0;
   arg->node_identifier = arg->node ? arg->node->identifier : 0;
   ui::wrangle_editor_state_load(arg->editor_state);
   ui::popup_block_invoke(C, wrangle_edit_popup, arg, wrangle_edit_popup_free);
@@ -1397,6 +1238,7 @@ struct InputBinding {
   std::string resource;
   ResultType type = ResultType::Float;
   bool is_texture = false;
+  bool native = false;
   /** Integers and booleans are read from integer textures and constants. */
   bool is_int = false;
 };
@@ -1409,11 +1251,17 @@ struct OutputBinding {
   vex::Type source_type = vex::Type::Float;
   std::string resource;
   bool is_int = false;
+  bool writes_pixels = false;
+  vex::Program::PixelWriteMode write_mode = vex::Program::PixelWriteMode::Set;
+  std::string atomic_buf_name;
+  int atomic_slot = -1;
+  int atomic_channels = 0;
 };
 
-static std::string glsl_input_value(const InputBinding &binding)
+static std::string glsl_input_value(const InputBinding &binding,
+                                    const StringRef coordinates = "texel")
 {
-  const std::string fetch = "texelFetch(" + binding.resource + ", texel, 0)";
+  const std::string fetch = "texelFetch(" + binding.resource + ", " + coordinates + ", 0)";
   if (binding.is_int) {
     const std::string value = binding.is_texture ? fetch + ".x" : binding.resource;
     if (binding.target_type == vex::Type::Int) {
@@ -1445,13 +1293,14 @@ static std::string glsl_input_value(const InputBinding &binding)
   return glsl_value_from_rgba(rgba, binding.target_type);
 }
 
-static std::string glsl_output_store(const OutputBinding &binding)
+static std::string glsl_output_store(const OutputBinding &binding,
+                                     const StringRef coordinates = "texel")
 {
   const std::string rgba = binding.source.empty() ?
                                "vec4(0.0, 0.0, 0.0, 1.0)" :
                                glsl_rgba_from_value(binding.source, binding.source_type);
   if (!binding.is_int) {
-    return "  imageStore(" + binding.resource + ", texel, " + rgba + ");\n";
+    return "  imageStore(" + binding.resource + ", " + coordinates + ", " + rgba + ");\n";
   }
   std::string value = "int((" + rgba + ").x)";
   if (!binding.source.empty() && binding.source_type == vex::Type::Int) {
@@ -1460,7 +1309,7 @@ static std::string glsl_output_store(const OutputBinding &binding)
   else if (!binding.source.empty() && binding.source_type == vex::Type::Bool) {
     value = "int(" + binding.source + ")";
   }
-  return "  imageStore(" + binding.resource + ", texel, ivec4(" + value + "));\n";
+  return "  imageStore(" + binding.resource + ", " + coordinates + ", ivec4(" + value + "));\n";
 }
 
 static float4 single_value_rgba(const Result &result)
@@ -1565,7 +1414,8 @@ static const CachedShader &wrangle_shader_ensure(const std::string &source,
     signature += output.resource + ":" +
                  std::to_string(int(Result::gpu_texture_format(output.result->type(),
                                                                output.result->precision()))) +
-                 ";";
+                 ":m" + std::to_string(int(output.write_mode)) + ":s" +
+                 std::to_string(output.atomic_slot) + ";";
   }
   const uint64_t key = get_default_hash(StringRef(signature));
   std::lock_guard lock(shader_cache_mutex());
@@ -1593,12 +1443,18 @@ static const CachedShader &wrangle_shader_ensure(const std::string &source,
   }
   int image_slot = 0;
   for (const OutputBinding &output : outputs) {
-    names.push_back(output.resource);
-    info.image(image_slot++,
-               Result::gpu_texture_format(output.result->type(), output.result->precision()),
-               Qualifier::write,
-               output.is_int ? ImageReadWriteType::Int2D : ImageReadWriteType::Float2D,
-               names.back());
+    if (output.atomic_slot >= 0) {
+      names.push_back(output.atomic_buf_name + "[]");
+      info.storage_buf(output.atomic_slot, Qualifier::read_write, "uint", names.back());
+    }
+    else {
+      names.push_back(output.resource);
+      info.image(image_slot++,
+                 Result::gpu_texture_format(output.result->type(), output.result->precision()),
+                 Qualifier::write,
+                 output.is_int ? ImageReadWriteType::Int2D : ImageReadWriteType::Float2D,
+                 names.back());
+    }
   }
   info.typedef_source_generated = vex::gpu_glsl_array_struct();
   info.compute_source_generated = source;
@@ -1616,6 +1472,109 @@ static const CachedShader &wrangle_shader_ensure(const std::string &source,
     const std::string log = clean_compile_log(GPU_shader_get_last_compile_error());
     cached.error = log.empty() ? "The wrangle shader failed to compile" :
                                  "The wrangle shader failed to compile:\n" + log;
+  }
+  shader_cache().add(key, std::move(cached));
+  return shader_cache().lookup(key);
+}
+
+static const CachedShader &wrangle_atomic_resolve_shader_ensure(
+    const gpu::TextureFormat format,
+    const bool is_int,
+    const int channels,
+    const vex::Program::PixelWriteMode mode)
+{
+  const std::string signature = "wr_atomic_resolve:" + std::to_string(int(format)) + ":" +
+                                (is_int ? "i" : "f") + ":" + std::to_string(channels) + ":" +
+                                std::to_string(int(mode));
+  const uint64_t key = get_default_hash(StringRef(signature));
+  std::lock_guard lock(shader_cache_mutex());
+  if (const CachedShader *cached = shader_cache().lookup_ptr(key)) {
+    return *cached;
+  }
+
+  std::string src;
+  if (!is_int && ELEM(mode, vex::Program::PixelWriteMode::Min, vex::Program::PixelWriteMode::Max)) {
+    src += "float wr_ordered_to_float(uint o)\n{\n"
+           "  uint u = (o & 0x80000000u) != 0u ? (o & 0x7FFFFFFFu) : ~o;\n"
+           "  return uintBitsToFloat(u);\n"
+           "}\n";
+  }
+  src += "void main()\n{\n"
+         "  ivec2 texel = ivec2(gl_GlobalInvocationID.xy);\n"
+         "  if (texel.x >= wr_size.x || texel.y >= wr_size.y) { return; }\n"
+         "  int base = (texel.y * wr_size.x + texel.x) * " +
+         std::to_string(channels) + ";\n";
+  if (is_int) {
+    if (mode == vex::Program::PixelWriteMode::Sum) {
+      src += "  int v = int(wr_src[base]);\n";
+    }
+    else if (mode == vex::Program::PixelWriteMode::Max) {
+      src += "  uint o = wr_src[base];\n"
+             "  int v = (o == 0u) ? 0 : int(o ^ 0x80000000u);\n";
+    }
+    else {
+      src += "  uint o = wr_src[base];\n"
+             "  int v = (o == 0u) ? 0 : int((~o) ^ 0x80000000u);\n";
+    }
+    src += "  imageStore(wr_dst, texel, ivec4(v));\n";
+  }
+  else if (channels == 1) {
+    if (mode == vex::Program::PixelWriteMode::Sum) {
+      src += "  float v = uintBitsToFloat(wr_src[base]);\n";
+    }
+    else if (mode == vex::Program::PixelWriteMode::Max) {
+      src += "  uint o = wr_src[base];\n"
+             "  float v = (o == 0u) ? 0.0 : wr_ordered_to_float(o);\n";
+    }
+    else {
+      src += "  uint o = wr_src[base];\n"
+             "  float v = (o == 0u) ? 0.0 : wr_ordered_to_float(~o);\n";
+    }
+    src += "  imageStore(wr_dst, texel, vec4(v, v, v, 1.0));\n";
+  }
+  else {
+    src += "  vec4 val = vec4(0.0);\n"
+           "  for (int c = 0; c < 4; c++) {\n"
+           "    uint o = wr_src[base + c];\n";
+    if (mode == vex::Program::PixelWriteMode::Sum) {
+      src += "    val[c] = uintBitsToFloat(o);\n";
+    }
+    else if (mode == vex::Program::PixelWriteMode::Max) {
+      src += "    val[c] = (o == 0u) ? 0.0 : wr_ordered_to_float(o);\n";
+    }
+    else {
+      src += "    val[c] = (o == 0u) ? 0.0 : wr_ordered_to_float(~o);\n";
+    }
+    src += "  }\n"
+           "  imageStore(wr_dst, texel, val);\n";
+  }
+  src += "}\n";
+
+  using namespace blender::gpu::shader;
+  ShaderCreateInfo info("pyGPU_Shader");
+  info.local_group_size(16, 16);
+  info.push_constant(Type::int2_t, "wr_size");
+  info.storage_buf(0, Qualifier::read, "uint", "wr_src[]");
+  info.image(0,
+             format,
+             Qualifier::write,
+             is_int ? ImageReadWriteType::Int2D : ImageReadWriteType::Float2D,
+             "wr_dst");
+  info.compute_source_generated = src;
+
+  CachedShader cached;
+  GPU_shader_clear_last_compile_error();
+  try {
+    cached.shader = GPU_shader_create_from_info_python(
+        reinterpret_cast<const GPUShaderCreateInfo *>(&info));
+  }
+  catch (const std::exception &) {
+    cached.shader = nullptr;
+  }
+  if (cached.shader == nullptr) {
+    const std::string log = clean_compile_log(GPU_shader_get_last_compile_error());
+    cached.error = log.empty() ? "The wrangle atomic resolve shader failed to compile" :
+                                 "The wrangle atomic resolve shader failed to compile:\n" + log;
   }
   shader_cache().add(key, std::move(cached));
   return shader_cache().lookup(key);
@@ -1641,19 +1600,45 @@ class WrangleOperation : public NodeOperation {
  public:
   using NodeOperation::NodeOperation;
 
-  /** Without an image to take the size from, the node fills the resolution of the editor. */
+  void evaluate_input_processors() override
+  {
+    const NodeShaderWrangle &storage = node_storage(this->node());
+    const vex::CompileOutput compiled = wrangle_compile(this->node(), wrangle_live_code(storage));
+    if (compiled.program) {
+      for (const bNodeSocket &socket : this->node().inputs) {
+        if (!is_socket_available(&socket) || !this->has_input(socket.identifier)) {
+          continue;
+        }
+        const auto *item = find_item(storage.input_items, socket.identifier, false);
+        if (item && item->name &&
+            compiled.program->gpu_pixel_inputs.contains(wrangle_canonical_name(item->name)))
+        {
+          this->get_input_descriptor(socket.identifier).realization_mode = InputRealizationMode::None;
+        }
+      }
+    }
+    NodeOperation::evaluate_input_processors();
+  }
+
   Domain compute_domain() override
   {
+    const Domain *largest = nullptr;
+    int64_t largest_area = 0;
     for (const bNodeSocket &socket : this->node().inputs) {
-      if (!is_socket_available(&socket)) {
+      if (!is_socket_available(&socket) || !this->has_input(socket.identifier)) {
         continue;
       }
       const Result &input = this->get_input(socket.identifier);
       if (input.is_allocated() && !input.is_single_value()) {
-        return NodeOperation::compute_domain();
+        const int2 size = input.domain().data_size;
+        const int64_t area = int64_t(size.x) * size.y;
+        if (area > largest_area) {
+          largest_area = area;
+          largest = &input.domain();
+        }
       }
     }
-    return this->context().get_compositing_domain();
+    return largest ? *largest : this->context().get_compositing_domain();
   }
 
   void execute() override
@@ -1690,29 +1675,30 @@ class WrangleOperation : public NodeOperation {
     };
 
     if (!this->context().use_gpu()) {
-      fail("The Wrangle node runs as a shader and needs a GPU");
+      fail(TIP_("The Wrangle node runs as a shader and needs a GPU"));
       return;
     }
     for (const OutputBinding &output : outputs) {
       if (!result_type_is_pixel_value(output.result->type())) {
-        fail("Output \"" + output.name + "\" has a type an image cannot hold");
+        fail(fmt::format(fmt::runtime(TIP_("Output \"{}\" has a type an image cannot hold")),
+                         output.name));
         return;
       }
     }
     /* Enough for every graphics driver: eight images to write. */
     if (outputs.size() > 8) {
-      fail("At most 8 outputs can be written by one Wrangle node");
+      fail(TIP_("At most 8 outputs can be written by one Wrangle node"));
       return;
     }
 
     const vex::CompileOutput compiled = wrangle_compile(node, wrangle_live_code(storage));
     if (!compiled.program) {
-      fail(compiled.error.empty() ? "The code did not compile" : compiled.error);
+      fail(compiled.error.empty() ? TIP_("The code did not compile") : compiled.error);
       return;
     }
     const vex::Program &program = *compiled.program;
     if (!program.gpu_ok) {
-      fail(program.gpu_error.empty() ? "The code cannot run as a shader" : program.gpu_error);
+      fail(program.gpu_error.empty() ? TIP_("The code cannot run as a shader") : program.gpu_error);
       return;
     }
 
@@ -1775,13 +1761,16 @@ class WrangleOperation : public NodeOperation {
       }
       const Result &result = this->get_input(socket.identifier);
       if (!result_type_is_pixel_value(result.type())) {
-        fail("Input \"" + std::string(item->name) + "\" has a type the code cannot read");
+        fail(fmt::format(fmt::runtime(TIP_("Input \"{}\" has a type the code cannot read")),
+                         item->name ? item->name : ""));
         return;
       }
       binding.result = &result;
       binding.type = result.type();
       binding.is_int = ELEM(result.type(), ResultType::Int, ResultType::Bool);
       binding.is_texture = result.is_allocated() && !result.is_single_value();
+      binding.native = this->get_input_descriptor(socket.identifier).realization_mode ==
+                       InputRealizationMode::None;
       if (binding.is_texture) {
         if (!result.is_stored_on_gpu()) {
           /* A node before this one ran on the CPU. */
@@ -1801,7 +1790,7 @@ class WrangleOperation : public NodeOperation {
     };
     if (textures_num > 16) {
       release_uploaded();
-      fail("At most 16 images can be read by one Wrangle node");
+      fail(TIP_("At most 16 images can be read by one Wrangle node"));
       return;
     }
 
@@ -1811,7 +1800,9 @@ class WrangleOperation : public NodeOperation {
       const char *glsl_type = vex_type_glsl(attr.type);
       if (glsl_type == nullptr) {
         release_uploaded();
-        fail("\"" + attr.name + "\": arrays and strings cannot be stored per pixel");
+        fail(fmt::format(
+            fmt::runtime(TIP_("\"{}\": arrays and strings cannot be stored per pixel")),
+            attr.name));
         return;
       }
       const std::string ident = glsl_ident(attr.name, "a_");
@@ -1822,7 +1813,9 @@ class WrangleOperation : public NodeOperation {
       const char *glsl_type = vex_type_glsl(channel.type);
       if (glsl_type == nullptr) {
         release_uploaded();
-        fail("\"" + channel.name + "\": this channel type is not available here");
+        fail(fmt::format(
+            fmt::runtime(TIP_("\"{}\": this channel type is not available here")),
+            channel.name));
         return;
       }
       const std::string ident = glsl_ident(channel.name, "ch_");
@@ -1839,10 +1832,12 @@ class WrangleOperation : public NodeOperation {
       init += "  " + glsl_ident(program.attrs[attr].name, "a_") + " = " + builtin.glsl + ";\n";
     }
     for (const InputBinding &input : inputs) {
-      init += "  " + input.target + " = " + glsl_input_value(input) + ";\n";
+      const std::string coordinates = input.native && input.is_texture ?
+          "(texel * textureSize(" + input.resource + ", 0) / wr_size)" : "texel";
+      init += "  " + input.target + " = " + glsl_input_value(input, coordinates) + ";\n";
     }
 
-    /* `pixel(name, x, y)` in the code is a call of one of these. */
+    /* Generate pixel and size queries for each referenced Field input. */
     std::string pixel_functions;
     for (const std::string &name : program.gpu_pixel_inputs) {
       const std::string target = glsl_ident(name, "a_");
@@ -1855,21 +1850,180 @@ class WrangleOperation : public NodeOperation {
       }
       if (binding == nullptr) {
         release_uploaded();
-        fail("pixel(): \"" + name + "\" is not an image input of the node");
+        fail(fmt::format(fmt::runtime(TIP_("\"{}\" is not an image input of the node")), name));
         return;
       }
-      /* Inputs have the size of the result, see #compute_domain. A single value is the same
-       * everywhere. */
+      const std::string size = binding->is_texture ?
+          "textureSize(" + binding->resource + ", 0)" : "ivec2(1)";
+      pixel_functions += "ivec2 wr_image_size_" + target + "() { return " + size + "; }\n";
       pixel_functions += std::string(vex_type_glsl(binding->target_type)) + " wr_pixel_" +
-                         target +
-                         "(int x, int y)\n{\n"
-                         "  ivec2 texel = clamp(ivec2(x, y), ivec2(0), wr_size - 1);\n"
-                         "  return " +
-                         glsl_input_value(*binding) + ";\n}\n";
+                         target + "(int x, int y)\n{\n";
+      if (binding->is_texture) {
+        pixel_functions += "  ivec2 texel = clamp(ivec2(x, y), ivec2(0), textureSize(" +
+                           binding->resource + ", 0) - 1);\n";
+      }
+      pixel_functions += "  return " + glsl_input_value(*binding) + ";\n}\n";
+
+      const bool promoted = ELEM(binding->target_type, vex::Type::Int, vex::Type::Bool);
+      const char *type = vex_type_glsl(promoted ? vex::Type::Float : binding->target_type);
+      const std::string read = std::string(type) + "(wr_pixel_" + target;
+      pixel_functions += std::string(type) + " wr_buffer_" + target +
+                         "(float x, float y, bool repeat_mode)\n{\n";
+      if (binding->is_texture) {
+        pixel_functions += "  ivec2 extent = " + size + ";\n"
+                           "  vec2 p = repeat_mode ? mod(vec2(x, y), vec2(extent)) :\n"
+                           "                         clamp(vec2(x, y), vec2(0), vec2(extent - 1));\n"
+                           "  ivec2 i = ivec2(floor(p));\n"
+                           "  ivec2 j = i + 1;\n"
+                           "  if (repeat_mode) { i %= extent; j %= extent; }\n"
+                           "  vec2 t = fract(p);\n"
+                           "  " + std::string(type) + " a = mix(" + read + "(i.x, i.y)), " +
+                           read + "(j.x, i.y)), t.x);\n"
+                           "  " + std::string(type) + " b = mix(" + read + "(i.x, j.y)), " +
+                           read + "(j.x, j.y)), t.x);\n"
+                           "  return mix(a, b, t.y);\n";
+      }
+      else {
+        pixel_functions += "  return " + read + "(0, 0));\n";
+      }
+      pixel_functions += "}\n";
+    }
+
+    bool need_float_ordered_helper = false;
+    int next_atomic_slot = 0;
+    for (const int oi : program.gpu_pixel_outputs.index_range()) {
+      const std::string &name = program.gpu_pixel_outputs[oi];
+      const vex::Program::PixelWriteMode mode =
+          (oi < program.gpu_pixel_output_modes.size()) ? program.gpu_pixel_output_modes[oi] :
+                                                         vex::Program::PixelWriteMode::Set;
+      for (OutputBinding &output : outputs) {
+        if (wrangle_canonical_name(output.name) == name) {
+          output.writes_pixels = true;
+          output.write_mode = mode;
+          if (mode != vex::Program::PixelWriteMode::Set) {
+            output.atomic_slot = next_atomic_slot++;
+            output.atomic_buf_name = "wr_atomic_" + std::to_string(output.atomic_slot);
+            output.atomic_channels =
+                (output.is_int || output.result->type() == ResultType::Float) ? 1 : 4;
+            if (!output.is_int &&
+                ELEM(mode, vex::Program::PixelWriteMode::Min, vex::Program::PixelWriteMode::Max))
+            {
+              need_float_ordered_helper = true;
+            }
+          }
+          break;
+        }
+      }
+    }
+    if (need_float_ordered_helper) {
+      pixel_functions += "uint wr_float_to_ordered(float f)\n{\n"
+                         "  uint u = floatBitsToUint(f == 0.0 ? 0.0 : f);\n"
+                         "  return (u & 0x80000000u) != 0u ? ~u : (u | 0x80000000u);\n"
+                         "}\n";
+    }
+    for (const int oi : program.gpu_pixel_outputs.index_range()) {
+      const std::string &name = program.gpu_pixel_outputs[oi];
+      const int attr = attr_index(name);
+      const vex::Type type = program.attrs[attr].type;
+      pixel_functions += "int wr_setpixel_" + glsl_ident(name, "a_") + "(int x, int y, " +
+                         vex_type_glsl(type) + " value)\n{\n"
+                         "  ivec2 dst = ivec2(x, y);\n"
+                         "  if (any(lessThan(dst, ivec2(0))) || any(greaterThanEqual(dst, wr_size))) {\n"
+                         "    return 0;\n"
+                         "  }\n";
+      for (OutputBinding &output : outputs) {
+        if (wrangle_canonical_name(output.name) == name) {
+          output.source = "value";
+          output.source_type = type;
+          if (output.atomic_slot < 0) {
+            pixel_functions += glsl_output_store(output, "dst");
+          }
+          else {
+            const std::string &buf = output.atomic_buf_name;
+            pixel_functions += "  int base = (dst.y * wr_size.x + dst.x) * " +
+                               std::to_string(output.atomic_channels) + ";\n";
+            if (output.is_int) {
+              std::string iv;
+              if (type == vex::Type::Int) {
+                iv = "value";
+              }
+              else if (type == vex::Type::Bool) {
+                iv = "int(value)";
+              }
+              else {
+                iv = "int((" + glsl_rgba_from_value("value", type) + ").x)";
+              }
+              if (output.write_mode == vex::Program::PixelWriteMode::Sum) {
+                pixel_functions += "  atomicAdd(" + buf + "[base], uint(" + iv + "));\n";
+              }
+              else if (output.write_mode == vex::Program::PixelWriteMode::Max) {
+                pixel_functions += "  uint o = uint(" + iv + ") ^ 0x80000000u;\n"
+                                   "  atomicMax(" + buf + "[base], max(o, 1u));\n";
+              }
+              else {
+                pixel_functions += "  uint o = ~(uint(" + iv + ") ^ 0x80000000u);\n"
+                                   "  atomicMax(" + buf + "[base], max(o, 1u));\n";
+              }
+            }
+            else if (output.atomic_channels == 1) {
+              pixel_functions += "  float fv = (" + glsl_rgba_from_value("value", type) + ").x;\n";
+              if (output.write_mode == vex::Program::PixelWriteMode::Sum) {
+                pixel_functions += "  if (fv != 0.0) {\n"
+                                   "    uint old_u = " + buf + "[base];\n"
+                                   "    while (true) {\n"
+                                   "      uint new_u = floatBitsToUint(uintBitsToFloat(old_u) + fv);\n"
+                                   "      uint prev = atomicCompSwap(" + buf + "[base], old_u, new_u);\n"
+                                   "      if (prev == old_u) { break; }\n"
+                                   "      old_u = prev;\n"
+                                   "    }\n"
+                                   "  }\n";
+              }
+              else if (output.write_mode == vex::Program::PixelWriteMode::Max) {
+                pixel_functions += "  atomicMax(" + buf + "[base], wr_float_to_ordered(fv));\n";
+              }
+              else {
+                pixel_functions += "  atomicMax(" + buf + "[base], ~wr_float_to_ordered(fv));\n";
+              }
+            }
+            else {
+              pixel_functions += "  vec4 rv = " + glsl_rgba_from_value("value", type) + ";\n";
+              if (output.write_mode == vex::Program::PixelWriteMode::Sum) {
+                pixel_functions += "  for (int c = 0; c < 4; c++) {\n"
+                                   "    float add_v = rv[c];\n"
+                                   "    if (add_v != 0.0) {\n"
+                                   "      uint old_u = " + buf + "[base + c];\n"
+                                   "      while (true) {\n"
+                                   "        uint new_u = floatBitsToUint(uintBitsToFloat(old_u) + add_v);\n"
+                                   "        uint prev = atomicCompSwap(" + buf + "[base + c], old_u, new_u);\n"
+                                   "        if (prev == old_u) { break; }\n"
+                                   "        old_u = prev;\n"
+                                   "      }\n"
+                                   "    }\n"
+                                   "  }\n";
+              }
+              else if (output.write_mode == vex::Program::PixelWriteMode::Max) {
+                pixel_functions += "  for (int c = 0; c < 4; c++) {\n"
+                                   "    atomicMax(" + buf + "[base + c], wr_float_to_ordered(rv[c]));\n"
+                                   "  }\n";
+              }
+              else {
+                pixel_functions += "  for (int c = 0; c < 4; c++) {\n"
+                                   "    atomicMax(" + buf + "[base + c], ~wr_float_to_ordered(rv[c]));\n"
+                                   "  }\n";
+              }
+            }
+          }
+          break;
+        }
+      }
+      pixel_functions += "  return 1;\n}\n";
     }
 
     std::string stores;
     for (OutputBinding &output : outputs) {
+      if (output.writes_pixels) {
+        continue;
+      }
       const int attr = attr_index(output.name);
       if (attr >= 0 && vex_type_is_pixel_value(program.attrs[attr].type)) {
         output.source = glsl_ident(program.attrs[attr].name, "a_");
@@ -1932,6 +2086,34 @@ class WrangleOperation : public NodeOperation {
     const Domain domain = this->compute_domain();
     const int2 size = domain.data_size;
 
+    Vector<gpu::StorageBuf *> atomic_bufs(outputs.size(), nullptr);
+    bool has_atomic = false;
+    for (const int i : outputs.index_range()) {
+      const OutputBinding &output = outputs[i];
+      output.result->allocate_texture(domain);
+      if (output.atomic_slot >= 0) {
+        const size_t bytes = size_t(size.x) * size_t(size.y) * size_t(output.atomic_channels) *
+                             sizeof(uint32_t);
+        atomic_bufs[i] = GPU_storagebuf_create_ex(
+            bytes, nullptr, GPU_USAGE_DEVICE_ONLY, "wrangle_atomic");
+        GPU_storagebuf_clear_to_zero(atomic_bufs[i]);
+        has_atomic = true;
+      }
+      else if (output.writes_pixels) {
+        if (output.is_int) {
+          const int4 zero(0);
+          GPU_texture_clear(output.result->gpu_texture(), GPU_DATA_INT, zero);
+        }
+        else {
+          const float4 zero(0.0f);
+          GPU_texture_clear(output.result->gpu_texture(), GPU_DATA_FLOAT, zero);
+        }
+      }
+    }
+    if (!program.gpu_pixel_outputs.is_empty()) {
+      GPU_memory_barrier(GPU_BARRIER_SHADER_IMAGE_ACCESS | GPU_BARRIER_TEXTURE_UPDATE |
+                         GPU_BARRIER_SHADER_STORAGE);
+    }
     GPU_shader_bind(shader);
     GPU_shader_uniform_2iv(shader, "wr_size", size);
     for (const InputBinding &input : inputs) {
@@ -1946,9 +2128,14 @@ class WrangleOperation : public NodeOperation {
         GPU_shader_uniform_4fv(shader, input.resource.c_str(), value);
       }
     }
-    for (const OutputBinding &output : outputs) {
-      output.result->allocate_texture(domain);
-      output.result->bind_as_image(shader, output.resource.c_str());
+    for (const int i : outputs.index_range()) {
+      const OutputBinding &output = outputs[i];
+      if (atomic_bufs[i] != nullptr) {
+        GPU_storagebuf_bind(atomic_bufs[i], output.atomic_slot);
+      }
+      else {
+        output.result->bind_as_image(shader, output.resource.c_str());
+      }
     }
 
     compute_dispatch_threads_at_least(shader, size);
@@ -1958,10 +2145,42 @@ class WrangleOperation : public NodeOperation {
         input.result->unbind_as_texture();
       }
     }
-    for (const OutputBinding &output : outputs) {
-      output.result->unbind_as_image();
+    for (const int i : outputs.index_range()) {
+      const OutputBinding &output = outputs[i];
+      if (atomic_bufs[i] != nullptr) {
+        GPU_storagebuf_unbind(atomic_bufs[i]);
+      }
+      else {
+        output.result->unbind_as_image();
+      }
     }
     GPU_shader_unbind();
+
+    if (has_atomic) {
+      GPU_memory_barrier(GPU_BARRIER_SHADER_STORAGE);
+      for (const int i : outputs.index_range()) {
+        if (atomic_bufs[i] == nullptr) {
+          continue;
+        }
+        const OutputBinding &output = outputs[i];
+        const gpu::TextureFormat fmt = Result::gpu_texture_format(output.result->type(),
+                                                                  output.result->precision());
+        const CachedShader &resolve_cached = wrangle_atomic_resolve_shader_ensure(
+            fmt, output.is_int, output.atomic_channels, output.write_mode);
+        if (resolve_cached.shader != nullptr) {
+          GPU_shader_bind(resolve_cached.shader);
+          GPU_shader_uniform_2iv(resolve_cached.shader, "wr_size", size);
+          GPU_storagebuf_bind(atomic_bufs[i], 0);
+          output.result->bind_as_image(resolve_cached.shader, "wr_dst");
+          compute_dispatch_threads_at_least(resolve_cached.shader, size);
+          output.result->unbind_as_image();
+          GPU_storagebuf_unbind(atomic_bufs[i]);
+          GPU_shader_unbind();
+        }
+        GPU_storagebuf_free(atomic_bufs[i]);
+      }
+      GPU_memory_barrier(GPU_BARRIER_SHADER_IMAGE_ACCESS | GPU_BARRIER_TEXTURE_FETCH);
+    }
     release_uploaded();
   }
 };
@@ -1985,9 +2204,7 @@ static void node_operators()
   WM_operatortype_append([](wmOperatorType *ot) {
     ot->name = "Compile";
     ot->idname = "NODE_OT_image_wrangle_compile";
-    ot->description =
-        "Commit the editor draft and evaluate. Creates Constant panel inputs from "
-        "chf/chi/chv/chb/chc and removes unused channel sockets";
+    ot->description = "Commit the editor draft and evaluate the Field inputs";
     ot->exec = wrangle_compile_exec;
     ot->poll = socket_items::ops::editable_node_active_poll<ImageWrangleInputItemsAccessor>;
     ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
@@ -2051,15 +2268,14 @@ static void node_register()
   img_node_type_base(&ntype, "ImageNodeWrangle"_ustr, IMG_NODE_WRANGLE);
   ntype.ui_name = "Wrangle";
   ntype.ui_description =
-      "Code that runs for every pixel on the GPU. Field inputs are images read by the name of "
-      "their socket (pixel(name, x, y) reads another pixel), an output is written by assigning "
-      "its name. The pixel is @ix, @iy, @P";
+      "VEX code for every pixel on the GPU. Read Field sockets with @Name or a typed prefix, "
+      "and write outputs by assigning their names. Use pixel(Image, x, y) for integer reads, "
+      "buffer(Image, x, y) for bilinear sampling, or setpixel(Output, x, y, value) for integer writes";
   ntype.enum_name_legacy = "WRANGLE";
   ntype.nclass = NODE_CLASS_SCRIPT;
   ntype.declare = node_declare;
   ntype.draw_buttons = node_layout;
   ntype.initfunc = node_init;
-  ntype.updatefunc = node_update;
   ntype.get_extra_info = node_extra_info;
   ntype.insert_link = node_insert_link;
   ntype.register_operators = node_operators;

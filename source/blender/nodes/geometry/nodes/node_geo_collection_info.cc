@@ -61,6 +61,13 @@ struct InstanceListEntry {
 static void node_geo_exec(GeoNodeExecParams params)
 {
   Collection *collection = params.extract_input<Collection *>("Collection"_ustr);
+  if (collection != nullptr && !DEG_is_evaluated(collection)) {
+    if (const Depsgraph *depsgraph = params.depsgraph()) {
+      if (Collection *eval_col = DEG_get_evaluated(depsgraph, collection)) {
+        collection = eval_col;
+      }
+    }
+  }
 
   if (collection == nullptr) {
     params.set_default_remaining_outputs();

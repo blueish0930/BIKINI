@@ -605,7 +605,9 @@ static void toposort_from_start_node(const bNodeTree &ntree,
         break;
       }
       bNodeSocket *socket = sockets[item.socket_index];
-      if (socket == nullptr || socket->runtime == nullptr) {
+      if (socket == nullptr || socket->runtime == nullptr ||
+          (ntree.type == NTREE_TASK && STREQ(socket->idname, "NodeSocketTaskExec")))
+      {
         item.socket_index++;
         item.link_index = 0;
         continue;
@@ -628,7 +630,9 @@ static void toposort_from_start_node(const bNodeTree &ntree,
         continue;
       }
       bNodeSocket *linked_socket = socket->runtime->directly_linked_sockets[item.link_index];
-      if (linked_socket == nullptr || linked_socket->runtime == nullptr) {
+      if (linked_socket == nullptr || linked_socket->runtime == nullptr ||
+          (ntree.type == NTREE_TASK && STREQ(linked_socket->idname, "NodeSocketTaskExec")))
+      {
         item.link_index++;
         continue;
       }
@@ -724,7 +728,9 @@ static void update_toposort(const bNodeTree &ntree,
   }
 
   if (r_sorted_nodes.size() < tree_runtime.nodes_by_id.size()) {
-    r_cycle_detected = true;
+    if (ntree.type != NTREE_TASK) {
+      r_cycle_detected = true;
+    }
     for (bNode *node : tree_runtime.nodes_by_id) {
       if (node == nullptr || node->runtime == nullptr) {
         continue;

@@ -6,6 +6,7 @@
  * \ingroup bke
  */
 
+#include "BKE_armature_geometry.hh"
 #include "BKE_collection.hh"
 #include "BKE_geometry_set_instances.hh"
 #include "BKE_instances.hh"
@@ -45,6 +46,15 @@ static void add_final_mesh_as_geometry_component(const Object &object,
 
 GeometrySet object_get_evaluated_geometry_set(const Object &object, const bool apply_subdiv)
 {
+  if (object.type == OB_ARMATURE) {
+    if (std::unique_ptr<ArmatureGeometry> armature = ArmatureGeometry::from_armature_object(
+            object))
+    {
+      return GeometrySet::from_armature(std::move(armature));
+    }
+    return {};
+  }
+
   if (!DEG_object_geometry_is_evaluated(object)) {
     return {};
   }

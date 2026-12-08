@@ -12,6 +12,7 @@
 #include "BKE_idprop.hh"
 #include "MEM_guardedalloc.h"
 
+#include "DNA_image_types.h"
 #include "DNA_light_types.h"
 #include "DNA_linestyle_types.h"
 #include "DNA_material_types.h"
@@ -35,6 +36,7 @@
 #include "BLI_string.hh"
 #include "BLI_string_ref.hh"
 #include "BLI_string_utf8.hh"
+#include "BLI_time.hh"
 #include "BLI_vector.hh"
 
 #include "BLT_translation.hh"
@@ -96,6 +98,8 @@
 #include "RNA_prototypes.hh"
 
 #include "NOD_eval_log.hh"
+#include "NOD_image_preview.hh"
+#include "NOD_geo_edit_armature.hh"
 #include "NOD_geo_edit_elements.hh"
 #include "NOD_geo_select_elements.hh"
 #include "NOD_image_paint.hh"
@@ -358,9 +362,9 @@ static bool node_update_basis_buttons(const bContext &C,
                                       ui::Block &block,
                                       int &dy)
 {
-  /* Always show body buttons for Select/Edit Elements and Paint (Reset/Edit live there). */
+  /* Always show body buttons for Select/Edit Elements, Edit Armature and Paint (Reset/Edit live there). */
   if (draw_buttons && (nodes::is_select_elements_node(node) || nodes::is_edit_elements_node(node) ||
-                       nodes::is_paint_node(node)))
+                       nodes::is_edit_armature_node(node) || nodes::is_paint_node(node)))
   {
     node.flag |= NODE_OPTIONS;
   }
@@ -532,6 +536,13 @@ static void place_sockets_on_row_side(const Span<bNodeSocket *> sockets,
   }
 }
 
+/* Disabled per user preference: keep outputs in standard top-down order with Then at the top. */
+static std::pair<bNodeSocket *, bNodeSocket *> task_exec_row(const bNodeTree & /*tree*/,
+                                                             bNode & /*node*/)
+{
+  return {nullptr, nullptr};
+}
+
 static bool node_update_basis_socket_row(TreeDrawContext &tree_draw_ctx,
                                          const bContext &C,
                                          bNodeTree &ntree,
@@ -623,6 +634,23 @@ static bool node_update_basis_socket_row(TreeDrawContext &tree_draw_ctx,
       draw_socket_layout(
           tree_draw_ctx, C, *cell, *input_socket, ntree, node, nodeptr, sockptr, panel_label);
       node_socket_add_tooltip_in_node_editor(*input_socket, *cell);
+    }
+    if (visible_inputs.size() == 1 && visible_outputs.size() == 1 &&
+        !(visible_outputs[0]->runtime->declaration &&
+          visible_outputs[0]->runtime->declaration->custom_draw_fn))
+    {
+      const bool is_task_exec = (ntree.type == NTREE_TASK &&
+                                 STREQ(visible_inputs[0]->idname, "NodeSocketTaskExec") &&
+                                 STREQ(visible_outputs[0]->idname, "NodeSocketTaskExec"));
+      const StringRef in_label = node_socket_get_label(visible_inputs[0], panel_label);
+      const StringRef out_label = node_socket_get_label(visible_outputs[0], panel_label);
+      const bool out_optional = visible_outputs[0]->runtime->declaration &&
+                                visible_outputs[0]->runtime->declaration->optional_label;
+      if (is_task_exec || (!out_optional && !out_label.is_empty() && out_label != in_label)) {
+        ui::Layout &right = row->row(true);
+        right.alignment_set(ui::LayoutAlign::Right);
+        right.label(out_label, ICON_NONE);
+      }
     }
   }
   else {
@@ -983,6 +1011,23 @@ static Vector<FlatNodeItem> make_flat_node_items(bNode &node)
         add_flat_items_for_layout(node, *layout_decl, items);
       }
       prev_socket_decl = nullptr;
+    }
+  }
+  if (node.runtime->owner_tree) {
+    const auto [exec, then] = task_exec_row(*node.runtime->owner_tree, node);
+    int input_row = -1, output_row = -1;
+    if (exec && then) {
+      for (const int i : items.index_range()) {
+        if (auto *row = std::get_if<flat_item::Socket>(&items[i].item)) {
+          if (row->panel_decl) continue;
+          if (row->inputs.size() == 1 && row->inputs[0] == exec && row->outputs.is_empty()) input_row = i;
+          if (row->outputs.size() == 1 && row->outputs[0] == then && row->inputs.is_empty()) output_row = i;
+        }
+      }
+      if (input_row >= 0 && output_row >= 0) {
+        std::get<flat_item::Socket>(items[input_row].item).outputs.append(then);
+        items.remove(output_row);
+      }
     }
   }
   return items;
@@ -1450,6 +1495,7 @@ static void node_update_basis_from_socket_lists(TreeDrawContext &tree_draw_ctx,
                                                 const int locx,
                                                 int &locy)
 {
+  const auto [task_exec, task_then] = task_exec_row(ntree, node);
   /* Space at the top. */
   locy -= NODE_ITEM_SPACING_Y * 2;
 
@@ -1459,6 +1505,7 @@ static void node_update_basis_from_socket_lists(TreeDrawContext &tree_draw_ctx,
   for (bNodeSocket *socket : node.output_sockets()) {
     /* Clear flag, conventional drawing does not support panels. */
     socket->flag &= ~SOCK_PANEL_COLLAPSED;
+    if (socket == task_then) continue;
 
     if (socket->is_visible() && add_output_space) {
       locy -= NODE_ITEM_SPACING_Y;
@@ -1485,7 +1532,8 @@ static void node_update_basis_from_socket_lists(TreeDrawContext &tree_draw_ctx,
       locy -= NODE_ITEM_SPACING_Y;
     }
     if (node_update_basis_socket(
-            tree_draw_ctx, C, ntree, node, nullptr, socket, nullptr, block, locx, locy))
+            tree_draw_ctx, C, ntree, node, nullptr, socket,
+            socket == task_exec ? task_then : nullptr, block, locx, locy))
     {
       add_input_space = true;
     }
@@ -1803,6 +1851,100 @@ void node_socket_add_tooltip(const bNodeTree &ntree, const bNodeSocket &sock, ui
 
 #define NODE_SOCKET_OUTLINE U.pixelsize
 
+static bool is_task_exec_socket(const bNodeSocket &sock)
+{
+  return sock.type == SOCK_CUSTOM && sock.typeinfo != nullptr &&
+         sock.typeinfo->idname == "NodeSocketTaskExec"_ustr;
+}
+
+static void draw_task_exec_socket(const float2 center,
+                                  const float half_width,
+                                  const float socket_color[4],
+                                  const float outline_color[4],
+                                  const float outline_thickness,
+                                  const bool is_linked,
+                                  const bool selected)
+{
+  /* Match the visual weight of ordinary sockets. Keep the glyph centered on the
+   * link anchor and use the same silhouette for inputs and outputs. */
+  const float w = half_width * 0.90f;
+  const float h = half_width * 0.82f;
+  const float corner = half_width * 0.14f;
+  const float cx = center.x;
+  const float cy = center.y;
+
+  const float2 poly[7] = {
+      {cx - w + corner, cy + h},
+      {cx, cy + h},
+      {cx + w, cy},
+      {cx, cy - h},
+      {cx - w + corner, cy - h},
+      {cx - w, cy - h + corner},
+      {cx - w, cy + h - corner},
+  };
+
+  float fill_col[4];
+  if (is_linked) {
+    copy_v4_v4(fill_col, socket_color);
+  }
+  else {
+    rgba_float_args_set(fill_col, 0.14f, 0.14f, 0.14f, 0.85f);
+  }
+
+  float border_col[4];
+  if (selected) {
+    ui::theme::get_color_4fv(TH_ACTIVE, border_col);
+  }
+  else if (is_linked) {
+    copy_v4_v4(border_col, outline_color);
+  }
+  else {
+    copy_v4_v4(border_col, socket_color);
+  }
+
+  GPU_blend(GPU_BLEND_ALPHA);
+
+  /* Compact right-pointing arrow with lightly beveled back corners. */
+  {
+    const uint pos = GPU_vertformat_attr_add(
+        immVertexFormat(), "pos", gpu::VertAttrType::SFLOAT_32_32);
+    immBindBuiltinProgram(GPU_SHADER_3D_UNIFORM_COLOR);
+    immUniformColor4fv(fill_col);
+    immBegin(GPU_PRIM_TRI_FAN, ARRAY_SIZE(poly));
+    for (const float2 &pt : poly) {
+      immVertex2f(pos, pt.x, pt.y);
+    }
+    immEnd();
+    immUnbindProgram();
+  }
+
+  /* Use one fine contour; additional chevrons make small sockets look too wide. */
+  {
+    float viewport[4] = {};
+    GPU_viewport_size_get_f(viewport);
+    const float line_w = std::max(1.0f, outline_thickness);
+
+    const uint pos = GPU_vertformat_attr_add(
+        immVertexFormat(), "pos", gpu::VertAttrType::SFLOAT_32_32);
+    immBindBuiltinProgram(GPU_SHADER_3D_POLYLINE_UNIFORM_COLOR);
+    immUniform2fv("viewportSize", &viewport[2]);
+    immUniform1f("lineWidth", line_w);
+    immUniformColor4fv(border_col);
+
+    immBegin(GPU_PRIM_LINE_STRIP, ARRAY_SIZE(poly) + 1);
+    for (const float2 &pt : poly) {
+      immVertex2f(pos, pt.x, pt.y);
+    }
+    immVertex2f(pos, poly[0].x, poly[0].y);
+    immEnd();
+
+
+    immUnbindProgram();
+  }
+
+  GPU_blend(GPU_BLEND_NONE);
+}
+
 void node_socket_draw(bNodeSocket *sock, const rcti *rect, const float color[4], float scale)
 {
   const float radius = NODE_SOCKSIZE * scale;
@@ -1816,6 +1958,17 @@ void node_socket_draw(bNodeSocket *sock, const rcti *rect, const float color[4],
 
   ColorTheme4f outline_color;
   node_socket_outline_color_get(sock->flag & SELECT, sock->type, outline_color);
+
+  if (sock != nullptr && is_task_exec_socket(*sock)) {
+    draw_task_exec_socket(center,
+                          radius,
+                          color,
+                          outline_color,
+                          NODE_SOCKET_OUTLINE * scale,
+                          sock->is_directly_linked(),
+                          (sock->flag & SELECT) != 0);
+    return;
+  }
 
   node_draw_nodesocket(&draw_rect,
                        color,
@@ -1861,27 +2014,34 @@ static void node_draw_preview_background(rctf *rect)
 }
 
 /* Not a callback. */
-static void node_draw_preview(const Scene *scene, const ImBuf *preview, const rctf *prv)
+static void node_draw_preview(const Scene *scene,
+                              const ImBuf *preview,
+                              const rctf *prv,
+                              const bool stretch = false,
+                              const bool show_image_outline = false)
 {
   float xrect = BLI_rctf_size_x(prv);
   float yrect = BLI_rctf_size_y(prv);
   float xscale = xrect / float(preview->x);
   float yscale = yrect / float(preview->y);
-  float scale;
+  float zoom_x = xscale;
+  float zoom_y = yscale;
 
-  /* Uniform scale and offset. */
   rctf draw_rect = *prv;
-  if (xscale < yscale) {
-    float offset = 0.5f * (yrect - float(preview->y) * xscale);
-    draw_rect.ymin += offset;
-    draw_rect.ymax -= offset;
-    scale = xscale;
-  }
-  else {
-    float offset = 0.5f * (xrect - float(preview->x) * yscale);
-    draw_rect.xmin += offset;
-    draw_rect.xmax -= offset;
-    scale = yscale;
+  if (!stretch) {
+    /* Uniform scale and offset (Fit / Canvas Size). */
+    if (xscale < yscale) {
+      float offset = 0.5f * (yrect - float(preview->y) * xscale);
+      draw_rect.ymin += offset;
+      draw_rect.ymax -= offset;
+      zoom_x = zoom_y = xscale;
+    }
+    else {
+      float offset = 0.5f * (xrect - float(preview->x) * yscale);
+      draw_rect.xmin += offset;
+      draw_rect.xmax -= offset;
+      zoom_x = zoom_y = yscale;
+    }
   }
 
   node_draw_preview_background(&draw_rect);
@@ -1896,10 +2056,15 @@ static void node_draw_preview(const Scene *scene, const ImBuf *preview, const rc
                 false,
                 &scene->view_settings,
                 &scene->display_settings,
-                scale,
-                scale);
+                zoom_x,
+                zoom_y);
 
   GPU_blend(GPU_BLEND_NONE);
+
+  if (show_image_outline) {
+    draw_image_preview_outline(*preview, draw_rect);
+    return;
+  }
 
   float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
   draw_roundbox_corner_set(ui::CNR_ALL);
@@ -1933,7 +2098,8 @@ static const ImBuf *node_image_preview_ibuf(TreeDrawContext &tree_draw_ctx, cons
 static void node_draw_image_viewer_body_preview(const bContext &C,
                                                 TreeDrawContext &tree_draw_ctx,
                                                 const SpaceNode &snode,
-                                                const bNode &node)
+                                                const bNode &node,
+                                                const ui::Block &block)
 {
   if (!(snode.overlay.flag & SN_OVERLAY_SHOW_OVERLAYS) ||
       !(snode.overlay.flag & SN_OVERLAY_SHOW_PREVIEWS))
@@ -1948,18 +2114,30 @@ static void node_draw_image_viewer_body_preview(const bContext &C,
     return;
   }
 
-  const rctf &rct = node.runtime->draw_bounds;
-  const float padding = 5.0f * UI_SCALE_FAC;
   rctf preview_rect;
-  preview_rect.xmin = rct.xmin + padding;
-  preview_rect.xmax = rct.xmax - padding;
-  preview_rect.ymax = rct.ymax - NODE_DY - padding;
-  preview_rect.ymin = rct.ymin + NODE_DY + padding;
+  if (ui::block_last_roundbox_rect_get(&block, &preview_rect)) {
+    /* Align strictly inside the layout.box() roundbox border (node_draw_preview adds 1px outline). */
+    const float inset = 1.0f;
+    preview_rect.xmin += inset;
+    preview_rect.xmax -= inset;
+    preview_rect.ymin += inset;
+    preview_rect.ymax -= inset;
+  }
+  else {
+    const rctf &rct = node.runtime->draw_bounds;
+    const float padding = 5.0f * UI_SCALE_FAC;
+    const float top_controls = NODE_DY + UI_UNIT_Y + 2.0f * padding;
+    preview_rect.xmin = rct.xmin + NODE_DYS;
+    preview_rect.xmax = rct.xmax - NODE_DYS;
+    preview_rect.ymax = rct.ymax - top_controls;
+    preview_rect.ymin = rct.ymin + NODE_DY + padding;
+  }
   if (BLI_rctf_size_x(&preview_rect) < 16.0f || BLI_rctf_size_y(&preview_rect) < 16.0f) {
     return;
   }
 
-  node_draw_preview(CTX_data_scene(&C), preview, &preview_rect);
+  const bool stretch = node.custom2 == int(nodes::ImagePreviewMode::Stretch);
+  node_draw_preview(CTX_data_scene(&C), preview, &preview_rect, stretch, true);
 }
 
 /* Common handle function for operator buttons that need to select the node first. */
@@ -2161,11 +2339,20 @@ static void node_draw_sockets(const bContext &C,
       const_cast<ID *>(&ntree.id), RNA_Node, const_cast<bNode *>(&node));
 
   const float outline_thickness = NODE_SOCKET_OUTLINE;
+  bool has_task_exec = false;
 
   nodesocket_batch_start();
   /* Input sockets. */
   for (const bNodeSocket *sock : node.input_sockets()) {
     if (!sock->is_icon_visible()) {
+      continue;
+    }
+    if (is_task_exec_socket(*sock)) {
+      has_task_exec = true;
+      node_socket_tooltip_set(block,
+                              sock->index_in_tree(),
+                              sock->runtime->location,
+                              float2(2.0f * NODE_SOCKSIZE, 2.0f * NODE_SOCKSIZE));
       continue;
     }
     const bool selected = (sock->flag & SELECT);
@@ -2178,11 +2365,43 @@ static void node_draw_sockets(const bContext &C,
     if (!sock->is_icon_visible()) {
       continue;
     }
+    if (is_task_exec_socket(*sock)) {
+      has_task_exec = true;
+      node_socket_tooltip_set(block,
+                              sock->index_in_tree(),
+                              sock->runtime->location,
+                              float2(2.0f * NODE_SOCKSIZE, 2.0f * NODE_SOCKSIZE));
+      continue;
+    }
     const bool selected = (sock->flag & SELECT);
     node_draw_socket(
         C, ntree, node, nodeptr, block, *sock, outline_thickness, selected, snode.runtime->aspect);
   }
   nodesocket_batch_end();
+
+  if (has_task_exec) {
+    auto draw_exec_list = [&](const Span<const bNodeSocket *> sockets) {
+      for (const bNodeSocket *sock : sockets) {
+        if (!sock->is_icon_visible() || !is_task_exec_socket(*sock)) {
+          continue;
+        }
+        const bool selected = (sock->flag & SELECT) != 0;
+        ColorTheme4f socket_color;
+        ColorTheme4f outline_color;
+        node_socket_color_get(C, ntree, nodeptr, *sock, socket_color);
+        node_socket_outline_color_get(selected, sock->type, outline_color);
+        draw_task_exec_socket(sock->runtime->location,
+                              NODE_SOCKSIZE,
+                              socket_color,
+                              outline_color,
+                              outline_thickness,
+                              sock->is_directly_linked(),
+                              selected);
+      }
+    };
+    draw_exec_list(node.input_sockets());
+    draw_exec_list(node.output_sockets());
+  }
 }
 
 static void node_panel_toggle_button_cb(bContext *C, void *panel_state_argv, void *ntree_argv)
@@ -2313,7 +2532,7 @@ static void node_draw_panels(bNodeTree &ntree, const bNode &node, ui::Block &blo
         nullptr,
         0.0f,
         0.0f,
-        panel_decl.description.c_str());
+        !panel_decl.description.empty() ? TIP_(panel_decl.description.c_str()) : "");
     button_flag_disable(toggle_action_but, ui::BUT_UNDO);
     button_func_pushed_state_set(toggle_action_but, [&panel_state](const ui::Button &) {
       return panel_state.is_collapsed();
@@ -2457,7 +2676,7 @@ static void node_add_error_message_button(const TreeDrawContext &tree_draw_ctx,
                                           const rctf &rect,
                                           float &icon_offset)
 {
-  if (ELEM(ntree.type, NTREE_GEOMETRY, NTREE_COMPOSIT)) {
+  if (ELEM(ntree.type, NTREE_GEOMETRY, NTREE_COMPOSIT, NTREE_IMAGE)) {
     nodes::eval_log::NodeTreeLog *geo_tree_log = [&]() -> nodes::eval_log::NodeTreeLog * {
       const bNodeTreeZones *zones = node.owner_tree().zones();
       if (!zones) {
@@ -2533,7 +2752,11 @@ static nodes::eval_log::NodeTreeLog *node_get_timing_tree_log(
   {
     zone = zone->parent_zone;
   }
-  return tree_draw_ctx.tree_logs.get_main_tree_log(zone);
+  nodes::eval_log::NodeTreeLog *tree_log = tree_draw_ctx.tree_logs.get_main_tree_log(zone);
+  if (tree_log == nullptr && ntree.type == NTREE_IMAGE && zone != nullptr) {
+    tree_log = tree_draw_ctx.tree_logs.get_main_tree_log(nullptr);
+  }
+  return tree_log;
 }
 
 static std::optional<std::chrono::nanoseconds> node_get_execution_time(
@@ -2550,9 +2773,20 @@ static std::optional<std::chrono::nanoseconds> node_get_execution_time(
     return std::nullopt;
   }
   if (node.is_group_output()) {
+    if (ntree.type == NTREE_IMAGE) {
+      if ((node.flag & NODE_DO_OUTPUT) && tree_log->execution_time.count() > 0) {
+        return tree_log->execution_time;
+      }
+      if (const nodes::eval_log::NodeLog *node_log = tree_log->find_node_log(node.identifier)) {
+        return node_log->execution_time;
+      }
+      return std::nullopt;
+    }
     return tree_log->execution_time;
   }
-  if (node.is_type("CompositorNodeViewer"_ustr) || node.is_type("ImageNodeViewer"_ustr)) {
+  if (node.is_type("CompositorNodeViewer"_ustr) ||
+      (ntree.type != NTREE_IMAGE && node.is_type("ImageNodeViewer"_ustr)))
+  {
     /* Don't display execution times on viewer nodes for consistency with Geometry Nodes. */
     return std::nullopt;
   }
@@ -2562,7 +2796,7 @@ static std::optional<std::chrono::nanoseconds> node_get_execution_time(
     bool found_node = false;
 
     for (const bNode *tnode : node.direct_children_in_frame()) {
-      if (tnode->is_frame()) {
+      if (tnode->is_frame() || ntree.type == NTREE_IMAGE) {
         std::optional<std::chrono::nanoseconds> sub_frame_run_time = node_get_execution_time(
             tree_draw_ctx, snode, *tnode);
         if (sub_frame_run_time.has_value()) {
@@ -2586,6 +2820,15 @@ static std::optional<std::chrono::nanoseconds> node_get_execution_time(
   if (const nodes::eval_log::NodeLog *node_log = tree_log->find_node_log(node.identifier)) {
     return node_log->execution_time;
   }
+  if (ntree.type == NTREE_IMAGE) {
+    if (nodes::eval_log::NodeTreeLog *root_log = tree_draw_ctx.tree_logs.get_main_tree_log(nullptr);
+        root_log != nullptr && root_log != tree_log)
+    {
+      if (const nodes::eval_log::NodeLog *node_log = root_log->find_node_log(node.identifier)) {
+        return node_log->execution_time;
+      }
+    }
+  }
   return std::nullopt;
 }
 
@@ -2602,6 +2845,12 @@ static std::string node_get_execution_time_label(TreeDrawContext &tree_draw_ctx,
 
   const uint64_t exec_time_us =
       std::chrono::duration_cast<std::chrono::microseconds>(*exec_time).count();
+
+  /* For Image Node Trees, any evaluated node with recorded timing (< 1 us) should clearly display
+   * "< 0.1 ms" instead of "-". */
+  if (snode.edittree->type == NTREE_IMAGE && exec_time->count() > 0 && exec_time_us < 100) {
+    return std::string("< 0.1 ms");
+  }
 
   /* Don't show time if execution time is 0 microseconds. */
   if (exec_time_us == 0) {
@@ -2818,6 +3067,11 @@ static void node_get_compositor_extra_info(TreeDrawContext &tree_draw_ctx,
     std::optional<NodeExtraInfoRow> row = node_get_execution_time_label_row(
         tree_draw_ctx, snode, node);
     if (row.has_value()) {
+      if (snode.edittree->type == NTREE_IMAGE) {
+        row->tooltip = TIP_(
+            "Time recorded within this node's operation. Asynchronous GPU work, previews and "
+            "other evaluation overhead are included in the editor's total evaluation time");
+      }
       rows.append(std::move(*row));
     }
   }
@@ -2897,6 +3151,34 @@ static Vector<NodeExtraInfoRow> node_get_extra_info(const bContext &C,
   if (snode.edittree->type == NTREE_COMPOSIT || snode.edittree->type == NTREE_IMAGE) {
     /* Compositor and Image Process: timings overlay (same marker style as Geometry Nodes). */
     node_get_compositor_extra_info(tree_draw_ctx, snode, node, rows);
+    return rows;
+  }
+
+  if (snode.edittree->type == NTREE_TASK) {
+    if ((snode.overlay.flag & SN_OVERLAY_SHOW_TIMINGS) && !node.is_frame() && !node.is_reroute() &&
+        node.runtime && node.runtime->task_elapsed_ms >= 0.0f)
+    {
+      const float ms = node.runtime->task_elapsed_ms;
+      NodeExtraInfoRow row;
+      if (ms < 0.1f) {
+        row.text = "< 0.1 ms";
+      }
+      else if (ms < 1.0f) {
+        row.text = fmt::format("{:.2f} ms", ms);
+      }
+      else if (ms < 10.0f) {
+        row.text = fmt::format("{:.1f} ms", ms);
+      }
+      else if (ms < 1000.0f) {
+        row.text = fmt::format("{:.0f} ms", ms);
+      }
+      else {
+        row.text = fmt::format("{:.2f} s", ms * 0.001f);
+      }
+      row.icon = ICON_PREVIEW_RANGE;
+      row.tooltip = TIP_("The execution time from the task node's latest run");
+      rows.append(std::move(row));
+    }
     return rows;
   }
 
@@ -3308,6 +3590,676 @@ static void node_header_custom_tooltip(const bNodeTree &ntree, const bNode &node
       });
 }
 
+static void task_status_color_get(const int8_t status, float r_col[4])
+{
+  switch (status) {
+    case TASK_NODE_STATUS_QUEUED:
+      rgba_float_args_set(r_col, 0.60f, 0.60f, 0.60f, 0.80f);
+      break;
+    case TASK_NODE_STATUS_RUNNING:
+      rgba_float_args_set(r_col, 0.25f, 0.60f, 1.00f, 1.00f);
+      break;
+    case TASK_NODE_STATUS_DONE:
+      rgba_float_args_set(r_col, 0.25f, 0.82f, 0.38f, 1.00f);
+      break;
+    case TASK_NODE_STATUS_CACHED:
+      rgba_float_args_set(r_col, 0.20f, 0.82f, 0.85f, 1.00f);
+      break;
+    case TASK_NODE_STATUS_FAILED:
+      rgba_float_args_set(r_col, 0.95f, 0.22f, 0.22f, 1.00f);
+      break;
+    case TASK_NODE_STATUS_PAUSED:
+      rgba_float_args_set(r_col, 1.00f, 0.48f, 0.07f, 1.00f);
+      break;
+    case TASK_NODE_STATUS_IDLE:
+    default:
+      rgba_float_args_set(r_col, 0.50f, 0.50f, 0.50f, 1.00f);
+      break;
+  }
+}
+
+static void draw_task_dot(const float cx,
+                          const float cy,
+                          const float radius,
+                          const float fill_col[4],
+                          const float rim_col[4],
+                          const float rim_width)
+{
+  const rctf dot_rect = {cx - radius, cx + radius, cy - radius, cy + radius};
+  ui::draw_roundbox_corner_set(ui::CNR_ALL);
+  ui::draw_roundbox_4fv_ex(&dot_rect, fill_col, nullptr, 0.0f, rim_col, rim_width, radius);
+}
+
+static const char *task_status_label_get(const int8_t status)
+{
+  switch (status) {
+    case TASK_NODE_STATUS_QUEUED:
+      return "Queued";
+    case TASK_NODE_STATUS_RUNNING:
+      return "Running";
+    case TASK_NODE_STATUS_DONE:
+      return "Done";
+    case TASK_NODE_STATUS_CACHED:
+      return "Cached";
+    case TASK_NODE_STATUS_FAILED:
+      return "Failed";
+    case TASK_NODE_STATUS_PAUSED:
+      return "Paused";
+    case TASK_NODE_STATUS_IDLE:
+    default:
+      return "Idle";
+  }
+}
+
+struct TaskWorkItemDotSlot {
+  int index = 0;
+  float cx = 0.0f;
+  float cy = 0.0f;
+  int8_t status = TASK_NODE_STATUS_IDLE;
+};
+
+struct TaskWorkItemTrayLayout {
+  rctf tray_rect = {};
+  float dot_r = 0.0f;
+  int total_count = 0;
+  int done_count = 0;
+  int cached_count = 0;
+  int failed_count = 0;
+  int hidden_count = 0;
+  Vector<TaskWorkItemDotSlot> slots;
+};
+
+static TaskWorkItemTrayLayout compute_task_work_item_tray(const bNode &node)
+{
+  TaskWorkItemTrayLayout layout;
+  if (node.runtime == nullptr || node.runtime->task_work_items.empty()) {
+    return layout;
+  }
+
+  const std::string &work_items = node.runtime->task_work_items;
+  const rctf &rct = node.runtime->draw_bounds;
+
+  const float margin_x = 3.0f * UI_SCALE_FAC;
+  const float tray_xmin = rct.xmin + margin_x;
+  const float tray_xmax = rct.xmax - margin_x;
+  const float tray_width = std::max(tray_xmax - tray_xmin, 36.0f * UI_SCALE_FAC);
+
+  const float dot_r = 4.6f * UI_SCALE_FAC;
+  const float step_x = 13.0f * UI_SCALE_FAC;
+  const float step_y = 13.0f * UI_SCALE_FAC;
+  const float pad_x = 9.0f * UI_SCALE_FAC;
+  const float pad_top = 8.0f * UI_SCALE_FAC;
+  const float pad_bottom = 6.0f * UI_SCALE_FAC;
+  const float summary_row_h = 13.5f * UI_SCALE_FAC;
+  const int max_rows = 4;
+
+  const float inner_w = std::max(tray_width - 2.0f * pad_x, dot_r * 2.0f);
+  const int cols = std::max(1, int(std::floor((inner_w - dot_r * 2.0f) / step_x)) + 1);
+  const int max_visible = cols * max_rows;
+
+  layout.dot_r = dot_r;
+  layout.total_count = int(work_items.size());
+
+  int visible_count = 0;
+  for (int i = 0; i < layout.total_count; ++i) {
+    const char ch = work_items[i];
+    const int8_t st = (ch >= '0' && ch <= '6') ? int8_t(ch - '0') : int8_t(TASK_NODE_STATUS_IDLE);
+    if (st == TASK_NODE_STATUS_DONE) {
+      layout.done_count++;
+    }
+    else if (st == TASK_NODE_STATUS_CACHED) {
+      layout.cached_count++;
+    }
+    else if (st == TASK_NODE_STATUS_FAILED) {
+      layout.failed_count++;
+    }
+    if (i < max_visible) {
+      visible_count++;
+    }
+  }
+  layout.hidden_count = layout.total_count - visible_count;
+
+  const int rows_drawn = std::max(1, (visible_count + cols - 1) / cols);
+  const float grid_h = float(rows_drawn - 1) * step_y + 2.0f * dot_r;
+  const float tray_h = pad_top + grid_h + summary_row_h + pad_bottom;
+
+  layout.tray_rect = {tray_xmin, tray_xmin + tray_width, rct.ymin - tray_h, rct.ymin};
+
+  const int first_row_cols = std::min(visible_count, cols);
+  const float row_span_w = float(first_row_cols - 1) * step_x + 2.0f * dot_r;
+  const float start_x = (rows_drawn == 1 && row_span_w < inner_w) ?
+                            (tray_xmin + 0.5f * (tray_width - row_span_w) + dot_r) :
+                            (tray_xmin + pad_x + dot_r);
+  const float start_y = rct.ymin - pad_top - dot_r;
+
+  layout.slots.reserve(visible_count);
+  for (int i = 0; i < visible_count; ++i) {
+    const int r = i / cols;
+    const int c = i % cols;
+    const char ch = work_items[i];
+    const int8_t st = (ch >= '0' && ch <= '6') ? int8_t(ch - '0') : int8_t(TASK_NODE_STATUS_IDLE);
+    layout.slots.append({i, start_x + float(c) * step_x, start_y - float(r) * step_y, st});
+  }
+
+  return layout;
+}
+
+struct TaskWorkItemTooltipArg {
+  int index = 0;
+  int8_t status = TASK_NODE_STATUS_IDLE;
+};
+
+static std::string task_work_item_tooltip_fn(bContext * /*C*/,
+                                             void *argN,
+                                             const StringRef /*tip*/)
+{
+  const auto &arg = *static_cast<const TaskWorkItemTooltipArg *>(argN);
+  return fmt::format("{} #{} — {} ({})",
+                     TIP_("Work Item"),
+                     arg.index,
+                     IFACE_(task_status_label_get(arg.status)),
+                     TIP_("click to inspect"));
+}
+
+static void node_draw_task_work_items_buttons(const SpaceNode &snode,
+                                              const bNodeTree &ntree,
+                                              const bNode &node,
+                                              ui::Block &block)
+{
+  if (ntree.type != NTREE_TASK || ELEM(node.type_legacy, NODE_FRAME, NODE_REROUTE) ||
+      node.runtime == nullptr || node.runtime->task_work_items.empty())
+  {
+    return;
+  }
+  if (!(snode.overlay.flag & SN_OVERLAY_SHOW_OVERLAYS) || !draw_node_details(snode)) {
+    return;
+  }
+
+  wmOperatorType *ot = WM_operatortype_find("NODE_OT_task_select_work_item", false);
+  if (ot == nullptr) {
+    return;
+  }
+
+  const TaskWorkItemTrayLayout tray = compute_task_work_item_tray(node);
+  const float hit_r = tray.dot_r + 1.4f * UI_SCALE_FAC;
+  const int hit_size = std::max(6, int(std::round(hit_r * 2.0f)));
+
+  block_emboss_set(&block, ui::EmbossType::None);
+  for (const TaskWorkItemDotSlot &slot : tray.slots) {
+    ui::Button *but = uiDefBut(&block,
+                               ui::ButtonType::But,
+                               "",
+                               int(std::round(slot.cx - hit_r)),
+                               int(std::round(slot.cy - hit_r)),
+                               hit_size,
+                               hit_size,
+                               nullptr,
+                               0,
+                               0,
+                               nullptr);
+    button_operator_set(but, ot, wm::OpCallContext::InvokeDefault);
+    PointerRNA *opptr = button_operator_ptr_ensure(but);
+    opptr->data = bke::idprop::create_group("wmOperatorProperties").release();
+    RNA_int_set(opptr, "item_index", slot.index);
+    RNA_string_set(opptr, "zone_node", node.name);
+
+    auto *tip_arg = new TaskWorkItemTooltipArg{slot.index, slot.status};
+    button_func_tooltip_set(but, task_work_item_tooltip_fn, tip_arg, [](void *arg) {
+      delete static_cast<TaskWorkItemTooltipArg *>(arg);
+    });
+  }
+  block_emboss_set(&block, ui::EmbossType::Emboss);
+}
+
+static void node_draw_task_exec_link_highlights(const SpaceNode &snode, const bNodeTree &ntree)
+{
+  if (ntree.type != NTREE_TASK || ntree.runtime == nullptr) {
+    return;
+  }
+  const std::string &active_raw = ntree.runtime->task_active_link;
+  const std::string &traversed_raw = ntree.runtime->task_traversed_links;
+  if (active_raw.empty() && traversed_raw.empty()) {
+    return;
+  }
+  auto parse_keys = [](const std::string &raw) {
+    Set<StringRef> out;
+    size_t begin = 0;
+    while (begin < raw.size()) {
+      size_t end = raw.find('\n', begin);
+      if (end == std::string::npos) {
+        end = raw.size();
+      }
+      if (end > begin) {
+        out.add(StringRef(raw.data() + begin, int64_t(end - begin)));
+      }
+      begin = end + 1;
+    }
+    return out;
+  };
+  const Set<StringRef> active = parse_keys(active_raw);
+  const Set<StringRef> traversed = parse_keys(traversed_raw);
+
+  float viewport[4];
+  GPU_viewport_size_get_f(viewport);
+  const double now = BLI_time_now_seconds();
+  const float phase = float(fmod(now * 0.42, 1.0));
+  const float breath = 0.78f + 0.22f * sinf(float(now * 2.6));
+
+  GPU_blend(GPU_BLEND_ALPHA);
+  GPUVertFormat *format = immVertexFormat();
+  const uint pos_attr = GPU_vertformat_attr_add(format, "pos", gpu::VertAttrType::SFLOAT_32_32);
+  immBindBuiltinProgram(GPU_SHADER_3D_POLYLINE_UNIFORM_COLOR);
+  immUniform2fv("viewportSize", &viewport[2]);
+
+  for (const bNodeLink *link : ntree.all_links()) {
+    if (bke::node_link_is_hidden(*link) || !link->fromnode || !link->tonode ||
+        !link->fromsock || !link->tosock)
+    {
+      continue;
+    }
+    const std::string key = fmt::format("{}\t{}\t{}\t{}",
+                                        link->fromnode->name,
+                                        link->fromsock->identifier,
+                                        link->tonode->name,
+                                        link->tosock->identifier);
+    const bool is_active = active.contains(key);
+    const bool is_traversed = !is_active && traversed.contains(key);
+    if (!is_active && !is_traversed) {
+      continue;
+    }
+
+    std::array<float2, NODE_LINK_RESOL + 1> coords;
+    node_link_bezier_points_evaluated(snode, *link, coords);
+
+    if (is_traversed) {
+      /* Subtle, calm cyan-white tint on already-visited Exec links. */
+      immUniform1f("lineWidth", 2.2f * U.pixelsize);
+      immUniformColor4f(0.45f, 0.78f, 0.96f, 0.34f);
+      immBegin(GPU_PRIM_LINE_STRIP, NODE_LINK_RESOL + 1);
+      for (const float2 &point : coords) {
+        immVertex2f(pos_attr, point.x, point.y);
+      }
+      immEnd();
+      continue;
+    }
+
+    /* Active / breakpoint incoming Exec link: sleek soft outer halo + crisp warm core +
+     * smooth tapered light comet (no harsh neon or jagged chevrons). */
+    immUniform1f("lineWidth", 6.0f * U.pixelsize);
+    immUniformColor4f(0.98f, 0.72f, 0.28f, 0.16f * breath);
+    immBegin(GPU_PRIM_LINE_STRIP, NODE_LINK_RESOL + 1);
+    for (const float2 &point : coords) {
+      immVertex2f(pos_attr, point.x, point.y);
+    }
+    immEnd();
+
+    immUniform1f("lineWidth", 2.4f * U.pixelsize);
+    immUniformColor4f(0.99f, 0.78f, 0.38f, 0.82f * breath);
+    immBegin(GPU_PRIM_LINE_STRIP, NODE_LINK_RESOL + 1);
+    for (const float2 &point : coords) {
+      immVertex2f(pos_attr, point.x, point.y);
+    }
+    immEnd();
+
+    /* Smooth Gaussian-tapered comet gliding along the bezier curve. */
+    const int comet_len = 8;
+    const float center_f = phase * float(NODE_LINK_RESOL);
+    for (int s = 0; s < comet_len; ++s) {
+      const int idx0 = int(center_f) - (comet_len / 2) + s;
+      const int idx1 = idx0 + 1;
+      if (idx0 < 0 || idx1 > NODE_LINK_RESOL) {
+        continue;
+      }
+      const float dist = (float(idx0) + 0.5f - center_f) / (float(comet_len) * 0.5f);
+      const float falloff = std::max(0.0f, 1.0f - dist * dist);
+      const float alpha = 0.65f * falloff * falloff;
+      if (alpha < 0.02f) {
+        continue;
+      }
+      immUniform1f("lineWidth", (2.8f + 1.4f * falloff) * U.pixelsize);
+      immUniformColor4f(1.0f, 0.94f, 0.76f, alpha);
+      immBegin(GPU_PRIM_LINES, 2);
+      immVertex2f(pos_attr, coords[idx0].x, coords[idx0].y);
+      immVertex2f(pos_attr, coords[idx1].x, coords[idx1].y);
+      immEnd();
+    }
+  }
+  immUnbindProgram();
+  GPU_blend(GPU_BLEND_NONE);
+}
+
+
+std::optional<int> task_work_item_dot_hit_test(const bNode &node, const float2 cursor_view)
+{
+  if (node.runtime == nullptr || node.runtime->task_work_items.empty()) {
+    return std::nullopt;
+  }
+  const TaskWorkItemTrayLayout tray = compute_task_work_item_tray(node);
+  if (tray.slots.is_empty() || !BLI_rctf_isect_pt_v(&tray.tray_rect, cursor_view)) {
+    return std::nullopt;
+  }
+  const float hit_r = tray.dot_r + 2.0f * UI_SCALE_FAC;
+  const float hit_r2 = hit_r * hit_r;
+  for (const TaskWorkItemDotSlot &slot : tray.slots) {
+    const float dx = cursor_view.x - slot.cx;
+    const float dy = cursor_view.y - slot.cy;
+    if (dx * dx + dy * dy <= hit_r2) {
+      return slot.index;
+    }
+  }
+  return std::nullopt;
+}
+
+static bool task_image_preview_visible(const bNode &node)
+{
+  if (node.runtime != nullptr && !node.runtime->task_show_preview) {
+    return false;
+  }
+  const IDProperty *hidden = node.prop ? IDP_GetPropertyFromGroup(node.prop, "_task_preview_hidden") : nullptr;
+  return !hidden || !ELEM(hidden->type, IDP_INT, IDP_BOOLEAN) || !IDP_int_or_bool_get(hidden);
+}
+
+static void node_draw_task_overlay(const TreeDrawContext &tree_draw_ctx,
+                                   const SpaceNode &snode,
+                                   const bNodeTree &ntree,
+                                   const bNode &node)
+{
+  if (ntree.type != NTREE_TASK || ELEM(node.type_legacy, NODE_FRAME, NODE_REROUTE) ||
+      node.runtime == nullptr)
+  {
+    return;
+  }
+
+  const rctf &rct = node.runtime->draw_bounds;
+  const int8_t status = node.runtime->task_status;
+  const float elapsed_ms = node.runtime->task_elapsed_ms;
+  const bool has_breakpoint = (node.flag & NODE_TASK_BREAKPOINT) != 0;
+  const bool show_overlays = (snode.overlay.flag & SN_OVERLAY_SHOW_OVERLAYS) != 0;
+
+  /* 1. Sleek soft breathing outer halo + crisp inner focus ring for active/paused/failed states. */
+  if (ELEM(status, TASK_NODE_STATUS_RUNNING, TASK_NODE_STATUS_PAUSED, TASK_NODE_STATUS_FAILED)) {
+    float accent_col[4];
+    if (status == TASK_NODE_STATUS_PAUSED) {
+      /* Refined warm amber-gold for breakpoint pause. */
+      accent_col[0] = 0.98f;
+      accent_col[1] = 0.72f;
+      accent_col[2] = 0.24f;
+      accent_col[3] = 1.0f;
+    }
+    else if (status == TASK_NODE_STATUS_RUNNING) {
+      /* Refined sky-cyan for active running node. */
+      accent_col[0] = 0.36f;
+      accent_col[1] = 0.78f;
+      accent_col[2] = 1.00f;
+      accent_col[3] = 1.0f;
+    }
+    else {
+      task_status_color_get(status, accent_col);
+    }
+    const float breath = (status == TASK_NODE_STATUS_FAILED) ?
+                             1.0f :
+                             (0.74f + 0.26f * sinf(float(BLI_time_now_seconds() * 2.6)));
+    ui::draw_roundbox_corner_set(ui::CNR_ALL);
+    const float halo_pads[3] = {5.5f * U.pixelsize, 3.2f * U.pixelsize, 1.4f * U.pixelsize};
+    const float halo_alphas[3] = {0.11f * breath, 0.24f * breath, 0.88f * breath};
+    for (int layer = 0; layer < 3; ++layer) {
+      const float pad = halo_pads[layer];
+      const rctf halo_rect = {
+          rct.xmin - pad,
+          rct.xmax + pad,
+          rct.ymin - pad,
+          rct.ymax + pad,
+      };
+      float col[4] = {accent_col[0], accent_col[1], accent_col[2], halo_alphas[layer]};
+      ui::draw_roundbox_4fv(&halo_rect, false, BASIS_RAD + pad, col);
+    }
+  }
+
+  /* 2. Status indicator dot on top-left of header (skip IDLE when never run). */
+  if (status != TASK_NODE_STATUS_IDLE || elapsed_ms >= 0.0f) {
+    float dot_col[4];
+    task_status_color_get(status, dot_col);
+    const float rim_col[4] = {0.08f, 0.08f, 0.08f, 0.90f};
+    const float radius = 4.2f * UI_SCALE_FAC;
+    draw_task_dot(rct.xmin + 2.0f * UI_SCALE_FAC,
+                  rct.ymax - 2.0f * UI_SCALE_FAC,
+                  radius,
+                  dot_col,
+                  rim_col,
+                  1.0f * UI_SCALE_FAC);
+  }
+
+  /* 3. Breakpoint badge on top-right corner of header. */
+  if (has_breakpoint) {
+    const float bp_fill[4] = {0.92f, 0.16f, 0.16f, 1.00f};
+    const float bp_rim[4] = {1.00f, 0.85f, 0.85f, 0.95f};
+    const float radius = 5.0f * UI_SCALE_FAC;
+    draw_task_dot(rct.xmax - 2.0f * UI_SCALE_FAC,
+                  rct.ymax - 2.0f * UI_SCALE_FAC,
+                  radius,
+                  bp_fill,
+                  bp_rim,
+                  1.2f * UI_SCALE_FAC);
+  }
+
+  /* 3b. Execution heat bar along top edge scaled by node_elapsed / tree_total_elapsed. */
+  if (show_overlays && (snode.overlay.flag & SN_OVERLAY_SHOW_TIMINGS) && elapsed_ms >= 0.0f &&
+      ntree.runtime != nullptr && ntree.runtime->task_total_elapsed_ms > 0.0f)
+  {
+    const float ratio = std::clamp(
+        elapsed_ms / ntree.runtime->task_total_elapsed_ms, 0.0f, 1.0f);
+    const float inset_x = 2.0f * UI_SCALE_FAC;
+    const float max_bar_w = std::max(BLI_rctf_size_x(&rct) - 2.0f * inset_x, 0.0f);
+    const float bar_w = ratio * max_bar_w;
+    if (bar_w > 0.0f) {
+      float heat_col[4] = {0.25f, 0.82f, 0.45f, 0.92f};
+      if (ratio <= 0.5f) {
+        const float t = ratio * 2.0f;
+        heat_col[0] = 0.25f + (0.98f - 0.25f) * t;
+        heat_col[1] = 0.82f + (0.72f - 0.82f) * t;
+        heat_col[2] = 0.45f + (0.18f - 0.45f) * t;
+      }
+      else {
+        const float t = (ratio - 0.5f) * 2.0f;
+        heat_col[0] = 0.98f + (0.95f - 0.98f) * t;
+        heat_col[1] = 0.72f + (0.28f - 0.72f) * t;
+        heat_col[2] = 0.18f + (0.25f - 0.18f) * t;
+      }
+      const float bar_h = 3.0f * UI_SCALE_FAC;
+      const rctf heat_rect = {
+          rct.xmin + inset_x,
+          std::min(rct.xmin + inset_x + bar_w, rct.xmax - inset_x),
+          rct.ymax - bar_h,
+          rct.ymax,
+      };
+      ui::draw_roundbox_corner_set(ui::CNR_TOP_LEFT | ui::CNR_TOP_RIGHT);
+      ui::draw_roundbox_4fv(&heat_rect, true, 1.5f * UI_SCALE_FAC, heat_col);
+    }
+  }
+
+  if (!show_overlays || !draw_node_details(snode)) {
+    return;
+  }
+
+  const int fontid = ui::style_get()->widget.uifont_id;
+  const float aspect = std::max(snode.runtime->aspect, 1e-4f);
+
+  /* 4. Houdini TOPs-style work-item tray along bottom edge for batch zones. */
+  float bottom_caption_offset = 0.0f;
+  const std::string &work_items = node.runtime->task_work_items;
+  if (!work_items.empty()) {
+    const TaskWorkItemTrayLayout tray = compute_task_work_item_tray(node);
+    bottom_caption_offset = BLI_rctf_size_y(&tray.tray_rect) + 3.0f * UI_SCALE_FAC;
+
+    /* Translucent rounded footer tray matching top extra_info aesthetic. */
+    ColorTheme4f tray_bg;
+    ui::theme::get_color_blend_shade_4fv(TH_BACK, TH_NODE, 0.68f, -18, tray_bg);
+    tray_bg.a = node.is_muted() ? 0.50f : 0.88f;
+
+    ColorTheme4f tray_outline;
+    ui::theme::get_color_blend_shade_4fv(TH_BACK, TH_NODE, 0.42f, -24, tray_outline);
+    tray_outline.a = 0.95f;
+
+    rctf bg_rect = tray.tray_rect;
+    const float outline_w = U.pixelsize;
+    BLI_rctf_pad(&bg_rect, outline_w, outline_w);
+    ui::draw_roundbox_corner_set(ui::CNR_BOTTOM_LEFT | ui::CNR_BOTTOM_RIGHT);
+    ui::draw_roundbox_4fv_ex(
+        &bg_rect, tray_bg, nullptr, 0.0f, tray_outline, outline_w, BASIS_RAD);
+
+    const int selected_idx = node.runtime->task_selected_work_item;
+    const float dark_rim[4] = {0.06f, 0.07f, 0.08f, 0.95f};
+    const float queued_fill[4] = {0.18f, 0.19f, 0.21f, 0.95f};
+    const float queued_rim[4] = {0.58f, 0.60f, 0.64f, 0.90f};
+    const float fail_rim[4] = {1.00f, 0.78f, 0.78f, 0.95f};
+    const float cache_pin[4] = {0.88f, 0.99f, 1.00f, 0.95f};
+    const float running_halo[4] = {0.25f, 0.62f, 1.00f, 0.34f};
+    const float clear_col[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    const float select_rim[4] = {1.00f, 0.94f, 0.68f, 1.00f};
+
+    for (const TaskWorkItemDotSlot &slot : tray.slots) {
+      if (slot.status == TASK_NODE_STATUS_RUNNING) {
+        draw_task_dot(
+            slot.cx, slot.cy, tray.dot_r + 2.0f * UI_SCALE_FAC, running_halo, clear_col, 0.0f);
+      }
+
+      if (ELEM(slot.status, TASK_NODE_STATUS_IDLE, TASK_NODE_STATUS_QUEUED)) {
+        draw_task_dot(slot.cx, slot.cy, tray.dot_r, queued_fill, queued_rim, 1.3f * UI_SCALE_FAC);
+      }
+      else {
+        float item_col[4];
+        task_status_color_get(slot.status, item_col);
+        const float *rim = (slot.status == TASK_NODE_STATUS_FAILED) ? fail_rim : dark_rim;
+        const float rim_w = (slot.status == TASK_NODE_STATUS_FAILED) ? 1.25f * UI_SCALE_FAC :
+                                                                       1.05f * UI_SCALE_FAC;
+        draw_task_dot(slot.cx, slot.cy, tray.dot_r, item_col, rim, rim_w);
+
+        if (slot.status == TASK_NODE_STATUS_CACHED) {
+          draw_task_dot(
+              slot.cx, slot.cy, tray.dot_r * 0.36f, cache_pin, clear_col, 0.0f);
+        }
+      }
+
+      if (slot.index == selected_idx) {
+        draw_task_dot(slot.cx,
+                      slot.cy,
+                      tray.dot_r + 2.1f * UI_SCALE_FAC,
+                      clear_col,
+                      select_rim,
+                      1.6f * UI_SCALE_FAC);
+      }
+    }
+
+    /* Compact summary bar inside the tray footer (e.g. "4/4" or "3/4 · 1 failed · +8"). */
+    const int completed = tray.done_count + tray.cached_count;
+    std::string summary = fmt::format("{}/{}", completed, tray.total_count);
+    if (tray.cached_count > 0 && tray.cached_count == completed && tray.failed_count == 0) {
+      summary += " cached";
+    }
+    if (tray.failed_count > 0) {
+      summary += fmt::format(" \u00b7 {} failed", tray.failed_count);
+    }
+    if (tray.hidden_count > 0) {
+      summary += fmt::format(" \u00b7 +{}", tray.hidden_count);
+    }
+
+    BLF_enable(fontid, BLF_ASPECT);
+    BLF_aspect(fontid, aspect, aspect, 1.0f);
+    BLF_size(fontid, 9.5f * UI_SCALE_FAC / aspect);
+    const float sum_col[4] = {
+        tray.failed_count > 0 ? 1.00f : 0.78f,
+        tray.failed_count > 0 ? 0.45f : 0.82f,
+        tray.failed_count > 0 ? 0.45f : 0.87f,
+        0.92f,
+    };
+    BLF_color4fv(fontid, sum_col);
+    BLF_position(fontid,
+                 tray.tray_rect.xmin + 8.0f * UI_SCALE_FAC,
+                 tray.tray_rect.ymin + 5.0f * UI_SCALE_FAC,
+                 0.0f);
+    BLF_draw(fontid, summary.c_str(), summary.size());
+    BLF_disable(fontid, BLF_ASPECT);
+  }
+
+  /* 5. Error caption below FAILED node (timings are drawn natively via node_get_extra_info). */
+  const bool draw_error = (status == TASK_NODE_STATUS_FAILED) &&
+                          !node.runtime->task_message.empty();
+  if (draw_error) {
+    BLF_enable(fontid, BLF_ASPECT);
+    BLF_aspect(fontid, aspect, aspect, 1.0f);
+    BLF_size(fontid, 10.0f * UI_SCALE_FAC / aspect);
+
+    std::string msg;
+    msg.reserve(std::min<size_t>(node.runtime->task_message.size(), 56));
+    for (const char ch : node.runtime->task_message) {
+      if (ch == '\n' || ch == '\r') {
+        msg.push_back(' ');
+      }
+      else {
+        msg.push_back(ch);
+      }
+      if (msg.size() >= 48) {
+        msg += "...";
+        break;
+      }
+    }
+    const float err_col[4] = {1.00f, 0.36f, 0.36f, 1.00f};
+    BLF_color4fv(fontid, err_col);
+    BLF_position(fontid,
+                 rct.xmin + 2.0f * UI_SCALE_FAC,
+                 rct.ymin - 13.0f * UI_SCALE_FAC - bottom_caption_offset,
+                 0.0f);
+    BLF_draw(fontid, msg.c_str(), msg.size());
+    BLF_disable(fontid, BLF_ASPECT);
+    bottom_caption_offset += 16.0f * UI_SCALE_FAC;
+  }
+
+  /* 6. In-node image thumbnail preview for Render / BakeTexture / RunImageNodes. */
+  if (task_image_preview_visible(node) && !node.runtime->task_preview_image.empty() &&
+      tree_draw_ctx.bmain != nullptr && tree_draw_ctx.scene != nullptr &&
+      ELEM(StringRef(node.idname),
+           "TaskNodeRender",
+           "TaskNodeBakeTexture",
+           "TaskNodeRunImageNodes"))
+  {
+    Image *ima = reinterpret_cast<Image *>(
+        BKE_libblock_find_name(tree_draw_ctx.bmain, ID_IM, node.runtime->task_preview_image.c_str()));
+    if (ima != nullptr) {
+      void *lock = nullptr;
+      ImBuf *ibuf = BKE_image_acquire_ibuf(ima, nullptr, &lock);
+      if (ibuf != nullptr && ibuf->x > 0 && ibuf->y > 0) {
+        const float pad = 4.0f * UI_SCALE_FAC;
+        const float max_w = std::max(BLI_rctf_size_x(&rct) - 2.0f * pad, 40.0f * UI_SCALE_FAC);
+        const float max_h = 120.0f * UI_SCALE_FAC;
+        const float img_aspect = float(ibuf->x) / float(ibuf->y);
+        float draw_w = max_w;
+        float draw_h = draw_w / std::max(img_aspect, 1e-4f);
+        if (draw_h > max_h) {
+          draw_h = max_h;
+          draw_w = draw_h * img_aspect;
+        }
+        const float cx = 0.5f * (rct.xmin + rct.xmax);
+        const float prv_ymax = rct.ymin - bottom_caption_offset - 6.0f * UI_SCALE_FAC;
+        const rctf prv_rect = {
+            cx - 0.5f * draw_w,
+            cx + 0.5f * draw_w,
+            prv_ymax - draw_h,
+            prv_ymax,
+        };
+        rctf frame_rect = prv_rect;
+        BLI_rctf_pad(&frame_rect, 2.0f * UI_SCALE_FAC, 2.0f * UI_SCALE_FAC);
+        const float frame_bg[4] = {0.08f, 0.08f, 0.09f, 0.92f};
+        const float frame_border[4] = {0.32f, 0.34f, 0.38f, 0.95f};
+        ui::draw_roundbox_corner_set(ui::CNR_ALL);
+        ui::draw_roundbox_4fv_ex(
+            &frame_rect, frame_bg, nullptr, 0.0f, frame_border, U.pixelsize, 3.0f * UI_SCALE_FAC);
+        node_draw_preview(tree_draw_ctx.scene, ibuf, &prv_rect);
+      }
+      BKE_image_release_ibuf(ima, ibuf, lock);
+    }
+  }
+}
+
 static void node_draw_basis(const bContext &C,
                             TreeDrawContext &tree_draw_ctx,
                             const View2D &v2d,
@@ -3327,6 +4279,14 @@ static void node_draw_basis(const bContext &C,
   rctf rect_with_preview = node.runtime->draw_bounds;
   if (show_preview) {
     rect_with_preview.ymax += NODE_WIDTH(node);
+  }
+  if (ntree.type == NTREE_TASK && node.runtime) {
+    if (!node.runtime->task_work_items.empty()) {
+      rect_with_preview.ymin -= 96.0f * UI_SCALE_FAC;
+    }
+    if (task_image_preview_visible(node) && !node.runtime->task_preview_image.empty()) {
+      rect_with_preview.ymin -= 140.0f * UI_SCALE_FAC;
+    }
   }
   if (BLI_rctf_isect(&rect_with_preview, &v2d.cur, nullptr) == false) {
     block_end_ex(&C,
@@ -3425,6 +4385,30 @@ static void node_draw_basis(const bContext &C,
     PointerRNA *opptr = button_operator_ptr_ensure(but);
     opptr->data = bke::idprop::create_group("wmOperatorProperties").release();
     RNA_string_set(opptr, "node_name", node.name);
+    block_emboss_set(&block, ui::EmbossType::Emboss);
+  }
+
+  /* Task thumbnails have a direct, persistent-in-session eye control in the node header. */
+  if (ntree.type == NTREE_TASK && ELEM(StringRef(node.idname),
+      "TaskNodeRender", "TaskNodeBakeTexture", "TaskNodeRunImageNodes")) {
+    iconofs -= iconbutw;
+    block_emboss_set(&block, ui::EmbossType::None);
+    ui::Button *button = uiDefIconBut(&block, ui::ButtonType::But,
+        task_image_preview_visible(node) ? ICON_HIDE_OFF : ICON_HIDE_ON,
+        iconofs, rct.ymax - NODE_DY, iconbutw, UI_UNIT_Y, nullptr, 0, 0,
+        TIP_("Show or hide the image preview"));
+    button_flag_disable(button, ui::BUT_UNDO);
+    button_func_set(button, [](bContext *C, void *node_arg, void *) {
+      SpaceNode *space = CTX_wm_space_node(C);
+      if (space && space->edittree) {
+        bNode *target = bke::node_find_node_by_name(*space->edittree, static_cast<char *>(node_arg));
+        if (target && target->runtime) {
+          PointerRNA ptr = RNA_pointer_create_discrete(&space->edittree->id, RNA_Node, target);
+          RNA_boolean_set(&ptr, "task_show_preview", !RNA_boolean_get(&ptr, "task_show_preview"));
+          ED_region_tag_redraw(CTX_wm_region(C));
+        }
+      }
+    }, const_cast<char *>(node.name), nullptr);
     block_emboss_set(&block, ui::EmbossType::Emboss);
   }
 
@@ -3689,6 +4673,8 @@ static void node_draw_basis(const bContext &C,
     node_draw_panels(ntree, node, block);
   }
 
+  node_draw_task_work_items_buttons(snode, ntree, node, block);
+
   block_end_ex(&C,
                tree_draw_ctx.bmain,
                tree_draw_ctx.window,
@@ -3700,8 +4686,10 @@ static void node_draw_basis(const bContext &C,
 
   /* After widgets so the thumbnail sits on the reserved body, matching the GTE add-on overlay. */
   if (node_is_image_process_viewer(node)) {
-    node_draw_image_viewer_body_preview(C, tree_draw_ctx, snode, node);
+    node_draw_image_viewer_body_preview(C, tree_draw_ctx, snode, node, block);
   }
+
+  node_draw_task_overlay(tree_draw_ctx, snode, ntree, node);
 }
 
 static void node_draw_collapsed(const bContext &C,
@@ -3847,6 +4835,7 @@ static void node_draw_collapsed(const bContext &C,
   }
 
   node_draw_sockets(C, block, snode, ntree, node);
+  node_draw_task_work_items_buttons(snode, ntree, node, block);
 
   block_end_ex(&C,
                tree_draw_ctx.bmain,
@@ -3856,6 +4845,8 @@ static void node_draw_collapsed(const bContext &C,
                tree_draw_ctx.depsgraph,
                &block);
   block_draw(&C, &block);
+
+  node_draw_task_overlay(tree_draw_ctx, snode, ntree, node);
 }
 
 int node_get_resize_cursor(NodeResizeDirection directions)
@@ -4557,17 +5548,32 @@ static void reroute_node_draw_body(const bContext &C,
   node_socket_color_get(C, ntree, nodeptr, sock, socket_color);
   node_socket_outline_color_get(selected, sock.type, outline_color);
 
-  node_draw_nodesocket(&node.runtime->draw_bounds,
-                       socket_color,
-                       outline_color,
-                       NODE_SOCKET_OUTLINE,
-                       sock.display_shape,
-                       snode.runtime->aspect);
-
   const float2 location = float2(BLI_rctf_cent_x(&node.runtime->draw_bounds),
                                  BLI_rctf_cent_y(&node.runtime->draw_bounds));
   const float2 size = float2(BLI_rctf_size_x(&node.runtime->draw_bounds),
                              BLI_rctf_size_y(&node.runtime->draw_bounds));
+
+  if (is_task_exec_socket(sock)) {
+    const bNodeSocket *out_sock = node.outputs.first();
+    const bool is_linked = sock.is_directly_linked() ||
+                           (out_sock != nullptr && out_sock->is_directly_linked());
+    draw_task_exec_socket(location,
+                          0.5f * size.x,
+                          socket_color,
+                          outline_color,
+                          NODE_SOCKET_OUTLINE,
+                          is_linked,
+                          selected);
+  }
+  else {
+    node_draw_nodesocket(&node.runtime->draw_bounds,
+                         socket_color,
+                         outline_color,
+                         NODE_SOCKET_OUTLINE,
+                         sock.display_shape,
+                         snode.runtime->aspect);
+  }
+
   node_socket_tooltip_set(block, sock.index_in_tree(), location, size);
 }
 
@@ -5207,6 +6213,8 @@ static void node_draw_nodetree(const bContext &C,
   }
 
   nodelink_batch_end(snode);
+
+  node_draw_task_exec_link_highlights(snode, ntree);
 
   GPU_blend(GPU_BLEND_NONE);
 
@@ -6311,6 +7319,47 @@ void node_draw_space(const bContext &C, ARegion &region)
       text_info_y_offset += UI_UNIT_Y;
       draw_tree_path(C, region);
     }
+  }
+
+  nodes::eval_log::NodeTreeLog *image_tree_log = nullptr;
+  if (snode.edittree && snode.edittree->type == NTREE_IMAGE && ED_node_is_image(&snode) &&
+      (snode.overlay.flag & SN_OVERLAY_SHOW_OVERLAYS) &&
+      (snode.overlay.flag & SN_OVERLAY_SHOW_TIMINGS))
+  {
+    image_tree_log = nodes::eval_log::NodesEvalLog::get_contextual_tree_logs(C).get_main_tree_log(
+        nullptr);
+    if (image_tree_log) {
+      image_tree_log->ensure_execution_times();
+    }
+  }
+  if (image_tree_log && image_tree_log->execution_time.count() > 0) {
+    const double seconds = std::chrono::duration<double>(image_tree_log->execution_time).count();
+    const std::string text = seconds < 1.0 ?
+                                 fmt::format(fmt::runtime(IFACE_("Evaluation {:.1f} ms")),
+                                             seconds * 1000.0) :
+                                 fmt::format(fmt::runtime(IFACE_("Evaluation {:.2f} s")), seconds);
+    GPU_matrix_push_projection();
+    wmOrtho2_region_pixelspace(&region);
+    const rcti *rect = ED_region_visible_rect(&region);
+    const uiStyle *style = ui::style_get_dpi();
+    const int width = std::min(BLI_rcti_size_x(rect) - int(32 * UI_SCALE_FAC),
+                               ui::fontstyle_string_width(&style->widget, text.c_str()) +
+                                   int(2.5f * UI_UNIT_X));
+    ui::Block *block = block_begin(&C, &region, "image_eval_time", ui::EmbossType::None);
+    ui::Layout &layout = ui::block_layout(block,
+                                         ui::LayoutDirection::Vertical,
+                                         ui::LayoutType::Panel,
+                                         rect->xmin + 16 * UI_SCALE_FAC,
+                                         region.winy - UI_UNIT_Y * 0.6f - text_info_y_offset,
+                                         width,
+                                         1,
+                                         0,
+                                         style);
+    layout.box().label(text, ICON_PREVIEW_RANGE);
+    ui::block_layout_resolve(block);
+    block_end(&C, block);
+    block_draw(&C, block);
+    GPU_matrix_pop_projection();
   }
 
   const bool show_text_info = ED_node_is_compositor(&snode) &&

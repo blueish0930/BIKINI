@@ -261,6 +261,13 @@ static void add_own_transform_dependencies(const bNodeTree &tree, EvalDependenci
     needs_own_transform |= storage.transform_space == GEO_NODE_TRANSFORM_SPACE_RELATIVE;
   }
 
+  for (const bNode *node : tree.nodes_by_type("GeometryNodeForceField"_ustr)) {
+    if (node == nullptr || node->is_muted()) {
+      continue;
+    }
+    needs_own_transform |= node->custom1 == GEO_NODE_TRANSFORM_SPACE_RELATIVE;
+  }
+
   deps.needs_own_transform |= needs_own_transform;
 }
 
@@ -290,6 +297,9 @@ EvalDependencies gather_node_eval_dependencies(const bNode &node)
       deps.needs_own_transform |=
           static_cast<const NodeGeometryCollectionInfo *>(node.storage)->transform_space ==
           GEO_NODE_TRANSFORM_SPACE_RELATIVE;
+    }
+    if (node.is_type("GeometryNodeForceField"_ustr)) {
+      deps.needs_own_transform |= node.custom1 == GEO_NODE_TRANSFORM_SPACE_RELATIVE;
     }
   }
   return deps;

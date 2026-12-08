@@ -705,6 +705,21 @@ void block_bounds_set_explicit(Block *block, int minx, int miny, int maxx, int m
   block->bounds_type = BLOCK_BOUNDS_NONE;
 }
 
+bool block_last_roundbox_rect_get(const Block *block, rctf *r_rect)
+{
+  if (block == nullptr || r_rect == nullptr) {
+    return false;
+  }
+  for (int64_t i = block->buttons_ptrs.size() - 1; i >= 0; i--) {
+    const Button *but = block->buttons_ptrs[i].get();
+    if (but && but->type == ButtonType::Roundbox) {
+      *r_rect = but->rect;
+      return true;
+    }
+  }
+  return false;
+}
+
 /** \} */
 
 /* -------------------------------------------------------------------- */

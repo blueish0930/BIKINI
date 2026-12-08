@@ -42,6 +42,7 @@ class Texture;
 
 /* IMAGE_NODES_MVP begin */
 extern bke::bNodeTreeType *ntreeType_Image;
+void image_nodes_record_output(const char *image_name);
 
 /**
  * Offscreen 3D view render for Image Process Camera View (same signature as
@@ -88,22 +89,9 @@ using ImageProcessCameraViewRenderGPUFn = bool (*)(Depsgraph *depsgraph,
                                                    char err_out[256]);
 extern ImageProcessCameraViewRenderGPUFn image_process_camera_view_render_gpu_fn;
 
-/**
- * Offscreen render of a UV-mapped plane with the given material (Image Process Render Material).
- * Set by the node editor space type so `bf_nodes_image` does not link editors.
- * Pass a temporary GPUViewport (nullptr ofs/viewport) — do not cache GPUViewport across exit.
- */
-using ImageProcessRenderMaterialFn = ImBuf *(*)(Main *bmain,
-                                                Scene *scene,
-                                                Material *material,
-                                                int width,
-                                                int height,
-                                                char err_out[256]);
-extern ImageProcessRenderMaterialFn image_process_render_material_fn;
-
-/** Free the Render Material scratch scene. Called from #image_process_clear_session_caches. */
-using ImageProcessRenderMaterialFreeFn = void (*)();
-extern ImageProcessRenderMaterialFreeFn image_process_render_material_free_fn;
+/** Free the editor-owned offscreen resources while the GPU context is active. */
+using ImageProcessOffscreenFreeFn = void (*)();
+extern ImageProcessOffscreenFreeFn image_process_offscreen_free_fn;
 
 /**
  * Free Image Process session caches that own #GeometrySet / Mesh GPU batches.
@@ -118,11 +106,30 @@ namespace nodes::node_image_wrangle_cc {
 /** Shaders compiled for Image Wrangle nodes. */
 void free_session_caches();
 }  // namespace nodes::node_image_wrangle_cc
+namespace nodes::node_image_fft_cc {
+/** Shared-memory FFT shaders, released before the GPU context is destroyed. */
+void free_session_caches();
+}  // namespace nodes::node_image_fft_cc
+namespace nodes::node_image_rasterize_geometry_cc {
+/** Standalone cross-cook GPU raster caches & depth texture, freed before GPU_exit. */
+void free_session_caches();
+}  // namespace nodes::node_image_rasterize_geometry_cc
+
+namespace compositor {
+class Result;
+class Domain;
+}
+
+namespace nodes {
+/** Stretch a GTE image with the legacy Image node's corner-aligned nearest coordinates. */
+bool image_process_stretch_gpu(const compositor::Result &input,
+                               compositor::Result &output,
+                               const compositor::Domain &domain);
+}
 
 void register_node_tree_type_img();
 void register_image_nodes();
 /** Install Image Process COM for NodeCombineBundle (after geometry nodes register the type). */
-void register_image_combine_bundle_compositor();
 /** Defaults for Python-registered custom Image Process group types. */
 void register_node_type_img_custom_group(bke::bNodeType *ntype);
 
@@ -137,7 +144,26 @@ bool ntreeImageNodesEvaluate(Main &bmain,
                              Scene &scene,
                              bNodeTree &ntree,
                              bool *r_used_gpu,
-                             int2 resolution = int2(1024, 1024));
+                             int2 resolution = int2(1024, 1024),
+                             bool profile_gpu = false,
+                             bool viewer_only = false);
+
+/**
+ * Evaluate `ntree` across an inclusive frame range `[start_frame, end_frame]` (used by
+ * `ImageNodeCache` Animation Bake), displaying a live bottom status-bar progress bar,
+ * supporting immediate ESC cancellation, and refreshing the Timeline purple cache bar.
+ * Restores `scene.r.cfra` on exit. Returns the number of frames baked.
+ */
+int ntreeImageNodesBakeFrameRange(Main &bmain,
+                                  Scene &scene,
+                                  bNodeTree &ntree,
+                                  int start_frame,
+                                  int end_frame,
+                                  int2 resolution = int2(1024, 1024),
+                                  const char *label_prefix = "Baking Cache");
+
+/** Active output terminals that demand simulation, scene time, or animated inputs. */
+Vector<int> ntreeImageNodesFrameCookTerminals(const bNodeTree &ntree);
 
 /**
  * Evaluate every ImageNodeTree (GPU Texture Editor) in #bmain.
@@ -149,7 +175,7 @@ void ntreeImageNodesEvaluateAll(Main &bmain, Scene *scene = nullptr, int2 resolu
 /** Seed a new empty ImageNodeTree with Color → Viewer (default graph). */
 void node_tree_image_default_init(const bContext *C, bNodeTree *ntree);
 
-/** Register load-post hook that recooks all Image Process trees after opening a blend. */
+/** Register file/undo recooks and editor-independent scene frame evaluation. */
 void ntreeImageNodesRegisterLoadHooks();
 
 /**
@@ -159,6 +185,11 @@ void ntreeImageNodesRegisterLoadHooks();
 namespace nodes {
 Vector<IndexRange> image_process_cached_frame_ranges();
 Vector<IndexRange> image_process_checkpoint_frame_ranges();
+/**
+ * Contiguous inclusive [start_frame, end_frame] ranges held by ImageNodeCache and
+ * GTE Simulation Zones (Pyro, Flow, Reaction Diffusion, Ripple) in `ntree`.
+ */
+Vector<int2> get_cached_frames_for_tree(const bNodeTree &ntree);
 }  // namespace nodes
 /* IMAGE_NODES_MVP end */
 

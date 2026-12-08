@@ -100,4 +100,13 @@ struct FormatStringItemsAccessor : public socket_items::SocketItemsAccessorDefau
   }
 };
 
+/**
+ * Synchronize `NodeFunctionFormatString` input items with placeholders parsed from the unlinked
+ * `Format` input socket default value. When `allow_remove_unlinked` is true (the `Format` string
+ * was edited), unused items with no incoming links are removed; linked items are always preserved.
+ */
+void sync_format_string_items_from_format_socket(bNodeTree &ntree,
+                                                 bNode &node,
+                                                 bool allow_remove_unlinked);
+
 }  // namespace blender::nodes

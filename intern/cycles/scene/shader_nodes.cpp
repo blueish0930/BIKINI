@@ -5266,6 +5266,7 @@ NODE_DEFINE(ValueNode)
   NodeType *type = NodeType::add("value", create, NodeType::SHADER);
 
   SOCKET_FLOAT(value, "Value", 0.0f);
+  SOCKET_IN_FLOAT(input_value, "Input", 0.0f);
   SOCKET_OUT_FLOAT(value, "Value");
 
   return type;
@@ -5273,8 +5274,21 @@ NODE_DEFINE(ValueNode)
 
 ValueNode::ValueNode() : ShaderNode(get_node_type()) {}
 
+void ValueNode::expand(ShaderGraph *graph)
+{
+  ShaderInput *in = input("Input");
+  if (in && in->link) {
+    ShaderOutput *from = in->link;
+    graph->relink(this, output("Value"), from);
+  }
+}
+
 void ValueNode::constant_fold(const ConstantFolder &folder)
 {
+  ShaderInput *in = input("Input");
+  if (in && in->link) {
+    return;
+  }
   folder.make_constant(value);
 }
 
@@ -5296,6 +5310,7 @@ NODE_DEFINE(ColorNode)
   NodeType *type = NodeType::add("color", create, NodeType::SHADER);
 
   SOCKET_COLOR(value, "Value", zero_float3());
+  SOCKET_IN_COLOR(input_color, "Input", zero_float3());
   SOCKET_OUT_COLOR(color, "Color");
 
   return type;
@@ -5303,8 +5318,21 @@ NODE_DEFINE(ColorNode)
 
 ColorNode::ColorNode() : ShaderNode(get_node_type()) {}
 
+void ColorNode::expand(ShaderGraph *graph)
+{
+  ShaderInput *in = input("Input");
+  if (in && in->link) {
+    ShaderOutput *from = in->link;
+    graph->relink(this, output("Color"), from);
+  }
+}
+
 void ColorNode::constant_fold(const ConstantFolder &folder)
 {
+  ShaderInput *in = input("Input");
+  if (in && in->link) {
+    return;
+  }
   folder.make_constant(value);
 }
 

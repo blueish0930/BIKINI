@@ -10,6 +10,7 @@
 
 #include "COM_domain.hh"
 #include "COM_node_operation.hh"
+#include "COM_realize_on_domain_operation.hh"
 
 #include "node_composite_util.hh"
 
@@ -85,8 +86,34 @@ class TranslateOperation : public NodeOperation {
 
     Result &output = this->get_result("Image");
     output.set_type(input.type());
+
+    const float3x3 transformation = math::from_location<float3x3>(translation);
+    if (this->context().is_image_process() && !input.is_single_value() && input.is_allocated()) {
+      const Domain target_domain = Domain(input.domain().data_size);
+      Result staged = this->context().create_result(input.type(), input.precision());
+      staged.share_data(input);
+      staged.transform(transformation);
+      staged.get_realization_options().interpolation = this->get_interpolation();
+      staged.get_realization_options().extension_x = this->get_extension_mode_x();
+      staged.get_realization_options().extension_y = this->get_extension_mode_y();
+      const InputDescriptor descriptor = {staged.type(), InputRealizationMode::OperationDomain};
+      if (SimpleOperation *realize_op = RealizeOnDomainOperation::construct_if_needed(
+              this->context(), staged, descriptor, target_domain))
+      {
+        realize_op->map_input_to_result(&staged);
+        realize_op->evaluate();
+        Result &realized = realize_op->get_result();
+        output.set_precision(realized.precision());
+        output.share_data(realized);
+        realized.release();
+        delete realize_op;
+        return;
+      }
+      staged.release();
+    }
+
     output.share_data(input);
-    output.transform(math::from_location<float3x3>(translation));
+    output.transform(transformation);
     output.get_realization_options().interpolation = this->get_interpolation();
     output.get_realization_options().extension_x = this->get_extension_mode_x();
     output.get_realization_options().extension_y = this->get_extension_mode_y();

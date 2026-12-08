@@ -21,6 +21,7 @@
 namespace blender {
 
 namespace bke {
+class ArmatureGeometry;
 class Instances;
 }
 
@@ -46,6 +47,10 @@ enum class SessionKind : int8_t {
   MeshEdit = 1,
   /** @deprecated Same as #MeshEdit (kept for any leftover call sites). */
   PositionEdit = 1,
+  /** Edit Armature: native Armature Edit Mode (rest transforms, hierarchy, names, add/delete). */
+  ArmatureEdit = 2,
+  /** Edit Armature: native Armature Pose Mode (interactive posing, preserves rest transforms). */
+  ArmaturePose = 3,
 };
 
 /**
@@ -71,6 +76,7 @@ struct SessionParams {
   const Mesh *mesh = nullptr;
   const Curves *curves = nullptr;
   const PointCloud *pointcloud = nullptr;
+  const bke::ArmatureGeometry *armature = nullptr;
   /** Shown as wireframe that cannot be selected, to see the rest of the geometry. Optional. */
   const Mesh *reference_mesh = nullptr;
 
@@ -105,6 +111,12 @@ bool session_commit_selection(bContext *C, bke::AttrDomain &r_domain, Vector<int
  * node and releases its own).
  */
 bool session_commit_result(bContext *C, ID **r_result);
+
+/**
+ * Armature edit/pose commit: extracts the edited/posed temporary OB_ARMATURE back into a
+ * self-contained #bke::ArmatureGeometry.
+ */
+bool session_commit_armature(bContext *C, bke::ArmatureGeometry &r_result);
 
 bke::AttrDomain session_domain();
 void session_set_domain(bke::AttrDomain domain);

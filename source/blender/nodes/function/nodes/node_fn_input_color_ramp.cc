@@ -14,8 +14,14 @@ namespace blender::nodes::node_fn_input_color_ramp_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.add_input<decl::ColorRamp>("Color Ramp"_ustr);
-  b.add_output<decl::ColorRamp>("Color Ramp"_ustr);
+  const bool compact = b.tree_or_null() && b.tree_or_null()->type == NTREE_TASK;
+  if (compact) { b.use_custom_socket_order(); b.allow_any_socket_order(); }
+
+  b.add_input<decl::ColorRamp>("Color Ramp"_ustr).optional_label(compact);
+  b.add_output<decl::ColorRamp>("Color Ramp"_ustr).optional_label(compact).align_with_previous(compact)
+      .custom_draw([](CustomSocketDrawParams &params) {
+        if (params.tree.type != NTREE_TASK) params.draw_standard(params.layout);
+      });
 }
 
 static bNodeSocket *find_ramp_socket(ListBaseT<bNodeSocket> &sockets)

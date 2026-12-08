@@ -256,7 +256,6 @@ static void node_declare(NodeDeclarationBuilder &b)
 
   b.add_output<decl::Color>("Color"_ustr)
       .structure_type(StructureType::Dynamic)
-      .align_with_previous()
       .description("Painted result, or pass-through before first paint");
 
   b.add_output<decl::Float>("Alpha"_ustr)
@@ -514,7 +513,11 @@ class PaintOperation : public NodeOperation {
       result.allocate_invalid();
       return;
     }
-    this->output_alpha_from_color(cached, result);
+    Result resized = this->context().create_result(cached.type(), cached.precision());
+    resized.share_data(cached);
+    this->force_to_compositing_domain(resized);
+    this->output_alpha_from_color(resized, result);
+    resized.release();
   }
 
   void output_alpha_from_color(const Result &color_in, Result &alpha_out)

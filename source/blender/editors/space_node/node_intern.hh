@@ -26,6 +26,7 @@
 namespace blender {
 
 struct ARegion;
+struct Main;
 struct NodeInsertOfsData;
 struct PointCloud;
 struct View2D;
@@ -482,6 +483,8 @@ void NODE_OT_select_elements_set_indices(wmOperatorType *ot);
 void NODE_OT_select_elements_reset(wmOperatorType *ot);
 void NODE_OT_edit_elements_edit(wmOperatorType *ot);
 void NODE_OT_edit_elements_reset(wmOperatorType *ot);
+void NODE_OT_edit_armature_edit(wmOperatorType *ot);
+void NODE_OT_edit_armature_reset(wmOperatorType *ot);
 void NODE_OT_paint_edit(wmOperatorType *ot);
 void NODE_OT_paint_reset(wmOperatorType *ot);
 
@@ -491,6 +494,13 @@ void NODE_OT_paint_reset(wmOperatorType *ot);
  * after the Geometry Nodes modifier, evaluate, then restore.
  */
 std::optional<bke::GeometrySet> resolve_visual_geometry_for_elements_node(
+    bContext *C, SpaceNode &snode, bNode &node, ReportList *reports, Object **r_transform_from);
+
+/**
+ * Evaluate the geometry arriving at an Edit Armature node using the same modifier-output
+ * isolation as Edit Elements (with cache fallback), preserving Armature and reference Mesh data.
+ */
+std::optional<bke::GeometrySet> resolve_visual_geometry_for_armature_node(
     bContext *C, SpaceNode &snode, bNode &node, ReportList *reports, Object **r_transform_from);
 
 /** Geometry that a Select Elements / Edit Elements session refers to while it starts. */
@@ -598,6 +608,9 @@ std::optional<float2> link_path_intersection(const SpaceNode &snode,
                                              const bNodeLink &link,
                                              Span<float2> path);
 
+std::optional<int> task_work_item_dot_hit_test(const bNode &node, float2 cursor_view);
+
+void draw_image_preview_outline(const ImBuf &buffer, const rctf &rect);
 void draw_nodespace_back_pix(const bContext &C,
                              ARegion &region,
                              SpaceNode &snode,
@@ -703,6 +716,7 @@ void NODE_OT_options_toggle(wmOperatorType *ot);
 void NODE_OT_node_copy_color(wmOperatorType *ot);
 void NODE_OT_deactivate_viewer(wmOperatorType *ot);
 void NODE_OT_activate_viewer(wmOperatorType *ot);
+bool image_process_activate_viewer(SpaceNode &snode, bNode &viewer, bool force = false);
 void NODE_OT_toggle_viewer(wmOperatorType *ot);
 void NODE_OT_test_inlining_shader_nodes(wmOperatorType *ot);
 void NODE_OT_expression_to_group(wmOperatorType *ot);
@@ -987,5 +1001,9 @@ void update_nested_node_refs_after_ungroup(bNodeTree &dst_tree,
 /** \} */
 
 }  // namespace ed::space_node
+
+bool ED_node_is_task(const SpaceNode *snode);
+void ED_node_task_group_remember(const SpaceNode *snode);
+bNodeTree *ED_node_task_group_restore(Main *bmain);
 
 }  // namespace blender

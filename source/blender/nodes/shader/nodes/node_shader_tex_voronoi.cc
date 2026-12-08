@@ -143,41 +143,59 @@ static void sh_node_tex_voronoi_declare(NodeDeclarationBuilder &b)
       .default_value(1.0f)
       .subtype(PROP_FACTOR);
 
-  auto &tiling_panel = b.add_panel("Tiling"_ustr);
+  auto &tiling_panel = b.add_panel("Tiling"_ustr).default_closed(true);
+  tiling_panel.add_input<decl::Bool>("Tiling"_ustr)
+      .default_value(false)
+      .panel_toggle()
+      .description(
+          "Make Voronoi repeat seamlessly. Size is the integer wrap period of the "
+          "already-scaled coordinate (input * Scale), minimum 2");
+  auto enable_tiling = [](bNode &node) {
+    node_storage(node).tiling = 1;
+    if (bNodeSocket *sock = bke::node_find_socket(node, SOCK_IN, "Tiling"_ustr)) {
+      if (auto *val = sock->default_value_typed<bNodeSocketValueBoolean>()) {
+        val->value = true;
+      }
+    }
+  };
   auto &period_1d = tiling_panel.add_input<decl::Float>("Size"_ustr, "Period"_ustr)
                         .min(2.0f)
                         .max(10000.0f)
                         .default_value(5.0f)
+                        .usage_by_panel_toggle()
                         .description(
                             "Integer wrap period of the already-scaled W coordinate (after Scale). "
                             "Size 5 wraps a 5-cell lattice. Values are rounded; minimum 2")
-                        .make_available([](bNode &node) { node_storage(node).tiling = 1; });
+                        .make_available(enable_tiling);
   auto &period_2d = tiling_panel.add_input<decl::Vector>("Size"_ustr, "Period_2D"_ustr)
                         .dimensions(2)
                         .min(2.0f)
                         .max(10000.0f)
                         .default_value(float2{5.0f, 5.0f})
+                        .usage_by_panel_toggle()
                         .description(
                             "Integer wrap period of the already-scaled XY coordinate (after Scale). "
                             "Size 5 wraps a 5×5 cell lattice. Values are rounded; minimum 2")
-                        .make_available([](bNode &node) { node_storage(node).tiling = 1; });
+                        .make_available(enable_tiling);
   auto &period_3d = tiling_panel.add_input<decl::Vector>("Size"_ustr, "Period_3D"_ustr)
                         .dimensions(3)
                         .min(2.0f)
                         .max(10000.0f)
                         .default_value(float3{5.0f, 5.0f, 5.0f})
+                        .usage_by_panel_toggle()
                         .description(
                             "Integer wrap period of the already-scaled XYZ coordinate (after Scale). "
                             "Size 5 wraps a 5×5×5 cell lattice. Values are rounded; minimum 2")
-                        .make_available([](bNode &node) { node_storage(node).tiling = 1; });
+                        .make_available(enable_tiling);
   auto &period_w = tiling_panel.add_input<decl::Float>("W"_ustr, "Period_W"_ustr)
                        .min(2.0f)
                        .max(10000.0f)
                        .default_value(5.0f)
+                       .usage_by_panel_toggle()
                        .description(
                            "Integer wrap period of the already-scaled W coordinate (after Scale). "
                            "Values are rounded; minimum 2")
-                       .make_available([](bNode &node) { node_storage(node).tiling = 1; });
+                       .make_available(enable_tiling);
   period_1d.available(dimensions == 1);
   period_2d.available(dimensions == 2);
   period_3d.available(dimensions == 3 || dimensions == 4);
@@ -197,7 +215,6 @@ static void node_shader_buts_tex_voronoi(ui::Layout &layout, bContext * /*C*/, P
   if (!ELEM(feature, SHD_VORONOI_N_SPHERE_RADIUS)) {
     layout.prop(ptr, "normalize", ui::ITEM_R_SPLIT_EMPTY_NAME, std::nullopt, ICON_NONE);
   }
-  layout.prop(ptr, "tiling", ui::ITEM_R_SPLIT_EMPTY_NAME, std::nullopt, ICON_NONE);
 }
 
 static void node_shader_init_tex_voronoi(bNodeTree *node_tree, bNode *node)
@@ -270,12 +287,11 @@ static int node_shader_gpu_tex_voronoi(GPUMaterial *mat,
   NodeTexVoronoi *tex = static_cast<NodeTexVoronoi *>(node->storage);
   float metric = tex->distance;
   float normalize = tex->normalize;
-  float tiling = tex->tiling ? 1.0f : 0.0f;
 
   const char *name = gpu_shader_get_name(tex->feature, tex->dimensions);
 
   return GPU_stack_link(
-      mat, node, name, in, out, GPU_constant(&metric), GPU_constant(&normalize), GPU_constant(&tiling));
+      mat, node, name, in, out, GPU_constant(&metric), GPU_constant(&normalize));
 }
 
 static mf::MultiFunction::ExecutionHints voronoi_execution_hints{50, false};
@@ -286,15 +302,10 @@ class VoronoiMetricFunction : public mf::MultiFunction {
   int feature_;
   int metric_;
   bool normalize_;
-  bool tiling_;
 
  public:
-  VoronoiMetricFunction(int dimensions, int feature, int metric, bool normalize, bool tiling)
-      : dimensions_(dimensions),
-        feature_(feature),
-        metric_(metric),
-        normalize_(normalize),
-        tiling_(tiling)
+  VoronoiMetricFunction(int dimensions, int feature, int metric, bool normalize)
+      : dimensions_(dimensions), feature_(feature), metric_(metric), normalize_(normalize)
   {
     BLI_assert(dimensions >= 1 && dimensions <= 4);
     BLI_assert(feature >= 0 && feature <= 4);
@@ -360,6 +371,7 @@ class VoronoiMetricFunction : public mf::MultiFunction {
       builder.single_input<float>("Exponent");
     }
     builder.single_input<float>("Randomness");
+    builder.single_input<bool>("Tiling");
     if (dimensions == 1) {
       builder.single_input<float>("Period");
     }
@@ -444,6 +456,7 @@ class VoronoiMetricFunction : public mf::MultiFunction {
                                         get_exponent(param++) :
                                         VArray<float>{};
     const VArray<float> &randomness = get_randomness(param++);
+    const VArray<bool> &tiling = mf_params.readonly_single_input<bool>(param++, "Tiling");
     const VArray<float> period_1d = (dimensions_ == 1) ?
                                         mf_params.readonly_single_input<float>(param++, "Period") :
                                         VArray<float>{};
@@ -486,7 +499,7 @@ class VoronoiMetricFunction : public mf::MultiFunction {
           params.randomness = std::min(std::max(randomness[i], 0.0f), 1.0f);
           params.max_distance = (0.5f + 0.5f * params.randomness) *
                                 ((params.feature == SHD_VORONOI_F2) ? 2.0f : 1.0f);
-          params.period = float4(period_or_zero(tiling_, period_1d[i]), 0.0f, 0.0f, 0.0f);
+          params.period = float4(period_or_zero(tiling[i], period_1d[i]), 0.0f, 0.0f, 0.0f);
 
           output = noise::fractal_voronoi_x_fx<float>(params, w[i] * params.scale, calc_color);
           if (calc_distance) {
@@ -520,8 +533,8 @@ class VoronoiMetricFunction : public mf::MultiFunction {
                                                         params) *
                                 ((params.feature == SHD_VORONOI_F2) ? 2.0f : 1.0f);
 
-          params.period = float4(period_or_zero(tiling_, period_2d[i].x),
-                                 period_or_zero(tiling_, period_2d[i].y),
+          params.period = float4(period_or_zero(tiling[i], period_2d[i].x),
+                                 period_or_zero(tiling[i], period_2d[i].y),
                                  0.0f,
                                  0.0f);
 
@@ -559,9 +572,9 @@ class VoronoiMetricFunction : public mf::MultiFunction {
                                                         params) *
                                 ((params.feature == SHD_VORONOI_F2) ? 2.0f : 1.0f);
 
-          params.period = float4(period_or_zero(tiling_, period_3d[i].x),
-                                 period_or_zero(tiling_, period_3d[i].y),
-                                 period_or_zero(tiling_, period_3d[i].z),
+          params.period = float4(period_or_zero(tiling[i], period_3d[i].x),
+                                 period_or_zero(tiling[i], period_3d[i].y),
+                                 period_or_zero(tiling[i], period_3d[i].z),
                                  0.0f);
 
           output = noise::fractal_voronoi_x_fx<float3>(
@@ -599,10 +612,10 @@ class VoronoiMetricFunction : public mf::MultiFunction {
                                                         params) *
                                 ((params.feature == SHD_VORONOI_F2) ? 2.0f : 1.0f);
 
-          params.period = float4(period_or_zero(tiling_, period_3d[i].x),
-                                 period_or_zero(tiling_, period_3d[i].y),
-                                 period_or_zero(tiling_, period_3d[i].z),
-                                 period_or_zero(tiling_, period_w[i]));
+          params.period = float4(period_or_zero(tiling[i], period_3d[i].x),
+                                 period_or_zero(tiling[i], period_3d[i].y),
+                                 period_or_zero(tiling[i], period_3d[i].z),
+                                 period_or_zero(tiling[i], period_w[i]));
 
           output = noise::fractal_voronoi_x_fx<float4>(
               params,
@@ -634,7 +647,6 @@ class VoronoiMetricFunction : public mf::MultiFunction {
     hash.add(feature_);
     hash.add(metric_);
     hash.add(normalize_);
-    hash.add(tiling_);
   }
 
   ExecutionHints get_execution_hints() const override
@@ -647,11 +659,10 @@ class VoronoiDistToEdgeFunction : public mf::MultiFunction {
  private:
   int dimensions_;
   bool normalize_;
-  bool tiling_;
 
  public:
-  VoronoiDistToEdgeFunction(int dimensions, bool normalize, bool tiling)
-      : dimensions_(dimensions), normalize_(normalize), tiling_(tiling)
+  VoronoiDistToEdgeFunction(int dimensions, bool normalize)
+      : dimensions_(dimensions), normalize_(normalize)
   {
     BLI_assert(dimensions >= 1 && dimensions <= 4);
     static std::array<mf::Signature, 4> signatures{
@@ -679,6 +690,7 @@ class VoronoiDistToEdgeFunction : public mf::MultiFunction {
     builder.single_input<float>("Roughness");
     builder.single_input<float>("Lacunarity");
     builder.single_input<float>("Randomness");
+    builder.single_input<bool>("Tiling");
     if (dimensions == 1) {
       builder.single_input<float>("Period");
     }
@@ -734,6 +746,7 @@ class VoronoiDistToEdgeFunction : public mf::MultiFunction {
     const VArray<float> &roughness = get_roughness(param++);
     const VArray<float> &lacunarity = get_lacunarity(param++);
     const VArray<float> &randomness = get_randomness(param++);
+    const VArray<bool> &tiling = mf_params.readonly_single_input<bool>(param++, "Tiling");
     const VArray<float> period_1d = (dimensions_ == 1) ?
                                         mf_params.readonly_single_input<float>(param++, "Period") :
                                         VArray<float>{};
@@ -760,7 +773,7 @@ class VoronoiDistToEdgeFunction : public mf::MultiFunction {
           params.lacunarity = lacunarity[i];
           params.randomness = std::min(std::max(randomness[i], 0.0f), 1.0f);
           params.max_distance = 0.5f + 0.5f * params.randomness;
-          params.period = float4(period_or_zero(tiling_, period_1d[i]), 0.0f, 0.0f, 0.0f);
+          params.period = float4(period_or_zero(tiling[i], period_1d[i]), 0.0f, 0.0f, 0.0f);
 
           r_distance[i] = noise::fractal_voronoi_distance_to_edge<float>(params,
                                                                          w[i] * params.scale);
@@ -775,8 +788,8 @@ class VoronoiDistToEdgeFunction : public mf::MultiFunction {
           params.lacunarity = lacunarity[i];
           params.randomness = std::min(std::max(randomness[i], 0.0f), 1.0f);
           params.max_distance = 0.5f + 0.5f * params.randomness;
-          params.period = float4(period_or_zero(tiling_, period_2d[i].x),
-                                 period_or_zero(tiling_, period_2d[i].y),
+          params.period = float4(period_or_zero(tiling[i], period_2d[i].x),
+                                 period_or_zero(tiling[i], period_2d[i].y),
                                  0.0f,
                                  0.0f);
 
@@ -793,9 +806,9 @@ class VoronoiDistToEdgeFunction : public mf::MultiFunction {
           params.lacunarity = lacunarity[i];
           params.randomness = std::min(std::max(randomness[i], 0.0f), 1.0f);
           params.max_distance = 0.5f + 0.5f * params.randomness;
-          params.period = float4(period_or_zero(tiling_, period_3d[i].x),
-                                 period_or_zero(tiling_, period_3d[i].y),
-                                 period_or_zero(tiling_, period_3d[i].z),
+          params.period = float4(period_or_zero(tiling[i], period_3d[i].x),
+                                 period_or_zero(tiling[i], period_3d[i].y),
+                                 period_or_zero(tiling[i], period_3d[i].z),
                                  0.0f);
 
           r_distance[i] = noise::fractal_voronoi_distance_to_edge<float3>(
@@ -811,10 +824,10 @@ class VoronoiDistToEdgeFunction : public mf::MultiFunction {
           params.lacunarity = lacunarity[i];
           params.randomness = std::min(std::max(randomness[i], 0.0f), 1.0f);
           params.max_distance = 0.5f + 0.5f * params.randomness;
-          params.period = float4(period_or_zero(tiling_, period_3d[i].x),
-                                 period_or_zero(tiling_, period_3d[i].y),
-                                 period_or_zero(tiling_, period_3d[i].z),
-                                 period_or_zero(tiling_, period_w[i]));
+          params.period = float4(period_or_zero(tiling[i], period_3d[i].x),
+                                 period_or_zero(tiling[i], period_3d[i].y),
+                                 period_or_zero(tiling[i], period_3d[i].z),
+                                 period_or_zero(tiling[i], period_w[i]));
 
           r_distance[i] = noise::fractal_voronoi_distance_to_edge<float4>(
               params, float4{vector[i].x, vector[i].y, vector[i].z, w[i]} * params.scale);
@@ -830,7 +843,6 @@ class VoronoiDistToEdgeFunction : public mf::MultiFunction {
     hash.add(&id);
     hash.add(dimensions_);
     hash.add(normalize_);
-    hash.add(tiling_);
   }
 
   ExecutionHints get_execution_hints() const override
@@ -842,11 +854,9 @@ class VoronoiDistToEdgeFunction : public mf::MultiFunction {
 class VoronoiNSphereFunction : public mf::MultiFunction {
  private:
   int dimensions_;
-  bool tiling_;
 
  public:
-  VoronoiNSphereFunction(int dimensions, bool tiling)
-      : dimensions_(dimensions), tiling_(tiling)
+  VoronoiNSphereFunction(int dimensions) : dimensions_(dimensions)
   {
     BLI_assert(dimensions >= 1 && dimensions <= 4);
     static std::array<mf::Signature, 4> signatures{
@@ -871,6 +881,7 @@ class VoronoiNSphereFunction : public mf::MultiFunction {
     }
     builder.single_input<float>("Scale");
     builder.single_input<float>("Randomness");
+    builder.single_input<bool>("Tiling");
     if (dimensions == 1) {
       builder.single_input<float>("Period");
     }
@@ -914,6 +925,7 @@ class VoronoiNSphereFunction : public mf::MultiFunction {
     const VArray<float> &w = ELEM(dimensions_, 1, 4) ? get_w(param++) : VArray<float>{};
     const VArray<float> &scale = get_scale(param++);
     const VArray<float> &randomness = get_randomness(param++);
+    const VArray<bool> &tiling = mf_params.readonly_single_input<bool>(param++, "Tiling");
     const VArray<float> period_1d = (dimensions_ == 1) ?
                                         mf_params.readonly_single_input<float>(param++, "Period") :
                                         VArray<float>{};
@@ -935,7 +947,7 @@ class VoronoiNSphereFunction : public mf::MultiFunction {
         mask.foreach_index([&](const int64_t i) {
           params.scale = scale[i];
           params.randomness = std::min(std::max(randomness[i], 0.0f), 1.0f);
-          params.period = float4(period_or_zero(tiling_, period_1d[i]), 0.0f, 0.0f, 0.0f);
+          params.period = float4(period_or_zero(tiling[i], period_1d[i]), 0.0f, 0.0f, 0.0f);
 
           r_radius[i] = noise::voronoi_n_sphere_radius(params, w[i] * params.scale);
         });
@@ -945,8 +957,8 @@ class VoronoiNSphereFunction : public mf::MultiFunction {
         mask.foreach_index([&](const int64_t i) {
           params.scale = scale[i];
           params.randomness = std::min(std::max(randomness[i], 0.0f), 1.0f);
-          params.period = float4(period_or_zero(tiling_, period_2d[i].x),
-                                 period_or_zero(tiling_, period_2d[i].y),
+          params.period = float4(period_or_zero(tiling[i], period_2d[i].x),
+                                 period_or_zero(tiling[i], period_2d[i].y),
                                  0.0f,
                                  0.0f);
 
@@ -959,9 +971,9 @@ class VoronoiNSphereFunction : public mf::MultiFunction {
         mask.foreach_index([&](const int64_t i) {
           params.scale = scale[i];
           params.randomness = std::min(std::max(randomness[i], 0.0f), 1.0f);
-          params.period = float4(period_or_zero(tiling_, period_3d[i].x),
-                                 period_or_zero(tiling_, period_3d[i].y),
-                                 period_or_zero(tiling_, period_3d[i].z),
+          params.period = float4(period_or_zero(tiling[i], period_3d[i].x),
+                                 period_or_zero(tiling[i], period_3d[i].y),
+                                 period_or_zero(tiling[i], period_3d[i].z),
                                  0.0f);
 
           r_radius[i] = noise::voronoi_n_sphere_radius(params, vector[i] * params.scale);
@@ -972,10 +984,10 @@ class VoronoiNSphereFunction : public mf::MultiFunction {
         mask.foreach_index([&](const int64_t i) {
           params.scale = scale[i];
           params.randomness = std::min(std::max(randomness[i], 0.0f), 1.0f);
-          params.period = float4(period_or_zero(tiling_, period_3d[i].x),
-                                 period_or_zero(tiling_, period_3d[i].y),
-                                 period_or_zero(tiling_, period_3d[i].z),
-                                 period_or_zero(tiling_, period_w[i]));
+          params.period = float4(period_or_zero(tiling[i], period_3d[i].x),
+                                 period_or_zero(tiling[i], period_3d[i].y),
+                                 period_or_zero(tiling[i], period_3d[i].z),
+                                 period_or_zero(tiling[i], period_w[i]));
 
           r_radius[i] = noise::voronoi_n_sphere_radius(
               params, float4{vector[i].x, vector[i].y, vector[i].z, w[i]} * params.scale);
@@ -990,7 +1002,6 @@ class VoronoiNSphereFunction : public mf::MultiFunction {
     static constexpr int8_t id = 0;
     hash.add(&id);
     hash.add(dimensions_);
-    hash.add(tiling_);
   }
 
   ExecutionHints get_execution_hints() const override
@@ -1004,21 +1015,17 @@ static void sh_node_voronoi_build_multi_function(NodeMultiFunctionBuilder &build
   const NodeTexVoronoi &storage = node_storage(builder.node());
   switch (storage.feature) {
     case SHD_VORONOI_DISTANCE_TO_EDGE: {
-      builder.construct_and_set_matching_fn<VoronoiDistToEdgeFunction>(
-          storage.dimensions, storage.normalize, storage.tiling != 0);
+      builder.construct_and_set_matching_fn<VoronoiDistToEdgeFunction>(storage.dimensions,
+                                                                       storage.normalize);
       break;
     }
     case SHD_VORONOI_N_SPHERE_RADIUS: {
-      builder.construct_and_set_matching_fn<VoronoiNSphereFunction>(storage.dimensions,
-                                                                       storage.tiling != 0);
+      builder.construct_and_set_matching_fn<VoronoiNSphereFunction>(storage.dimensions);
       break;
     }
     default: {
-      builder.construct_and_set_matching_fn<VoronoiMetricFunction>(storage.dimensions,
-                                                                       storage.feature,
-                                                                       storage.distance,
-                                                                       storage.normalize,
-                                                                       storage.tiling != 0);
+      builder.construct_and_set_matching_fn<VoronoiMetricFunction>(
+          storage.dimensions, storage.feature, storage.distance, storage.normalize);
       break;
     }
   }

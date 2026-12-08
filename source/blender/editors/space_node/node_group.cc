@@ -87,7 +87,8 @@ static bool node_group_operator_active_poll(bContext *C)
                  "CompositorNodeTree",
                  "TextureNodeTree",
                  "GeometryNodeTree",
-                 "ImageNodeTree"))
+                 "ImageNodeTree",
+                 "TaskNodeTree"))
     {
       return true;
     }
@@ -104,7 +105,7 @@ static bool node_group_operator_editable(bContext *C)
      * Disabled otherwise to allow python-nodes define their own operators
      * with same key-map. */
     if (ED_node_is_shader(snode) || ED_node_is_compositor(snode) || ED_node_is_texture(snode) ||
-        ED_node_is_geometry(snode) || ED_node_is_image(snode))
+        ED_node_is_geometry(snode) || ED_node_is_image(snode) || ED_node_is_task(snode))
     {
       return true;
     }
@@ -133,6 +134,12 @@ UString node_group_idname(const bContext *C)
   }
   if (ED_node_is_geometry(snode)) {
     return ntreeType_Geometry->group_idname;
+  }
+  if (ED_node_is_image(snode)) {
+    return "ImageNodeGroup"_ustr;
+  }
+  if (ED_node_is_task(snode)) {
+    return "TaskNodeGroup"_ustr;
   }
 
   return ""_ustr;
@@ -209,10 +216,19 @@ static wmOperatorStatus node_group_edit_exec(bContext *C, wmOperator *op)
 
   if (gnode && !exit) {
     bNodeTree *ngroup = nullptr;
-    if (nodes::image_points::is_image_import_nested_host(*gnode)) {
+    if (gnode->is_type("ImageNodeImportGeo"_ustr)) {
+      /* Referenced standard GeometryNodeTree datablock (do not auto-create or lock). */
+      if (gnode->id && GS(gnode->id->name) == ID_NT) {
+        bNodeTree *tree = id_cast<bNodeTree *>(gnode->id);
+        if (tree && tree->type == NTREE_GEOMETRY && !ID_MISSING(tree)) {
+          ngroup = tree;
+        }
+      }
+    }
+    else if (gnode->is_type("ImageNodeImportPoints"_ustr)) {
       Main *bmain = CTX_data_main(C);
       if (bmain) {
-        ngroup = nodes::image_points::ensure_import_nested_geometry_tree(*bmain, *gnode);
+        ngroup = nodes::image_points::ensure_import_points_geometry_tree(*bmain, *gnode);
       }
     }
     else if (gnode->is_type("CompositorNodeImageProcess"_ustr)) {
@@ -289,14 +305,28 @@ static wmOperatorStatus node_group_enter_exit_invoke(bContext *C,
     ED_node_tree_pop(&region, &snode);
     return OPERATOR_FINISHED;
   }
-  /* GPU Texture Editor Import Points / Import Geo: nest GeometryNodeTree (path only). */
-  if (blender::nodes::image_points::is_image_import_nested_host(*node)) {
+  /* GPU Texture Editor Import Geometry: enter referenced GeometryNodeTree datablock (path only). */
+  if (node->is_type("ImageNodeImportGeo"_ustr)) {
+    if (!snode.nodetree || snode.nodetree->type != NTREE_IMAGE) {
+      return OPERATOR_PASS_THROUGH;
+    }
+    if (!node->id || GS(node->id->name) != ID_NT) {
+      return OPERATOR_PASS_THROUGH;
+    }
+    bNodeTree *geo = id_cast<bNodeTree *>(node->id);
+    if (!geo || geo->type != NTREE_GEOMETRY || ID_MISSING(geo)) {
+      return OPERATOR_PASS_THROUGH;
+    }
+    return node_group_push_tree(C, &region, &snode, geo, node);
+  }
+  /* Legacy GPU Texture Editor Import Points: nest GeometryNodeTree (path only). */
+  if (node->is_type("ImageNodeImportPoints"_ustr)) {
     Main *bmain = CTX_data_main(C);
     if (!bmain || !snode.nodetree || snode.nodetree->type != NTREE_IMAGE) {
       return OPERATOR_PASS_THROUGH;
     }
-    bNodeTree *geo = blender::nodes::image_points::ensure_import_nested_geometry_tree(*bmain,
-                                                                                     *node);
+    bNodeTree *geo = blender::nodes::image_points::ensure_import_points_geometry_tree(*bmain,
+                                                                                      *node);
     if (!geo || node->id != &geo->id) {
       return OPERATOR_PASS_THROUGH;
     }

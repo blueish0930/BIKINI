@@ -8,6 +8,7 @@
 
 /* System includes ----------------------------------------------------- */
 
+#include <algorithm>
 #include <cfloat>
 #include <cstdlib>
 #include <cstring>
@@ -16,6 +17,7 @@
 #include "BLI_listbase.hh"
 #include "BLI_math_vector_c.hh"
 #include "BLI_memory_utils.hh"
+#include "BLI_set.hh"
 #include "BLI_utildefines.hh"
 
 /* Types --------------------------------------------------------------- */
@@ -26,6 +28,7 @@
 #include "DNA_object_types.h"
 #include "DNA_scene_types.h"
 #include "DNA_screen_types.h"
+#include "DNA_space_types.h"
 
 #include "BKE_bake_geometry_nodes_modifier.hh"
 #include "BKE_pointcache.h"
@@ -871,7 +874,10 @@ static void timeline_cache_draw_compositor(const Vector<IndexRange> cached_frame
   timeline_cache_draw_compositor(converted, y_offset, line_height, pos_id);
 }
 
-void timeline_draw_cache(const SpaceAction *saction, const Object *ob, const Scene *scene)
+void timeline_draw_cache(const SpaceAction *saction,
+                         const Object *ob,
+                         const Scene *scene,
+                         const bScreen *screen)
 {
   if (!flag_is_set(saction->cache_display, TIME_CACHE_DISPLAY)) {
     return;
@@ -900,20 +906,56 @@ void timeline_draw_cache(const SpaceAction *saction, const Object *ob, const Sce
     }
   }
 
-  /* Image Process Simulation / Fluid zone runtime caches (purple TH_SIMULATED_FRAMES).
-   * Dense rolling window as a continuous strip; checkpoints as a second brighter strip. */
+  /* GTE (Image Process) Cache & Simulation / Fluid zone caches (purple TH_SIMULATED_FRAMES).
+   * Dense rolling window / Cache / Sim zones as a continuous purple strip; checkpoints above. */
   if (saction->cache_display & (TIME_CACHE_COMPOSITOR | TIME_CACHE_SIMULATION_NODES |
                                 TIME_CACHE_DISPLAY))
   {
+    Vector<bke::compositor::Cache::FrameRange> gte_ranges;
     const Vector<IndexRange> img_sim_ranges = blender::nodes::image_process_cached_frame_ranges();
-    if (!img_sim_ranges.is_empty()) {
-      Vector<bke::compositor::Cache::FrameRange> img_sim_frame_ranges;
-      img_sim_frame_ranges.reserve(img_sim_ranges.size());
-      for (const IndexRange &range : img_sim_ranges) {
-        img_sim_frame_ranges.append({int(range.start()), int(range.last())});
+    for (const IndexRange &range : img_sim_ranges) {
+      if (!range.is_empty()) {
+        gte_ranges.append({int(range.first()), int(range.last())});
       }
-      timeline_cache_draw_compositor(
-          img_sim_frame_ranges, y_offset, cache_draw_height, pos_id);
+    }
+    if (screen != nullptr) {
+      Set<const bNodeTree *> visited_trees;
+      for (const ScrArea &area : screen->areabase) {
+        if (area.spacetype != SPACE_NODE) {
+          continue;
+        }
+        const SpaceNode *snode = reinterpret_cast<const SpaceNode *>(area.spacedata.first());
+        if (!snode) {
+          continue;
+        }
+        const bNodeTree *ntree = snode->edittree ? snode->edittree : snode->nodetree;
+        if (!ntree || ntree->type != NTREE_IMAGE || !visited_trees.add(ntree)) {
+          continue;
+        }
+        for (const int2 &iv : blender::nodes::get_cached_frames_for_tree(*ntree)) {
+          if (iv.x <= iv.y) {
+            gte_ranges.append({iv.x, iv.y});
+          }
+        }
+      }
+    }
+    if (!gte_ranges.is_empty()) {
+      std::sort(gte_ranges.begin(),
+                gte_ranges.end(),
+                [](const bke::compositor::Cache::FrameRange &a,
+                   const bke::compositor::Cache::FrameRange &b) {
+                  return a.start != b.start ? a.start < b.start : a.end < b.end;
+                });
+      Vector<bke::compositor::Cache::FrameRange> merged;
+      for (const bke::compositor::Cache::FrameRange &r : gte_ranges) {
+        if (merged.is_empty() || r.start > merged.last().end + 1) {
+          merged.append(r);
+        }
+        else {
+          merged.last().end = std::max(merged.last().end, r.end);
+        }
+      }
+      timeline_cache_draw_compositor(merged, y_offset, cache_draw_height, pos_id);
       y_offset += cache_draw_height;
     }
     const Vector<IndexRange> cp_ranges = blender::nodes::image_process_checkpoint_frame_ranges();

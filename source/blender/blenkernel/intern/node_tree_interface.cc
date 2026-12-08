@@ -1772,7 +1772,7 @@ bNode *create_proxy_const_input_node(const eNodeSocketDatatype socket_type,
         }
         case NTREE_TEXTURE:
         case NTREE_IMAGE:
-        case NTREE_OBJECT:
+        case NTREE_TASK:
         case NTREE_UNDEFINED:
         case NTREE_CUSTOM:
           break;

@@ -78,6 +78,9 @@ class BokehImageOperation : public NodeOperation {
 
   Domain compute_domain() override
   {
+    if (this->context().is_image_process()) {
+      return this->context().get_compositing_domain();
+    }
     return Domain(int2(512));
   }
 

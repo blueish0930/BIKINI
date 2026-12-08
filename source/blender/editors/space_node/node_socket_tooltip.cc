@@ -743,6 +743,12 @@ class SocketTooltipBuilder {
                                       this->count_to_string(info.layers_num));
           break;
         }
+        case bke::GeometryComponent::Type::Armature: {
+          const eval_log::GeometryInfoLog::ArmatureInfo &info = *geometry_log.armature_info;
+          component_str = fmt::format(fmt::runtime(TIP_("Armature: {} bones")),
+                                      this->count_to_string(info.bones_num));
+          break;
+        }
         case bke::GeometryComponent::Type::Edit: {
           if (geometry_log.edit_data_info.has_value()) {
             const eval_log::GeometryInfoLog::EditDataInfo &info = *geometry_log.edit_data_info;

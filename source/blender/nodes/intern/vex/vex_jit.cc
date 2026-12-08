@@ -34,6 +34,10 @@ namespace {
 
 /* Reject inconsistent stacks before binding or writing any output. */
 static bool stack_effect(const Inst &in, int &pops, int &pushes) {
+  /* String equality needs the interpreter's per-element string storage. */
+  if ((in.op == Op::Eq || in.op == Op::Ne) && in.imm != 0) {
+    return false;
+  }
   pops = pushes = 0;
   switch (in.op) {
   case Op::Nop:

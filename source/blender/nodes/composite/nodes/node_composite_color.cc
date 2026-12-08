@@ -2,6 +2,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include "BLI_math_vector_c.hh"
+
 #include "DNA_node_types.h"
 
 #include "GPU_context.hh"
@@ -9,6 +11,9 @@
 
 #include "COM_node_operation.hh"
 #include "COM_utilities.hh"
+
+#include "RNA_access.hh"
+#include "RNA_prototypes.hh"
 
 #include "UI_interface.hh"
 #include "UI_interface_layout.hh"
@@ -18,21 +23,66 @@
 
 namespace blender::nodes::node_composite_color_cc {
 
+static bool input_is_live_linked(const bNode &node)
+{
+  const bNodeSocket *in = node.inputs.first();
+  if (!in) {
+    return false;
+  }
+  if (bke::node_tree_runtime::topology_cache_is_available(*in)) {
+    return in->is_logically_linked();
+  }
+  return in->link != nullptr && (in->link->flag & NODE_LINK_MUTED) == 0 &&
+         in->link->fromsock != nullptr;
+}
+
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.add_output<decl::Color>("Color"_ustr)
+  b.use_custom_socket_order();
+  b.allow_any_socket_order();
+
+  b.add_input<decl::Color>("Color"_ustr)
       .default_value({0.5f, 0.5f, 0.5f, 1.0f})
+      .hide_value()
+      .optional_label()
+      .structure_type(StructureType::Dynamic)
+      .compositor_realization_mode(CompositorInputRealizationMode::None)
       .custom_draw([](CustomSocketDrawParams &params) {
+        if (input_is_live_linked(params.node)) {
+          params.draw_standard(params.layout);
+          return;
+        }
+        bNodeSocket *out_sock = params.node.outputs.first();
+        if (!out_sock) {
+          return;
+        }
+        PointerRNA out_ptr = RNA_pointer_create_discrete(
+            &params.tree.id, RNA_NodeSocket, out_sock);
         params.layout.alignment_set(ui::LayoutAlign::Expand);
         ui::Layout &col = params.layout.column(false);
-        template_color_picker(
-            &col, &params.socket_ptr, "default_value", true, false, false, false);
-        col.prop(&params.socket_ptr,
+        template_color_picker(&col, &out_ptr, "default_value", true, false, false, false);
+        col.prop(&out_ptr,
                  "default_value",
                  ui::ITEM_R_SLIDER | ui::ITEM_R_SPLIT_EMPTY_NAME,
                  "",
                  ICON_NONE);
       });
+  b.add_output<decl::Color>("Color"_ustr)
+      .default_value({0.5f, 0.5f, 0.5f, 1.0f})
+      .optional_label()
+      .align_with_previous();
+}
+
+static void node_update(bNodeTree * /*ntree*/, bNode *node)
+{
+  bNodeSocket *in = node->inputs.first();
+  bNodeSocket *out = node->outputs.first();
+  if (in && out && !input_is_live_linked(*node) && in->default_value && out->default_value &&
+      in->type == SOCK_RGBA && out->type == SOCK_RGBA)
+  {
+    copy_v4_v4(in->default_value_typed<bNodeSocketValueRGBA>()->value,
+               out->default_value_typed<bNodeSocketValueRGBA>()->value);
+  }
 }
 
 using namespace blender::compositor;
@@ -45,12 +95,22 @@ class RGBOperation : public NodeOperation {
   {
     Result &result = get_result("Color");
     Color color(0.5f, 0.5f, 0.5f, 1.0f);
-    /* `default_value != nullptr` is not enough: a sentinel like 0x230 crashes in Color(). */
-    const bNodeSocket *socket = this->node().outputs.first();
-    if (socket != nullptr && intptr_t(socket) >= 4096 && socket->type == SOCK_RGBA &&
-        intptr_t(socket->default_value) >= 4096)
-    {
-      color = Color(static_cast<const bNodeSocketValueRGBA *>(socket->default_value)->value);
+    if (input_is_live_linked(this->node())) {
+      const Result &input = this->get_input("Color");
+      if (!this->context().is_image_process() || !input.is_single_value()) {
+        result.share_data(input);
+        return;
+      }
+      color = input.get_single_value<Color>();
+    }
+    else {
+      /* `default_value != nullptr` is not enough: a sentinel like 0x230 crashes in Color(). */
+      const bNodeSocket *socket = this->node().outputs.first();
+      if (socket != nullptr && intptr_t(socket) >= 4096 && socket->type == SOCK_RGBA &&
+          intptr_t(socket->default_value) >= 4096)
+      {
+        color = Color(static_cast<const bNodeSocketValueRGBA *>(socket->default_value)->value);
+      }
     }
 
     /* Image Process: always emit a full texture at the editor texture resolution.
@@ -97,6 +157,7 @@ static void node_register()
   ntype.enum_name_legacy = "RGB";
   ntype.nclass = NODE_CLASS_INPUT;
   ntype.declare = node_declare;
+  ntype.updatefunc = node_update;
   ntype.get_compositor_operation = get_compositor_operation;
 
   bke::node_register_type(ntype);

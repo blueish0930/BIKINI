@@ -1695,6 +1695,8 @@ static vex::Domain storage_domain(const NodeGeometryWrangle &storage)
       return vex::Domain::Instance;
     case GEO_NODE_WRANGLE_CURVE:
       return vex::Domain::Curve;
+    case GEO_NODE_WRANGLE_BONE:
+      return vex::Domain::Bone;
     case GEO_NODE_WRANGLE_POINT:
     default:
       return vex::Domain::Point;

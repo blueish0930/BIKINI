@@ -124,6 +124,17 @@ ImBuf *ED_view3d_draw_offscreen_imbuf_simple(Depsgraph *depsgraph,
                                              GPUViewport *viewport,
                                              char err_out[256]);
 
+/** Draw the scene-linear camera view into the caller's offscreen texture. */
+bool ED_view3d_draw_camera_to_offscreen(Depsgraph *depsgraph,
+                                      Scene *scene,
+                                      eDrawType drawtype,
+                                      Object *camera,
+                                      eV3DOffscreenDrawFlag draw_flags,
+                                      int alpha_mode,
+                                      GPUOffScreen &ofs,
+                                      GPUViewport &viewport,
+                                      char err_out[256]);
+
 /**
  * Drawing off-screen is not supported while drawing,
  * this is a simple check to use when the code path may occur within a draw call

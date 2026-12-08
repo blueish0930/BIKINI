@@ -20,6 +20,7 @@
 #include "BKE_type_conversions.hh"
 
 #include "DNA_color_types.h"
+#include "DNA_material_types.h"
 #include "DNA_node_types.h"
 
 #include "MEM_guardedalloc.h"
@@ -763,6 +764,10 @@ class ShaderNodesInliner {
       this->handle_output_socket__group(socket);
       return;
     }
+    if (node->is_type("ShaderNodeMaterial"_ustr)) {
+      this->handle_output_socket__material(socket);
+      return;
+    }
     if (node->is_group_input()) {
       this->handle_output_socket__group_input(socket);
       return;
@@ -955,6 +960,92 @@ class ShaderNodesInliner {
     this->forward_value_or_schedule(socket, group_output_socket_ctx);
   }
 
+  static const bNode *find_material_output_node(const bNodeTree &ntree,
+                                                const NodeShaderOutputTarget target)
+  {
+    const bNode *output_node = nullptr;
+    for (const bNode *node : ntree.nodes_by_type("ShaderNodeOutputMaterial"_ustr)) {
+      if (node == nullptr || node->is_muted()) {
+        continue;
+      }
+      const NodeShaderOutputTarget node_target = NodeShaderOutputTarget(node->custom1);
+      if (node_target == SHD_OUTPUT_ALL) {
+        if (output_node == nullptr) {
+          output_node = node;
+        }
+        else if (output_node->custom1 == SHD_OUTPUT_ALL) {
+          if ((node->flag & NODE_DO_OUTPUT) && !(output_node->flag & NODE_DO_OUTPUT)) {
+            output_node = node;
+          }
+        }
+      }
+      else if (node_target == target) {
+        if (output_node == nullptr) {
+          output_node = node;
+        }
+        else if (output_node->custom1 == SHD_OUTPUT_ALL) {
+          output_node = node;
+        }
+        else if ((node->flag & NODE_DO_OUTPUT) && !(output_node->flag & NODE_DO_OUTPUT)) {
+          output_node = node;
+        }
+      }
+    }
+    return output_node;
+  }
+
+  void handle_output_socket__material(const SocketInContext &socket)
+  {
+    const NodeInContext node = socket.owner_node();
+    const Material *mat = reinterpret_cast<const Material *>(node->id);
+    if (!mat || ID_MISSING(&mat->id) || !mat->nodetree || ID_MISSING(&mat->nodetree->id)) {
+      this->store_socket_value_fallback(socket);
+      return;
+    }
+    const bNodeTree *mat_tree = mat->nodetree;
+    if (mat_tree == &src_tree_ || mat_tree == &node->owner_tree()) {
+      this->store_socket_value_fallback(socket);
+      this->report_error(node, TIP_("Cyclic material reference"), NodeWarningType::Error);
+      return;
+    }
+    for (const ComputeContext *ctx = socket.context; ctx != nullptr; ctx = ctx->parent()) {
+      if (const auto *group_ctx = dynamic_cast<const bke::GroupNodeComputeContext *>(ctx)) {
+        if (group_ctx->tree() == mat_tree ||
+            (group_ctx->node() && group_ctx->node()->is_type("ShaderNodeMaterial"_ustr) &&
+             group_ctx->node()->id == &mat->id))
+        {
+          this->store_socket_value_fallback(socket);
+          this->report_error(node, TIP_("Cyclic material reference"), NodeWarningType::Error);
+          return;
+        }
+      }
+    }
+    if (socket.context && socket.context->parents_num() >= U.nodes_stack_limit) {
+      this->store_socket_value_fallback(socket);
+      this->report_error(node,
+                         TIP_("Nodes stack limit reached (too many levels of nested nodes)"),
+                         NodeWarningType::Error);
+      return;
+    }
+    mat_tree->ensure_interface_cache();
+    mat_tree->ensure_topology_cache();
+    if (mat_tree->has_available_link_cycle()) {
+      this->store_socket_value_fallback(socket);
+      return;
+    }
+    const bNode *mat_output_node = find_material_output_node(*mat_tree, params_.target_engine_);
+    if (!mat_output_node || socket->index() >= mat_output_node->input_sockets().size()) {
+      this->store_socket_value_fallback(socket);
+      return;
+    }
+    const ComputeContext &mat_compute_context = compute_context_cache_.for_group_node(
+        socket.context, node->identifier, &node->owner_tree());
+    const SocketInContext mat_output_socket_ctx = {
+        &mat_compute_context, &mat_output_node->input_socket(socket->index())};
+    this->schedule_side_effect_nodes_in_context(*mat_tree, nullptr, &mat_compute_context);
+    this->forward_value_or_schedule(socket, mat_output_socket_ctx);
+  }
+
   void handle_output_socket__group_input(const SocketInContext &socket)
   {
     if (const auto *group_node_compute_context =
@@ -965,10 +1056,12 @@ class ShaderNodesInliner {
       const ComputeContext *parent_compute_context = group_node_compute_context->parent();
       const bNode *group_node = group_node_compute_context->node();
       BLI_assert(group_node);
-      const bNodeSocket &group_node_input = group_node->input_socket(socket->index());
-      const SocketInContext group_input_socket_ctx = {parent_compute_context, &group_node_input};
-      this->forward_value_or_schedule(socket, group_input_socket_ctx);
-      return;
+      if (group_node->is_group() && socket->index() < group_node->input_sockets().size()) {
+        const bNodeSocket &group_node_input = group_node->input_socket(socket->index());
+        const SocketInContext group_input_socket_ctx = {parent_compute_context, &group_node_input};
+        this->forward_value_or_schedule(socket, group_input_socket_ctx);
+        return;
+      }
     }
     if (const auto *expression_node_output_compute_context =
             dynamic_cast<const bke::ExpressionNodeOutputComputeContext *>(socket.context))
@@ -2774,6 +2867,11 @@ class ShaderNodesInliner {
         return {};
       }
       socket_value->value = *value_float;
+      if (bNodeSocket *in = result.node ? result.node->inputs.first() : nullptr) {
+        if (auto *in_val = in->default_value_typed<bNodeSocketValueFloat>()) {
+          in_val->value = *value_float;
+        }
+      }
       return result;
     }
     if (const int *value_int = std::get_if<int>(&value.value)) {
@@ -2782,6 +2880,11 @@ class ShaderNodesInliner {
         return {};
       }
       static_cast<NodeInputInt *>(result.node->storage)->integer = *value_int;
+      if (bNodeSocket *in = result.node->inputs.first()) {
+        if (auto *in_val = in->default_value_typed<bNodeSocketValueInt>()) {
+          in_val->value = *value_int;
+        }
+      }
       return result;
     }
     if (const bool *value_bool = std::get_if<bool>(&value.value)) {
@@ -2790,6 +2893,11 @@ class ShaderNodesInliner {
         return {};
       }
       static_cast<NodeInputBool *>(result.node->storage)->boolean = int(*value_bool);
+      if (bNodeSocket *in = result.node->inputs.first()) {
+        if (auto *in_val = in->default_value_typed<bNodeSocketValueBoolean>()) {
+          in_val->value = int(*value_bool);
+        }
+      }
       return result;
     }
     if (const float3 *value_float3 = std::get_if<float3>(&value.value)) {
@@ -2800,6 +2908,11 @@ class ShaderNodesInliner {
       auto &storage = *static_cast<NodeInputVector *>(result.node->storage);
       copy_v3_v3(storage.vector, *value_float3);
       storage.dimensions = 3;
+      if (bNodeSocket *in = result.node->inputs.first()) {
+        if (auto *in_val = in->default_value_typed<bNodeSocketValueVector>()) {
+          copy_v3_v3(in_val->value, *value_float3);
+        }
+      }
       return result;
     }
     if (const ColorGeometry4f *value_color = std::get_if<ColorGeometry4f>(&value.value)) {
@@ -2813,6 +2926,11 @@ class ShaderNodesInliner {
       }
       copy_v3_v3(socket_storage->value, *value_color);
       socket_storage->value[3] = 1.0f;
+      if (bNodeSocket *in = result.node ? result.node->inputs.first() : nullptr) {
+        if (auto *in_val = in->default_value_typed<bNodeSocketValueRGBA>()) {
+          copy_v4_v4(in_val->value, socket_storage->value);
+        }
+      }
       return result;
     }
     if (ColorBand *const *band = std::get_if<ColorBand *>(&value.value)) {

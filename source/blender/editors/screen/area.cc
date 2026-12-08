@@ -2394,6 +2394,20 @@ void ED_area_init(bContext *C, const wmWindow *win, ScrArea *area)
   /* area sizes */
   area_calc_totrct(screen, area, &window_rect);
 
+  /* Older Node Editor layouts lack the Task workspace column. Add it before region polling,
+   * geometry and handlers are initialized; SpaceType.init runs too late for new regions. */
+  if (area->spacetype == SPACE_NODE) {
+    for (const eRegion_Type type : {RGN_TYPE_CHANNELS}) {
+      if (BKE_area_find_region_type(area, type)) continue;
+      ARegion *dock = BKE_area_region_new();
+      dock->regiontype = type;
+      dock->sizex = 320;
+      dock->alignment = RGN_ALIGN_LEFT;
+      dock->runtime->type = BKE_regiontype_from_id(area->type, type);
+      BLI_insertlinkbefore(&area->regionbase, BKE_area_find_region_type(area, RGN_TYPE_WINDOW), dock);
+    }
+  }
+
   area_regions_poll(C, screen, area);
 
   /* region rect sizes */

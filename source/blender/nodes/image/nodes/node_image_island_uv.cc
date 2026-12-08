@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <string>
 
 #include "BLI_array.hh"
 #include "BLI_math_base.hh"
@@ -17,13 +18,23 @@
 #include "BLI_math_vector_types.hh"
 #include "BLI_vector.hh"
 
+#include "BKE_node.hh"
+#include "BKE_node_runtime.hh"
+
 #include "BLT_translation.hh"
+
+#include "GPU_compute.hh"
+#include "GPU_shader.hh"
+#include "GPU_state.hh"
+#include "GPU_storage_buffer.hh"
 
 #include "COM_node_operation.hh"
 #include "COM_result.hh"
 #include "COM_utilities.hh"
 
 #include "NOD_menu_value.hh"
+
+#include "gpu_shader_create_info.hh"
 
 #include "node_image_util.hh"
 
@@ -69,20 +80,25 @@ static const EnumPropertyItem scale_items[] = {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Color>("ID"_ustr)
       .default_value({0.0f, 0.0f, 0.0f, 1.0f})
       .hide_value()
       .structure_type(StructureType::Dynamic)
+      .compositor_domain_priority(1)
       .description(
           "Color or ID image. Each 4-connected block of the same color is one island. "
           "Near-black / ID 0 is background");
   b.add_output<decl::Vector>("UV"_ustr)
       .structure_type(StructureType::Dynamic)
-      .align_with_previous()
       .description(
           "Per-island UV. Each connected same-color blob has its own OBB mapping");
+
+  b.add_input<decl::Int>("Integer ID"_ustr)
+      .default_value(-1)
+      .hide_value()
+      .structure_type(StructureType::Dynamic)
+      .compositor_domain_priority(0)
+      .description("Optional integer region labels, with negative IDs treated as background");
 
   b.add_input<decl::Menu>("Origin"_ustr)
       .default_value(IslandUVOrigin::Center)
@@ -327,9 +343,378 @@ class IslandUVOperation : public NodeOperation {
  public:
   using NodeOperation::NodeOperation;
 
+  bool execute_gpu(const Result &input_in,
+                   Result &image_out,
+                   const bool use_integer,
+                   const IslandUVOrigin origin,
+                   const IslandUVScale scale)
+  {
+    const Domain domain = this->compute_domain();
+    const int2 size = domain.data_size;
+    if (size.x <= 0 || size.y <= 0) {
+      return false;
+    }
+
+    image_out.allocate_texture(domain);
+    const gpu::TextureFormat out_fmt = Result::gpu_texture_format(image_out.type(),
+                                                                  image_out.precision());
+
+    /* key_mode: 0=Int(use_integer), 1=Color, 2=Float, 3=Int(ID), 4=Float3, 5=Float2 */
+    int key_mode = 1;
+    if (use_integer) {
+      key_mode = 0;
+    }
+    else {
+      switch (input_in.type()) {
+        case ResultType::Color:
+          key_mode = 1;
+          break;
+        case ResultType::Float:
+          key_mode = 2;
+          break;
+        case ResultType::Int:
+          key_mode = 3;
+          break;
+        case ResultType::Float3:
+          key_mode = 4;
+          break;
+        case ResultType::Float2:
+          key_mode = 5;
+          break;
+        default:
+          image_out.release();
+          return false;
+      }
+    }
+
+    const std::string key_sh_name = "iuv_keys:" + std::to_string(key_mode);
+    gpu::Shader *key_sh = gte_cached_compute_shader(key_sh_name, [&]() -> gpu::Shader * {
+      using namespace blender::gpu::shader;
+      ShaderCreateInfo info("pyGPU_Shader");
+      info.local_group_size(16, 16);
+      info.push_constant(Type::int2_t, "sz");
+      info.sampler(0, ELEM(key_mode, 0, 3) ? ImageType::Int2D : ImageType::Float2D, "in_tx");
+      info.storage_buf(0, Qualifier::write, "uint", "keys[]");
+      std::string src = R"GLSL(
+uint pack_rgb8(vec3 c)
+{
+  uint r = uint(clamp(int(round(c.r * 255.0)), 0, 255));
+  uint g = uint(clamp(int(round(c.g * 255.0)), 0, 255));
+  uint b = uint(clamp(int(round(c.b * 255.0)), 0, 255));
+  return (r << 16u) | (g << 8u) | b;
+}
+void main()
+{
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+  if (p.x >= sz.x || p.y >= sz.y) { return; }
+  uint k = 0u;
+)GLSL";
+      if (key_mode == 0) {
+        src += "  int id = texelFetch(in_tx, p, 0).x;\n"
+               "  k = (id < 0) ? 0u : uint(id) + 1u;\n";
+      }
+      else if (key_mode == 3) {
+        src += "  int id = texelFetch(in_tx, p, 0).x;\n"
+               "  k = (id > 0) ? uint(id) : 0u;\n";
+      }
+      else if (key_mode == 1) {
+        src += "  vec4 c = texelFetch(in_tx, p, 0);\n"
+               "  float a = (isnan(c.a) || isinf(c.a)) ? 1.0 : c.a;\n"
+               "  float peak = max(c.r, max(c.g, c.b)) * a;\n"
+               "  if (!isnan(peak) && !isinf(peak) && peak > 0.001) { k = pack_rgb8(c.rgb); }\n";
+      }
+      else if (key_mode == 4) {
+        src += "  vec3 v = texelFetch(in_tx, p, 0).xyz;\n"
+               "  float peak = max(v.x, max(v.y, v.z));\n"
+               "  if (!isnan(peak) && !isinf(peak) && peak > 0.001) { k = pack_rgb8(v); }\n";
+      }
+      else {
+        src += "  float v = texelFetch(in_tx, p, 0).x;\n"
+               "  if (!isnan(v) && !isinf(v) && v > 0.0) { k = uint(max(int(round(v)), 0)); }\n";
+      }
+      src += "  keys[p.y * sz.x + p.x] = k;\n}\n";
+      info.compute_source_generated = src;
+      return GPU_shader_create_from_info_python(
+          reinterpret_cast<const GPUShaderCreateInfo *>(&info));
+    });
+
+    gpu::Shader *mom_sh = gte_cached_compute_shader("iuv_moments", []() -> gpu::Shader * {
+      using namespace blender::gpu::shader;
+      ShaderCreateInfo info("pyGPU_Shader");
+      info.local_group_size(16, 16);
+      info.push_constant(Type::int2_t, "sz");
+      info.storage_buf(0, Qualifier::read, "uint", "labels[]");
+      info.storage_buf(1, Qualifier::read_write, "uint", "stats[]");
+      info.compute_source_generated = R"GLSL(
+void add_f(uint idx, float v)
+{
+  if (v == 0.0) { return; }
+  uint old_u = stats[idx];
+  while (true) {
+    uint new_u = floatBitsToUint(uintBitsToFloat(old_u) + v);
+    uint prev = atomicCompSwap(stats[idx], old_u, new_u);
+    if (prev == old_u) { break; }
+    old_u = prev;
+  }
+}
+void main()
+{
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+  if (p.x >= sz.x || p.y >= sz.y) { return; }
+  uint cid = labels[p.y * sz.x + p.x];
+  if (cid == 0xFFFFFFFFu) { return; }
+  float u = (float(p.x) + 0.5) / float(sz.x);
+  float v = (float(p.y) + 0.5) / float(sz.y);
+  uint base = cid * 6u;
+  atomicAdd(stats[base + 0u], 1u);
+  add_f(base + 1u, u);
+  add_f(base + 2u, v);
+  add_f(base + 3u, u * u);
+  add_f(base + 4u, u * v);
+  add_f(base + 5u, v * v);
+}
+)GLSL";
+      return GPU_shader_create_from_info_python(
+          reinterpret_cast<const GPUShaderCreateInfo *>(&info));
+    });
+
+    gpu::Shader *axes_sh = gte_cached_compute_shader("iuv_axes", []() -> gpu::Shader * {
+      using namespace blender::gpu::shader;
+      ShaderCreateInfo info("pyGPU_Shader");
+      info.local_group_size(64, 1);
+      info.push_constant(Type::int_t, "num_islands");
+      info.storage_buf(0, Qualifier::read, "uint", "stats[]");
+      info.storage_buf(1, Qualifier::write, "float", "axes[]");
+      info.compute_source_generated = R"GLSL(
+void main()
+{
+  int cid = int(gl_GlobalInvocationID.x);
+  if (cid >= num_islands) { return; }
+  uint base = uint(cid) * 6u;
+  float cnt = max(float(stats[base + 0u]), 1.0);
+  float cx = uintBitsToFloat(stats[base + 1u]) / cnt;
+  float cy = uintBitsToFloat(stats[base + 2u]) / cnt;
+  float cxx = uintBitsToFloat(stats[base + 3u]) / cnt - cx * cx;
+  float cxy = uintBitsToFloat(stats[base + 4u]) / cnt - cx * cy;
+  float cyy = uintBitsToFloat(stats[base + 5u]) / cnt - cy * cy;
+  vec2 au = vec2(1.0, 0.0);
+  if (abs(cxy) > 1e-10 || abs(cxx - cyy) > 1e-10) {
+    float theta = 0.5 * atan(2.0 * cxy, cxx - cyy);
+    au = vec2(cos(theta), sin(theta));
+  }
+  if (au.x < 0.0) { au = -au; }
+  vec2 av = vec2(-au.y, au.x);
+  if (av.y < 0.0) { av = -av; }
+  uint ab = uint(cid) * 4u;
+  axes[ab + 0u] = au.x;
+  axes[ab + 1u] = au.y;
+  axes[ab + 2u] = av.x;
+  axes[ab + 3u] = av.y;
+}
+)GLSL";
+      return GPU_shader_create_from_info_python(
+          reinterpret_cast<const GPUShaderCreateInfo *>(&info));
+    });
+
+    gpu::Shader *bnd_sh = gte_cached_compute_shader("iuv_bounds", []() -> gpu::Shader * {
+      using namespace blender::gpu::shader;
+      ShaderCreateInfo info("pyGPU_Shader");
+      info.local_group_size(16, 16);
+      info.push_constant(Type::int2_t, "sz");
+      info.storage_buf(0, Qualifier::read, "uint", "labels[]");
+      info.storage_buf(1, Qualifier::read, "float", "axes[]");
+      info.storage_buf(2, Qualifier::read_write, "uint", "bounds[]");
+      info.compute_source_generated = R"GLSL(
+uint float_to_ordered(float f)
+{
+  uint u = floatBitsToUint(f == 0.0 ? 0.0 : f);
+  return (u & 0x80000000u) != 0u ? ~u : (u | 0x80000000u);
+}
+void main()
+{
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+  if (p.x >= sz.x || p.y >= sz.y) { return; }
+  uint cid = labels[p.y * sz.x + p.x];
+  if (cid == 0xFFFFFFFFu) { return; }
+  vec2 uv = vec2((float(p.x) + 0.5) / float(sz.x), (float(p.y) + 0.5) / float(sz.y));
+  uint ab = cid * 4u;
+  vec2 au = vec2(axes[ab + 0u], axes[ab + 1u]);
+  vec2 av = vec2(axes[ab + 2u], axes[ab + 3u]);
+  float du = dot(uv, au);
+  float dv = dot(uv, av);
+  atomicMax(bounds[ab + 0u], ~float_to_ordered(du));
+  atomicMax(bounds[ab + 1u], float_to_ordered(du));
+  atomicMax(bounds[ab + 2u], ~float_to_ordered(dv));
+  atomicMax(bounds[ab + 3u], float_to_ordered(dv));
+}
+)GLSL";
+      return GPU_shader_create_from_info_python(
+          reinterpret_cast<const GPUShaderCreateInfo *>(&info));
+    });
+
+    const std::string out_key = "iuv_write:" + std::to_string(int(out_fmt));
+    gpu::Shader *out_sh = gte_cached_compute_shader(out_key, [&]() -> gpu::Shader * {
+      using namespace blender::gpu::shader;
+      ShaderCreateInfo info("pyGPU_Shader");
+      info.local_group_size(16, 16);
+      info.push_constant(Type::int2_t, "sz");
+      info.push_constant(Type::int_t, "origin_mode");
+      info.push_constant(Type::int_t, "scale_mode");
+      info.storage_buf(0, Qualifier::read, "uint", "labels[]");
+      info.storage_buf(1, Qualifier::read, "float", "axes[]");
+      info.storage_buf(2, Qualifier::read, "uint", "bounds[]");
+      info.image(0, out_fmt, Qualifier::write, ImageReadWriteType::Float2D, "out_img");
+      info.compute_source_generated = R"GLSL(
+float ordered_to_float(uint o)
+{
+  uint u = (o & 0x80000000u) != 0u ? (o & 0x7FFFFFFFu) : ~o;
+  return uintBitsToFloat(u);
+}
+void main()
+{
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+  if (p.x >= sz.x || p.y >= sz.y) { return; }
+  uint cid = labels[p.y * sz.x + p.x];
+  if (cid == 0xFFFFFFFFu) {
+    imageStore(out_img, p, vec4(0.0, 0.0, 0.0, 1.0));
+    return;
+  }
+  vec2 uv = vec2((float(p.x) + 0.5) / float(sz.x), (float(p.y) + 0.5) / float(sz.y));
+  uint ab = cid * 4u;
+  vec2 au = vec2(axes[ab + 0u], axes[ab + 1u]);
+  vec2 av = vec2(axes[ab + 2u], axes[ab + 3u]);
+  float umin = ordered_to_float(~bounds[ab + 0u]);
+  float umax = ordered_to_float(bounds[ab + 1u]);
+  float vmin = ordered_to_float(~bounds[ab + 2u]);
+  float vmax = ordered_to_float(bounds[ab + 3u]);
+  float du = dot(uv, au);
+  float dv = dot(uv, av);
+  float u_ext = max(umax - umin, 1e-6);
+  float v_ext = max(vmax - vmin, 1e-6);
+  float u_c = 0.5 * (umin + umax);
+  float v_c = 0.5 * (vmin + vmax);
+  float u = 0.0;
+  float v = 0.0;
+  if (scale_mode == 0) {
+    if (origin_mode == 0) { u = (du - u_c) / u_ext; v = (dv - v_c) / v_ext; }
+    else { u = (du - umin) / u_ext; v = (dv - vmin) / v_ext; }
+  }
+  else if (origin_mode == 0) {
+    u = du - u_c; v = dv - v_c;
+  }
+  else {
+    u = du - umin; v = dv - vmin;
+  }
+  imageStore(out_img, p, vec4(u, v, 0.0, 1.0));
+}
+)GLSL";
+      return GPU_shader_create_from_info_python(
+          reinterpret_cast<const GPUShaderCreateInfo *>(&info));
+    });
+
+    if (!key_sh || !mom_sh || !axes_sh || !bnd_sh || !out_sh) {
+      image_out.release();
+      return false;
+    }
+
+    const size_t n_bytes = size_t(size.x) * size_t(size.y) * sizeof(uint32_t);
+    gpu::StorageBuf *keys_ssbo = GPU_storagebuf_create_ex(
+        n_bytes, nullptr, GPU_USAGE_DEVICE_ONLY, "iuv_keys");
+    gpu::StorageBuf *labels_ssbo = GPU_storagebuf_create_ex(
+        n_bytes, nullptr, GPU_USAGE_DEVICE_ONLY, "iuv_labels");
+
+    GPU_shader_bind(key_sh);
+    GPU_shader_uniform_2iv(key_sh, "sz", size);
+    input_in.bind_as_texture(key_sh, "in_tx");
+    GPU_storagebuf_bind(keys_ssbo, 0);
+    compute_dispatch_threads_at_least(key_sh, size);
+    GPU_storagebuf_unbind(keys_ssbo);
+    input_in.unbind_as_texture();
+    GPU_shader_unbind();
+    GPU_memory_barrier(GPU_BARRIER_SHADER_STORAGE);
+
+    const uint32_t num_islands = gte_gpu_ccl_compact(keys_ssbo, labels_ssbo, size, false);
+    GPU_storagebuf_free(keys_ssbo);
+
+    if (num_islands == 0u) {
+      const float4 zero(0.0f);
+      GPU_texture_clear(image_out.gpu_texture(), GPU_DATA_FLOAT, zero);
+      GPU_storagebuf_free(labels_ssbo);
+      GPU_memory_barrier(GPU_BARRIER_SHADER_IMAGE_ACCESS | GPU_BARRIER_TEXTURE_FETCH);
+      return true;
+    }
+
+    gpu::StorageBuf *stats_ssbo = GPU_storagebuf_create_ex(
+        size_t(num_islands) * 6 * sizeof(uint32_t), nullptr, GPU_USAGE_DEVICE_ONLY, "iuv_stats");
+    gpu::StorageBuf *axes_ssbo = GPU_storagebuf_create_ex(
+        size_t(num_islands) * 4 * sizeof(float), nullptr, GPU_USAGE_DEVICE_ONLY, "iuv_axes");
+    gpu::StorageBuf *bounds_ssbo = GPU_storagebuf_create_ex(
+        size_t(num_islands) * 4 * sizeof(uint32_t), nullptr, GPU_USAGE_DEVICE_ONLY, "iuv_bounds");
+    GPU_storagebuf_clear_to_zero(stats_ssbo);
+    GPU_storagebuf_clear_to_zero(bounds_ssbo);
+    GPU_memory_barrier(GPU_BARRIER_SHADER_STORAGE);
+
+    GPU_shader_bind(mom_sh);
+    GPU_shader_uniform_2iv(mom_sh, "sz", size);
+    GPU_storagebuf_bind(labels_ssbo, 0);
+    GPU_storagebuf_bind(stats_ssbo, 1);
+    compute_dispatch_threads_at_least(mom_sh, size);
+    GPU_storagebuf_unbind(stats_ssbo);
+    GPU_storagebuf_unbind(labels_ssbo);
+    GPU_shader_unbind();
+    GPU_memory_barrier(GPU_BARRIER_SHADER_STORAGE);
+
+    GPU_shader_bind(axes_sh);
+    GPU_shader_uniform_1i(axes_sh, "num_islands", int(num_islands));
+    GPU_storagebuf_bind(stats_ssbo, 0);
+    GPU_storagebuf_bind(axes_ssbo, 1);
+    GPU_compute_dispatch(axes_sh, (int(num_islands) + 63) / 64, 1, 1);
+    GPU_storagebuf_unbind(axes_ssbo);
+    GPU_storagebuf_unbind(stats_ssbo);
+    GPU_shader_unbind();
+    GPU_storagebuf_free(stats_ssbo);
+    GPU_memory_barrier(GPU_BARRIER_SHADER_STORAGE);
+
+    GPU_shader_bind(bnd_sh);
+    GPU_shader_uniform_2iv(bnd_sh, "sz", size);
+    GPU_storagebuf_bind(labels_ssbo, 0);
+    GPU_storagebuf_bind(axes_ssbo, 1);
+    GPU_storagebuf_bind(bounds_ssbo, 2);
+    compute_dispatch_threads_at_least(bnd_sh, size);
+    GPU_storagebuf_unbind(bounds_ssbo);
+    GPU_storagebuf_unbind(axes_ssbo);
+    GPU_storagebuf_unbind(labels_ssbo);
+    GPU_shader_unbind();
+    GPU_memory_barrier(GPU_BARRIER_SHADER_STORAGE);
+
+    GPU_shader_bind(out_sh);
+    GPU_shader_uniform_2iv(out_sh, "sz", size);
+    GPU_shader_uniform_1i(out_sh, "origin_mode", int(origin));
+    GPU_shader_uniform_1i(out_sh, "scale_mode", int(scale));
+    GPU_storagebuf_bind(labels_ssbo, 0);
+    GPU_storagebuf_bind(axes_ssbo, 1);
+    GPU_storagebuf_bind(bounds_ssbo, 2);
+    image_out.bind_as_image(out_sh, "out_img");
+    compute_dispatch_threads_at_least(out_sh, size);
+    image_out.unbind_as_image();
+    GPU_storagebuf_unbind(bounds_ssbo);
+    GPU_storagebuf_unbind(axes_ssbo);
+    GPU_storagebuf_unbind(labels_ssbo);
+    GPU_shader_unbind();
+
+    GPU_storagebuf_free(labels_ssbo);
+    GPU_storagebuf_free(axes_ssbo);
+    GPU_storagebuf_free(bounds_ssbo);
+    GPU_memory_barrier(GPU_BARRIER_SHADER_IMAGE_ACCESS | GPU_BARRIER_TEXTURE_FETCH);
+    return true;
+  }
+
   void execute() override
   {
-    const Result &input_in = this->get_input("ID");
+    const bNodeSocket *integer_socket = bke::node_find_socket(
+        this->node(), SOCK_IN, "Integer ID"_ustr);
+    const bool use_integer = integer_socket && integer_socket->is_logically_linked();
+    const Result &input_in = this->get_input(use_integer ? "Integer ID" : "ID");
     Result &image_out = this->get_result("UV");
     const IslandUVOrigin origin = IslandUVOrigin(
         this->get_input("Origin").get_single_value_default<MenuValue>().value);
@@ -338,6 +723,12 @@ class IslandUVOperation : public NodeOperation {
     if (input_in.is_single_value()) {
       image_out.allocate_single_value();
       image_out.set_single_value(float3(0.0f));
+      return;
+    }
+
+    if (this->context().use_gpu() &&
+        this->execute_gpu(input_in, image_out, use_integer, origin, scale))
+    {
       return;
     }
 
@@ -355,7 +746,14 @@ class IslandUVOperation : public NodeOperation {
     Array<uint32_t> keys(n);
     for (int y = 0; y < h; y++) {
       for (int x = 0; x < w; x++) {
-        keys[y * w + x] = pixel_key(input, int2(x, y));
+        const int2 texel(x, y);
+        if (use_integer) {
+          const int id = input.load_pixel<int>(texel);
+          keys[y * w + x] = id < 0 ? 0u : uint32_t(id) + 1u;
+        }
+        else {
+          keys[y * w + x] = pixel_key(input, texel);
+        }
       }
     }
 

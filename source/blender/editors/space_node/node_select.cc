@@ -18,6 +18,7 @@
 #include "DNA_object_types.h"
 #include "DNA_sound_types.h"
 #include "DNA_text_types.h"
+#include "DNA_theme_types.h"
 #include "DNA_vfont_types.h"
 #include "DNA_windowmanager_types.h"
 
@@ -31,6 +32,7 @@
 #include "BLI_utildefines.hh"
 
 #include "BKE_context.hh"
+#include "BKE_global.hh"
 #include "BKE_idtype.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_main.hh"
@@ -642,6 +644,33 @@ static bool node_mouse_select(bContext *C,
   float2 cursor;
   ui::view2d_region_to_view(&region.v2d, mval.x, mval.y, &cursor.x, &cursor.y);
   node_tree.ensure_topology_cache();
+
+  /* Task Node Editor: left-clicking a Zone work-item micro-dot selects that item directly. */
+  if (node_tree.type == NTREE_TASK && params.sel_op == SEL_OP_SET && !socket_select &&
+      (snode.overlay.flag & SN_OVERLAY_SHOW_OVERLAYS) &&
+      (1.0f / snode.runtime->aspect) * UI_SCALE_FAC > 0.2f * UI_INV_SCALE_FAC)
+  {
+    const Span<bNode *> all_nodes = node_tree.all_nodes();
+    for (int i = int(all_nodes.size()) - 1; i >= 0; --i) {
+      bNode *candidate = all_nodes[i];
+      if ((candidate->flag & NODE_COLLAPSED) || candidate->is_frame() || candidate->is_reroute() ||
+          candidate->runtime == nullptr || candidate->runtime->task_work_items.empty())
+      {
+        continue;
+      }
+      if (const std::optional<int> hit_item = task_work_item_dot_hit_test(*candidate, cursor)) {
+        if (wmOperatorType *ot = WM_operatortype_find("NODE_OT_task_select_work_item", false)) {
+          PointerRNA props_ptr = WM_operator_properties_create_ptr(ot);
+          RNA_int_set(&props_ptr, "item_index", *hit_item);
+          RNA_string_set(&props_ptr, "zone_node", candidate->name);
+          WM_operator_name_call_ptr(C, ot, wm::OpCallContext::ExecDefault, &props_ptr, nullptr);
+          WM_operator_properties_free(&props_ptr);
+          ED_region_tag_redraw(&region);
+          return true;
+        }
+      }
+    }
+  }
 
   /* First do socket selection, these generally overlap with nodes. */
   if (socket_select) {

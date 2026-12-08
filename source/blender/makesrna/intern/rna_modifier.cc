@@ -1914,7 +1914,7 @@ static bool rna_NodesModifier_node_group_poll(PointerRNA * /*ptr*/, PointerRNA v
   if (ntree->type != NTREE_GEOMETRY) {
     return false;
   }
-  /* Image Process Import Points / Import Geo nest locked trees; never as modifiers. */
+  /* Legacy Image Process Import Points nests locked trees; never as modifiers. */
   if (ntree->id.properties) {
     auto locked = [&](const char *prop_name) {
       if (const IDProperty *prop = IDP_GetPropertyFromGroup(ntree->id.properties, prop_name)) {
@@ -1922,13 +1922,12 @@ static bool rna_NodesModifier_node_group_poll(PointerRNA * /*ptr*/, PointerRNA v
       }
       return false;
     };
-    if (locked("import_points_locked") || locked("import_geo_locked")) {
+    if (locked("import_points_locked")) {
       return false;
     }
   }
-  /* Short COP name (and legacy IP. prefix). */
+  /* Legacy COP Import Point (and IP. prefix). */
   if (STREQLEN(ntree->id.name + 2, "COP-Import Point", 16) ||
-      STREQLEN(ntree->id.name + 2, "COP-Import Geo", 14) ||
       STREQLEN(ntree->id.name + 2, "IP.", 3))
   {
     return false;

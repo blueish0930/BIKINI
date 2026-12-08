@@ -53,6 +53,7 @@
 
 #include "GEO_realize_instances.hh"
 
+#include "NOD_geo_edit_armature.hh"
 #include "NOD_geo_edit_elements.hh"
 #include "NOD_geo_elements_component.hh"
 #include "NOD_geo_select_elements.hh"
@@ -432,6 +433,87 @@ std::optional<bke::GeometrySet> resolve_visual_geometry_for_elements_node(
                "the previous node outputs a mesh, curves, a point cloud or instances, and the "
                "object is visible in the viewport");
     return std::nullopt;
+  }
+
+  return result;
+}
+
+std::optional<bke::GeometrySet> resolve_visual_geometry_for_armature_node(
+    bContext *C, SpaceNode &snode, bNode &node, ReportList *reports, Object **r_transform_from)
+{
+  *r_transform_from = nullptr;
+
+  const std::optional<ObjectAndModifier> object_and_modifier =
+      find_object_and_nodes_modifier_for_geometry_edit(C, snode);
+  if (object_and_modifier) {
+    *r_transform_from = const_cast<Object *>(object_and_modifier->object);
+  }
+
+  bNodeTree &edit_tree = *snode.edittree;
+  edit_tree.ensure_topology_cache();
+
+  /* First check if the runtime cache already holds a valid Armature input. */
+  if (std::optional<bke::GeometrySet> cached = nodes::edit_armature_copy_cached_geometry(
+          edit_tree, node))
+  {
+    if (cached->has_armature()) {
+      return cached;
+    }
+  }
+
+  const bNodeSocket *geometry_in = find_geometry_input_socket(node);
+  if (!geometry_in || !geometry_in->is_logically_linked()) {
+    return std::nullopt;
+  }
+
+  if (!object_and_modifier) {
+    BKE_report(reports,
+               RPT_ERROR,
+               "No object with a Geometry Nodes modifier using this tree "
+               "(select the object / open the tree from the modifier)");
+    return std::nullopt;
+  }
+
+  Object *object = const_cast<Object *>(object_and_modifier->object);
+  const NodesModifierData *nmd = object_and_modifier->nmd;
+  if (!nmd->node_group) {
+    return std::nullopt;
+  }
+
+  Main *bmain = CTX_data_main(C);
+  Depsgraph *depsgraph = CTX_data_ensure_evaluated_depsgraph(C);
+  std::optional<bke::GeometrySet> result;
+
+  /* Isolate this node as the modifier output and evaluate so both the evaluated GeometrySet and
+   * the Edit Armature input cache are populated even if the node is not wired to Group Output. */
+  if (bmain && depsgraph) {
+    IsolatedModifierOutput isolation(bmain, object);
+    isolation.isolate_node_as_modifier_output(snode, node);
+    isolation.disable_modifiers_after(*nmd);
+    isolation.tag_and_update_trees();
+    DEG_id_tag_update(&object->id, ID_RECALC_GEOMETRY);
+    DEG_id_tag_update(&nmd->node_group->id, ID_RECALC_NTREE_OUTPUT);
+    DEG_id_tag_update(&edit_tree.id, ID_RECALC_NTREE_OUTPUT);
+    BKE_scene_graph_update_tagged(depsgraph, bmain);
+
+    if (std::optional<bke::GeometrySet> cached = nodes::edit_armature_copy_cached_geometry(
+            edit_tree, node))
+    {
+      if (cached->has_armature() || cached->has_mesh()) {
+        cached->ensure_owns_direct_data();
+        result = std::move(cached);
+      }
+    }
+    if (!result) {
+      Object *object_eval = DEG_get_evaluated(depsgraph, object);
+      if (object_eval) {
+        bke::GeometrySet eval_geo = bke::object_get_evaluated_geometry_set(*object_eval);
+        if (eval_geo.has_armature() || eval_geo.has_mesh()) {
+          eval_geo.ensure_owns_direct_data();
+          result = std::move(eval_geo);
+        }
+      }
+    }
   }
 
   return result;

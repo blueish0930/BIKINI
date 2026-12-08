@@ -24,7 +24,7 @@ inline bool image_wrangle_supports_socket_type(const eNodeSocketDatatype socket_
   return ELEM(socket_type, SOCK_FLOAT, SOCK_INT, SOCK_BOOLEAN, SOCK_VECTOR, SOCK_RGBA);
 }
 
-/** Single values created by Compile from `chf("name")`, `chi`, `chv`, `chb` and `chc`. */
+/** Field input collection exposed through RNA. It can also access older saved channel items. */
 struct ImageWrangleInputItemsAccessor : public ShaderWrangleInputItemsAccessor {
   static StructRNA **item_srna;
   static int node_type;
@@ -50,7 +50,7 @@ struct ImageWrangleInputItemsAccessor : public ShaderWrangleInputItemsAccessor {
   {
     auto *storage = static_cast<NodeShaderWrangle *>(node.storage);
     item.socket_type = socket_type;
-    item.kind = SH_NODE_WRANGLE_ITEM_CONSTANT;
+    item.kind = SH_NODE_WRANGLE_ITEM_FIELD;
     item.identifier = storage->input_items.next_identifier++;
     socket_items::set_item_name_and_make_unique<ImageWrangleInputItemsAccessor>(node, item, name);
   }

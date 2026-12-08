@@ -9,7 +9,7 @@
 #include "NOD_composite.hh"
 #include "NOD_geometry.hh"
 #include "NOD_image.hh" /* IMAGE_NODES_MVP */
-#include "NOD_object.hh"
+#include "NOD_task.hh"
 #include "NOD_register.hh"
 #include "NOD_socket.hh"
 
@@ -137,21 +137,22 @@ class ClosureZoneType : public bke::bNodeZoneType {
   }
 };
 
-class FluidSimZoneType : public bke::bNodeZoneType {
+
+class ImageSimZoneType : public bke::bNodeZoneType {
  public:
-  FluidSimZoneType()
+  ImageSimZoneType(UString in_id, UString out_id, int in_type, int out_type, int theme)
   {
-    this->input_idname = "ImageNodeFluidSimInput"_ustr;
-    this->output_idname = "ImageNodeFluidSimOutput"_ustr;
-    this->input_type = IMG_NODE_FLUID_SIM_INPUT;
-    this->output_type = IMG_NODE_FLUID_SIM_OUTPUT;
-    this->theme_id = TH_NODE_ZONE_FLUID;
+    this->input_idname = in_id;
+    this->output_idname = out_id;
+    this->input_type = in_type;
+    this->output_type = out_type;
+    this->theme_id = theme;
   }
 
   const int &get_corresponding_output_id(const bNode &input_bnode) const override
   {
     BLI_assert(input_bnode.type_legacy == this->input_type);
-    return output_node_id_from_storage<NodeImageFluidSimInput>(input_bnode);
+    return output_node_id_from_storage<NodeImageSimZoneInput>(input_bnode);
   }
 };
 
@@ -184,13 +185,35 @@ static void register_zone_types()
   static RepeatZoneType repeat_zone_type;
   static ForeachGeometryElementZoneType foreach_geometry_element_zone_type;
   static ClosureZoneType closure_zone_type;
-  static FluidSimZoneType fluid_sim_zone_type;
+  static ImageSimZoneType pyro_sim_zone_type("ImageNodePyroSimInput"_ustr,
+                                             "ImageNodePyroSimOutput"_ustr,
+                                             IMG_NODE_PYRO_SIM_INPUT,
+                                             IMG_NODE_PYRO_SIM_OUTPUT,
+                                             TH_NODE_ZONE_FLUID);
+  static ImageSimZoneType flow_sim_zone_type("ImageNodeFlowSimInput"_ustr,
+                                             "ImageNodeFlowSimOutput"_ustr,
+                                             IMG_NODE_FLOW_SIM_INPUT,
+                                             IMG_NODE_FLOW_SIM_OUTPUT,
+                                             TH_NODE_ZONE_FLUID);
+  static ImageSimZoneType rd_sim_zone_type("ImageNodeReactionDiffusionInput"_ustr,
+                                           "ImageNodeReactionDiffusionOutput"_ustr,
+                                           IMG_NODE_REACTION_DIFFUSION_INPUT,
+                                           IMG_NODE_REACTION_DIFFUSION_OUTPUT,
+                                           TH_NODE_ZONE_SIMULATION);
+  static ImageSimZoneType ripple_sim_zone_type("ImageNodeRippleInput"_ustr,
+                                               "ImageNodeRippleOutput"_ustr,
+                                               IMG_NODE_RIPPLE_INPUT,
+                                               IMG_NODE_RIPPLE_OUTPUT,
+                                               TH_NODE_ZONE_SIMULATION);
   static LightIterInternalZoneType light_iter_internal_zone_type;
   bke::register_node_zone_type(simulation_zone_type);
   bke::register_node_zone_type(repeat_zone_type);
   bke::register_node_zone_type(foreach_geometry_element_zone_type);
   bke::register_node_zone_type(closure_zone_type);
-  bke::register_node_zone_type(fluid_sim_zone_type);
+  bke::register_node_zone_type(pyro_sim_zone_type);
+  bke::register_node_zone_type(flow_sim_zone_type);
+  bke::register_node_zone_type(rd_sim_zone_type);
+  bke::register_node_zone_type(ripple_sim_zone_type);
   bke::register_node_zone_type(light_iter_internal_zone_type);
 }
 
@@ -205,7 +228,7 @@ void register_nodes()
   register_node_tree_type_geo();
   register_node_tree_type_cmp();
   register_node_tree_type_img(); /* IMAGE_NODES_MVP */
-  register_node_tree_type_obj();
+  register_node_tree_type_task();
 
   register_node_type_frame();
   register_node_type_reroute();
@@ -220,10 +243,8 @@ void register_nodes()
   register_geometry_nodes();
   register_function_nodes();
   register_image_nodes(); /* IMAGE_NODES_MVP */
-  register_object_nodes();
+  register_task_nodes();
   register_named_portal_nodes();
-  /* After NodeCombineBundle exists: Image Process maps cache publisher for Bake Image. */
-  register_image_combine_bundle_compositor();
 }
 
 }  // namespace blender

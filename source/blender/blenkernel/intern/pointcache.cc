@@ -1345,7 +1345,7 @@ int BKE_ptcache_path(PTCacheID *pid, char dirname[MAX_PTCACHE_PATH])
                                        lib->runtime->filepath_abs :
                                        blendfile_path;
 
-  if (pid->cache->flag & PTCACHE_EXTERNAL) {
+  if (pid->cache->flag & (PTCACHE_EXTERNAL | PTCACHE_CUSTOM_DIRECTORY)) {
     BLI_strncpy(dirname, pid->cache->path, MAX_PTCACHE_PATH);
 
     if (BLI_path_is_rel(dirname)) {
@@ -3081,7 +3081,7 @@ static PointCache *ptcache_copy(PointCache *cache, const bool copy_data)
     ncache->cached_frames_len = 0;
 
     /* flag is a mix of user settings and simulator/baking state */
-    ncache->flag = ncache->flag & (PTCACHE_DISK_CACHE | PTCACHE_EXTERNAL | PTCACHE_IGNORE_LIBPATH);
+    ncache->flag &= PTCACHE_FLAGS_COPY;
     ncache->simframe = 0;
   }
   else {

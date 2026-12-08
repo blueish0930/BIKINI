@@ -547,6 +547,15 @@ void Instance::begin_sync()
 
 void Instance::object_sync(ObjectRef &ob_ref, Manager &manager)
 {
+  if (const DupliObject *dupli = ob_ref.dupli_object(); dupli && dupli->preview_armature) {
+    if (state.is_space_v3d() && !state.hide_overlays) {
+      OverlayLayer &layer = object_is_in_front(ob_ref.object, state) ? infront : regular;
+      layer.armatures.geometry_object_sync(ob_ref, resources, state);
+      layer.attribute_texts.object_sync(manager, ob_ref, resources, state);
+      layer.attribute_debug_vectors.object_sync(manager, ob_ref, resources, state);
+    }
+    return;
+  }
   const bool in_object_mode = ob_ref.object->mode == OB_MODE_OBJECT;
   const bool in_edit_mode = ob_ref.object->mode == OB_MODE_EDIT;
   const bool in_paint_mode = object_is_paint_mode(ob_ref.object);
@@ -697,6 +706,7 @@ void Instance::object_sync(ObjectRef &ob_ref, Manager &manager)
       default:
         break;
     }
+    layer.armatures.geometry_object_sync(ob_ref, resources, state);
     layer.attribute_viewer.object_sync(manager, ob_ref, resources, state);
     layer.attribute_texts.object_sync(manager, ob_ref, resources, state);
     layer.guide_geometry.object_sync(manager, ob_ref, resources, state);

@@ -62,6 +62,7 @@
 #include "GPU_vertex_buffer.hh"
 #include "GPU_vertex_format.hh"
 
+#include "NOD_image_geometry_cache.hh"
 #include "NOD_image_points.hh"
 #include "NOD_socket_declarations_geometry.hh"
 
@@ -490,18 +491,40 @@ static void append_point_diamond_ndc(const float2 p_uv,
   append_tri(ndc_tris, p + ry, p - rx, p - ry);
 }
 
-static Vector<float2> prims_to_ndc_tris(const GeoSDFPrims &prims, const int2 res)
+static Vector<float2> dynamic_prims_to_ndc_tris(const Span<float2> segs,
+                                                const Span<float2> points,
+                                                const int2 res)
 {
   Vector<float2> ndc;
-  ndc.reserve(prims.fill_tris.size() + prims.segs.size() * 3 + prims.points.size() * 6);
-  for (const float2 &uv : prims.fill_tris) {
+  if (segs.is_empty() && points.is_empty()) {
+    return ndc;
+  }
+  ndc.reserve(segs.size() * 3 + points.size() * 6);
+  const float2 half_px_ndc(1.0f / float(res.x), 1.0f / float(res.y));
+  for (int64_t i = 0; i + 1 < segs.size(); i += 2) {
+    append_seg_quad_ndc(segs[i], segs[i + 1], half_px_ndc, ndc);
+  }
+  for (const float2 &p : points) {
+    append_point_diamond_ndc(p, half_px_ndc, ndc);
+  }
+  return ndc;
+}
+
+static Vector<float2> prims_to_ndc_tris(const Span<float2> fill_tris,
+                                        const Span<float2> segs,
+                                        const Span<float2> points,
+                                        const int2 res)
+{
+  Vector<float2> ndc;
+  ndc.reserve(fill_tris.size() + segs.size() * 3 + points.size() * 6);
+  for (const float2 &uv : fill_tris) {
     ndc.append(uv_to_ndc(uv));
   }
   const float2 half_px_ndc(1.0f / float(res.x), 1.0f / float(res.y));
-  for (int64_t i = 0; i + 1 < prims.segs.size(); i += 2) {
-    append_seg_quad_ndc(prims.segs[i], prims.segs[i + 1], half_px_ndc, ndc);
+  for (int64_t i = 0; i + 1 < segs.size(); i += 2) {
+    append_seg_quad_ndc(segs[i], segs[i + 1], half_px_ndc, ndc);
   }
-  for (const float2 &p : prims.points) {
+  for (const float2 &p : points) {
     append_point_diamond_ndc(p, half_px_ndc, ndc);
   }
   return ndc;
@@ -535,43 +558,55 @@ class GeoSDFOperation : public NodeOperation {
 
     const bke::GeometrySet *imported = nullptr;
     if (this->has_input("Geometry")) {
-      Result &geo_in = this->get_input("Geometry");
-      if (geo_in.type() == ResultType::String && geo_in.is_single_value()) {
-        const std::string key = geo_in.get_single_value_default<std::string>();
-        if (PointsGeometryCache *cache = active_cache()) {
-          imported = cache->lookup(key);
-        }
+      const Result &geo_in = this->get_input("Geometry");
+      if (geo_in.type() == ResultType::Geometry && geo_in.is_allocated()) {
+        imported = geo_in.get_single_value<GeometryPtr>().get();
       }
     }
 
-    GeoSDFPrims prims;
-    if (imported) {
-      collect_prims(*imported, prims);
+    std::shared_ptr<image_geometry_cache::GeoSDFCacheEntry> cache_entry;
+    if (imported && !imported->is_empty()) {
+      const uint64_t geo_hash = image_geometry_cache::compute_geometry_hash(*imported);
+      cache_entry = image_geometry_cache::lookup_geo_sdf_cache(geo_hash);
+      if (!cache_entry) {
+        GeoSDFPrims prims;
+        collect_prims(*imported, prims);
+        cache_entry = std::make_shared<image_geometry_cache::GeoSDFCacheEntry>();
+        cache_entry->geometry_hash = geo_hash;
+        cache_entry->fill_tris = std::move(prims.fill_tris);
+        cache_entry->segs = std::move(prims.segs);
+        cache_entry->points = std::move(prims.points);
+        image_geometry_cache::store_geo_sdf_cache(cache_entry);
+      }
     }
-    const Vector<float2> ndc_tris = prims_to_ndc_tris(prims, res);
 
     if (this->context().use_gpu() &&
         GPU_shader_create_info_get("compositor_geo_sdf_raster") != nullptr)
     {
       if (gpu::Shader *raster = this->context().get_shader("compositor_geo_sdf_raster")) {
-        if (this->execute_gpu(raster, ndc_tris, domain, need_dist, need_mask))
-        {
+        if (this->execute_gpu(raster, cache_entry.get(), domain, res, need_dist, need_mask)) {
           return;
         }
       }
     }
 
+    const Vector<float2> ndc_tris =
+        cache_entry ? prims_to_ndc_tris(
+                          cache_entry->fill_tris, cache_entry->segs, cache_entry->points, res) :
+                      Vector<float2>{};
     this->execute_cpu(ndc_tris, domain, res, pixel_size, need_dist, need_mask);
   }
 
  private:
   bool execute_gpu(gpu::Shader *raster_shader,
-                   const Span<float2> ndc_tris,
+                   image_geometry_cache::GeoSDFCacheEntry *cache_entry,
                    const Domain &domain,
+                   const int2 res,
                    const bool need_dist,
                    const bool need_mask)
   {
-    Result occupancy = this->context().create_result(ResultType::Color);
+    /* Single-channel R16F occupancy texture (4x less VRAM/bandwidth than RGBA Color). */
+    Result occupancy = this->context().create_result(ResultType::Float, ResultPrecision::Half);
     occupancy.allocate_texture(domain, true, ResultStorageType::GPUImage);
     if (!occupancy.gpu_texture()) {
       occupancy.release();
@@ -587,32 +622,47 @@ class GeoSDFOperation : public NodeOperation {
     GPU_framebuffer_bind(fb);
     GPU_framebuffer_clear_color(fb, double4(0.0, 0.0, 0.0, 0.0));
 
-    if (!ndc_tris.is_empty()) {
-      GPUVertFormat format = {0};
-      const uint a_ndc = GPU_vertformat_attr_add(
-          &format, "pos_ndc", gpu::VertAttrType::SFLOAT_32_32);
-
-      gpu::VertBuf *vbo = GPU_vertbuf_create_with_format(format);
-      GPU_vertbuf_data_alloc(*vbo, uint(ndc_tris.size()));
-      GPU_vertbuf_attr_fill(vbo, a_ndc, ndc_tris.data());
-
-      gpu::Batch *batch = GPU_batch_create_ex(GPU_PRIM_TRIS, vbo, nullptr, GPU_BATCH_OWNS_VBO);
-
+    if (cache_entry) {
       const GPUDepthTest prev_depth = GPU_depth_test_get();
       const GPUFaceCullTest prev_cull = GPU_face_culling_get();
       const GPUBlend prev_blend = GPU_blend_get();
+      GPU_clip_control_unit_range(false);
+      GPU_scissor_test(false);
       GPU_depth_test(GPU_DEPTH_NONE);
       GPU_face_culling(GPU_CULL_NONE);
       GPU_blend(GPU_BLEND_NONE);
 
-      GPU_batch_set_shader(batch, raster_shader);
-      GPU_batch_draw(batch);
-      GPU_shader_unbind();
+      /* 1) Persistent cached fill VBO (resolution-independent NDC triangles). */
+      if (gpu::VertBuf *fill_vbo = cache_entry->ensure_fill_ndc_vbo()) {
+        gpu::Batch *batch = GPU_batch_create_ex(GPU_PRIM_TRIS, fill_vbo, nullptr, GPUBatchFlag(0));
+        GPU_batch_set_shader(batch, raster_shader);
+        GPU_batch_draw(batch);
+        GPU_shader_unbind();
+        GPU_batch_discard(batch);
+      }
+
+      /* 2) Transient resolution-dependent 1px line quads & point diamonds (if any). */
+      const Vector<float2> dyn_ndc = dynamic_prims_to_ndc_tris(
+          cache_entry->segs, cache_entry->points, res);
+      if (!dyn_ndc.is_empty()) {
+        GPUVertFormat format = {0};
+        const uint a_ndc = GPU_vertformat_attr_add(
+            &format, "pos_ndc", gpu::VertAttrType::SFLOAT_32_32);
+
+        gpu::VertBuf *vbo = GPU_vertbuf_create_with_format(format);
+        GPU_vertbuf_data_alloc(*vbo, uint(dyn_ndc.size()));
+        GPU_vertbuf_attr_fill(vbo, a_ndc, dyn_ndc.data());
+
+        gpu::Batch *batch = GPU_batch_create_ex(GPU_PRIM_TRIS, vbo, nullptr, GPU_BATCH_OWNS_VBO);
+        GPU_batch_set_shader(batch, raster_shader);
+        GPU_batch_draw(batch);
+        GPU_shader_unbind();
+        GPU_batch_discard(batch);
+      }
 
       GPU_depth_test(prev_depth);
       GPU_face_culling(prev_cull);
       GPU_blend(prev_blend);
-      GPU_batch_discard(batch);
     }
 
     GPU_framebuffer_restore();
@@ -620,7 +670,7 @@ class GeoSDFOperation : public NodeOperation {
     GPU_memory_barrier(GPUBarrier(GPU_BARRIER_FRAMEBUFFER | GPU_BARRIER_TEXTURE_FETCH |
                                   GPU_BARRIER_SHADER_IMAGE_ACCESS));
 
-    Result mask = this->color_to_bool(occupancy);
+    Result mask = this->float_to_bool(occupancy);
     occupancy.release();
     if (!mask.is_allocated() || mask.is_single_value()) {
       mask.release();
@@ -642,17 +692,15 @@ class GeoSDFOperation : public NodeOperation {
     return true;
   }
 
-  Result color_to_bool(const Result &occupancy)
+  Result float_to_bool(const Result &occupancy)
   {
     Result mask = this->context().create_result(ResultType::Bool);
-    gpu::Shader *shader = this->context().get_shader("compositor_convert_color_to_bool");
+    gpu::Shader *shader = this->context().get_shader("compositor_convert_float_to_bool");
     if (!shader) {
       mask.allocate_invalid();
       return mask;
     }
     GPU_shader_bind(shader);
-    const float luma[3] = {1.0f, 0.0f, 0.0f};
-    GPU_shader_uniform_3fv(shader, "luminance_coefficients_u", luma);
     occupancy.bind_as_texture(shader, "input_tx");
     mask.allocate_texture(occupancy.domain());
     mask.bind_as_image(shader, "output_img");

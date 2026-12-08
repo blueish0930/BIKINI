@@ -415,7 +415,9 @@ MeshRenderData mesh_render_data_create(Object &object,
 {
   MeshRenderData mr{};
   mr.toolsettings = ts;
-  mr.materials_num = BKE_object_material_used_with_fallback_eval(object);
+  mr.materials_num = (&mesh.id == object.data) ?
+                         BKE_object_material_used_with_fallback_eval(object) :
+                         BKE_id_material_used_with_fallback_eval(mesh.id);
 
   mr.use_hide = use_hide;
 

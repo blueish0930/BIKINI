@@ -21,6 +21,7 @@
 #include "DNA_mesh_types.h"
 #include "DNA_pointcloud_types.h"
 
+#include "BKE_armature_geometry.hh"
 #include "BKE_attribute.hh"
 #include "BKE_curves.hh"
 #include "BKE_geometry_nodes_gizmos_transforms.hh"
@@ -119,6 +120,30 @@ static void transform_instances(bke::Instances &instances, const float4x4 &trans
       instance_transform = transform * instance_transform;
     }
   });
+}
+
+static void translate_armature(bke::ArmatureGeometry &armature, const float3 translation)
+{
+  MutableSpan<float4x4> rest = armature.rest_transforms_for_write();
+  MutableSpan<float4x4> world = armature.world_transforms_for_write();
+  for (float4x4 &m : rest) {
+    m.location() += translation;
+  }
+  for (float4x4 &m : world) {
+    m.location() += translation;
+  }
+}
+
+static void transform_armature(bke::ArmatureGeometry &armature, const float4x4 &transform)
+{
+  MutableSpan<float4x4> rest = armature.rest_transforms_for_write();
+  MutableSpan<float4x4> world = armature.world_transforms_for_write();
+  for (float4x4 &m : rest) {
+    m = transform * m;
+  }
+  for (float4x4 &m : world) {
+    m = transform * m;
+  }
 }
 
 static void transform_volume(Volume &volume,
@@ -264,6 +289,11 @@ void translate_points_and_instances(bke::GeometrySet &geometry, const float3 tra
     return;
   }
   translate_mesh_curves_pointcloud_instances(geometry, translation);
+  if (bke::ArmatureGeometry *armature = geometry.get_armature_for_write()) {
+    for (float4x4 &transform : armature->world_transforms_for_write()) {
+      transform.location() += translation;
+    }
+  }
   if (GreasePencil *grease_pencil = geometry.get_grease_pencil_for_write()) {
     translate_greasepencil_points(*grease_pencil, translation);
   }
@@ -275,6 +305,9 @@ void translate_geometry(bke::GeometrySet &geometry, const float3 translation)
     return;
   }
   translate_mesh_curves_pointcloud_instances(geometry, translation);
+  if (bke::ArmatureGeometry *armature = geometry.get_armature_for_write()) {
+    translate_armature(*armature, translation);
+  }
   if (GreasePencil *grease_pencil = geometry.get_grease_pencil_for_write()) {
     translate_greasepencil_layers(*grease_pencil, translation);
   }
@@ -313,6 +346,9 @@ std::optional<TransformGeometryErrors> transform_geometry(bke::GeometrySet &geom
   }
   if (bke::Instances *instances = geometry.get_instances_for_write()) {
     transform_instances(*instances, transform);
+  }
+  if (bke::ArmatureGeometry *armature = geometry.get_armature_for_write()) {
+    transform_armature(*armature, transform);
   }
   if (bke::CurvesEditHints *curve_edit_hints = geometry.get_curve_edit_hints_for_write()) {
     transform_curve_edit_hints(*curve_edit_hints, transform);

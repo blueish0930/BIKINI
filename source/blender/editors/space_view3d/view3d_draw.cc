@@ -2027,7 +2027,7 @@ void ED_view3d_draw_offscreen_simple(Depsgraph *depsgraph,
                            viewport);
 }
 
-ImBuf *ED_view3d_draw_offscreen_imbuf(Depsgraph *depsgraph,
+static bool view3d_draw_offscreen_to_target(Depsgraph *depsgraph,
                                       Scene *scene,
                                       eDrawType drawtype,
                                       View3D *v3d,
@@ -2041,7 +2041,7 @@ ImBuf *ED_view3d_draw_offscreen_imbuf(Depsgraph *depsgraph,
                                       GPUOffScreen *ofs,
                                       GPUViewport *viewport,
                                       const bool use_camera_view_bounds,
-                                      /* output vars */
+                                      ImBuf **r_imbuf,
                                       char err_out[256])
 {
   RegionView3D *rv3d = static_cast<RegionView3D *>(region->regiondata);
@@ -2083,14 +2083,16 @@ ImBuf *ED_view3d_draw_offscreen_imbuf(Depsgraph *depsgraph,
                                err_out);
     if (ofs == nullptr) {
       DRW_gpu_context_disable();
-      return nullptr;
+      if (old_fb) {
+        GPU_framebuffer_bind(old_fb);
+      }
+      return false;
     }
   }
 
   GPU_offscreen_bind(ofs, true);
 
-  /* read in pixels & stamp */
-  ImBuf *ibuf = IMB_allocImBuf(sizex, sizey, imbuf_flag);
+  ImBuf *ibuf = r_imbuf ? IMB_allocImBuf(sizex, sizey, imbuf_flag) : nullptr;
 
   /* render 3d view */
   if (use_camera_view_bounds && rv3d->persp == RV3D_CAMOB && v3d->camera) {
@@ -2147,7 +2149,7 @@ ImBuf *ED_view3d_draw_offscreen_imbuf(Depsgraph *depsgraph,
    * When using workbench the color differences haven't been reported as a bug. But users also use
    * the viewport rendering to render Eevee scenes. In the later situation the saved colors are
    * totally wrong. */
-  const bool do_color_management = (ibuf->float_data() == nullptr);
+  const bool do_color_management = ibuf && !ibuf->float_data();
   ED_view3d_draw_offscreen(depsgraph,
                            scene,
                            drawtype,
@@ -2166,11 +2168,13 @@ ImBuf *ED_view3d_draw_offscreen_imbuf(Depsgraph *depsgraph,
                            ofs,
                            viewport);
 
-  if (ibuf->float_data()) {
-    GPU_offscreen_read_color(ofs, GPU_DATA_FLOAT, ibuf->float_data_for_write());
-  }
-  else if (ibuf->byte_data()) {
-    GPU_offscreen_read_color(ofs, GPU_DATA_UBYTE, ibuf->byte_data_for_write());
+  if (ibuf) {
+    if (ibuf->float_data()) {
+      GPU_offscreen_read_color(ofs, GPU_DATA_FLOAT, ibuf->float_data_for_write());
+    }
+    else if (ibuf->byte_data()) {
+      GPU_offscreen_read_color(ofs, GPU_DATA_UBYTE, ibuf->byte_data_for_write());
+    }
   }
 
   /* unbind */
@@ -2186,14 +2190,16 @@ ImBuf *ED_view3d_draw_offscreen_imbuf(Depsgraph *depsgraph,
     GPU_framebuffer_bind(old_fb);
   }
 
-  if (ibuf->float_data() && ibuf->byte_data()) {
-    IMB_byte_from_float(ibuf);
+  if (r_imbuf) {
+    if (ibuf->float_data() && ibuf->byte_data()) {
+      IMB_byte_from_float(ibuf);
+    }
+    *r_imbuf = ibuf;
   }
-
-  return ibuf;
+  return true;
 }
 
-ImBuf *ED_view3d_draw_offscreen_imbuf_simple(Depsgraph *depsgraph,
+static bool view3d_draw_offscreen_camera(Depsgraph *depsgraph,
                                              Scene *scene,
                                              View3DShading *shading_override,
                                              eDrawType drawtype,
@@ -2206,6 +2212,7 @@ ImBuf *ED_view3d_draw_offscreen_imbuf_simple(Depsgraph *depsgraph,
                                              const char *viewname,
                                              GPUOffScreen *ofs,
                                              GPUViewport *viewport,
+                                             ImBuf **r_imbuf,
                                              char err_out[256])
 {
   View3D v3d = dna::shallow_zero_initialize();
@@ -2326,7 +2333,7 @@ ImBuf *ED_view3d_draw_offscreen_imbuf_simple(Depsgraph *depsgraph,
   mul_m4_m4m4(rv3d.persmat, rv3d.winmat, rv3d.viewmat);
   invert_m4_m4(rv3d.persinv, rv3d.viewinv);
 
-  return ED_view3d_draw_offscreen_imbuf(depsgraph,
+  return view3d_draw_offscreen_to_target(depsgraph,
                                         scene,
                                         eDrawType(v3d.shading.type),
                                         &v3d,
@@ -2340,7 +2347,105 @@ ImBuf *ED_view3d_draw_offscreen_imbuf_simple(Depsgraph *depsgraph,
                                         ofs,
                                         viewport,
                                         true,
+                                        r_imbuf,
                                         err_out);
+}
+
+ImBuf *ED_view3d_draw_offscreen_imbuf(Depsgraph *depsgraph,
+                                      Scene *scene,
+                                      const eDrawType drawtype,
+                                      View3D *v3d,
+                                      ARegion *region,
+                                      const int sizex,
+                                      const int sizey,
+                                      const ImBufFlags imbuf_flag,
+                                      const int alpha_mode,
+                                      const char *viewname,
+                                      const bool restore_rv3d_mats,
+                                      GPUOffScreen *ofs,
+                                      GPUViewport *viewport,
+                                      const bool use_camera_view_bounds,
+                                      char err_out[256])
+{
+  ImBuf *ibuf = nullptr;
+  view3d_draw_offscreen_to_target(depsgraph,
+                                  scene,
+                                  drawtype,
+                                  v3d,
+                                  region,
+                                  sizex,
+                                  sizey,
+                                  imbuf_flag,
+                                  alpha_mode,
+                                  viewname,
+                                  restore_rv3d_mats,
+                                  ofs,
+                                  viewport,
+                                  use_camera_view_bounds,
+                                  &ibuf,
+                                  err_out);
+  return ibuf;
+}
+
+ImBuf *ED_view3d_draw_offscreen_imbuf_simple(Depsgraph *depsgraph,
+                                             Scene *scene,
+                                             View3DShading *shading_override,
+                                             const eDrawType drawtype,
+                                             Object *camera,
+                                             const int width,
+                                             const int height,
+                                             const ImBufFlags imbuf_flag,
+                                             const eV3DOffscreenDrawFlag draw_flags,
+                                             const int alpha_mode,
+                                             const char *viewname,
+                                             GPUOffScreen *ofs,
+                                             GPUViewport *viewport,
+                                             char err_out[256])
+{
+  ImBuf *ibuf = nullptr;
+  view3d_draw_offscreen_camera(depsgraph,
+                               scene,
+                               shading_override,
+                               drawtype,
+                               camera,
+                               width,
+                               height,
+                               imbuf_flag,
+                               draw_flags,
+                               alpha_mode,
+                               viewname,
+                               ofs,
+                               viewport,
+                               &ibuf,
+                               err_out);
+  return ibuf;
+}
+
+bool ED_view3d_draw_camera_to_offscreen(Depsgraph *depsgraph,
+                                      Scene *scene,
+                                      const eDrawType drawtype,
+                                      Object *camera,
+                                      const eV3DOffscreenDrawFlag draw_flags,
+                                      const int alpha_mode,
+                                      GPUOffScreen &ofs,
+                                      GPUViewport &viewport,
+                                      char err_out[256])
+{
+  return view3d_draw_offscreen_camera(depsgraph,
+                                      scene,
+                                      nullptr,
+                                      drawtype,
+                                      camera,
+                                      GPU_offscreen_width(&ofs),
+                                      GPU_offscreen_height(&ofs),
+                                      ImBufFlags::Zero,
+                                      draw_flags,
+                                      alpha_mode,
+                                      "",
+                                      &ofs,
+                                      &viewport,
+                                      nullptr,
+                                      err_out);
 }
 
 bool ED_view3d_draw_offscreen_check_nested()

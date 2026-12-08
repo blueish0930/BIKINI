@@ -461,6 +461,11 @@ void WM_drag_data_free(eWM_DragDataType dragtype, void *poin)
       MEM_delete(str);
       break;
     }
+    case WM_DRAG_RNA: {
+      PointerRNA *rna_data = static_cast<PointerRNA *>(poin);
+      MEM_delete(rna_data);
+      break;
+    }
     case WM_DRAG_NODE_TREE_INTERFACE: {
       bke::node_interface::bNodeTreeInterfaceItemReference *item_reference =
           static_cast<bke::node_interface::bNodeTreeInterfaceItemReference *>(poin);

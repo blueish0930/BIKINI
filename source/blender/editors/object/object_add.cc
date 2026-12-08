@@ -3577,6 +3577,12 @@ static Object *convert_mesh_to_pointcloud(Base &base,
                                           ObjectConversionInfo &info,
                                           Base **r_new_base)
 {
+  const Object *evaluated = DEG_get_evaluated(info.depsgraph, base.object);
+  if (evaluated->runtime->geometry_set_eval &&
+      evaluated->runtime->geometry_set_eval->has_pointcloud())
+  {
+    return convert_pointcloud_component_to_pointcloud(base, info, r_new_base);
+  }
   Object *ob = base.object;
   ob->flag |= OB_DONE;
   Object *newob = get_object_for_conversion(base, info, r_new_base);
@@ -4036,6 +4042,8 @@ static Object *convert_curves(Base &base,
                               Base **r_new_base)
 {
   switch (target) {
+    case OB_POINTCLOUD:
+      return convert_pointcloud_component_to_pointcloud(base, info, r_new_base);
     case OB_MESH:
       return convert_curves_to_mesh(base, info, r_new_base);
     case OB_GREASE_PENCIL:
@@ -4488,6 +4496,8 @@ static Object *convert_curves_legacy(Base &base,
                                      Base **r_new_base)
 {
   switch (target) {
+    case OB_POINTCLOUD:
+      return convert_pointcloud_component_to_pointcloud(base, info, r_new_base);
     case OB_MESH:
       return convert_curves_legacy_to_mesh(base, info, r_new_base);
     case OB_CURVES:
@@ -4567,6 +4577,10 @@ static Object *convert_pointcloud_to_mesh(Base &base,
                                           ObjectConversionInfo &info,
                                           Base **r_new_base)
 {
+  const Object *evaluated = DEG_get_evaluated(info.depsgraph, base.object);
+  if (evaluated->runtime->geometry_set_eval && evaluated->runtime->geometry_set_eval->has_mesh()) {
+    return convert_mesh_component_to_mesh(base, info, r_new_base);
+  }
   Object *ob = base.object;
   ob->flag |= OB_DONE;
   Object *newob = get_object_for_conversion(base, info, r_new_base);
@@ -4587,6 +4601,10 @@ static Object *convert_pointcloud(Base &base,
                                   Base **r_new_base)
 {
   switch (target) {
+    case OB_CURVES:
+      return convert_curves_component_to_curves(base, info, r_new_base);
+    case OB_POINTCLOUD:
+      return convert_pointcloud_component_to_pointcloud(base, info, r_new_base);
     case OB_MESH:
       return convert_pointcloud_to_mesh(base, info, r_new_base);
     default:

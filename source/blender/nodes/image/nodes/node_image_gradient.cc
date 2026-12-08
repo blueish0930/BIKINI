@@ -2,10 +2,17 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include <string>
+
 #include "BLI_math_vector_types.hh"
+
+#include "GPU_shader.hh"
+#include "GPU_state.hh"
 
 #include "COM_node_operation.hh"
 #include "COM_utilities.hh"
+
+#include "gpu_shader_create_info.hh"
 
 #include "node_image_util.hh"
 
@@ -13,8 +20,6 @@ namespace blender::nodes::node_image_gradient_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Color>("Image"_ustr)
       .default_value({1.0f, 1.0f, 1.0f, 1.0f})
       .hide_value()
@@ -22,7 +27,6 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description("Image whose luminance gradient is computed");
   b.add_output<decl::Vector>("Gradient"_ustr)
       .structure_type(StructureType::Dynamic)
-      .align_with_previous()
       .description("2D gradient (X, Y) from central differences of luminance");
 }
 
@@ -42,12 +46,61 @@ class GradientOperation : public NodeOperation {
       return;
     }
 
-    if (this->context().use_gpu()) {
-      this->execute_cpu(); /* Fallback to CPU for now. */
+    if (this->context().use_gpu() && this->execute_gpu()) {
+      return;
     }
-    else {
-      this->execute_cpu();
+    this->execute_cpu();
+  }
+
+  bool execute_gpu()
+  {
+    Result &input = this->get_input("Image");
+    const Domain domain = this->compute_domain();
+    const int2 size = domain.data_size;
+    Result &output = this->get_result("Gradient");
+    output.allocate_texture(domain);
+
+    const gpu::TextureFormat out_fmt = Result::gpu_texture_format(output.type(),
+                                                                  output.precision());
+    const std::string key = "grad:" + std::to_string(int(out_fmt));
+    gpu::Shader *shader = gte_cached_compute_shader(key, [&]() -> gpu::Shader * {
+      using namespace blender::gpu::shader;
+      ShaderCreateInfo info("pyGPU_Shader");
+      info.local_group_size(16, 16);
+      info.push_constant(Type::int2_t, "out_size");
+      info.sampler(0, ImageType::Float2D, "img_tx");
+      info.image(0, out_fmt, Qualifier::write, ImageReadWriteType::Float2D, "out_img");
+      info.compute_source_generated = R"GLSL(
+float luma(vec4 c) { return c.r * 0.2126 + c.g * 0.7152 + c.b * 0.0722; }
+void main()
+{
+  ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
+  if (texel.x >= out_size.x || texel.y >= out_size.y) { return; }
+  float l_l = luma(texelFetch(img_tx, ivec2(max(texel.x - 1, 0), texel.y), 0));
+  float l_r = luma(texelFetch(img_tx, ivec2(min(texel.x + 1, out_size.x - 1), texel.y), 0));
+  float l_d = luma(texelFetch(img_tx, ivec2(texel.x, max(texel.y - 1, 0)), 0));
+  float l_u = luma(texelFetch(img_tx, ivec2(texel.x, min(texel.y + 1, out_size.y - 1)), 0));
+  imageStore(out_img, texel, vec4(l_r - l_l, l_u - l_d, 0.0, 1.0));
+}
+)GLSL";
+      return GPU_shader_create_from_info_python(
+          reinterpret_cast<const GPUShaderCreateInfo *>(&info));
+    });
+    if (!shader) {
+      output.release();
+      return false;
     }
+
+    GPU_shader_bind(shader);
+    GPU_shader_uniform_2iv(shader, "out_size", size);
+    input.bind_as_texture(shader, "img_tx");
+    output.bind_as_image(shader, "out_img");
+    compute_dispatch_threads_at_least(shader, size);
+    output.unbind_as_image();
+    input.unbind_as_texture();
+    GPU_shader_unbind();
+    GPU_memory_barrier(GPU_BARRIER_SHADER_IMAGE_ACCESS | GPU_BARRIER_TEXTURE_FETCH);
+    return true;
   }
 
   void execute_cpu()

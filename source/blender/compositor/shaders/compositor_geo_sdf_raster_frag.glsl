@@ -8,5 +8,5 @@ FRAGMENT_SHADER_CREATE_INFO(compositor_geo_sdf_raster)
 
 void main()
 {
-  out_occupancy = float4(1.0f);
+  out_occupancy = 1.0f;
 }

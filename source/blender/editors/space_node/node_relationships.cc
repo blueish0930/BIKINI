@@ -745,30 +745,11 @@ static void finalize_viewer_link(const bContext &C,
       }
     }
   }
-  else if (snode.edittree->type == NTREE_IMAGE) {
-    for (bNode *node : snode.edittree->all_nodes()) {
-      if (node->is_type("ImageNodeViewer"_ustr) && node != &viewer_node) {
-        node->flag &= ~NODE_DO_OUTPUT;
-      }
-    }
-    /* Force Image Process recook so backdrop updates immediately after Ctrl-Shift-LMB.
-     * Viewer-preview-only: only the active Viewer is scheduled — do not re-run Image Output
-     * even when the previewed socket is also upstream of an Image Output module. */
-    if (snode.runtime) {
-      snode.runtime->image_eval_dirty = true;
-    }
-    ImageProcessTreeDirtyState &dirty = image_process_tree_dirty_state(
-        snode.edittree->id.session_uid);
-    dirty.viewer_preview_only = true;
-    dirty.dirty_node_ids.add(viewer_node.identifier);
-    if (viewer_link.fromnode) {
-      dirty.dirty_node_ids.add(viewer_link.fromnode->identifier);
-    }
-    WM_main_add_notifier(NC_NODE | NA_EDITED, snode.edittree);
-    WM_main_add_notifier(NC_SCENE | ND_NODES, nullptr);
-  }
   BKE_ntree_update_tag_active_output_changed(snode.edittree);
   BKE_main_ensure_invariants(*bmain, snode.edittree->id);
+  if (snode.edittree->type == NTREE_IMAGE) {
+    image_process_activate_viewer(snode, viewer_node, true);
+  }
 }
 
 static const bNode *find_overlapping_node(const bNodeTree &tree,
@@ -1156,7 +1137,9 @@ static bool should_create_drag_link_search_menu(const bNodeTree &node_tree,
   }
   /* Don't allow a drag from the "new socket" (group input node or simulation nodes currently).
    * Handling these properly in node callbacks increases the complexity too much for now. */
-  if (nldrag.start_socket->type == SOCK_CUSTOM) {
+  if (nldrag.start_socket->type == SOCK_CUSTOM &&
+      !(node_tree.type == NTREE_TASK &&
+        ELEM(StringRef(nldrag.start_socket->idname), "NodeSocketTaskExec", "NodeSocketTaskSettings"))) {
     return false;
   }
   if (nldrag.start_socket->type == SOCK_TEXTURE) {
@@ -1408,6 +1391,14 @@ static void add_dragged_links_to_tree(bContext &C, bNodeLinkDrag &nldrag)
 
   /* Handle node links already occupying the socket. */
   if (const bNodeSocket *linked_socket = nldrag.hovered_socket) {
+    /* UE Blueprint feel: dragging from an occupied Task Exec output starts a fresh wire and
+     * replaces the previous outgoing Exec link only upon dropping onto a valid target socket. */
+    if (nldrag.start_socket && nldrag.start_socket->is_output() &&
+        STREQ(nldrag.start_socket->idname, "NodeSocketTaskExec") &&
+        nldrag.in_out == SOCK_OUT)
+    {
+      bke::node_remove_socket_links(ntree, *nldrag.start_socket);
+    }
     /* Swapping existing links out of multi input sockets is not supported. */
     const bool connecting_to_multi_input = linked_socket->is_multi_input() ||
                                            nldrag.start_socket->is_multi_input();
@@ -1746,7 +1737,10 @@ static std::unique_ptr<bNodeLinkDrag> node_link_init(ARegion &region,
     nldrag->start_socket = sock;
     nldrag->start_link_count = bke::node_count_socket_links(*snode.edittree, *sock);
     int link_limit = bke::node_socket_link_limit(*sock);
-    if (nldrag->start_link_count > 0 && (nldrag->start_link_count >= link_limit || detach)) {
+    const bool is_task_exec_out = STREQ(sock->idname, "NodeSocketTaskExec");
+    if (nldrag->start_link_count > 0 &&
+        ((nldrag->start_link_count >= link_limit && !is_task_exec_out) || detach))
+    {
       /* Dragged links are fixed on input side. */
       nldrag->in_out = SOCK_IN;
       /* Detach current links and store them in the operator data. */
@@ -2830,6 +2824,9 @@ static bNodeSocket *find_best_boundary_socket(bNodeTree &tree,
   if (is_new_node) {
     for (bNodeSocket *socket : sockets) {
       if (socket->is_directly_linked()) {
+        if (tree.type == NTREE_TASK &&
+            (socket->type == SOCK_CUSTOM || link_socket.type == SOCK_CUSTOM) &&
+            !STREQ(socket->idname, link_socket.idname)) continue;
         if (socket_type_compatible(tree,
                                    in_out == SOCK_IN ? link_socket.type : socket->type,
                                    in_out == SOCK_IN ? socket->type : link_socket.type,
@@ -2845,6 +2842,9 @@ static bNodeSocket *find_best_boundary_socket(bNodeTree &tree,
   int best_score = std::numeric_limits<int>::min();
 
   for (bNodeSocket *socket : sockets) {
+    if (tree.type == NTREE_TASK &&
+        (socket->type == SOCK_CUSTOM || link_socket.type == SOCK_CUSTOM) &&
+        !STREQ(socket->idname, link_socket.idname)) continue;
     const bool type_ok = socket_type_compatible(tree,
                                                 in_out == SOCK_IN ? link_socket.type : socket->type,
                                                 in_out == SOCK_IN ? socket->type : link_socket.type,

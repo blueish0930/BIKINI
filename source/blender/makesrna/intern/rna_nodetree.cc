@@ -6,6 +6,8 @@
  * \ingroup RNA
  */
 
+#include <cmath>
+
 #include "BLI_linear_allocator.hh"
 
 #include "BLT_translation.hh"
@@ -13,13 +15,17 @@
 #include "BKE_animsys.hh"
 #include "BKE_global.hh"
 #include "BKE_lib_id.hh"
+#include "BKE_idprop.hh"
 #include "BKE_node.hh"
 #include "BKE_node_legacy_types.hh"
+#include "DNA_constraint_types.h"
+#include "DNA_modifier_types.h"
 
 #include "IMB_colormanagement.hh"
 
 #include "NOD_common.hh"
 #include "NOD_geometry_nodes_modal_events.hh"
+#include "NOD_image_preview.hh"
 
 #include "RNA_enum_types.hh"
 #include "RNA_path.hh"
@@ -417,6 +423,7 @@ const EnumPropertyItem prop_shader_output_target_items[] = {
 #  include "NOD_geometry.hh"
 #  include "NOD_geometry_nodes_lazy_function.hh"
 #  include "NOD_shader.h"
+#  include "NOD_task.hh"
 #  include "NOD_texture.h"
 
 namespace blender {
@@ -431,6 +438,7 @@ using nodes::ExpressionItemsAccessor;
 using nodes::WrangleInputItemsAccessor;
 using nodes::WrangleGeoItemsAccessor;
 using nodes::SeparateBundleItemsAccessor;
+using nodes::TaskCustomEventItemsAccessor;
 
 extern FunctionRNA *rna_NodeTree_poll_func;
 extern FunctionRNA *rna_NodeTree_update_func;
@@ -1457,6 +1465,16 @@ static bool rna_NodeLink_is_hidden_get(PointerRNA *ptr)
   return bke::node_link_is_hidden(*link);
 }
 
+static void rna_NodeLink_is_muted_update(Main *bmain, Scene * /*scene*/, PointerRNA *ptr)
+{
+  bNodeTree *ntree = reinterpret_cast<bNodeTree *>(ptr->owner_id);
+  bNodeLink *link = static_cast<bNodeLink *>(ptr->data);
+  if (ntree && link) {
+    BKE_ntree_update_tag_link_mute(ntree, link);
+    BKE_main_ensure_invariants(*bmain, ntree->id);
+  }
+}
+
 static void rna_NodeLink_swap_multi_input_sort_id(
     ID *id, bNodeLink *self, Main *bmain, ReportList *reports, bNodeLink *other)
 {
@@ -2286,16 +2304,16 @@ StructRNA *rna_ImageNode_register(Main *bmain,
   return nt->rna_ext.srna;
 }
 
-static StructRNA *rna_ObjectNode_register(Main *bmain,
-                                          ReportList *reports,
-                                          void *data,
-                                          const char *identifier,
-                                          StructValidateFunc validate,
-                                          StructCallbackFunc call,
-                                          StructFreeFunc free)
+static StructRNA *rna_TaskNode_register(Main *bmain,
+                                        ReportList *reports,
+                                        void *data,
+                                        const char *identifier,
+                                        StructValidateFunc validate,
+                                        StructCallbackFunc call,
+                                        StructFreeFunc free)
 {
   bke::bNodeType *nt = rna_Node_register_base(
-      bmain, reports, RNA_ObjectNode, data, identifier, validate, call, free);
+      bmain, reports, RNA_TaskNode, data, identifier, validate, call, free);
   if (!nt) {
     return nullptr;
   }
@@ -2303,6 +2321,840 @@ static StructRNA *rna_ObjectNode_register(Main *bmain,
   bke::node_register_type(*nt);
   WM_main_add_notifier(NC_NODE | NA_EDITED, nullptr);
   return nt->rna_ext.srna;
+}
+
+static int rna_TaskNode_task_status_get(PointerRNA *ptr)
+{
+  const bNode *node = ptr->data_as<bNode>();
+  return node->runtime ? int(node->runtime->task_status) : int(TASK_NODE_STATUS_IDLE);
+}
+
+static void rna_TaskNode_task_status_set(PointerRNA *ptr, int value)
+{
+  bNode *node = ptr->data_as<bNode>();
+  if (node->runtime) {
+    node->runtime->task_status = int8_t(value);
+  }
+}
+
+static float rna_TaskNode_task_elapsed_ms_get(PointerRNA *ptr)
+{
+  const bNode *node = ptr->data_as<bNode>();
+  return node->runtime ? node->runtime->task_elapsed_ms : -1.0f;
+}
+
+static void rna_TaskNode_task_elapsed_ms_set(PointerRNA *ptr, float value)
+{
+  bNode *node = ptr->data_as<bNode>();
+  if (node->runtime) {
+    node->runtime->task_elapsed_ms = value;
+  }
+}
+
+static void rna_TaskNode_task_message_get(PointerRNA *ptr, char *value)
+{
+  const bNode *node = ptr->data_as<bNode>();
+  if (node->runtime) {
+    strcpy(value, node->runtime->task_message.c_str());
+  }
+  else {
+    value[0] = '\0';
+  }
+}
+
+static int rna_TaskNode_task_message_length(PointerRNA *ptr)
+{
+  const bNode *node = ptr->data_as<bNode>();
+  return node->runtime ? int(node->runtime->task_message.size()) : 0;
+}
+
+static void rna_TaskNode_task_message_set(PointerRNA *ptr, const char *value)
+{
+  bNode *node = ptr->data_as<bNode>();
+  if (node->runtime) {
+    node->runtime->task_message = value ? value : "";
+  }
+}
+
+static void rna_TaskNode_task_work_items_get(PointerRNA *ptr, char *value)
+{
+  const bNode *node = ptr->data_as<bNode>();
+  if (node->runtime) {
+    strcpy(value, node->runtime->task_work_items.c_str());
+  }
+  else {
+    value[0] = '\0';
+  }
+}
+
+static int rna_TaskNode_task_work_items_length(PointerRNA *ptr)
+{
+  const bNode *node = ptr->data_as<bNode>();
+  return node->runtime ? int(node->runtime->task_work_items.size()) : 0;
+}
+
+static void rna_TaskNode_task_work_items_set(PointerRNA *ptr, const char *value)
+{
+  bNode *node = ptr->data_as<bNode>();
+  if (node->runtime) {
+    node->runtime->task_work_items = value ? value : "";
+  }
+}
+
+static int rna_TaskNode_task_selected_work_item_get(PointerRNA *ptr)
+{
+  const bNode *node = ptr->data_as<bNode>();
+  return node->runtime ? node->runtime->task_selected_work_item : -1;
+}
+
+static void rna_TaskNode_task_selected_work_item_set(PointerRNA *ptr, int value)
+{
+  bNode *node = ptr->data_as<bNode>();
+  if (node->runtime) {
+    node->runtime->task_selected_work_item = value;
+  }
+}
+
+static void rna_TaskNode_task_preview_image_get(PointerRNA *ptr, char *value)
+{
+  const bNode *node = ptr->data_as<bNode>();
+  if (node->runtime) {
+    strcpy(value, node->runtime->task_preview_image.c_str());
+  }
+  else {
+    value[0] = '\0';
+  }
+}
+
+static int rna_TaskNode_task_preview_image_length(PointerRNA *ptr)
+{
+  const bNode *node = ptr->data_as<bNode>();
+  return node->runtime ? int(node->runtime->task_preview_image.size()) : 0;
+}
+
+static void rna_TaskNode_task_preview_image_set(PointerRNA *ptr, const char *value)
+{
+  bNode *node = ptr->data_as<bNode>();
+  if (node->runtime) {
+    node->runtime->task_preview_image = value ? value : "";
+  }
+}
+
+static bool rna_TaskNode_task_show_preview_get(PointerRNA *ptr)
+{
+  const bNode *node = ptr->data_as<bNode>();
+  const IDProperty *hidden = node->prop ? IDP_GetPropertyFromGroup(node->prop, "_task_preview_hidden") : nullptr;
+  return !hidden || !ELEM(hidden->type, IDP_INT, IDP_BOOLEAN) || !IDP_int_or_bool_get(hidden);
+}
+
+static void rna_TaskNode_task_show_preview_set(PointerRNA *ptr, bool value)
+{
+  bNode *node = ptr->data_as<bNode>();
+  if (!node->prop) node->prop = bke::idprop::create_group("properties").release();
+  IDP_ReplaceInGroup(node->prop, bke::idprop::create("_task_preview_hidden", int(!value)).release());
+  if (node->runtime) {
+    node->runtime->task_show_preview = value;
+  }
+}
+
+static bool rna_TaskNodeRunGeometryNodes_node_tree_poll(PointerRNA * /*ptr*/,
+                                                        const PointerRNA value)
+{
+  const bNodeTree *ngroup = static_cast<const bNodeTree *>(value.data);
+  return ngroup && ngroup->type == NTREE_GEOMETRY;
+}
+
+static bool rna_TaskNodeRunImageNodes_node_tree_poll(PointerRNA * /*ptr*/, const PointerRNA value)
+{
+  const bNodeTree *ngroup = static_cast<const bNodeTree *>(value.data);
+  return ngroup && ngroup->type == NTREE_IMAGE;
+}
+
+static void rna_TaskModifierSettings_type_update(Main *bmain, Scene *scene, PointerRNA *ptr)
+{
+  task_modifier_settings_ensure(*bmain, *ptr->data_as<bNode>());
+  rna_Node_update(bmain, scene, ptr);
+}
+
+static void rna_TaskSettings_bind_to(bNode *node, Main *bmain, bNode *action)
+{
+  task_settings_bind(*bmain, *node, *action);
+  bNodeTree *tree = &node->owner_tree();
+  BKE_ntree_update_tag_node_property(tree, node);
+  BKE_main_ensure_invariants(*bmain, tree->id);
+}
+
+static int rna_TaskSettings_constraint_get(PointerRNA *ptr) {
+  bNode *node=ptr->data_as<bNode>();
+  IDProperty *prop=node->prop ? IDP_GetPropertyFromGroup(node->prop,"_task_constraint_type") : nullptr;
+  return prop && prop->type==IDP_INT ? IDP_int_get(prop) : CONSTRAINT_TYPE_TRANSLIKE;
+}
+static void rna_TaskSettings_constraint_set(PointerRNA *ptr,int value) {
+  bNode *node=ptr->data_as<bNode>();
+  if(!node->prop)node->prop=IDP_New(IDP_GROUP,nullptr,"properties");
+  IDProperty *prop=IDP_GetPropertyFromGroup(node->prop,"_task_constraint_type");
+  if (prop) {
+    IDP_int_set(prop, value);
+  }
+  else {
+    IDP_AddToGroup(node->prop, IDP_NewInt(value, "_task_constraint_type"));
+  }
+}
+static void rna_TaskSettings_operator_search(const bContext *C, PointerRNA *ptr, PropertyRNA *prop,
+    const char *edit_text, FunctionRef<void(StringPropertySearchVisitParams)> visit_fn)
+{
+  const StringRef needle = edit_text ? StringRef(edit_text) : StringRef("");
+  int emitted = 0;
+  constexpr int kMaxResults = 150;
+  WM_operatortype_idname_visit_for_search(
+      C, ptr, prop, edit_text, [&](StringPropertySearchVisitParams item) {
+        if (emitted >= kMaxResults) {
+          return;
+        }
+        if (!needle.is_empty()) {
+          const bool match_id = BLI_strcasestr(item.text.c_str(), needle.data()) != nullptr;
+          const bool match_info = item.info &&
+                                  BLI_strcasestr(item.info->c_str(), needle.data()) != nullptr;
+          if (!match_id && !match_info) {
+            return;
+          }
+        }
+        emitted++;
+        visit_fn(std::move(item));
+      });
+}
+
+static int rna_TaskSettings_engine_get(PointerRNA *ptr)
+{
+  const auto &s = *static_cast<NodeTaskSettings *>(ptr->data_as<bNode>()->storage);
+  return STREQ(s.render_engine, "KEEP") ? 3 : STREQ(s.render_engine, "BLENDER_EEVEE") ? 1 : STREQ(s.render_engine, "BLENDER_WORKBENCH") ? 2 : 0;
+}
+static void rna_TaskSettings_engine_set(PointerRNA *ptr, int value)
+{
+  auto &s = *static_cast<NodeTaskSettings *>(ptr->data_as<bNode>()->storage);
+  STRNCPY(s.render_engine, value == 3 ? "KEEP" : value == 1 ? "BLENDER_EEVEE" : value == 2 ? "BLENDER_WORKBENCH" : "CYCLES");
+}
+
+static bool rna_TaskModifierSettings_copy_to(bNode *node, Main *bmain, ReportList *reports,
+                                             Object *target, const char *name)
+{
+  if (!target || !task_modifier_settings_copy_to(*bmain, *node, *target, name)) {
+    BKE_report(reports, RPT_ERROR, "The target modifier must match the settings modifier type");
+    return false;
+  }
+  return true;
+}
+
+static int rna_NodeTaskWedgeItem_range_start_int_get(PointerRNA *ptr)
+{
+  const auto *item = static_cast<const NodeTaskWedgeItem *>(ptr->data);
+  return int(std::lround(item->range_start));
+}
+
+static void rna_NodeTaskWedgeItem_range_start_int_set(PointerRNA *ptr, int value)
+{
+  auto *item = static_cast<NodeTaskWedgeItem *>(ptr->data);
+  item->range_start = float(value);
+}
+
+static int rna_NodeTaskWedgeItem_range_stop_int_get(PointerRNA *ptr)
+{
+  const auto *item = static_cast<const NodeTaskWedgeItem *>(ptr->data);
+  return int(std::lround(item->range_stop));
+}
+
+static void rna_NodeTaskWedgeItem_range_stop_int_set(PointerRNA *ptr, int value)
+{
+  auto *item = static_cast<NodeTaskWedgeItem *>(ptr->data);
+  item->range_stop = float(value);
+}
+
+static void rna_TaskNode_bridge_tree_update(Main *bmain, Scene * /*scene*/, PointerRNA *ptr)
+{
+  bNodeTree *ntree = reinterpret_cast<bNodeTree *>(ptr->owner_id);
+  bNode *node = ptr->data_as<bNode>();
+  if(STREQ(node->idname,"TaskNodeSettings")) task_constraint_settings_ensure(*bmain,*node);
+  BKE_ntree_update_tag_node_property(ntree, node);
+  BKE_main_ensure_invariants(*bmain, ntree->id);
+}
+
+static const EnumPropertyItem rna_enum_task_variable_type_items[] = {
+    {0, "FLOAT", 0, "Float", "Floating-point number"},
+    {1, "INT", 0, "Integer", "Integer number"},
+    {2, "BOOLEAN", 0, "Boolean", "True / False boolean value"},
+    {3, "STRING", 0, "String", "Text string"},
+    {4, "FILEPATH", 0, "File Path", "Filesystem path string"},
+    {5, "VECTOR", 0, "Vector", "3D vector"},
+    {6, "RGBA", 0, "Color", "RGBA color"},
+    {7, "OBJECT", 0, "Object", "Blender Object datablock"},
+    {8, "COLLECTION", 0, "Collection", "Blender Collection datablock"},
+    {9, "MATERIAL", 0, "Material", "Blender Material datablock"},
+    {10, "IMAGE", 0, "Image", "Blender Image datablock"},
+    {11, "BUNDLE", 0, "Bundle", "Key-value Task Bundle (JSON default)"},
+    {0, nullptr, 0, nullptr, nullptr},
+};
+
+static void task_variable_type_to_socket(const int var_type,
+                                         int16_t &r_socket_type,
+                                         int8_t &r_subtype)
+{
+  r_subtype = 0;
+  switch (var_type) {
+    case 0:
+      r_socket_type = SOCK_FLOAT;
+      break;
+    case 1:
+      r_socket_type = SOCK_INT;
+      break;
+    case 2:
+      r_socket_type = SOCK_BOOLEAN;
+      break;
+    case 3:
+      r_socket_type = SOCK_STRING;
+      break;
+    case 4:
+      r_socket_type = SOCK_STRING;
+      r_subtype = 1;
+      break;
+    case 5:
+      r_socket_type = SOCK_VECTOR;
+      break;
+    case 6:
+      r_socket_type = SOCK_RGBA;
+      break;
+    case 7:
+      r_socket_type = SOCK_OBJECT;
+      break;
+    case 8:
+      r_socket_type = SOCK_COLLECTION;
+      break;
+    case 9:
+      r_socket_type = SOCK_MATERIAL;
+      break;
+    case 10:
+      r_socket_type = SOCK_IMAGE;
+      break;
+    case 11:
+      r_socket_type = SOCK_BUNDLE;
+      break;
+    default:
+      r_socket_type = SOCK_FLOAT;
+      break;
+  }
+}
+
+static int task_variable_socket_to_type(const int16_t socket_type, const int8_t subtype)
+{
+  switch (socket_type) {
+    case SOCK_FLOAT:
+      return 0;
+    case SOCK_INT:
+      return 1;
+    case SOCK_BOOLEAN:
+      return 2;
+    case SOCK_STRING:
+      return subtype == 1 ? 4 : 3;
+    case SOCK_VECTOR:
+      return 5;
+    case SOCK_RGBA:
+      return 6;
+    case SOCK_OBJECT:
+      return 7;
+    case SOCK_COLLECTION:
+      return 8;
+    case SOCK_MATERIAL:
+      return 9;
+    case SOCK_IMAGE:
+      return 10;
+    case SOCK_BUNDLE:
+      return 11;
+    default:
+      return 0;
+  }
+}
+
+static const char *task_variable_type_label(const NodeTaskVariable &var)
+{
+  const int idx = task_variable_socket_to_type(var.socket_type, var.subtype);
+  for (const EnumPropertyItem *it = rna_enum_task_variable_type_items; it->identifier != nullptr;
+       ++it)
+  {
+    if (it->value == idx) {
+      return it->name;
+    }
+  }
+  return "Float";
+}
+
+static void rna_TaskNodeTree_refresh_variable_nodes(Main *bmain, bNodeTree *ntree)
+{
+  if (ntree == nullptr) {
+    return;
+  }
+  for (bNode &node : ntree->nodes) {
+    if (STREQ(node.idname, "TaskNodeGetVariable") || STREQ(node.idname, "TaskNodeSetVariable")) {
+      BKE_ntree_update_tag_node_property(ntree, &node);
+    }
+  }
+  if (bmain != nullptr) {
+    BKE_main_ensure_invariants(*bmain, ntree->id);
+  }
+  WM_main_add_notifier(NC_NODE | NA_EDITED, ntree);
+}
+
+static void rna_TaskCustomEvent_update(Main *bmain, Scene * /*scene*/, PointerRNA *ptr)
+{
+  bNodeTree *ntree = reinterpret_cast<bNodeTree *>(ptr->owner_id);
+  bNode *node = ptr->data_as<bNode>();
+  if (ntree == nullptr) {
+    return;
+  }
+  if (node != nullptr) {
+    BKE_ntree_update_tag_node_property(ntree, node);
+  }
+  for (bNode &other : ntree->nodes) {
+    if (STREQ(other.idname, "TaskNodeCallEvent")) {
+      BKE_ntree_update_tag_node_property(ntree, &other);
+    }
+  }
+  if (bmain != nullptr) {
+    BKE_main_ensure_invariants(*bmain, ntree->id);
+  }
+  WM_main_add_notifier(NC_NODE | NA_EDITED, ntree);
+}
+
+static std::string task_variable_make_unique_name(const bNodeTree &ntree,
+                                                  const NodeTaskVariable *self_var,
+                                                  const char *desired)
+{
+  const std::string base = (desired && desired[0] != '\0') ? std::string(desired) : "Var";
+  return BLI_uniquename_cb(
+      [&](const StringRef candidate) {
+        for (int i = 0; i < ntree.task_variables_num; i++) {
+          const NodeTaskVariable &other = ntree.task_variables[i];
+          if (&other != self_var && candidate == other.name) {
+            return true;
+          }
+        }
+        return false;
+      },
+      '.',
+      base);
+}
+
+static IDProperty *task_variable_list_group(ID *owner, const bool create)
+{
+  if (!owner) return nullptr;
+  IDProperty *properties = create ? IDP_EnsureProperties(owner) : owner->properties;
+  if (!properties) return nullptr;
+  IDProperty *group = IDP_GetPropertyFromGroup(properties, "_task_variable_lists");
+  if (!group && create) {
+    group = bke::idprop::create_group("_task_variable_lists").release();
+    IDP_AddToGroup(properties, group);
+  }
+  return group;
+}
+
+static const char *task_variable_list_json(PointerRNA *ptr)
+{
+  const NodeTaskVariable *var = static_cast<const NodeTaskVariable *>(ptr->data);
+  IDProperty *group = task_variable_list_group(ptr->owner_id, false);
+  IDProperty *value = group && var ? IDP_GetPropertyFromGroup(group, var->name) : nullptr;
+  return value && value->type == IDP_STRING ? IDP_string_get(value) : "[]";
+}
+
+static void rna_NodeTaskVariable_default_list_get(PointerRNA *ptr, char *value)
+{
+  strcpy(value, task_variable_list_json(ptr));
+}
+
+static int rna_NodeTaskVariable_default_list_length(PointerRNA *ptr)
+{
+  return int(strlen(task_variable_list_json(ptr)));
+}
+
+static void rna_NodeTaskVariable_default_list_set(PointerRNA *ptr, const char *value)
+{
+  NodeTaskVariable *var = static_cast<NodeTaskVariable *>(ptr->data);
+  IDProperty *group = task_variable_list_group(ptr->owner_id, true);
+  if (group && var) IDP_ReplaceInGroup(group, IDP_NewString(value, var->name));
+}
+
+static void rna_NodeTaskVariable_name_set(PointerRNA *ptr, const char *value)
+{
+  bNodeTree *ntree = reinterpret_cast<bNodeTree *>(ptr->owner_id);
+  NodeTaskVariable *var = static_cast<NodeTaskVariable *>(ptr->data);
+  if (ntree == nullptr || var == nullptr) {
+    return;
+  }
+  const std::string old_name(var->name);
+  const std::string unique = task_variable_make_unique_name(*ntree, var, value);
+  if (old_name != unique) {
+    if (IDProperty *group = task_variable_list_group(ptr->owner_id, false)) {
+      if (IDProperty *previous = IDP_GetPropertyFromGroup(group, old_name)) {
+        if (previous->type == IDP_STRING) {
+          IDProperty *next = IDP_NewString(IDP_string_get(previous), unique);
+          IDP_FreeFromGroup(group, previous);
+          IDP_ReplaceInGroup(group, next);
+        }
+      }
+    }
+  }
+  STRNCPY_UTF8(var->name, unique.c_str());
+
+  if (!old_name.empty() && old_name != var->name) {
+    for (bNode &node : ntree->nodes) {
+      if ((STREQ(node.idname, "TaskNodeGetVariable") ||
+           STREQ(node.idname, "TaskNodeSetVariable")) &&
+          node.storage != nullptr)
+      {
+        auto *ref = static_cast<NodeTaskVariableRef *>(node.storage);
+        if (STREQ(ref->variable_name, old_name.c_str())) {
+          STRNCPY_UTF8(ref->variable_name, var->name);
+        }
+      }
+    }
+  }
+}
+
+static int rna_NodeTaskVariable_variable_type_get(PointerRNA *ptr)
+{
+  const auto *var = static_cast<const NodeTaskVariable *>(ptr->data);
+  return var ? task_variable_socket_to_type(var->socket_type, var->subtype) : 0;
+}
+
+static void rna_NodeTaskVariable_variable_type_set(PointerRNA *ptr, const int value)
+{
+  auto *var = static_cast<NodeTaskVariable *>(ptr->data);
+  if (var == nullptr) {
+    return;
+  }
+  int16_t new_socket_type = SOCK_FLOAT;
+  int8_t new_subtype = 0;
+  task_variable_type_to_socket(value, new_socket_type, new_subtype);
+  if (var->default_id != nullptr) {
+    const ID_Type cur_id_type = GS(var->default_id->name);
+    const bool matches = (new_socket_type == SOCK_OBJECT && cur_id_type == ID_OB) ||
+                         (new_socket_type == SOCK_COLLECTION && cur_id_type == ID_GR) ||
+                         (new_socket_type == SOCK_MATERIAL && cur_id_type == ID_MA) ||
+                         (new_socket_type == SOCK_IMAGE && cur_id_type == ID_IM);
+    if (!matches) {
+      id_us_min(var->default_id);
+      var->default_id = nullptr;
+    }
+  }
+  var->socket_type = new_socket_type;
+  var->subtype = new_subtype;
+}
+
+static void rna_NodeTaskVariable_update(Main *bmain, Scene * /*scene*/, PointerRNA *ptr)
+{
+  rna_TaskNodeTree_refresh_variable_nodes(bmain, reinterpret_cast<bNodeTree *>(ptr->owner_id));
+}
+
+template<ID_Type ExpectedType>
+static PointerRNA rna_NodeTaskVariable_default_id_get(PointerRNA *ptr)
+{
+  const auto *var = static_cast<const NodeTaskVariable *>(ptr->data);
+  if (var == nullptr || var->default_id == nullptr || GS(var->default_id->name) != ExpectedType) {
+    return PointerRNA{};
+  }
+  return RNA_id_pointer_create(var->default_id);
+}
+
+static PointerRNA rna_NodeTaskVariable_default_object_get(PointerRNA *ptr)
+{
+  return rna_NodeTaskVariable_default_id_get<ID_OB>(ptr);
+}
+
+static PointerRNA rna_NodeTaskVariable_default_collection_get(PointerRNA *ptr)
+{
+  return rna_NodeTaskVariable_default_id_get<ID_GR>(ptr);
+}
+
+static PointerRNA rna_NodeTaskVariable_default_material_get(PointerRNA *ptr)
+{
+  return rna_NodeTaskVariable_default_id_get<ID_MA>(ptr);
+}
+
+static PointerRNA rna_NodeTaskVariable_default_image_get(PointerRNA *ptr)
+{
+  return rna_NodeTaskVariable_default_id_get<ID_IM>(ptr);
+}
+
+static NodeTaskVariable *rna_TaskNodeTree_variables_new(
+    bNodeTree *ntree, Main *bmain, const char *name, const int variable_type)
+{
+  if (ntree == nullptr) {
+    return nullptr;
+  }
+  const int old_num = ntree->task_variables_num;
+  const int new_num = old_num + 1;
+  NodeTaskVariable *new_items = MEM_new_array<NodeTaskVariable>(size_t(new_num), __func__);
+  if (old_num > 0 && ntree->task_variables != nullptr) {
+    std::copy_n(ntree->task_variables, old_num, new_items);
+  }
+  MEM_SAFE_DELETE(ntree->task_variables);
+  ntree->task_variables = new_items;
+  ntree->task_variables_num = new_num;
+  ntree->active_task_variable_index = old_num;
+
+  NodeTaskVariable &item = new_items[old_num];
+  task_variable_type_to_socket(variable_type, item.socket_type, item.subtype);
+  const std::string unique = task_variable_make_unique_name(*ntree, &item, name);
+  STRNCPY_UTF8(item.name, unique.c_str());
+
+  rna_TaskNodeTree_refresh_variable_nodes(bmain, ntree);
+  return &item;
+}
+
+static void task_variable_destruct_noop(NodeTaskVariable * /*v*/) {}
+
+static void rna_TaskNodeTree_variables_remove(
+    bNodeTree *ntree, Main *bmain, ReportList *reports, NodeTaskVariable *item)
+{
+  if (ntree == nullptr || item == nullptr || ntree->task_variables == nullptr ||
+      item < ntree->task_variables || item >= ntree->task_variables + ntree->task_variables_num)
+  {
+    BKE_report(reports, RPT_ERROR, "Unable to locate task variable in node tree");
+    return;
+  }
+  if (item->default_id != nullptr) {
+    id_us_min(item->default_id);
+    item->default_id = nullptr;
+  }
+  if (IDProperty *group = task_variable_list_group(&ntree->id, false)) {
+    if (IDProperty *value = IDP_GetPropertyFromGroup(group, item->name)) IDP_FreeFromGroup(group, value);
+  }
+  const int remove_index = int(item - ntree->task_variables);
+  dna::array::remove_index(&ntree->task_variables,
+                           &ntree->task_variables_num,
+                           &ntree->active_task_variable_index,
+                           remove_index,
+                           task_variable_destruct_noop);
+  rna_TaskNodeTree_refresh_variable_nodes(bmain, ntree);
+}
+
+static void rna_TaskNodeTree_variables_move(bNodeTree *ntree,
+                                            Main * /*bmain*/,
+                                            const int from_index,
+                                            const int to_index)
+{
+  if (ntree == nullptr || ntree->task_variables == nullptr || from_index < 0 || to_index < 0 ||
+      from_index >= ntree->task_variables_num || to_index >= ntree->task_variables_num)
+  {
+    return;
+  }
+  dna::array::move_index(ntree->task_variables, ntree->task_variables_num, from_index, to_index);
+  if (ntree->active_task_variable_index == from_index) {
+    ntree->active_task_variable_index = to_index;
+  }
+  WM_main_add_notifier(NC_NODE | NA_EDITED, ntree);
+}
+
+static void rna_TaskVariableRef_name_search(
+    const bContext * /*C*/,
+    PointerRNA *ptr,
+    PropertyRNA * /*prop*/,
+    const char * /*edit_text*/,
+    FunctionRef<void(StringPropertySearchVisitParams)> visit_fn)
+{
+  if (ptr == nullptr || ptr->owner_id == nullptr || GS(ptr->owner_id->name) != ID_NT) {
+    return;
+  }
+  const bNodeTree *ntree = reinterpret_cast<const bNodeTree *>(ptr->owner_id);
+  if (ntree->task_variables == nullptr) {
+    return;
+  }
+  for (int i = 0; i < ntree->task_variables_num; i++) {
+    const NodeTaskVariable &var = ntree->task_variables[i];
+    if (var.name[0] == '\0') {
+      continue;
+    }
+    StringPropertySearchVisitParams item{};
+    item.text = var.name;
+    item.info = IFACE_(task_variable_type_label(var));
+    visit_fn(std::move(item));
+  }
+}
+
+static void rna_TaskNodeTree_task_mf_result_json_get(PointerRNA *ptr, char *value)
+{
+  const bNodeTree *ntree = ptr->data_as<bNodeTree>();
+  if (ntree->runtime) {
+    strcpy(value, ntree->runtime->task_mf_result_json.c_str());
+  }
+  else {
+    value[0] = '\0';
+  }
+}
+
+static int rna_TaskNodeTree_task_mf_result_json_length(PointerRNA *ptr)
+{
+  const bNodeTree *ntree = ptr->data_as<bNodeTree>();
+  return ntree->runtime ? int(ntree->runtime->task_mf_result_json.size()) : 0;
+}
+
+static void rna_TaskNodeTree_task_traversed_links_get(PointerRNA *ptr, char *value)
+{
+  const bNodeTree *ntree = ptr->data_as<bNodeTree>();
+  if (ntree->runtime) {
+    strcpy(value, ntree->runtime->task_traversed_links.c_str());
+  }
+  else {
+    value[0] = '\0';
+  }
+}
+
+static int rna_TaskNodeTree_task_traversed_links_length(PointerRNA *ptr)
+{
+  const bNodeTree *ntree = ptr->data_as<bNodeTree>();
+  return ntree->runtime ? int(ntree->runtime->task_traversed_links.size()) : 0;
+}
+
+static void rna_TaskNodeTree_task_traversed_links_set(PointerRNA *ptr, const char *value)
+{
+  bNodeTree *ntree = ptr->data_as<bNodeTree>();
+  if (ntree->runtime) {
+    ntree->runtime->task_traversed_links = value ? value : "";
+  }
+}
+
+static void rna_TaskNodeTree_task_active_link_get(PointerRNA *ptr, char *value)
+{
+  const bNodeTree *ntree = ptr->data_as<bNodeTree>();
+  if (ntree->runtime) {
+    strcpy(value, ntree->runtime->task_active_link.c_str());
+  }
+  else {
+    value[0] = '\0';
+  }
+}
+
+static int rna_TaskNodeTree_task_active_link_length(PointerRNA *ptr)
+{
+  const bNodeTree *ntree = ptr->data_as<bNodeTree>();
+  return ntree->runtime ? int(ntree->runtime->task_active_link.size()) : 0;
+}
+
+static void rna_TaskNodeTree_task_active_link_set(PointerRNA *ptr, const char *value)
+{
+  bNodeTree *ntree = ptr->data_as<bNodeTree>();
+  if (ntree->runtime) {
+    ntree->runtime->task_active_link = value ? value : "";
+  }
+}
+
+static float rna_TaskNodeTree_task_total_elapsed_ms_get(PointerRNA *ptr)
+{
+  const bNodeTree *ntree = ptr->data_as<bNodeTree>();
+  return ntree->runtime ? ntree->runtime->task_total_elapsed_ms : 0.0f;
+}
+
+static void rna_TaskNodeTree_task_total_elapsed_ms_set(PointerRNA *ptr, float value)
+{
+  bNodeTree *ntree = ptr->data_as<bNodeTree>();
+  if (ntree->runtime) {
+    ntree->runtime->task_total_elapsed_ms = value;
+  }
+}
+
+static bool rna_TaskNodeTree_evaluate_multi_function_node(bNodeTree *ntree,
+                                                          const char *node_name,
+                                                          const char *inputs_json)
+{
+  if (ntree == nullptr || ntree->type != NTREE_TASK || node_name == nullptr) {
+    return false;
+  }
+  return evaluate_task_multi_function_node(
+      *ntree, StringRef(node_name), inputs_json ? StringRef(inputs_json) : StringRef());
+}
+
+static ID *rna_TaskNodeTree_geometry_read(bNodeTree * /*tree*/, bContext *C,
+                                         ReportList * /*reports*/, Object *object,
+                                         const int component, const bool evaluated)
+{
+  return object ? task_geometry_read(*C, *object, component, evaluated) : nullptr;
+}
+
+static void rna_TaskGeometry_data_type_set(PointerRNA *ptr, const int value)
+{
+  bNode &node = *ptr->data_as<bNode>();
+  node.custom1 = value;
+  if (bNodeSocket *socket = bke::node_find_socket(node, SOCK_IN, "Primitive"_ustr)) {
+    socket->default_value_typed<bNodeSocketValueMenu>()->value = 0;
+  }
+}
+
+static ID *rna_TaskNodeTree_geometry_join(bNodeTree * /*tree*/, bContext *C,
+                                         ReportList *reports, ID *first, ID *second)
+{
+  ID *result = first && second ? task_geometry_join(*CTX_data_main(C), *first, *second) : nullptr;
+  if (!result) BKE_report(reports, RPT_ERROR, "Geometry components must have matching data types");
+  return result;
+}
+
+static bool rna_TaskNodeTree_geometry_assign(bNodeTree * /*tree*/, bContext *C,
+                                            ReportList *reports, Object *object, ID *data)
+{
+  const bool ok = object && data && task_geometry_assign(*CTX_data_main(C), *object, *data);
+  if (!ok) BKE_report(reports, RPT_ERROR, "Geometry assignment requires an editable object in Object Mode");
+  return ok;
+}
+
+static void rna_ImageNodeTree_image_resolution_get(PointerRNA *ptr, int *values)
+{
+  const bNodeTree *ntree = static_cast<const bNodeTree *>(ptr->data);
+  values[0] = (ntree && ntree->image_resolution[0] > 0) ? ntree->image_resolution[0] : 1024;
+  values[1] = (ntree && ntree->image_resolution[1] > 0) ? ntree->image_resolution[1] : 1024;
+}
+
+static void rna_ImageNodeTree_image_resolution_set(PointerRNA *ptr, const int *values)
+{
+  bNodeTree *ntree = static_cast<bNodeTree *>(ptr->data);
+  if (!ntree) {
+    return;
+  }
+  ntree->image_resolution[0] = std::clamp(values[0], 1, 16384);
+  ntree->image_resolution[1] = std::clamp(values[1], 1, 16384);
+}
+
+static void rna_ImageNodeTree_image_resolution_update(Main * /*bmain*/,
+                                                      Scene * /*scene*/,
+                                                      PointerRNA *ptr)
+{
+  bNodeTree *ntree = static_cast<bNodeTree *>(ptr->data);
+  if (!ntree || ntree->type != NTREE_IMAGE) {
+    return;
+  }
+  if (ntree->image_resolution[0] < 1) {
+    ntree->image_resolution[0] = 1;
+  }
+  if (ntree->image_resolution[1] < 1) {
+    ntree->image_resolution[1] = 1;
+  }
+  ImageProcessTreeDirtyState &dirty = image_process_tree_dirty_state(ntree->id.session_uid);
+  dirty.topology_dirty = true;
+  dirty.dirty_node_ids.clear();
+  WM_main_add_notifier(NC_NODE | NA_EDITED, ntree);
+  WM_main_add_notifier(NC_SPACE | ND_SPACE_NODE, nullptr);
+}
+
+static int rna_ImageNodeTree_backdrop_mode_get(PointerRNA *ptr)
+{
+  return int(nodes::image_backdrop_mode(*static_cast<bNodeTree *>(ptr->data)));
+}
+
+static void rna_ImageNodeTree_backdrop_mode_set(PointerRNA *ptr, int value)
+{
+  nodes::image_backdrop_mode_set(*static_cast<bNodeTree *>(ptr->data),
+                                nodes::ImagePreviewMode(value));
+}
+
+static void rna_ImageNodeTree_backdrop_mode_update(Main *, Scene *, PointerRNA *ptr)
+{
+  bNodeTree *tree = static_cast<bNodeTree *>(ptr->data);
+  image_process_tree_dirty_state(tree->id.session_uid).viewer_preview_only = true;
 }
 
 static bool rna_ImageNodeTree_evaluate(bNodeTree *ntree,
@@ -2328,7 +3180,10 @@ static bool rna_ImageNodeTree_evaluate(bNodeTree *ntree,
   }
   bool used_gpu = false;
   blender::int2 resolution(1024, 1024);
-  if (const SpaceNode *snode = CTX_wm_space_node(C)) {
+  if (ntree->image_resolution[0] > 0 && ntree->image_resolution[1] > 0) {
+    resolution = blender::int2(ntree->image_resolution[0], ntree->image_resolution[1]);
+  }
+  else if (const SpaceNode *snode = CTX_wm_space_node(C)) {
     if (snode->image_resolution[0] > 0 && snode->image_resolution[1] > 0) {
       resolution = blender::int2(snode->image_resolution[0], snode->image_resolution[1]);
     }
@@ -2346,6 +3201,17 @@ static bool rna_ImageNodeTree_evaluate(bNodeTree *ntree,
     BKE_report(reports, RPT_ERROR, "Image node tree evaluation failed");
   }
   return ok;
+}
+
+static void rna_ImageNodeTree_output_names_get(PointerRNA *ptr, char *value)
+{
+  const bNodeTree *tree = ptr->data_as<bNodeTree>();
+  strcpy(value, tree->runtime ? tree->runtime->image_output_names_json.c_str() : "[]");
+}
+static int rna_ImageNodeTree_output_names_length(PointerRNA *ptr)
+{
+  const bNodeTree *tree = ptr->data_as<bNodeTree>();
+  return tree->runtime ? int(tree->runtime->image_output_names_json.size()) : 2;
 }
 /* --- IMAGE_NODES_MVP end --- */
 
@@ -2499,6 +3365,7 @@ void rna_Node_update(Main *bmain, Scene * /*scene*/, PointerRNA *ptr)
 {
   bNodeTree *ntree = reinterpret_cast<bNodeTree *>(ptr->owner_id);
   bNode *node = ptr->data_as<bNode>();
+  if(STREQ(node->idname,"TaskNodeSettings")) task_constraint_settings_ensure(*bmain,*node);
   BKE_ntree_update_tag_node_property(ntree, node);
   BKE_main_ensure_invariants(*bmain, ntree->id);
 }
@@ -2518,18 +3385,6 @@ static int rna_Node_output_cache_debug_count_get(PointerRNA *ptr)
   bNode *node = ptr->data_as<bNode>();
   bNodeTree *ntree = reinterpret_cast<bNodeTree *>(ptr->owner_id);
   return BKE_ntree_output_cache_debug_count(ntree, node);
-}
-
-/** Update for items stored in Object Editor node storage (not the node itself). */
-void rna_ObjectNodeItem_update(Main *bmain, Scene * /*scene*/, PointerRNA *ptr)
-{
-  ID *id = ptr->owner_id;
-  if (id == nullptr || GS(id->name) != ID_NT) {
-    return;
-  }
-  bNodeTree *ntree = reinterpret_cast<bNodeTree *>(id);
-  BKE_ntree_update_tag_all(ntree);
-  BKE_main_ensure_invariants(*bmain, ntree->id);
 }
 
 void rna_Node_update_relations(Main *bmain, Scene *scene, PointerRNA *ptr)
@@ -3191,7 +4046,7 @@ bool rna_NodeGroup_node_tree_poll(PointerRNA *ptr, const PointerRNA value)
   bNodeTree *ngroup = static_cast<bNodeTree *>(value.data);
 
   /* only allow node trees of the same type as the group node's tree */
-  if (ngroup->type != ntree->type) {
+  if (!ngroup || ngroup->type != ntree->type) {
     return false;
   }
 
@@ -4223,14 +5078,12 @@ static void rna_def_image_node(BlenderRNA *brna)
 }
 /* --- IMAGE_NODES_MVP end --- */
 
-static void rna_def_object_node(BlenderRNA *brna)
+static void rna_def_task_node(BlenderRNA *brna)
 {
-  StructRNA *srna;
-
-  srna = RNA_def_struct(brna, "ObjectNode", "NodeInternal");
-  RNA_def_struct_ui_text(srna, "Object Node", "Node in an Object Editor graph");
+  StructRNA *srna = RNA_def_struct(brna, "TaskNode", "NodeInternal");
+  RNA_def_struct_ui_text(srna, "Task Node", "Node in a Task Editor automation graph");
   RNA_def_struct_sdna(srna, "bNode");
-  RNA_def_struct_register_funcs(srna, "rna_ObjectNode_register", "rna_Node_unregister", nullptr);
+  RNA_def_struct_register_funcs(srna, "rna_TaskNode_register", "rna_Node_unregister", nullptr);
 }
 
 static void rna_def_geometry_node(BlenderRNA *brna)
@@ -4389,6 +5242,93 @@ static void rna_def_internal_node(BlenderRNA *brna)
   RNA_def_property_struct_type(parm, "UILayout");
   RNA_def_property_ui_text(parm, "Layout", "Layout in the UI");
   RNA_def_parameter_flags(parm, PROP_NEVER_NULL, PARM_REQUIRED);
+
+  /* Task Node Editor runtime status & debugger metadata (shared by TaskNode, FunctionNode,
+   * ShaderNode, etc. inside TaskNodeTree). */
+  static const EnumPropertyItem task_status_items[] = {
+      {TASK_NODE_STATUS_IDLE, "IDLE", 0, "Idle", "Node has not executed"},
+      {TASK_NODE_STATUS_QUEUED, "QUEUED", 0, "Queued", "Node is queued for execution"},
+      {TASK_NODE_STATUS_RUNNING, "RUNNING", 0, "Running", "Node is currently executing"},
+      {TASK_NODE_STATUS_DONE, "DONE", 0, "Done", "Node completed successfully"},
+      {TASK_NODE_STATUS_CACHED, "CACHED", 0, "Cached", "Node reused cached output"},
+      {TASK_NODE_STATUS_FAILED, "FAILED", 0, "Failed", "Node execution failed"},
+      {TASK_NODE_STATUS_PAUSED, "PAUSED", 0, "Paused", "Execution paused before this node"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+
+  prop = RNA_def_property(srna, "task_status", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, task_status_items);
+  RNA_def_property_enum_funcs(
+      prop, "rna_TaskNode_task_status_get", "rna_TaskNode_task_status_set", nullptr);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Status", "Runtime execution status of this task node");
+  RNA_def_property_update(prop, NC_NODE | ND_DISPLAY, nullptr);
+
+  prop = RNA_def_property(srna, "task_elapsed_ms", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_float_default(prop, -1.0f);
+  RNA_def_property_float_funcs(
+      prop, "rna_TaskNode_task_elapsed_ms_get", "rna_TaskNode_task_elapsed_ms_set", nullptr);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(
+      prop, "Elapsed (ms)", "Last execution duration in milliseconds (< 0 if not run)");
+  RNA_def_property_update(prop, NC_NODE | ND_DISPLAY, nullptr);
+
+  prop = RNA_def_property(srna, "task_message", PROP_STRING, PROP_NONE);
+  RNA_def_property_string_funcs(prop,
+                                "rna_TaskNode_task_message_get",
+                                "rna_TaskNode_task_message_length",
+                                "rna_TaskNode_task_message_set");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Message", "Short runtime status or error message");
+  RNA_def_property_update(prop, NC_NODE | ND_DISPLAY, nullptr);
+
+  prop = RNA_def_property(srna, "task_work_items", PROP_STRING, PROP_NONE);
+  RNA_def_property_string_funcs(prop,
+                                "rna_TaskNode_task_work_items_get",
+                                "rna_TaskNode_task_work_items_length",
+                                "rna_TaskNode_task_work_items_set");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(
+      prop, "Work Items", "Encoded per-item status characters ('0'..'6') for batch progress dots");
+  RNA_def_property_update(prop, NC_NODE | ND_DISPLAY, nullptr);
+
+  prop = RNA_def_property(srna, "task_selected_work_item", PROP_INT, PROP_NONE);
+  RNA_def_property_int_default(prop, -1);
+  RNA_def_property_int_funcs(prop,
+                             "rna_TaskNode_task_selected_work_item_get",
+                             "rna_TaskNode_task_selected_work_item_set",
+                             nullptr);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(
+      prop, "Selected Work Item", "Selected batch work item index highlighted on the node tray");
+  RNA_def_property_update(prop, NC_NODE | ND_DISPLAY, nullptr);
+
+  prop = RNA_def_property(srna, "task_preview_image", PROP_STRING, PROP_NONE);
+  RNA_def_property_string_funcs(prop,
+                                "rna_TaskNode_task_preview_image_get",
+                                "rna_TaskNode_task_preview_image_length",
+                                "rna_TaskNode_task_preview_image_set");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  RNA_def_property_ui_text(
+      prop, "Preview Image", "Name of the transient Image datablock previewed inside this node");
+  RNA_def_property_update(prop, NC_NODE | ND_DISPLAY, nullptr);
+
+  prop = RNA_def_property(srna, "task_show_preview", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_default(prop, true);
+  RNA_def_property_boolean_funcs(
+      prop, "rna_TaskNode_task_show_preview_get", "rna_TaskNode_task_show_preview_set");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(
+      prop, "Show Preview", "Display an inline image thumbnail inside this Task node");
+  RNA_def_property_update(prop, NC_NODE | ND_DISPLAY, nullptr);
+
+  prop = RNA_def_property(srna, "task_breakpoint", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "flag", NODE_TASK_BREAKPOINT);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(
+      prop, "Breakpoint", "Pause task graph execution right before running this node");
+  RNA_def_property_update(prop, NC_NODE | ND_DISPLAY, nullptr);
 }
 
 static void rna_def_node_sockets_api(BlenderRNA *brna, PropertyRNA *cprop, int in_out)
@@ -4941,7 +5881,7 @@ static void rna_def_node_link(BlenderRNA *brna)
   prop = RNA_def_property(srna, "is_muted", PROP_BOOLEAN, PROP_NONE);
   RNA_def_property_boolean_sdna(prop, nullptr, "flag", NODE_LINK_MUTED);
   RNA_def_property_ui_text(prop, "Muted", "Link is muted and can be ignored");
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, nullptr);
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_NodeLink_is_muted_update");
 
   prop = RNA_def_property(srna, "from_node", PROP_POINTER, PROP_NONE);
   RNA_def_property_pointer_sdna(prop, nullptr, "fromnode");
@@ -5116,7 +6056,7 @@ static void rna_def_nodetree(BlenderRNA *brna)
       {NTREE_GEOMETRY, "GEOMETRY", ICON_GEOMETRY_NODES, "Geometry", "Geometry nodes"},
       /* NTREE_IMAGE = 4 ?? GPU Texture Editor (BIKINI). Must match DNA_node_types.h. */
       {NTREE_IMAGE, "IMAGE", ICON_NODE_TEXTURE, "GPU Texture Editor", "GPU Texture Editor nodes"},
-      {NTREE_OBJECT, "OBJECT", ICON_OUTLINER_OB_MESH, "Object Editor", "Object Editor nodes"},
+      {NTREE_TASK, "TASK", ICON_SEQUENCE, "Task Editor", "Task automation and pipeline nodes"},
       {0, nullptr, 0, nullptr, nullptr},
   };
 
@@ -5406,6 +6346,16 @@ static void rna_def_texture_nodetree(BlenderRNA *brna)
 }
 
 /* --- IMAGE_NODES_MVP begin --- */
+static void rna_def_nodetree_editor_usage(StructRNA *srna)
+{
+  PropertyRNA *prop = RNA_def_property(srna, "show_in_editor_list", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_negative_sdna(prop, nullptr, "flag", NTREE_HIDE_FROM_EDITOR_LIST);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(
+      prop, "Show in Editor List", "Show this node tree in the editor header's node group selector");
+  RNA_def_property_update(prop, NC_SPACE | ND_SPACE_NODE, nullptr);
+}
+
 static void rna_def_image_nodetree(BlenderRNA *brna)
 {
   StructRNA *srna;
@@ -5421,6 +6371,56 @@ static void rna_def_image_nodetree(BlenderRNA *brna)
   /* Same as legacy Texture node editor icon. */
   RNA_def_struct_ui_icon(srna, ICON_NODE_TEXTURE);
 
+  rna_def_nodetree_editor_usage(srna);
+
+  parm = RNA_def_property(srna, "image_resolution", PROP_INT, PROP_PIXEL);
+  RNA_def_property_int_sdna(parm, nullptr, "image_resolution");
+  RNA_def_property_array(parm, 2);
+  RNA_def_property_range(parm, 1, 16384);
+  RNA_def_property_ui_range(parm, 1, 8192, 1, 0);
+  RNA_def_property_int_funcs(parm,
+                             "rna_ImageNodeTree_image_resolution_get",
+                             "rna_ImageNodeTree_image_resolution_set",
+                             nullptr);
+  RNA_def_property_ui_text(
+      parm,
+      "Resolution",
+      "Per-tree output resolution in pixels (W x H), applied only when evaluated as a top-level "
+      "GPU Texture Editor tree");
+  RNA_def_property_update(
+      parm, NC_NODE | NA_EDITED, "rna_ImageNodeTree_image_resolution_update");
+
+  static const EnumPropertyItem backdrop_mode_items[] = {
+      {int(nodes::ImagePreviewMode::CanvasSize),
+       "CANVAS_SIZE", 0, "Canvas Size", "Place the image on the canvas at its original pixel scale"},
+      {int(nodes::ImagePreviewMode::Stretch),
+       "STRETCH", 0, "Stretch", "Stretch the image to fill the canvas"},
+      {int(nodes::ImagePreviewMode::Fit),
+       "FIT", 0, "Fit", "Fit the image inside the canvas while keeping its aspect ratio"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+  parm = RNA_def_property(srna, "backdrop_mode", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(parm, backdrop_mode_items);
+  RNA_def_property_enum_funcs(parm,
+                             "rna_ImageNodeTree_backdrop_mode_get",
+                             "rna_ImageNodeTree_backdrop_mode_set",
+                             nullptr);
+  RNA_def_property_clear_flag(parm, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(parm, "Backdrop Mode", "How the active Viewer image fits the canvas");
+  RNA_def_property_update(parm, NC_NODE | NA_EDITED, "rna_ImageNodeTree_backdrop_mode_update");
+
+  parm = RNA_def_property(srna, "use_native_inputs", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(parm, nullptr, "flag", NTREE_IMAGE_NATIVE_INPUTS);
+  RNA_def_property_ui_text(parm, "Native Inputs",
+                          "Keep group image inputs at their actual pixel dimensions instead of stretching to the editor canvas");
+  RNA_def_property_update(parm, NC_NODE | NA_EDITED, "rna_NodeTree_update");
+
+  parm = RNA_def_property(srna, "output_image_names_json", PROP_STRING, PROP_NONE);
+  RNA_def_property_string_funcs(parm, "rna_ImageNodeTree_output_names_get",
+                                "rna_ImageNodeTree_output_names_length", nullptr);
+  RNA_def_property_clear_flag(parm, PROP_EDITABLE | PROP_ANIMATABLE);
+  RNA_def_property_ui_text(parm, "Evaluated Image Outputs", "Names of images written by the latest evaluation, including nested groups and computed names");
+
   func = RNA_def_function(srna, "evaluate", "rna_ImageNodeTree_evaluate");
   RNA_def_function_ui_description(
       func,
@@ -5435,17 +6435,323 @@ static void rna_def_image_nodetree(BlenderRNA *brna)
 }
 /* --- IMAGE_NODES_MVP end --- */
 
-static void rna_def_object_nodetree(BlenderRNA *brna)
+static const EnumPropertyItem task_value_structure_items[] = {
+    {0, "SINGLE", 0, "Single", "One value"},
+    {1, "LIST", 0, "List", "An ordered list of values"},
+    {0, nullptr, 0, nullptr, nullptr},
+};
+
+static void rna_def_task_nodetree(BlenderRNA *brna)
 {
   StructRNA *srna;
+  PropertyRNA *prop;
+  FunctionRNA *func;
+  PropertyRNA *parm;
 
-  srna = RNA_def_struct(brna, "ObjectNodeTree", "NodeTree");
+  static const EnumPropertyItem variable_type_items[] = {
+      {0, "FLOAT", 0, "Float", "Floating-point number"},
+      {1, "INT", 0, "Integer", "Integer number"},
+      {2, "BOOLEAN", 0, "Boolean", "True / False boolean value"},
+      {3, "STRING", 0, "String", "Text string"},
+      {4, "FILEPATH", 0, "File Path", "Filesystem path string"},
+      {5, "VECTOR", 0, "Vector", "3D vector"},
+      {6, "RGBA", 0, "Color", "RGBA color"},
+      {7, "OBJECT", 0, "Object", "Blender Object datablock"},
+      {8, "COLLECTION", 0, "Collection", "Blender Collection datablock"},
+      {9, "MATERIAL", 0, "Material", "Blender Material datablock"},
+      {10, "IMAGE", 0, "Image", "Blender Image datablock"},
+      {11, "BUNDLE", 0, "Bundle", "Key-value Task Bundle (JSON default)"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+
+  StructRNA *srna_var = RNA_def_struct(brna, "NodeTaskVariable", nullptr);
+  RNA_def_struct_sdna(srna_var, "NodeTaskVariable");
+  RNA_def_struct_ui_text(srna_var, "Task Variable", "Typed persistent variable on a TaskNodeTree");
+
+  prop = RNA_def_property(srna_var, "name", PROP_STRING, PROP_NONE);
+  RNA_def_property_string_sdna(prop, nullptr, "name");
+  RNA_def_property_string_funcs(prop, nullptr, nullptr, "rna_NodeTaskVariable_name_set");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Name", "Unique name of this Task Tree variable");
+  RNA_def_struct_name_property(srna_var, prop);
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_NodeTaskVariable_update");
+
+  prop = RNA_def_property(srna_var, "variable_type", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, variable_type_items);
+  RNA_def_property_enum_funcs(prop,
+                              "rna_NodeTaskVariable_variable_type_get",
+                              "rna_NodeTaskVariable_variable_type_set",
+                              nullptr);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Type", "Socket data type stored by this variable");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_NodeTaskVariable_update");
+
+  prop = RNA_def_property(srna_var, "structure_type", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, task_value_structure_items);
+  RNA_def_property_enum_sdna(prop, nullptr, "structure_type");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Container", "Store a single value or a list in this variable");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_NodeTaskVariable_update");
+
+  prop = RNA_def_property(srna_var, "default_list", PROP_STRING, PROP_NONE);
+  RNA_def_property_string_funcs(prop, "rna_NodeTaskVariable_default_list_get",
+      "rna_NodeTaskVariable_default_list_length", "rna_NodeTaskVariable_default_list_set");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Default List", "JSON array of initial values, using datablock names for ID values");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, nullptr);
+
+  prop = RNA_def_property(srna_var, "expose_to_runner", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "expose_to_runner", 1);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(
+      prop,
+      "Expose to Runner",
+      "Expose this variable as an overridable parameter in the Task Runner and CLI");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, nullptr);
+
+  prop = RNA_def_property(srna_var, "default_float", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_float_sdna(prop, nullptr, "default_float");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Default Float", "Initial floating-point value at run start");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, nullptr);
+
+  prop = RNA_def_property(srna_var, "default_int", PROP_INT, PROP_NONE);
+  RNA_def_property_int_sdna(prop, nullptr, "default_int");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Default Integer", "Initial integer value at run start");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, nullptr);
+
+  prop = RNA_def_property(srna_var, "default_bool", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "default_bool", 1);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Default Boolean", "Initial boolean value at run start");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, nullptr);
+
+  prop = RNA_def_property(srna_var, "default_string", PROP_STRING, PROP_NONE);
+  RNA_def_property_string_sdna(prop, nullptr, "default_string");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(
+      prop, "Default String", "Initial text string or JSON Bundle value at run start");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, nullptr);
+
+  prop = RNA_def_property(srna_var, "default_filepath", PROP_STRING, PROP_FILEPATH);
+  RNA_def_property_string_sdna(prop, nullptr, "default_string");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Default File Path", "Initial file path value at run start");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, nullptr);
+
+  prop = RNA_def_property(srna_var, "default_vector", PROP_FLOAT, PROP_XYZ);
+  RNA_def_property_float_sdna(prop, nullptr, "default_vector");
+  RNA_def_property_array(prop, 3);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Default Vector", "Initial 3D vector value at run start");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, nullptr);
+
+  prop = RNA_def_property(srna_var, "default_color", PROP_FLOAT, PROP_COLOR);
+  RNA_def_property_float_sdna(prop, nullptr, "default_vector");
+  RNA_def_property_array(prop, 4);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Default Color", "Initial RGBA color value at run start");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, nullptr);
+
+  prop = RNA_def_property(srna_var, "default_object", PROP_POINTER, PROP_NONE);
+  RNA_def_property_pointer_sdna(prop, nullptr, "default_id");
+  RNA_def_property_struct_type(prop, "Object");
+  RNA_def_property_pointer_funcs(
+      prop, "rna_NodeTaskVariable_default_object_get", nullptr, nullptr, nullptr);
+  RNA_def_property_flag(prop, PROP_EDITABLE | PROP_ID_REFCOUNT);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Default Object", "Initial Object datablock at run start");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, nullptr);
+
+  prop = RNA_def_property(srna_var, "default_collection", PROP_POINTER, PROP_NONE);
+  RNA_def_property_pointer_sdna(prop, nullptr, "default_id");
+  RNA_def_property_struct_type(prop, "Collection");
+  RNA_def_property_pointer_funcs(
+      prop, "rna_NodeTaskVariable_default_collection_get", nullptr, nullptr, nullptr);
+  RNA_def_property_flag(prop, PROP_EDITABLE | PROP_ID_REFCOUNT);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Default Collection", "Initial Collection datablock at run start");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, nullptr);
+
+  prop = RNA_def_property(srna_var, "default_material", PROP_POINTER, PROP_NONE);
+  RNA_def_property_pointer_sdna(prop, nullptr, "default_id");
+  RNA_def_property_struct_type(prop, "Material");
+  RNA_def_property_pointer_funcs(
+      prop, "rna_NodeTaskVariable_default_material_get", nullptr, nullptr, nullptr);
+  RNA_def_property_flag(prop, PROP_EDITABLE | PROP_ID_REFCOUNT);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Default Material", "Initial Material datablock at run start");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, nullptr);
+
+  prop = RNA_def_property(srna_var, "default_image", PROP_POINTER, PROP_NONE);
+  RNA_def_property_pointer_sdna(prop, nullptr, "default_id");
+  RNA_def_property_struct_type(prop, "Image");
+  RNA_def_property_pointer_funcs(
+      prop, "rna_NodeTaskVariable_default_image_get", nullptr, nullptr, nullptr);
+  RNA_def_property_flag(prop, PROP_EDITABLE | PROP_ID_REFCOUNT);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Default Image", "Initial Image datablock at run start");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, nullptr);
+
+  StructRNA *srna_vars = RNA_def_struct(brna, "NodeTaskVariables", nullptr);
+  RNA_def_struct_sdna(srna_vars, "bNodeTree");
+  RNA_def_struct_ui_text(
+      srna_vars, "Task Variables", "Collection of persistent variables declared on a TaskNodeTree");
+
+  func = RNA_def_function(srna_vars, "new", "rna_TaskNodeTree_variables_new");
+  RNA_def_function_ui_description(func, "Add a new typed variable to this TaskNodeTree");
+  RNA_def_function_flag(func, FUNC_USE_MAIN);
+  parm = RNA_def_string(func, "name", "Var", 64, "Name", "Initial name for the new variable");
+  parm = RNA_def_enum(func,
+                      "variable_type",
+                      variable_type_items,
+                      0,
+                      "Type",
+                      "Socket data type stored by the new variable");
+  parm = RNA_def_pointer(func, "item", "NodeTaskVariable", "Variable", "Newly created variable");
+  RNA_def_parameter_flags(parm, PROP_NEVER_NULL, ParameterFlag(0));
+  RNA_def_function_return(func, parm);
+
+  func = RNA_def_function(srna_vars, "remove", "rna_TaskNodeTree_variables_remove");
+  RNA_def_function_ui_description(func, "Remove a variable from this TaskNodeTree");
+  RNA_def_function_flag(func, FUNC_USE_MAIN | FUNC_USE_REPORTS);
+  parm = RNA_def_pointer(func, "item", "NodeTaskVariable", "Variable", "Variable to remove");
+  RNA_def_parameter_flags(parm, PROP_NEVER_NULL, PARM_REQUIRED);
+
+  func = RNA_def_function(srna_vars, "move", "rna_TaskNodeTree_variables_move");
+  RNA_def_function_ui_description(func, "Reorder a variable in this TaskNodeTree");
+  RNA_def_function_flag(func, FUNC_USE_MAIN);
+  parm = RNA_def_int(
+      func, "from_index", 0, 0, INT_MAX, "From Index", "Current index of the variable", 0, 10000);
+  RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+  parm = RNA_def_int(
+      func, "to_index", 0, 0, INT_MAX, "To Index", "Target index for the variable", 0, 10000);
+  RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+
+  srna = RNA_def_struct(brna, "TaskNodeTree", "NodeTree");
   RNA_def_struct_ui_text(
       srna,
-      "Object Editor Tree",
-      "Node graph that edits object properties, material slots, modifiers and hierarchy");
+      "Task Editor Tree",
+      "Node graph for explicit-run automation pipelines, scene operations, and batch tasks");
   RNA_def_struct_sdna(srna, "bNodeTree");
-  RNA_def_struct_ui_icon(srna, ICON_OUTLINER_OB_MESH);
+  RNA_def_struct_ui_icon(srna, ICON_SEQUENCE);
+
+  rna_def_nodetree_editor_usage(srna);
+
+  prop = RNA_def_property(srna, "task_variables", PROP_COLLECTION, PROP_NONE);
+  RNA_def_property_collection_sdna(prop, nullptr, "task_variables", "task_variables_num");
+  RNA_def_property_struct_type(prop, "NodeTaskVariable");
+  RNA_def_property_srna(prop, "NodeTaskVariables");
+  RNA_def_property_ui_text(
+      prop, "Task Variables", "Persistent typed variables scoped to this TaskNodeTree");
+
+  prop = RNA_def_property(srna, "active_task_variable_index", PROP_INT, PROP_UNSIGNED);
+  RNA_def_property_int_sdna(prop, nullptr, "active_task_variable_index");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_flag(prop, PROP_NO_DEG_UPDATE);
+  RNA_def_property_ui_text(
+      prop, "Active Task Variable Index", "Index of the selected Task Tree variable");
+  RNA_def_property_update(prop, NC_NODE, nullptr);
+
+  prop = RNA_def_property(srna, "task_mf_result_json", PROP_STRING, PROP_NONE);
+  RNA_def_property_string_funcs(prop,
+                                "rna_TaskNodeTree_task_mf_result_json_get",
+                                "rna_TaskNodeTree_task_mf_result_json_length",
+                                nullptr);
+  RNA_def_property_clear_flag(prop, PROP_EDITABLE | PROP_ANIMATABLE);
+  RNA_def_property_ui_text(
+      prop,
+      "Multi-Function Result JSON",
+      "JSON outputs or error message from the last evaluate_multi_function_node call");
+
+  prop = RNA_def_property(srna, "task_traversed_links", PROP_STRING, PROP_NONE);
+  RNA_def_property_string_funcs(prop,
+                                "rna_TaskNodeTree_task_traversed_links_get",
+                                "rna_TaskNodeTree_task_traversed_links_length",
+                                "rna_TaskNodeTree_task_traversed_links_set");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  RNA_def_property_ui_text(
+      prop,
+      "Traversed Exec Links",
+      "Newline-separated list of traversed execution links from the current or last task run");
+  RNA_def_property_update(prop, NC_NODE | ND_DISPLAY, nullptr);
+
+  prop = RNA_def_property(srna, "task_active_link", PROP_STRING, PROP_NONE);
+  RNA_def_property_string_funcs(prop,
+                                "rna_TaskNodeTree_task_active_link_get",
+                                "rna_TaskNodeTree_task_active_link_length",
+                                "rna_TaskNodeTree_task_active_link_set");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  RNA_def_property_ui_text(
+      prop, "Active Exec Link", "Currently executing or paused execution link identifier");
+  RNA_def_property_update(prop, NC_NODE | ND_DISPLAY, nullptr);
+
+  prop = RNA_def_property(srna, "task_total_elapsed_ms", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_float_default(prop, 0.0f);
+  RNA_def_property_float_funcs(prop,
+                               "rna_TaskNodeTree_task_total_elapsed_ms_get",
+                               "rna_TaskNodeTree_task_total_elapsed_ms_set",
+                               nullptr);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  RNA_def_property_ui_text(
+      prop,
+      "Total Elapsed (ms)",
+      "Total execution duration in milliseconds used to scale node timing heat bars");
+  RNA_def_property_update(prop, NC_NODE | ND_DISPLAY, nullptr);
+
+  func = RNA_def_function(
+      srna, "evaluate_multi_function_node", "rna_TaskNodeTree_evaluate_multi_function_node");
+  RNA_def_function_ui_description(
+      func,
+      "Evaluate a single MultiFunction-capable pure node with JSON inputs; results are stored in "
+      "task_mf_result_json");
+  parm = RNA_def_string(func, "node_name", nullptr, 0, "Node Name", "Name of the node to evaluate");
+  RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+  parm = RNA_def_string(func,
+                        "inputs_json",
+                        "{}",
+                        0,
+                        "Inputs JSON",
+                        "JSON object mapping socket identifiers to input values");
+  parm = RNA_def_boolean(func, "result", false, "Success", "True if evaluation succeeded");
+  RNA_def_function_return(func, parm);
+
+  static const EnumPropertyItem geometry_components[] = {
+      {0, "MESH", 0, "Mesh", "Mesh component"},
+      {1, "CURVE", 0, "Curve", "Curve component"},
+      {2, "POINTCLOUD", 0, "Point Cloud", "Point cloud component"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+  func = RNA_def_function(srna, "geometry_read", "rna_TaskNodeTree_geometry_read");
+  RNA_def_function_flag(func, FUNC_USE_CONTEXT | FUNC_USE_REPORTS);
+  parm = RNA_def_pointer(func, "object", "Object", "Object", "Object whose local geometry is copied");
+  RNA_def_parameter_flags(parm, PROP_NEVER_NULL, PARM_REQUIRED);
+  RNA_def_enum(func, "component", geometry_components, 0, "Component", "Geometry component to copy");
+  RNA_def_boolean(func, "evaluated", false, "Evaluated", "Read evaluated geometry and realize instances");
+  parm = RNA_def_pointer(func, "data", "ID", "Data", "Independent geometry data in the main database");
+  RNA_def_function_return(func, parm);
+
+  func = RNA_def_function(srna, "geometry_join", "rna_TaskNodeTree_geometry_join");
+  RNA_def_function_flag(func, FUNC_USE_CONTEXT | FUNC_USE_REPORTS);
+  parm = RNA_def_pointer(func, "first", "ID", "First", "First geometry component");
+  RNA_def_parameter_flags(parm, PROP_NEVER_NULL, PARM_REQUIRED);
+  parm = RNA_def_pointer(func, "second", "ID", "Second", "Second geometry component");
+  RNA_def_parameter_flags(parm, PROP_NEVER_NULL, PARM_REQUIRED);
+  parm = RNA_def_pointer(func, "data", "ID", "Data", "Joined geometry with attributes and material indices");
+  RNA_def_function_return(func, parm);
+
+  func = RNA_def_function(srna, "geometry_assign", "rna_TaskNodeTree_geometry_assign");
+  RNA_def_function_flag(func, FUNC_USE_CONTEXT | FUNC_USE_REPORTS);
+  parm = RNA_def_pointer(func, "object", "Object", "Object", "Object receiving geometry data");
+  RNA_def_parameter_flags(parm, PROP_NEVER_NULL, PARM_REQUIRED);
+  parm = RNA_def_pointer(func, "data", "ID", "Data", "Mesh, Curves, or PointCloud data to assign");
+  RNA_def_parameter_flags(parm, PROP_NEVER_NULL, PARM_REQUIRED);
+  parm = RNA_def_boolean(func, "result", false, "Success", "Whether geometry was assigned");
+  RNA_def_function_return(func, parm);
 }
 
 static void rna_def_geometry_nodetree(BlenderRNA *brna)
@@ -5643,229 +6949,657 @@ StructRNA *define_specific_node(BlenderRNA *brna, const char *struct_name, const
   return srna;
 }
 
-static void def_object_input(BlenderRNA * /*brna*/, StructRNA *srna)
+static void def_task_run_geometry_nodes(BlenderRNA * /*brna*/, StructRNA *srna)
 {
   PropertyRNA *prop;
-  RNA_def_struct_sdna_from(srna, "NodeObjectInput", "storage");
 
-  prop = RNA_def_property(srna, "use_active", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "use_active", 1);
-  RNA_def_property_ui_text(
-      prop, "Use Active", "Use the view-layer active object instead of the Object socket");
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
+  prop = RNA_def_property(srna, "node_tree", PROP_POINTER, PROP_NONE);
+  RNA_def_property_pointer_sdna(prop, nullptr, "id");
+  RNA_def_property_struct_type(prop, "NodeTree");
+  RNA_def_property_pointer_funcs(
+      prop, nullptr, nullptr, nullptr, "rna_TaskNodeRunGeometryNodes_node_tree_poll");
+  RNA_def_property_flag(prop, PROP_EDITABLE | PROP_ID_REFCOUNT);
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_ui_text(prop, "Node Tree", "Geometry Node Tree to execute on target objects");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_TaskNode_bridge_tree_update");
 }
 
-static void def_object_create(BlenderRNA * /*brna*/, StructRNA *srna)
+static void def_task_run_image_nodes(BlenderRNA * /*brna*/, StructRNA *srna)
 {
   PropertyRNA *prop;
-  RNA_def_struct_sdna_from(srna, "NodeObjectCreate", "storage");
 
-  prop = RNA_def_property(srna, "object_type", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "object_type");
-  RNA_def_property_enum_items(prop, rna_enum_object_type_items);
-  RNA_def_property_ui_text(prop, "Type", "Type of object to create");
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
-
-  prop = RNA_def_property(srna, "object_name", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "name");
-  RNA_def_property_ui_text(prop, "Name", "Name of the created object");
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
+  prop = RNA_def_property(srna, "node_tree", PROP_POINTER, PROP_NONE);
+  RNA_def_property_pointer_sdna(prop, nullptr, "id");
+  RNA_def_property_struct_type(prop, "NodeTree");
+  RNA_def_property_pointer_funcs(
+      prop, nullptr, nullptr, nullptr, "rna_TaskNodeRunImageNodes_node_tree_poll");
+  RNA_def_property_flag(prop, PROP_EDITABLE | PROP_ID_REFCOUNT);
+  RNA_def_property_override_flag(prop, PROPOVERRIDE_OVERRIDABLE_LIBRARY);
+  RNA_def_property_ui_text(prop, "Node Tree", "GPU Texture Editor (ImageNodeTree) to evaluate");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_TaskNode_bridge_tree_update");
 }
 
-static void def_object_set_transform(BlenderRNA * /*brna*/, StructRNA *srna)
+static void rna_def_task_script_input_item(BlenderRNA *brna)
 {
-  PropertyRNA *prop;
-  RNA_def_struct_sdna_from(srna, "NodeObjectSetTransform", "storage");
+  StructRNA *srna = RNA_def_struct(brna, "NodeTaskScriptInputItem", nullptr);
+  RNA_def_struct_sdna(srna, "NodeTaskScriptItem");
+  RNA_def_struct_ui_text(srna, "Script Input Item", "Dynamic input socket of a Task Python Script node");
 
-  prop = RNA_def_property(srna, "apply_location", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "apply_location", 1);
-  RNA_def_property_ui_text(prop, "Location", "Write the object's location");
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
+  rna_def_node_item_array_socket_item_common(srna, "TaskScriptInputItemsAccessor", true);
+  PropertyRNA *container = RNA_def_property(srna, "structure_type", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(container, task_value_structure_items);
+  RNA_def_property_enum_sdna(container, nullptr, "structure_type");
+  RNA_def_property_clear_flag(container, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(container, "Container", "Store one value or a list on this script socket");
+  RNA_def_property_update(container, NC_NODE | NA_EDITED, "rna_Node_ItemArray_item_update<TaskScriptInputItemsAccessor>");
 
-  prop = RNA_def_property(srna, "apply_rotation", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "apply_rotation", 1);
-  RNA_def_property_ui_text(prop, "Rotation", "Write the object's Euler rotation");
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
-
-  prop = RNA_def_property(srna, "apply_scale", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "apply_scale", 1);
-  RNA_def_property_ui_text(prop, "Scale", "Write the object's scale");
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
+  PropertyRNA *prop = RNA_def_property(srna, "identifier", PROP_INT, PROP_NONE);
+  RNA_def_property_int_sdna(prop, nullptr, "identifier");
+  RNA_def_property_clear_flag(prop, PROP_EDITABLE | PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Identifier", "Unique stable identifier for this socket item");
 }
 
-static void def_object_parent(BlenderRNA * /*brna*/, StructRNA *srna)
+static void rna_def_task_script_input_items(BlenderRNA *brna)
 {
-  static const EnumPropertyItem mode_items[] = {
-      {0, "BIND", 0, "Bind", "Set the incoming object as a child of Parent"},
-      {1, "CLEAR", 0, "Clear", "Remove the parenting relationship"},
-      {0, nullptr, 0, nullptr, nullptr},
-  };
-  static const EnumPropertyItem bind_type_items[] = {
-      {0, "OBJECT", 0, "Object", "Parent to the object and compute the parent inverse"},
-      {1,
-       "OBJECT_NO_INVERSE",
-       0,
-       "Object (Without Inverse)",
-       "Parent to the object without a parent inverse matrix"},
-      {0, nullptr, 0, nullptr, nullptr},
-  };
-  static const EnumPropertyItem clear_type_items[] = {
-      {0, "CLEAR", 0, "Clear Parent", "Completely clear the parenting relationship"},
-      {1,
-       "CLEAR_KEEP_TRANSFORM",
-       0,
-       "Clear and Keep Transformation",
-       "Clear parenting and keep the current visual transform"},
-      {2,
-       "CLEAR_INVERSE",
-       0,
-       "Clear Parent Inverse",
-       "Reset the parent inverse, keep the parent"},
-      {0, nullptr, 0, nullptr, nullptr},
-  };
+  StructRNA *srna = RNA_def_struct(brna, "NodeTaskScriptInputItems", nullptr);
+  RNA_def_struct_ui_text(srna, "Script Input Items", "");
+  RNA_def_struct_sdna(srna, "bNode");
 
+  rna_def_node_item_array_new_with_socket_and_name(
+      srna, "NodeTaskScriptInputItem", "TaskScriptInputItemsAccessor");
+  rna_def_node_item_array_common_functions(
+      srna, "NodeTaskScriptInputItem", "TaskScriptInputItemsAccessor");
+}
+
+static void rna_def_task_script_output_item(BlenderRNA *brna)
+{
+  StructRNA *srna = RNA_def_struct(brna, "NodeTaskScriptOutputItem", nullptr);
+  RNA_def_struct_sdna(srna, "NodeTaskScriptItem");
+  RNA_def_struct_ui_text(
+      srna, "Script Output Item", "Dynamic output socket of a Task Python Script node");
+
+  rna_def_node_item_array_socket_item_common(srna, "TaskScriptOutputItemsAccessor", true);
+  PropertyRNA *container = RNA_def_property(srna, "structure_type", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(container, task_value_structure_items);
+  RNA_def_property_enum_sdna(container, nullptr, "structure_type");
+  RNA_def_property_clear_flag(container, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(container, "Container", "Store one value or a list on this script socket");
+  RNA_def_property_update(container, NC_NODE | NA_EDITED, "rna_Node_ItemArray_item_update<TaskScriptOutputItemsAccessor>");
+
+  PropertyRNA *prop = RNA_def_property(srna, "identifier", PROP_INT, PROP_NONE);
+  RNA_def_property_int_sdna(prop, nullptr, "identifier");
+  RNA_def_property_clear_flag(prop, PROP_EDITABLE | PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Identifier", "Unique stable identifier for this socket item");
+}
+
+static void rna_def_task_script_output_items(BlenderRNA *brna)
+{
+  StructRNA *srna = RNA_def_struct(brna, "NodeTaskScriptOutputItems", nullptr);
+  RNA_def_struct_ui_text(srna, "Script Output Items", "");
+  RNA_def_struct_sdna(srna, "bNode");
+
+  rna_def_node_item_array_new_with_socket_and_name(
+      srna, "NodeTaskScriptOutputItem", "TaskScriptOutputItemsAccessor");
+  rna_def_node_item_array_common_functions(
+      srna, "NodeTaskScriptOutputItem", "TaskScriptOutputItemsAccessor");
+}
+
+static void def_task_python_script(BlenderRNA *brna, StructRNA *srna)
+{
   PropertyRNA *prop;
-  RNA_def_struct_sdna_from(srna, "NodeObjectParent", "storage");
 
-  prop = RNA_def_property(srna, "mode", PROP_ENUM, PROP_NONE);
+  rna_def_task_script_input_item(brna);
+  rna_def_task_script_input_items(brna);
+  rna_def_task_script_output_item(brna);
+  rna_def_task_script_output_items(brna);
+
+  RNA_def_struct_sdna_from(srna, "NodeTaskPythonScript", "storage");
+
+  prop = RNA_def_property(srna, "input_items", PROP_COLLECTION, PROP_NONE);
+  RNA_def_property_collection_sdna(prop, nullptr, "input_items.items", "input_items.items_num");
+  RNA_def_property_struct_type(prop, "NodeTaskScriptInputItem");
+  RNA_def_property_ui_text(prop, "Input Items", "Dynamic input sockets for the script");
+  RNA_def_property_srna(prop, "NodeTaskScriptInputItems");
+
+  prop = RNA_def_property(srna, "output_items", PROP_COLLECTION, PROP_NONE);
+  RNA_def_property_collection_sdna(prop, nullptr, "output_items.items", "output_items.items_num");
+  RNA_def_property_struct_type(prop, "NodeTaskScriptOutputItem");
+  RNA_def_property_ui_text(prop, "Output Items", "Dynamic output sockets for the script");
+  RNA_def_property_srna(prop, "NodeTaskScriptOutputItems");
+
+  prop = RNA_def_property(srna, "active_input_index", PROP_INT, PROP_UNSIGNED);
+  RNA_def_property_int_sdna(prop, nullptr, "input_items.active_index");
+  RNA_def_property_ui_text(prop, "Active Input Index", "Index of the active input item");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_flag(prop, PROP_NO_DEG_UPDATE);
+  RNA_def_property_update(prop, NC_NODE, nullptr);
+
+  prop = RNA_def_property(srna, "active_output_index", PROP_INT, PROP_UNSIGNED);
+  RNA_def_property_int_sdna(prop, nullptr, "output_items.active_index");
+  RNA_def_property_ui_text(prop, "Active Output Index", "Index of the active output item");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_flag(prop, PROP_NO_DEG_UPDATE);
+  RNA_def_property_update(prop, NC_NODE, nullptr);
+}
+
+static const EnumPropertyItem task_item_type_items[] = {
+    {SOCK_FLOAT, "FLOAT", 0, "Float", ""},
+    {SOCK_INT, "INT", 0, "Integer", ""},
+    {SOCK_BOOLEAN, "BOOLEAN", 0, "Boolean", ""},
+    {SOCK_VECTOR, "VECTOR", 0, "Vector", ""},
+    {SOCK_RGBA, "RGBA", 0, "Color", ""},
+    {SOCK_STRING, "STRING", 0, "String", ""},
+    {SOCK_OBJECT, "OBJECT", 0, "Object", ""},
+    {SOCK_COLLECTION, "COLLECTION", 0, "Collection", ""},
+    {SOCK_MATERIAL, "MATERIAL", 0, "Material", ""},
+    {SOCK_IMAGE, "IMAGE", 0, "Image", ""},
+    {SOCK_BUNDLE, "BUNDLE", 0, "Bundle", ""},
+    {0, nullptr, 0, nullptr, nullptr},
+};
+
+static void def_task_foreach(BlenderRNA * /*brna*/, StructRNA *srna)
+{
+  RNA_def_struct_sdna_from(srna, "NodeTaskForEachInput", "storage");
+
+  PropertyRNA *prop = RNA_def_property(srna, "item_type", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_sdna(prop, nullptr, "item_socket_type");
+  RNA_def_property_enum_items(prop, task_item_type_items);
+  RNA_def_property_enum_default(prop, SOCK_STRING);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Item Type", "Socket data type of each work item in the list");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_TaskNode_bridge_tree_update");
+}
+
+static void rna_def_task_zone_capture_items(BlenderRNA *brna,
+                                            const char *item_struct,
+                                            const char *items_struct,
+                                            const char *accessor)
+{
+  StructRNA *srna = RNA_def_struct(brna, item_struct, nullptr);
+  RNA_def_struct_sdna(srna, "NodeTaskScriptItem");
+  RNA_def_struct_ui_text(srna, "Task Socket Item", "Dynamic socket item on a Task node");
+  rna_def_node_item_array_socket_item_common(srna, accessor, true);
+
+  PropertyRNA *prop = RNA_def_property(srna, "structure_type", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_items(prop, task_value_structure_items);
+  RNA_def_property_enum_sdna(prop, nullptr, "structure_type");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Container", "Store one value or a list on this socket");
+  static LinearAllocator<> item_update_allocator;
+  char item_update[128];
+  SNPRINTF(item_update, "rna_Node_ItemArray_item_update<%s>", accessor);
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, item_update_allocator.copy_string(item_update).c_str());
+
+  prop = RNA_def_property(srna, "identifier", PROP_INT, PROP_NONE);
+  RNA_def_property_int_sdna(prop, nullptr, "identifier");
+  RNA_def_property_clear_flag(prop, PROP_EDITABLE | PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Identifier", "Unique stable identifier for this socket item");
+
+  StructRNA *srna_items = RNA_def_struct(brna, items_struct, nullptr);
+  RNA_def_struct_ui_text(srna_items, "Task Socket Items", "");
+  RNA_def_struct_sdna(srna_items, "bNode");
+  rna_def_node_item_array_new_with_socket_and_name(srna_items, item_struct, accessor);
+  rna_def_node_item_array_common_functions(srna_items, item_struct, accessor);
+}
+
+static void def_task_wedge(BlenderRNA *brna, StructRNA *srna)
+{
+  static const EnumPropertyItem wedge_mode_items[] = {
+      {0, "VALUES_LIST", 0, "Values List", "Explicit comma-separated or JSON list of values"},
+      {1, "RANGE", 0, "Range", "Evenly spaced numeric range from Start to Stop"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+
+  StructRNA *srna_item = RNA_def_struct(brna, "NodeTaskWedgeItem", nullptr);
+  RNA_def_struct_sdna(srna_item, "NodeTaskWedgeItem");
+  RNA_def_struct_ui_text(srna_item, "Wedge Dimension", "Parameter dimension swept by Wedge");
+
+  rna_def_node_item_array_socket_item_common(srna_item, "TaskWedgeItemsAccessor", true);
+
+  PropertyRNA *prop = RNA_def_property(srna_item, "mode", PROP_ENUM, PROP_NONE);
   RNA_def_property_enum_sdna(prop, nullptr, "mode");
-  RNA_def_property_enum_items(prop, mode_items);
-  RNA_def_property_ui_text(prop, "Mode", "Bind a parent or clear the current parent");
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
+  RNA_def_property_enum_items(prop, wedge_mode_items);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Mode", "How parameter values are generated");
+  RNA_def_property_update(
+      prop, NC_NODE | NA_EDITED, "rna_Node_ItemArray_item_update<TaskWedgeItemsAccessor>");
 
-  prop = RNA_def_property(srna, "bind_type", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "bind_type");
-  RNA_def_property_enum_items(prop, bind_type_items);
-  RNA_def_property_ui_text(prop, "Bind Type", "How the object is parented");
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
-
-  prop = RNA_def_property(srna, "clear_type", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "clear_type");
-  RNA_def_property_enum_items(prop, clear_type_items);
-  RNA_def_property_ui_text(prop, "Clear Type", "How the parent is removed");
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
-
-  prop = RNA_def_property(srna, "keep_transform", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "keep_transform", 1);
+  prop = RNA_def_property(srna_item, "values_spec", PROP_STRING, PROP_NONE);
+  RNA_def_property_string_sdna(prop, nullptr, "values_spec");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
   RNA_def_property_ui_text(
-      prop, "Keep Transform", "Preserve the child's world transform when binding");
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
+      prop, "Values", "Comma-separated or JSON list of values (e.g. '1, 2, 3' or 'Gold, Silver')");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, nullptr);
+
+  prop = RNA_def_property(srna_item, "range_start", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_float_sdna(prop, nullptr, "range_start");
+  RNA_def_property_float_default(prop, 0.0f);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Start", "Inclusive start value for Range mode");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, nullptr);
+
+  prop = RNA_def_property(srna_item, "range_stop", PROP_FLOAT, PROP_NONE);
+  RNA_def_property_float_sdna(prop, nullptr, "range_stop");
+  RNA_def_property_float_default(prop, 1.0f);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Stop", "Inclusive stop value for Range mode");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, nullptr);
+
+  prop = RNA_def_property(srna_item, "range_start_int", PROP_INT, PROP_NONE);
+  RNA_def_property_int_funcs(prop,
+                             "rna_NodeTaskWedgeItem_range_start_int_get",
+                             "rna_NodeTaskWedgeItem_range_start_int_set",
+                             nullptr);
+  RNA_def_property_int_default(prop, 0);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Start", "Inclusive integer start value for Range mode");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, nullptr);
+
+  prop = RNA_def_property(srna_item, "range_stop_int", PROP_INT, PROP_NONE);
+  RNA_def_property_int_funcs(prop,
+                             "rna_NodeTaskWedgeItem_range_stop_int_get",
+                             "rna_NodeTaskWedgeItem_range_stop_int_set",
+                             nullptr);
+  RNA_def_property_int_default(prop, 1);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Stop", "Inclusive integer stop value for Range mode");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, nullptr);
+
+  prop = RNA_def_property(srna_item, "range_steps", PROP_INT, PROP_NONE);
+  RNA_def_property_int_sdna(prop, nullptr, "range_steps");
+  RNA_def_property_range(prop, 1, 10000);
+  RNA_def_property_int_default(prop, 3);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Steps", "Number of steps for Range mode");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, nullptr);
+
+  prop = RNA_def_property(srna_item, "identifier", PROP_INT, PROP_NONE);
+  RNA_def_property_int_sdna(prop, nullptr, "identifier");
+  RNA_def_property_clear_flag(prop, PROP_EDITABLE | PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Identifier", "Unique stable identifier for this wedge item");
+
+  StructRNA *srna_items = RNA_def_struct(brna, "NodeTaskWedgeItems", nullptr);
+  RNA_def_struct_ui_text(srna_items, "Wedge Dimensions", "");
+  RNA_def_struct_sdna(srna_items, "bNode");
+  rna_def_node_item_array_new_with_socket_and_name(
+      srna_items, "NodeTaskWedgeItem", "TaskWedgeItemsAccessor");
+  rna_def_node_item_array_common_functions(
+      srna_items, "NodeTaskWedgeItem", "TaskWedgeItemsAccessor");
+
+  RNA_def_struct_sdna_from(srna, "NodeTaskWedgeInput", "storage");
+
+  prop = RNA_def_property(srna, "wedge_items", PROP_COLLECTION, PROP_NONE);
+  RNA_def_property_collection_sdna(prop, nullptr, "wedge_items.items", "wedge_items.items_num");
+  RNA_def_property_struct_type(prop, "NodeTaskWedgeItem");
+  RNA_def_property_ui_text(prop, "Wedge Dimensions", "Parameters combined via Cartesian product");
+  RNA_def_property_srna(prop, "NodeTaskWedgeItems");
+
+  prop = RNA_def_property(srna, "active_wedge_index", PROP_INT, PROP_UNSIGNED);
+  RNA_def_property_int_sdna(prop, nullptr, "wedge_items.active_index");
+  RNA_def_property_ui_text(prop, "Active Wedge Index", "Index of the active wedge dimension");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_flag(prop, PROP_NO_DEG_UPDATE);
+  RNA_def_property_update(prop, NC_NODE, nullptr);
 }
 
-static void def_object_viewport_display(BlenderRNA * /*brna*/, StructRNA *srna)
+static void def_task_geometry_primitive(BlenderRNA * /*brna*/, StructRNA *srna)
 {
-  static const EnumPropertyItem display_type_items[] = {
-      {OB_BOUNDBOX, "BOUNDS", 0, "Bounds", "Display the bounds of the object"},
-      {OB_WIRE, "WIRE", 0, "Wire", "Display the object as a wireframe"},
-      {OB_SOLID, "SOLID", 0, "Solid", "Display the object as a solid"},
-      {OB_TEXTURE, "TEXTURED", 0, "Textured", "Display the object with textures"},
+  static const EnumPropertyItem items[] = {
+      {0, "MESH", 0, "Mesh", "Generate mesh geometry"},
+      {1, "CURVE", 0, "Curve", "Generate curve geometry"},
+      {2, "POINTCLOUD", 0, "Point Cloud", "Generate point cloud geometry"},
       {0, nullptr, 0, nullptr, nullptr},
   };
-  static const EnumPropertyItem bounds_type_items[] = {
-      {OB_BOUND_BOX, "BOX", 0, "Box", ""},
-      {OB_BOUND_SPHERE, "SPHERE", 0, "Sphere", ""},
-      {OB_BOUND_CYLINDER, "CYLINDER", 0, "Cylinder", ""},
-      {OB_BOUND_CONE, "CONE", 0, "Cone", ""},
-      {OB_BOUND_CAPSULE, "CAPSULE", 0, "Capsule", ""},
-      {0, nullptr, 0, nullptr, nullptr},
-  };
-
-  PropertyRNA *prop;
-  RNA_def_struct_sdna_from(srna, "NodeObjectViewportDisplay", "storage");
-
-  prop = RNA_def_property(srna, "display_type", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "display_type");
-  RNA_def_property_enum_items(prop, display_type_items);
-  RNA_def_property_ui_text(prop, "Display As", "How to display the object in the viewport");
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
-
-  prop = RNA_def_property(srna, "bounds_type", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "bounds_type");
-  RNA_def_property_enum_items(prop, bounds_type_items);
-  RNA_def_property_ui_text(prop, "Bounds Type", "Object boundary display type");
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
+  PropertyRNA *prop = RNA_def_property(srna, "data_type", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_sdna(prop, nullptr, "custom1");
+  RNA_def_property_enum_items(prop, items);
+  RNA_def_property_enum_funcs(prop, nullptr, "rna_TaskGeometry_data_type_set", nullptr);
+  RNA_def_property_ui_text(prop, "Data Type", "Type of geometry data to generate");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_TaskNode_bridge_tree_update");
 }
 
-static void def_object_material_slots(BlenderRNA *brna, StructRNA *srna)
+static void def_task_list_op(BlenderRNA * /*brna*/, StructRNA *srna)
 {
-  StructRNA *srna_item;
-  PropertyRNA *prop;
+  RNA_def_struct_sdna_from(srna, "NodeTaskListOp", "storage");
 
-  srna_item = RNA_def_struct(brna, "NodeObjectMaterialSlotItem", nullptr);
-  RNA_def_struct_sdna(srna_item, "NodeObjectMaterialSlotItem");
-  RNA_def_struct_ui_text(srna_item, "Material Slot", "One material slot on the Object Editor node");
+  PropertyRNA *prop = RNA_def_property(srna, "item_type", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_sdna(prop, nullptr, "item_socket_type");
+  RNA_def_property_enum_items(prop, task_item_type_items);
+  RNA_def_property_enum_default(prop, SOCK_STRING);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Item Type", "Socket data type of elements in the list");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_TaskNode_bridge_tree_update");
+}
 
-  prop = RNA_def_property(srna_item, "material", PROP_POINTER, PROP_NONE);
-  RNA_def_property_pointer_sdna(prop, nullptr, "material");
-  RNA_def_property_struct_type(prop, "Material");
-  RNA_def_property_flag(prop, PROP_EDITABLE | PROP_ID_SELF_CHECK);
-  RNA_def_property_ui_text(prop, "Material", "Material assigned to this slot");
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_ObjectNodeItem_update");
+static void rna_def_task_exec_items(BlenderRNA *brna,
+                                    const char *item_struct,
+                                    const char *items_struct,
+                                    const char *accessor,
+                                    const char *item_ui_name,
+                                    const char *item_ui_desc)
+{
+  static LinearAllocator<> allocator;
 
-  prop = RNA_def_property(srna_item, "name", PROP_STRING, PROP_NONE);
+  StructRNA *srna = RNA_def_struct(brna, item_struct, nullptr);
+  RNA_def_struct_sdna(srna, "NodeTaskScriptItem");
+  RNA_def_struct_ui_text(srna, item_ui_name, item_ui_desc);
+
+  PropertyRNA *prop = RNA_def_property(srna, "name", PROP_STRING, PROP_NONE);
   RNA_def_property_string_sdna(prop, nullptr, "name");
-  RNA_def_property_ui_text(prop, "Name", "Slot label");
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_ObjectNodeItem_update");
+  RNA_def_property_clear_flag(prop, PROP_EDITABLE | PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Name", "Display name of this execution output branch");
+  RNA_def_struct_name_property(srna, prop);
 
-  RNA_def_struct_sdna_from(srna, "NodeObjectMaterialSlots", "storage");
+  prop = RNA_def_property(srna, "identifier", PROP_INT, PROP_NONE);
+  RNA_def_property_int_sdna(prop, nullptr, "identifier");
+  RNA_def_property_clear_flag(prop, PROP_EDITABLE | PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Identifier", "Unique stable identifier for this execution branch");
 
-  prop = RNA_def_property(srna, "slots", PROP_COLLECTION, PROP_NONE);
-  RNA_def_property_collection_sdna(prop, nullptr, "items", "items_num");
-  RNA_def_property_struct_type(prop, "NodeObjectMaterialSlotItem");
-  RNA_def_property_ui_text(prop, "Slots", "Material slots driven by this node");
+  StructRNA *srna_items = RNA_def_struct(brna, items_struct, nullptr);
+  RNA_def_struct_ui_text(srna_items, item_ui_name, item_ui_desc);
+  RNA_def_struct_sdna(srna_items, "bNode");
 
-  prop = RNA_def_property(srna, "active_index", PROP_INT, PROP_NONE);
-  RNA_def_property_int_sdna(prop, nullptr, "active_index");
-  RNA_def_property_ui_text(prop, "Active Slot", "Index of the active material slot");
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
+  char new_call[128];
+  SNPRINTF(new_call, "rna_Node_ItemArray_new<%s>", accessor);
+  FunctionRNA *func = RNA_def_function(srna_items, "new", allocator.copy_string(new_call).c_str());
+  RNA_def_function_ui_description(func, "Add a new execution branch at the end");
+  RNA_def_function_flag(func, FUNC_USE_SELF_ID | FUNC_USE_MAIN);
+  PropertyRNA *parm = RNA_def_pointer(func, "item", item_struct, "Item", "New execution branch");
+  RNA_def_parameter_flags(parm, PROP_NEVER_NULL, ParameterFlag(0));
+  RNA_def_function_return(func, parm);
+
+  rna_def_node_item_array_common_functions(srna_items, item_struct, accessor);
 }
 
-static void def_object_modifiers(BlenderRNA *brna, StructRNA *srna)
+static void def_task_sequence(BlenderRNA *brna, StructRNA *srna)
 {
-  StructRNA *srna_item;
-  PropertyRNA *prop;
+  rna_def_task_exec_items(brna,
+                          "NodeTaskSequenceItem",
+                          "NodeTaskSequenceItems",
+                          "TaskSequenceItemsAccessor",
+                          "Sequence Branch",
+                          "Sequential execution output pin");
+  RNA_def_struct_sdna_from(srna, "NodeTaskBundleItems", "storage");
 
-  srna_item = RNA_def_struct(brna, "NodeObjectModifierItem", nullptr);
-  RNA_def_struct_sdna(srna_item, "NodeObjectModifierItem");
-  RNA_def_struct_ui_text(srna_item, "Modifier Item", "One modifier on the Object Editor node");
+  PropertyRNA *prop = RNA_def_property(srna, "sequence_items", PROP_COLLECTION, PROP_NONE);
+  RNA_def_property_collection_sdna(prop, nullptr, "items.items", "items.items_num");
+  RNA_def_property_struct_type(prop, "NodeTaskSequenceItem");
+  RNA_def_property_srna(prop, "NodeTaskSequenceItems");
+  RNA_def_property_ui_text(
+      prop, "Sequence Branches", "Ordered sequential execution output branches");
 
-  prop = RNA_def_property(srna_item, "type", PROP_ENUM, PROP_NONE);
-  RNA_def_property_enum_sdna(prop, nullptr, "type");
+  prop = RNA_def_property(srna, "active_sequence_index", PROP_INT, PROP_UNSIGNED);
+  RNA_def_property_int_sdna(prop, nullptr, "items.active_index");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_flag(prop, PROP_NO_DEG_UPDATE);
+  RNA_def_property_ui_text(prop, "Active Branch", "Sequence branch selected in the list");
+  RNA_def_property_update(prop, NC_NODE, nullptr);
+}
+
+static void def_task_switch(BlenderRNA *brna, StructRNA *srna)
+{
+  rna_def_task_exec_items(brna,
+                          "NodeTaskSwitchItem",
+                          "NodeTaskSwitchItems",
+                          "TaskSwitchItemsAccessor",
+                          "Switch Case",
+                          "Integer-indexed execution output branch");
+  RNA_def_struct_sdna_from(srna, "NodeTaskBundleItems", "storage");
+  PropertyRNA *prop = RNA_def_property(srna, "case_items", PROP_COLLECTION, PROP_NONE);
+  RNA_def_property_collection_sdna(prop, nullptr, "items.items", "items.items_num");
+  RNA_def_property_struct_type(prop, "NodeTaskSwitchItem");
+  RNA_def_property_srna(prop, "NodeTaskSwitchItems");
+  RNA_def_property_ui_text(prop, "Branches", "Integer-indexed switch branches with stable socket identifiers");
+  prop = RNA_def_property(srna, "active_case_index", PROP_INT, PROP_UNSIGNED);
+  RNA_def_property_int_sdna(prop, nullptr, "items.active_index");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_flag(prop, PROP_NO_DEG_UPDATE);
+  RNA_def_property_ui_text(prop, "Active Branch", "Branch selected in the list");
+  RNA_def_property_update(prop, NC_NODE, nullptr);
+}
+
+static void def_task_modifier_settings(BlenderRNA *, StructRNA *srna)
+{
+  PropertyRNA *prop = RNA_def_property(srna, "modifier_type", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_sdna(prop, nullptr, "custom1");
   RNA_def_property_enum_items(prop, rna_enum_object_modifier_type_items);
-  RNA_def_property_ui_text(prop, "Type", "Modifier type");
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_ObjectNodeItem_update");
+  RNA_def_property_enum_default(prop, eModifierType_Subsurf);
+  RNA_def_property_ui_text(prop, "Modifier Type", "Modifier whose original settings panel is displayed");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_TaskModifierSettings_type_update");
+  prop = RNA_def_property(srna, "settings_object", PROP_POINTER, PROP_NONE);
+  RNA_def_property_pointer_sdna(prop, nullptr, "id");
+  RNA_def_property_struct_type(prop, "Object");
+  RNA_def_property_clear_flag(prop, PROP_EDITABLE);
+  RNA_def_property_ui_text(prop, "Settings Data", "Private modifier settings data owned by this node");
+  static LinearAllocator<> allocator;
+  for (int i = 0; i < 16; i++) {
+    const std::string name = "panel_" + std::to_string(i);
+    prop = RNA_def_property(srna, allocator.copy_string(name).c_str(), PROP_BOOLEAN, PROP_NONE);
+    RNA_def_property_boolean_sdna(prop, nullptr, "custom2", 1 << i);
+    RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+    RNA_def_property_ui_text(prop, "Panel Expanded", "Expand this modifier settings section");
+    RNA_def_property_update(prop, NC_NODE | NA_EDITED, nullptr);
+  }
+  FunctionRNA *func = RNA_def_function(srna, "copy_to", "rna_TaskModifierSettings_copy_to");
+  RNA_def_function_flag(func, FUNC_USE_MAIN | FUNC_USE_REPORTS);
+  RNA_def_function_ui_description(func, "Copy the complete native modifier settings to a matching target modifier");
+  prop = RNA_def_pointer(func, "target", "Object", "Target", "Object containing the modifier");
+  RNA_def_parameter_flags(prop, PROP_NEVER_NULL, PARM_REQUIRED);
+  prop = RNA_def_string(func, "modifier_name", nullptr, 0, "Modifier", "Name of the target modifier");
+  RNA_def_parameter_flags(prop, PropertyFlag(0), PARM_REQUIRED);
+  prop = RNA_def_boolean(func, "result", false, "Success", "Settings were copied successfully");
+  RNA_def_function_return(func, prop);
+}
 
-  prop = RNA_def_property(srna_item, "name", PROP_STRING, PROP_NONE);
-  RNA_def_property_string_sdna(prop, nullptr, "name");
-  RNA_def_property_ui_text(prop, "Name", "Modifier name");
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_ObjectNodeItem_update");
+static void def_task_settings(BlenderRNA *brna, StructRNA *srna)
+{
+  /* The original modifier RNA API and complete native panel remain available. */
+  def_task_modifier_settings(brna, srna);
+  RNA_def_struct_sdna_from(srna, "NodeTaskSettings", "storage");
+  static const EnumPropertyItem targets[] = {
+      {0, "MODIFIER", 0, "Modifier", "Edit the original modifier panel"},
+      {1, "OPERATOR", 0, "Operator", "Reflect a registered operator into typed input sockets"},
+      {2, "EXPORT", 0, "Export", "Configure a file exporter"},
+      {3, "IMPORT", 0, "Import", "Configure a file importer"},
+      {4, "RENDER", 0, "Render", "Configure render and engine settings"},
+      {5, "BAKE", 0, "Bake", "Configure texture baking parameters"},
+      {6, "CONSTRAINT", 0, "Constraint", "Configure typed constraint settings"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+  static const EnumPropertyItem formats[] = {
+      {0, "GLTF", 0, "glTF", "glTF 2.0"}, {1, "FBX", 0, "FBX", "Autodesk FBX"},
+      {2, "OBJ", 0, "OBJ", "Wavefront OBJ"}, {3, "USD", 0, "USD", "Universal Scene Description"},
+      {4, "ALEMBIC", 0, "Alembic", "Alembic cache"}, {5, "STL", 0, "STL", "STL mesh"},
+      {6, "PLY", 0, "PLY", "Stanford PLY"}, {0, nullptr, 0, nullptr, nullptr},
+  };
+  static const EnumPropertyItem engines[] = {
+      {3, "KEEP", 0, "Keep", "Keep the current scene render engine"},
+      {0, "CYCLES", 0, "Cycles", "Cycles path tracing"},
+      {1, "BLENDER_EEVEE", 0, "EEVEE", "EEVEE real time rendering"},
+      {2, "BLENDER_WORKBENCH", 0, "Workbench", "Workbench rendering"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+  PropertyRNA *prop = RNA_def_property(srna, "target", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_sdna(prop, nullptr, "target");
+  RNA_def_property_enum_items(prop, targets);
+  RNA_def_property_ui_text(prop, "Target", "Action whose parameters are configured");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_TaskNode_bridge_tree_update");
+  prop = RNA_def_property(srna, "file_format", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_sdna(prop, nullptr, "file_format");
+  RNA_def_property_enum_items(prop, formats);
+  RNA_def_property_ui_text(prop, "Format", "Importer or exporter file format");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_TaskNode_bridge_tree_update");
+  prop = RNA_def_property(srna, "operator_id", PROP_STRING, PROP_NONE);
+  RNA_def_property_string_sdna(prop, nullptr, "operator_id");
+  RNA_def_property_ui_text(prop, "Operator", "Registered operator identifier, for example object.shade_smooth");
+  RNA_def_property_string_search_func(prop, "rna_TaskSettings_operator_search", PROP_STRING_SEARCH_SORT | PROP_STRING_SEARCH_SUGGESTION);
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_TaskNode_bridge_tree_update");
+  prop = RNA_def_property(srna, "render_engine", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_funcs(prop, "rna_TaskSettings_engine_get", "rna_TaskSettings_engine_set", nullptr);
+  RNA_def_property_enum_items(prop, engines);
+  RNA_def_property_ui_text(prop, "Engine", "Render engine whose settings are configured");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_TaskNode_bridge_tree_update");
+  prop=RNA_def_property(srna,"constraint_type",PROP_ENUM,PROP_NONE);
+  RNA_def_property_enum_funcs(prop,"rna_TaskSettings_constraint_get","rna_TaskSettings_constraint_set",nullptr);
+  RNA_def_property_enum_items(prop,rna_enum_constraint_type_items);
+  RNA_def_property_enum_default(prop,CONSTRAINT_TYPE_TRANSLIKE);
+  RNA_def_property_ui_text(prop,"Constraint Type","Constraint configured by this Settings node");
+  RNA_def_property_update(prop,NC_NODE|NA_EDITED,"rna_TaskNode_bridge_tree_update");
+  FunctionRNA *func = RNA_def_function(srna, "bind_to", "rna_TaskSettings_bind_to");
+  RNA_def_function_flag(func, FUNC_USE_MAIN);
+  RNA_def_function_ui_description(func, "Bind settings to the selected task action using its current operator, modifier or format");
+  prop = RNA_def_pointer(func, "action", "Node", "Action", "Task action to configure");
+  RNA_def_parameter_flags(prop, PROP_NEVER_NULL, PARM_REQUIRED);
 
-  prop = RNA_def_property(srna_item, "show_viewport", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "show_viewport", 1);
-  RNA_def_property_ui_text(prop, "Realtime", "Display modifier in viewport");
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_ObjectNodeItem_update");
+}
 
-  prop = RNA_def_property(srna_item, "show_render", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "show_render", 1);
-  RNA_def_property_ui_text(prop, "Render", "Use modifier during render");
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_ObjectNodeItem_update");
-
-  prop = RNA_def_property(srna_item, "show_in_editmode", PROP_BOOLEAN, PROP_NONE);
-  RNA_def_property_boolean_sdna(prop, nullptr, "show_in_editmode", 1);
-  RNA_def_property_ui_text(prop, "Edit Mode", "Display modifier in edit mode");
-  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_ObjectNodeItem_update");
-
-  RNA_def_struct_sdna_from(srna, "NodeObjectModifiers", "storage");
-
-  prop = RNA_def_property(srna, "modifiers", PROP_COLLECTION, PROP_NONE);
-  RNA_def_property_collection_sdna(prop, nullptr, "items", "items_num");
-  RNA_def_property_struct_type(prop, "NodeObjectModifierItem");
-  RNA_def_property_ui_text(prop, "Modifiers", "Modifier stack driven by this node");
-
-  prop = RNA_def_property(srna, "active_index", PROP_INT, PROP_NONE);
-  RNA_def_property_int_sdna(prop, nullptr, "active_index");
-  RNA_def_property_ui_text(prop, "Active Modifier", "Index of the active modifier item");
+static void def_task_make_list(BlenderRNA *brna, StructRNA *srna)
+{
+  rna_def_task_zone_capture_items(brna, "NodeTaskMakeListItem", "NodeTaskMakeListItems", "TaskMakeListItemsAccessor");
+  static const EnumPropertyItem list_types[] = {
+      {SOCK_FLOAT, "FLOAT", 0, "Float", ""}, {SOCK_INT, "INT", 0, "Integer", ""},
+      {SOCK_BOOLEAN, "BOOLEAN", 0, "Boolean", ""}, {SOCK_VECTOR, "VECTOR", 0, "Vector", ""},
+      {SOCK_INT_VECTOR, "INT_VECTOR", 0, "Integer Vector", ""}, {SOCK_ROTATION, "ROTATION", 0, "Rotation", ""},
+      {SOCK_MATRIX, "MATRIX", 0, "Matrix", ""}, {SOCK_RGBA, "RGBA", 0, "Color", ""},
+      {SOCK_STRING, "STRING", 0, "String", ""}, {SOCK_OBJECT, "OBJECT", 0, "Object", ""},
+      {SOCK_COLLECTION, "COLLECTION", 0, "Collection", ""}, {SOCK_MATERIAL, "MATERIAL", 0, "Material", ""},
+      {SOCK_IMAGE, "IMAGE", 0, "Image", ""}, {SOCK_TEXT_ID, "TEXT", 0, "Text", ""},
+      {SOCK_BUNDLE, "BUNDLE", 0, "Bundle", ""}, {0, nullptr, 0, nullptr, nullptr},
+  };
+  PropertyRNA *prop = RNA_def_property(srna, "item_type", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_sdna(prop, nullptr, "custom1");
+  RNA_def_property_enum_items(prop, list_types);
+  RNA_def_property_enum_default(prop, SOCK_STRING);
+  RNA_def_property_ui_text(prop, "Item Type", "Shared type of all list items");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_TaskNode_bridge_tree_update");
+  RNA_def_struct_sdna_from(srna, "NodeTaskBundleItems", "storage");
+  prop = RNA_def_property(srna, "list_items", PROP_COLLECTION, PROP_NONE);
+  RNA_def_property_collection_sdna(prop, nullptr, "items.items", "items.items_num");
+  RNA_def_property_struct_type(prop, "NodeTaskMakeListItem");
+  RNA_def_property_srna(prop, "NodeTaskMakeListItems");
+  RNA_def_property_ui_text(prop, "List Items", "Ordered dynamic input values");
+  prop = RNA_def_property(srna, "active_list_index", PROP_INT, PROP_UNSIGNED);
+  RNA_def_property_int_sdna(prop, nullptr, "items.active_index");
+  RNA_def_property_ui_text(prop, "Active Item", "Selected list input");
+  RNA_def_property_update(prop, NC_NODE, nullptr);
+}
+static void def_task_input_object(BlenderRNA *, StructRNA *srna)
+{
+  PropertyRNA *prop = RNA_def_property(srna, "use_active_object", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "custom1", 1);
+  RNA_def_property_ui_text(prop, "Use Active Object", "Read the active object when the task runs");
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_Node_update");
+}
+
+static void def_task_make_bundle(BlenderRNA *brna, StructRNA *srna)
+{
+  rna_def_task_zone_capture_items(brna,
+                                  "NodeTaskMakeBundleItem",
+                                  "NodeTaskMakeBundleItems",
+                                  "TaskMakeBundleItemsAccessor");
+
+  RNA_def_struct_sdna_from(srna, "NodeTaskBundleItems", "storage");
+
+  PropertyRNA *prop = RNA_def_property(srna, "bundle_items", PROP_COLLECTION, PROP_NONE);
+  RNA_def_property_collection_sdna(prop, nullptr, "items.items", "items.items_num");
+  RNA_def_property_struct_type(prop, "NodeTaskMakeBundleItem");
+  RNA_def_property_ui_text(prop, "Bundle Items", "Keyed input sockets packed into the bundle");
+  RNA_def_property_srna(prop, "NodeTaskMakeBundleItems");
+
+  prop = RNA_def_property(srna, "active_bundle_index", PROP_INT, PROP_UNSIGNED);
+  RNA_def_property_int_sdna(prop, nullptr, "items.active_index");
+  RNA_def_property_ui_text(prop, "Active Bundle Index", "Index of the active bundle item");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_flag(prop, PROP_NO_DEG_UPDATE);
+  RNA_def_property_update(prop, NC_NODE, nullptr);
+}
+
+static void def_task_variable_ref(BlenderRNA * /*brna*/, StructRNA *srna)
+{
+  RNA_def_struct_sdna_from(srna, "NodeTaskVariableRef", "storage");
+
+  PropertyRNA *prop = RNA_def_property(srna, "variable_name", PROP_STRING, PROP_NONE);
+  RNA_def_property_string_sdna(prop, nullptr, "variable_name");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Variable", "Name of the Task Tree variable to access");
+  RNA_def_property_string_search_func(
+      prop, "rna_TaskVariableRef_name_search", PROP_STRING_SEARCH_SORT | PROP_STRING_SEARCH_SUGGESTION);
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_TaskNode_bridge_tree_update");
+}
+
+static void def_task_partition(BlenderRNA * /*brna*/, StructRNA *srna)
+{
+  static const EnumPropertyItem partition_item_types[] = {
+      {SOCK_STRING, "STRING", 0, "String", "Partition string or file path lists"},
+      {SOCK_OBJECT, "OBJECT", 0, "Object", "Partition scene object lists by object name"},
+      {SOCK_BUNDLE, "BUNDLE", 0, "Bundle", "Partition Bundle lists by regex, separator, or key"},
+      {0, nullptr, 0, nullptr, nullptr},
+  };
+
+  RNA_def_struct_sdna_from(srna, "NodeTaskPartition", "storage");
+  PropertyRNA *prop = RNA_def_property(srna, "item_type", PROP_ENUM, PROP_NONE);
+  RNA_def_property_enum_sdna(prop, nullptr, "item_socket_type");
+  RNA_def_property_enum_items(prop, partition_item_types);
+  RNA_def_property_enum_default(prop, SOCK_STRING);
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_ui_text(prop, "Item Type", "Socket data type of items being partitioned");
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_TaskNode_bridge_tree_update");
+}
+
+static void def_task_custom_event(BlenderRNA *brna, StructRNA *srna)
+{
+  rna_def_task_zone_capture_items(brna,
+                                  "NodeTaskCustomEventItem",
+                                  "NodeTaskCustomEventItems",
+                                  "TaskCustomEventItemsAccessor");
+
+  RNA_def_struct_sdna_from(srna, "NodeTaskCustomEvent", "storage");
+
+  PropertyRNA *prop = RNA_def_property(srna, "event_name", PROP_STRING, PROP_NONE);
+  RNA_def_property_string_sdna(prop, nullptr, "event_name");
+  RNA_def_property_ui_text(
+      prop, "Event Name", "Unique name of this Custom Event callable by Call Event nodes");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_update(prop, NC_NODE | NA_EDITED, "rna_TaskCustomEvent_update");
+
+  prop = RNA_def_property(srna, "event_items", PROP_COLLECTION, PROP_NONE);
+  RNA_def_property_collection_sdna(prop, nullptr, "items.items", "items.items_num");
+  RNA_def_property_struct_type(prop, "NodeTaskCustomEventItem");
+  RNA_def_property_ui_text(
+      prop, "Event Payload", "Typed payload outputs passed when this Custom Event is invoked");
+  RNA_def_property_srna(prop, "NodeTaskCustomEventItems");
+
+  prop = RNA_def_property(srna, "active_event_index", PROP_INT, PROP_UNSIGNED);
+  RNA_def_property_int_sdna(prop, nullptr, "items.active_index");
+  RNA_def_property_ui_text(prop, "Active Payload Index", "Index of the active event payload item");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_flag(prop, PROP_NO_DEG_UPDATE);
+  RNA_def_property_update(prop, NC_NODE, nullptr);
+}
+
+static void def_task_break_bundle(BlenderRNA *brna, StructRNA *srna)
+{
+  rna_def_task_zone_capture_items(brna,
+                                  "NodeTaskBreakBundleItem",
+                                  "NodeTaskBreakBundleItems",
+                                  "TaskBreakBundleItemsAccessor");
+
+  RNA_def_struct_sdna_from(srna, "NodeTaskBundleItems", "storage");
+
+  PropertyRNA *prop = RNA_def_property(srna, "bundle_items", PROP_COLLECTION, PROP_NONE);
+  RNA_def_property_collection_sdna(prop, nullptr, "items.items", "items.items_num");
+  RNA_def_property_struct_type(prop, "NodeTaskBreakBundleItem");
+  RNA_def_property_ui_text(prop, "Bundle Items", "Keyed output sockets unpacked from the bundle");
+  RNA_def_property_srna(prop, "NodeTaskBreakBundleItems");
+
+  prop = RNA_def_property(srna, "active_bundle_index", PROP_INT, PROP_UNSIGNED);
+  RNA_def_property_int_sdna(prop, nullptr, "items.active_index");
+  RNA_def_property_ui_text(prop, "Active Bundle Index", "Index of the active bundle item");
+  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
+  RNA_def_property_flag(prop, PROP_NO_DEG_UPDATE);
+  RNA_def_property_update(prop, NC_NODE, nullptr);
 }
 
 static void rna_def_nodes(BlenderRNA *brna)
@@ -5909,19 +7643,111 @@ static void rna_def_nodes(BlenderRNA *brna)
 
   /* Node group types are currently defined for each tree type individually. */
 
-  /* BIKINI: Image (GPU Texture Editor) and Object node types defined in this file. */
+  /* BIKINI: Image (GPU Texture Editor) and Task Editor node types defined in this file. */
   define("ImageNode", "ImageNodeGroup", def_group);
-  define("ObjectNode", "ObjectNodeObject", def_object_input);
-  define("ObjectNode", "ObjectNodeCreate", def_object_create);
-  define("ObjectNode", "ObjectNodeDelete");
-  define("ObjectNode", "ObjectNodeOutput");
-  define("ObjectNode", "ObjectNodeSetTransform", def_object_set_transform);
-  define("ObjectNode", "ObjectNodeSetVisibility");
-  define("ObjectNode", "ObjectNodeViewportDisplay", def_object_viewport_display);
-  define("ObjectNode", "ObjectNodeSetParent", def_object_parent);
-  define("ObjectNode", "ObjectNodeSetMaterialSlots", def_object_material_slots);
-  define("ObjectNode", "ObjectNodeSetModifiers", def_object_modifiers);
-  define("ObjectNode", "ObjectNodeGroup", def_group);
+  define("TaskNode", "TaskNodeAssert");
+  define("TaskNode", "TaskNodeAssignMaterial");
+  define("TaskNode", "TaskNodeBakeTexture");
+  define("TaskNode", "TaskNodeBranch");
+  define("TaskNode", "TaskNodeBreakBundle", def_task_break_bundle);
+  define("TaskNode", "TaskNodeCreateObject");
+  define("TaskNode", "TaskNodeCreatePrimitive", def_task_geometry_primitive);
+  define("TaskNode", "TaskNodeEventTick");
+  define("TaskNode", "TaskNodeBakeGeometryNodes");
+  define("TaskNode", "TaskNodeBakePhysics");
+  define("TaskNode", "TaskNodeBakeAnimation");
+  define("TaskNode", "TaskNodeSetTimeline");
+  define("TaskNode", "TaskNodeKeyframe");
+  define("TaskNode", "TaskNodeActionNLA");
+  define("TaskNode", "TaskNodeShapeKeys");
+  define("TaskNode", "TaskNodeModifyConstraints");
+  define("TaskNode", "TaskNodeArmaturePose");
+  define("TaskNode", "TaskNodeBindWeight");
+  define("TaskNode", "TaskNodeSceneViewLayer");
+  define("TaskNode", "TaskNodeManageAsset");
+  define("TaskNode", "TaskNodeManageImage");
+  define("TaskNode", "TaskNodeRunCompositor");
+  define("TaskNode", "TaskNodeEncodeVideo");
+  define("TaskNode", "TaskNodeBuildPBRMaterial");
+  define("TaskNode", "TaskNodeEditShaderNodes");
+  define("TaskNode", "TaskNodeSetupWorld");
+  define("TaskNode", "TaskNodeSetupLight");
+  define("TaskNode", "TaskNodeSetupCamera");
+  define("TaskNode", "TaskNodeManageLibrary");
+  define("TaskNode", "TaskNodeSetupRigidBody");
+  define("TaskNode", "TaskNodeSetupForceField");
+  define("TaskNode", "TaskNodeManageDrivers");
+  define("TaskNode", "TaskNodeCustomProperties");
+  define("TaskNode", "TaskNodeMeshDataLayers");
+  define("TaskNode", "TaskNodeColorRenderSetup");
+  define("TaskNode", "TaskNodeVSESequencer");
+  define("TaskNode", "TaskNodeGreasePencil");
+  define("TaskNode", "TaskNodeInspectObject");
+  define("TaskNode", "TaskNodeEventHook");
+  define("TaskNode", "TaskNodeEditFCurves");
+  define("TaskNode", "TaskNodeEditArmature");
+  define("TaskNode", "TaskNodeViewportPlayblast");
+  define("TaskNode", "TaskNodeSetupText");
+  define("TaskNode", "TaskNodeViewportDisplay");
+
+  define("TaskNode", "TaskNodeConvertObject");
+  define("TaskNode", "TaskNodeGetObjectData");
+  define("TaskNode", "TaskNodeSetObjectData");
+  define("TaskNode", "TaskNodeSetOrigin");
+  define("TaskNode", "TaskNodeSceneCleanup");
+  define("TaskNode", "TaskNodeDeleteObject");
+  define("TaskNode", "TaskNodeDuplicateObject");
+  define("TaskNode", "TaskNodeExportAsset");
+  define("TaskNode", "TaskNodeExportSettings");
+  define("TaskNode", "TaskNodeFileOp");
+  define("TaskNode", "TaskNodeFindFiles");
+  define("TaskNode", "TaskNodeForEach", def_task_foreach);
+  define("TaskNode", "TaskNodeGetProperty");
+  define("TaskNode", "TaskNodeGetVariable", def_task_variable_ref);
+  define("TaskNode", "TaskNodeGroup", def_group);
+  define("TaskNode", "TaskNodeHttpRequest");
+  define("TaskNode", "TaskNodeImportAsset");
+  define("TaskNode", "TaskNodeListOp", def_task_list_op);
+  define("TaskNode", "TaskNodeLog");
+  define("TaskNode", "TaskNodeMakeBundle", def_task_make_bundle);
+  define("TaskNode", "TaskNodeManageCollection");
+  define("TaskNode", "TaskNodeModifyModifiers");
+  define("TaskNode", "TaskNodeModifierSettings", def_task_modifier_settings);
+  define("TaskNode", "TaskNodeNotify");
+  define("TaskNode", "TaskNodeSettings", def_task_settings);
+  define("TaskNode", "TaskNodeMakeList", def_task_make_list);
+  define("TaskNode", "TaskNodeInputObject", def_task_input_object);
+  define("TaskNode", "TaskNodeInputCollection");
+  define("TaskNode", "TaskNodeInputMaterial");
+  define("TaskNode", "TaskNodeInputImage");
+  define("TaskNode", "TaskNodeInputText");
+  define("TaskNode", "TaskNodeInputFilePath");
+  define("TaskNode", "TaskNodeInputFolderPath");
+  define("TaskNode", "TaskNodePythonScript", def_task_python_script);
+  define("TaskNode", "TaskNodeQueryObjects");
+  define("TaskNode", "TaskNodeRange");
+  define("TaskNode", "TaskNodeReadData");
+  define("TaskNode", "TaskNodeRender");
+  define("TaskNode", "TaskNodeRepeat");
+  define("TaskNode", "TaskNodeRunGeometryNodes", def_task_run_geometry_nodes);
+  define("TaskNode", "TaskNodeRunImageNodes", def_task_run_image_nodes);
+  define("TaskNode", "TaskNodeRunOperator");
+  define("TaskNode", "TaskNodeSaveBlend");
+  define("TaskNode", "TaskNodeSceneInfo");
+  define("TaskNode", "TaskNodeSequence", def_task_sequence);
+  define("TaskNode", "TaskNodeSetParent");
+  define("TaskNode", "TaskNodeSetProperty");
+  define("TaskNode", "TaskNodeSetVariable", def_task_variable_ref);
+  define("TaskNode", "TaskNodeShellCommand");
+  define("TaskNode", "TaskNodeSplitPath");
+  define("TaskNode", "TaskNodeStart");
+  define("TaskNode", "TaskNodeSwitch", def_task_switch);
+  define("TaskNode", "TaskNodeTransformObject");
+  define("TaskNode", "TaskNodeTry");
+  define("TaskNode", "TaskNodeWait");
+  define("TaskNode", "TaskNodeWedge", def_task_wedge);
+  define("TaskNode", "TaskNodeWhile");
+  define("TaskNode", "TaskNodeWriteData");
 
   /* clang-format on */
 }
@@ -5940,7 +7766,7 @@ void RNA_def_nodetree(BlenderRNA *brna)
   rna_def_geometry_node(brna);
   rna_def_function_node(brna);
   rna_def_image_node(brna); /* IMAGE_NODES_MVP */
-  rna_def_object_node(brna);
+  rna_def_task_node(brna);
 
   rna_def_nodetree(brna);
 
@@ -5950,7 +7776,7 @@ void RNA_def_nodetree(BlenderRNA *brna)
   rna_def_texture_nodetree(brna);
   rna_def_geometry_nodetree(brna);
   rna_def_image_nodetree(brna); /* IMAGE_NODES_MVP */
-  rna_def_object_nodetree(brna);
+  rna_def_task_nodetree(brna);
 
   rna_def_nodes(brna);
 

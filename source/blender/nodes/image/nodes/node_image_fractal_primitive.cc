@@ -122,6 +122,10 @@ class FractalPrimitiveOperation : public NodeOperation {
     if (vector.is_single_value() || !vector.is_allocated()) {
       return true;
     }
+    /* Never call load_pixel() on a GPUImage (cpu_data is null -> access violation). */
+    if (vector.is_stored_on_gpu() || vector.type() != ResultType::Float3) {
+      return false;
+    }
     /* Constant domain-sized field (e.g. forced Group Input expand of (0,0,0)): treat as UV. */
     if (vector.domain().data_size == this->context().get_compositing_domain().data_size) {
       const float3 a = vector.load_pixel<float3, true>(int2(0));
@@ -169,9 +173,15 @@ class FractalPrimitiveOperation : public NodeOperation {
   static float read_float_param(const Result &r, const float fallback)
   {
     if (r.is_single_value()) {
-      return r.get_single_value_default<float>();
+      if (r.type() == ResultType::Float) {
+        return r.get_single_value_default<float>();
+      }
+      if (r.type() == ResultType::Int) {
+        return float(r.get_single_value_default<int>());
+      }
+      return fallback;
     }
-    if (r.is_allocated()) {
+    if (r.is_allocated() && !r.is_stored_on_gpu() && r.type() == ResultType::Float) {
       return r.load_pixel<float, true>(int2(0));
     }
     return fallback;

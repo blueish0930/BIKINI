@@ -230,6 +230,29 @@ void blo_do_versions_504(FileData * /*fd*/, Library * /*lib*/, Main *bmain)
     version_float_socket_precision(*bmain);
   }
 
+  /* Move Noise / Voronoi Texture Tiling toggle onto the Tiling panel header socket (idempotent). */
+  FOREACH_NODETREE_BEGIN (bmain, ntree, id) {
+    for (bNode &node : ntree->nodes) {
+      if (STREQ(node.idname, "ShaderNodeTexNoise") && node.storage != nullptr) {
+        if (!bke::node_find_socket(node, SOCK_IN, "Tiling"_ustr)) {
+          bNodeSocket &input = version_node_add_socket(
+              *ntree, node, SOCK_IN, "NodeSocketBool", "Tiling");
+          const auto *storage = static_cast<const NodeTexNoise *>(node.storage);
+          input.default_value_typed<bNodeSocketValueBoolean>()->value = (storage->tiling != 0);
+        }
+      }
+      else if (STREQ(node.idname, "ShaderNodeTexVoronoi") && node.storage != nullptr) {
+        if (!bke::node_find_socket(node, SOCK_IN, "Tiling"_ustr)) {
+          bNodeSocket &input = version_node_add_socket(
+              *ntree, node, SOCK_IN, "NodeSocketBool", "Tiling");
+          const auto *storage = static_cast<const NodeTexVoronoi *>(node.storage);
+          input.default_value_typed<bNodeSocketValueBoolean>()->value = (storage->tiling != 0);
+        }
+      }
+    }
+  }
+  FOREACH_NODETREE_END;
+
   /**
    * Always bump subversion in BKE_blender_version.h when adding versioning
    * code here, and wrap it inside a MAIN_VERSION_FILE_ATLEAST check.

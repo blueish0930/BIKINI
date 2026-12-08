@@ -26,6 +26,9 @@ namespace blender::compositor {
 
 struct Schedule;
 
+/** Synchronize GPU timing boundaries during a profiled Image Process cook. */
+extern thread_local bool image_process_profile_gpu;
+
 /* Enumerates the possible node group outputs can be computed. Those can be combined into a bit
  * flag. Kept alongside Context::needed_side_effect_output_types() so image-process and nested
  * group evaluation can still request outputs per operation. */

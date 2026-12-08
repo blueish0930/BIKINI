@@ -7,6 +7,7 @@ set(INC
   PUBLIC xpbd
   ../makesrna
   ../../../intern/eigen
+  ../../../intern/iksolver/extern
   ../draw/intern
   ../gpu
 )
@@ -18,14 +19,27 @@ set(INC_SYS
 set(SRC
   GEO_bijective_uv_solver.hh
   intern/add_curves_on_mesh.cc
+  intern/armature_constraints.cc
+  intern/armature_motionclip.cc
+  intern/armature_ragdoll_dembones.cc
+  intern/armature_skinning.cc
+  intern/armature_tools.cc
+  intern/rig_surface.cc
+  intern/bone_heat_weighting.cc
   intern/curve_constraints.cc
   intern/curves_remove_and_split.cc
   intern/extend_curves.cc
   intern/extract_elements.cc
   intern/fillet_curves.cc
   intern/fit_curves.cc
+  intern/flip_narrowband.cc
+  intern/flip_particles.cc
+  intern/flip_pressure.cc
   intern/flip_solver.cc
   intern/flip_solver_collision.cc
+  intern/flip_sparse_grid.cc
+  intern/flip_surface_meshing.cc
+  intern/flip_viscosity.cc
   intern/foreach_geometry.cc
   intern/interpolate_curves.cc
   intern/join_geometries.cc
@@ -80,6 +94,13 @@ set(SRC
   xpbd/intern/xpbd_constraint_coloring.cc
 
   GEO_add_curves_on_mesh.hh
+  GEO_armature_constraints.hh
+  GEO_armature_motionclip.hh
+  GEO_armature_ragdoll_dembones.hh
+  GEO_armature_skinning.hh
+  GEO_armature_tools.hh
+  GEO_rig_surface.hh
+  GEO_bone_heat_weighting.hh
   GEO_curve_constraints.hh
   GEO_curves_remove_and_split.hh
   GEO_extend_curves.hh
@@ -87,7 +108,10 @@ set(SRC
   GEO_fillet_curves.hh
   GEO_fit_curves.hh
   GEO_flip_solver.hh
+  GEO_flip_surface.hh
+  intern/flip_cuda.hh
   intern/flip_solver_private.hh
+  intern/flip_sparse_grid.hh
   GEO_foreach_geometry.hh
   GEO_grid_samplers.hh
   GEO_interpolate_curves.hh
@@ -174,6 +198,8 @@ set(LIB
   PRIVATE bf::functions
   PRIVATE bf::nodes
   PRIVATE bf::intern::atomic
+  PRIVATE bf_intern_eigen
+  PRIVATE bf_intern_iksolver
   PRIVATE bf::intern::guardedalloc
   PRIVATE bf::intern::profile
   PRIVATE bf::extern::curve_fit_nd
@@ -189,7 +215,12 @@ if(WIN32 AND CUDA_NVCC_EXECUTABLE)
             -Xcompiler=/MD
             -c "${CMAKE_CURRENT_SOURCE_DIR}/intern/flip_solver_cuda.cu"
             -o "${FLIP_CUDA_OBJECT}"
-    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/intern/flip_solver_cuda.cu"
+    DEPENDS
+      "${CMAKE_CURRENT_SOURCE_DIR}/intern/flip_solver_cuda.cu"
+      "${CMAKE_CURRENT_SOURCE_DIR}/intern/flip_solver_cuda_kernels.cuh"
+      "${CMAKE_CURRENT_SOURCE_DIR}/intern/flip_cuda.hh"
+      "${CMAKE_CURRENT_SOURCE_DIR}/intern/flip_sparse_grid.hh"
+      "${CMAKE_CURRENT_SOURCE_DIR}/GEO_flip_solver.hh"
     VERBATIM
   )
   set_source_files_properties("${FLIP_CUDA_OBJECT}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)

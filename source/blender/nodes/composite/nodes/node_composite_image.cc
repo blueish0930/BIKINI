@@ -22,6 +22,8 @@
 
 #include "GPU_texture.hh"
 
+#include "NOD_image.hh"
+
 #include "COM_algorithm_extract_alpha.hh"
 #include "COM_node_operation.hh"
 #include "COM_utilities.hh"
@@ -207,6 +209,11 @@ static void declare_old_linked_outputs(NodeDeclarationBuilder &b)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
+  if (b.tree_or_null() && b.tree_or_null()->type == NTREE_IMAGE) {
+    b.add_input<decl::Bool>("Native Resolution"_ustr)
+        .default_value(false)
+        .description("Keep the image's actual pixel dimensions instead of stretching to the GTE canvas");
+  }
   const bNode *node = b.node_or_null();
   if (!node) {
     declare_default(b);
@@ -303,7 +310,8 @@ class ImageOperation : public NodeOperation {
     this->set_output_pixel_size(result);
 
     /* Image Process: force output to the editor texture resolution (stretch to domain). */
-    if (this->context().is_image_process()) {
+    if (this->context().is_image_process() &&
+        !this->get_input("Native Resolution").get_single_value_default<bool>()) {
       this->force_to_compositing_domain(result);
     }
   }
@@ -333,6 +341,19 @@ class ImageOperation : public NodeOperation {
     if (!result.is_allocated() || result.domain().data_size == target.data_size) {
       return;
     }
+    if (this->context().use_gpu() && result.is_stored_on_gpu() &&
+        result.type() == ResultType::Color)
+    {
+      Result stretched = this->context().create_result(ResultType::Color, ResultPrecision::Full);
+      if (image_process_stretch_gpu(result, stretched, target)) {
+        stretched.meta_data = result.meta_data;
+        result.free();
+        result.set_precision(stretched.precision());
+        result.share_data(stretched);
+        stretched.release();
+        return;
+      }
+    }
     /* CPU resample into target domain (nearest). */
     Result src_cpu = this->context().use_gpu() ? result.download_to_cpu() :
                                                  this->context().create_result(result.type());
@@ -354,10 +375,14 @@ class ImageOperation : public NodeOperation {
       });
       if (this->context().use_gpu()) {
         Result gpu = dst.upload_to_gpu(true);
+        result.free();
+        result.set_precision(gpu.precision());
         result.share_data(gpu);
         gpu.release();
       }
       else {
+        result.free();
+        result.set_precision(dst.precision());
         result.share_data(dst);
       }
     }
@@ -378,6 +403,19 @@ class ImageOperation : public NodeOperation {
     if (!BKE_image_is_multilayer(this->get_image())) {
       if (!cached_alpha.is_allocated()) {
         result.allocate_invalid();
+        return;
+      }
+
+      if (this->context().is_image_process() &&
+          !this->get_input("Native Resolution").get_single_value_default<bool>() &&
+          cached_alpha.type() == ResultType::Color)
+      {
+        Result resized = this->context().create_result(cached_alpha.type(),
+                                                       cached_alpha.precision());
+        resized.share_data(cached_alpha);
+        this->force_to_compositing_domain(resized);
+        extract_alpha(this->context(), resized, result);
+        resized.release();
         return;
       }
 

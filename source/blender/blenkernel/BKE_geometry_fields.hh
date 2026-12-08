@@ -147,6 +147,19 @@ class InstancesFieldContext : public fn::FieldContext {
   }
 };
 
+class ArmatureFieldContext : public fn::FieldContext {
+ private:
+  const ArmatureGeometry &armature_;
+
+ public:
+  ArmatureFieldContext(const ArmatureGeometry &armature) : armature_(armature) {}
+
+  const ArmatureGeometry &armature() const
+  {
+    return armature_;
+  }
+};
+
 /**
  * A field context that can represent meshes, curves, point clouds, instances or grease pencil
  * layers, used for field inputs that can work for multiple geometry types.
@@ -184,6 +197,7 @@ class GeometryFieldContext : public fn::FieldContext {
   GeometryFieldContext(const GreasePencil &grease_pencil, AttrDomain domain, int layer_index);
   GeometryFieldContext(const PointCloud &points);
   GeometryFieldContext(const Instances &instances);
+  GeometryFieldContext(const ArmatureGeometry &armature);
 
   const void *geometry() const
   {
@@ -214,6 +228,7 @@ class GeometryFieldContext : public fn::FieldContext {
   const GreasePencil *grease_pencil() const;
   const greasepencil::Drawing *grease_pencil_layer_drawing() const;
   const Instances *instances() const;
+  const ArmatureGeometry *armature() const;
   const CurvesGeometry *curves_or_strokes() const;
   const Curves *curves_id() const;
 };
@@ -303,6 +318,16 @@ class InstancesFieldInput : public fn::FieldInput {
                                  const IndexMask &mask,
                                  ResourceScope &scope) const override;
   virtual GVArray get_varray_for_context(const Instances &instances,
+                                         const IndexMask &mask) const = 0;
+};
+
+class ArmatureFieldInput : public fn::FieldInput {
+ public:
+  using fn::FieldInput::FieldInput;
+  GVArray get_varray_for_context(const fn::FieldContext &context,
+                                 const IndexMask &mask,
+                                 ResourceScope &scope) const override;
+  virtual GVArray get_varray_for_context(const ArmatureGeometry &armature,
                                          const IndexMask &mask) const = 0;
 };
 

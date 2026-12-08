@@ -226,7 +226,6 @@ set(GLSL_SRC
   shaders/infos/compositor_filter_infos.hh
   shaders/infos/compositor_flip_infos.hh
   shaders/infos/compositor_fractal_primitive_infos.hh
-  shaders/infos/compositor_fluid_infos.hh
   shaders/infos/compositor_gamma_correct_infos.hh
   shaders/infos/compositor_glare_infos.hh
   shaders/infos/compositor_id_mask_infos.hh
@@ -254,7 +253,49 @@ set(GLSL_SRC
   shaders/infos/compositor_parallel_reduction_infos.hh
   shaders/infos/compositor_pixelate_infos.hh
   shaders/infos/compositor_plane_deform_infos.hh
+  shaders/infos/compositor_point_stamp_infos.hh
+  shaders/infos/compositor_bend_infos.hh
+  shaders/infos/compositor_compare_infos.hh
+  shaders/infos/compositor_curl_infos.hh
+  shaders/infos/compositor_curvature_infos.hh
+  shaders/infos/compositor_denoise_tvd_infos.hh
+  shaders/infos/compositor_eikonal_infos.hh
+  shaders/infos/compositor_extrapolate_boundaries_infos.hh
+  shaders/infos/compositor_fill_connected_infos.hh
+  shaders/infos/compositor_filter_frequencies_infos.hh
+  shaders/infos/compositor_flow_block_infos.hh
+  shaders/infos/compositor_height_to_ao_infos.hh
+  shaders/infos/compositor_height_to_caustics_infos.hh
+  shaders/infos/compositor_height_to_shadow_infos.hh
+  shaders/infos/compositor_lattice_deform_infos.hh
+  shaders/infos/compositor_non_divergent_infos.hh
+  shaders/infos/compositor_ocean_evaluate_infos.hh
+  shaders/infos/compositor_ocean_spectrum_infos.hh
+  shaders/infos/compositor_polar_coordinates_infos.hh
+  shaders/infos/compositor_prefix_sum_infos.hh
+  shaders/infos/compositor_pyro_advect_infos.hh
+  shaders/infos/compositor_pyro_buoyancy_infos.hh
+  shaders/infos/compositor_pyro_combustion_infos.hh
+  shaders/infos/compositor_pyro_dissipate_infos.hh
+  shaders/infos/compositor_pyro_disturbance_infos.hh
+  shaders/infos/compositor_pyro_emit_infos.hh
+  shaders/infos/compositor_pyro_light_infos.hh
+  shaders/infos/compositor_pyro_project_infos.hh
+  shaders/infos/compositor_pyro_turbulence_infos.hh
+  shaders/infos/compositor_pyro3d_infos.hh
+  shaders/infos/compositor_reaction_diffusion_infos.hh
+  shaders/infos/compositor_ripple_infos.hh
+  shaders/infos/compositor_smooth_fill_infos.hh
+  shaders/infos/compositor_solve_poisson_infos.hh
+  shaders/infos/compositor_sphere_sample_infos.hh
+  shaders/infos/compositor_star_glow_infos.hh
+  shaders/infos/compositor_streak_blur_infos.hh
+  shaders/infos/compositor_swirl_infos.hh
+  shaders/infos/compositor_transform_3d_infos.hh
+  shaders/infos/compositor_uv_adjacency_infos.hh
+  shaders/infos/compositor_uv_adjacency_sim_infos.hh
   shaders/infos/compositor_premultiply_alpha_infos.hh
+  shaders/infos/compositor_rasterize_curves_infos.hh
   shaders/infos/compositor_rasterize_geometry_infos.hh
   shaders/infos/compositor_geo_sdf_infos.hh
   shaders/infos/compositor_realize_on_domain_infos.hh
@@ -268,7 +309,6 @@ set(GLSL_SRC
   shaders/infos/compositor_symmetric_blur_variable_size_infos.hh
   shaders/infos/compositor_symmetric_separable_blur_infos.hh
   shaders/infos/compositor_symmetric_separable_blur_variable_size_infos.hh
-  shaders/infos/compositor_terrain_infos.hh
   shaders/infos/compositor_tone_map_photoreceptor_infos.hh
   shaders/infos/compositor_tone_map_simple_infos.hh
   shaders/infos/compositor_translate_wrapped_infos.hh
@@ -306,49 +346,6 @@ set(GLSL_SRC
   shaders/compositor_filter.glsl
   shaders/compositor_flip.glsl
   shaders/compositor_fractal_primitive.glsl
-  shaders/compositor_terrain_primitive.glsl
-  shaders/compositor_terrain_pack.glsl
-  shaders/compositor_terrain_erosion_flux.glsl
-  shaders/compositor_terrain_erosion_apply.glsl
-  shaders/compositor_terrain_thermal.glsl
-  shaders/compositor_terrain_hydrofix.glsl
-  shaders/compositor_terrain_outputs.glsl
-  shaders/compositor_terrain_simulate.glsl
-  shaders/compositor_terrain_modify.glsl
-  shaders/compositor_terrain_derive.glsl
-  shaders/compositor_terrain_color.glsl
-  shaders/compositor_terrain_combine.glsl
-  shaders/compositor_fluid_advect_dye.glsl
-  shaders/compositor_fluid_advect_u.glsl
-  shaders/compositor_fluid_advect_v.glsl
-  shaders/compositor_fluid_boundary_mac.glsl
-  shaders/compositor_fluid_divergence_mac.glsl
-  shaders/compositor_fluid_gradient_mac.glsl
-  shaders/compositor_fluid_jacobi.glsl
-  shaders/compositor_fluid_prolong.glsl
-  shaders/compositor_fluid_residual.glsl
-  shaders/compositor_fluid_restrict.glsl
-  shaders/compositor_fluid_vorticity_mac.glsl
-  shaders/compositor_fluid_pavel_advect.glsl
-  shaders/compositor_fluid_pavel_advect_scalar.glsl
-  shaders/compositor_fluid_pavel_advect_velocity.glsl
-  shaders/compositor_fluid_pavel_add_velocity.glsl
-  shaders/compositor_fluid_pavel_apply_obstacle.glsl
-  shaders/compositor_fluid_pavel_boundary.glsl
-  shaders/compositor_fluid_pavel_clear.glsl
-  shaders/compositor_fluid_pavel_curl.glsl
-  shaders/compositor_fluid_pavel_divergence.glsl
-  shaders/compositor_fluid_pavel_gradient.glsl
-  shaders/compositor_fluid_pavel_mask_scalar.glsl
-  shaders/compositor_fluid_pavel_max_color.glsl
-  shaders/compositor_fluid_pavel_pressure.glsl
-  shaders/compositor_fluid_pavel_prolong.glsl
-  shaders/compositor_fluid_pavel_resample_color.glsl
-  shaders/compositor_fluid_pavel_resample_float.glsl
-  shaders/compositor_fluid_pavel_resample_float2.glsl
-  shaders/compositor_fluid_pavel_residual.glsl
-  shaders/compositor_fluid_pavel_restrict.glsl
-  shaders/compositor_fluid_pavel_vorticity.glsl
   shaders/compositor_gamma_correct.glsl
   shaders/compositor_glare_bloom_downsample.glsl
   shaders/compositor_glare_bloom_upsample.glsl
@@ -407,10 +404,111 @@ set(GLSL_SRC
   shaders/compositor_plane_deform_motion_blur.glsl
   shaders/compositor_plane_deform_motion_blur_mask.glsl
   shaders/compositor_plane_deform.glsl
+  shaders/compositor_point_stamp_vert.glsl
+  shaders/compositor_point_stamp_frag.glsl
+  shaders/compositor_point_stamp_extract.glsl
+  shaders/compositor_bend.glsl
+  shaders/compositor_compare.glsl
+  shaders/compositor_curl.glsl
+  shaders/compositor_curvature.glsl
+  shaders/compositor_denoise_tvd_dual.glsl
+  shaders/compositor_denoise_tvd_primal.glsl
+  shaders/compositor_eikonal.glsl
+  shaders/compositor_extrapolate_boundaries.glsl
+  shaders/compositor_fill_connected.glsl
+  shaders/compositor_filter_frequencies_butterfly.glsl
+  shaders/compositor_filter_frequencies_mask.glsl
+  shaders/compositor_filter_frequencies_pack.glsl
+  shaders/compositor_filter_frequencies_unpack.glsl
+  shaders/compositor_flow_block.glsl
+  shaders/compositor_height_to_ao.glsl
+  shaders/compositor_height_to_caustics.glsl
+  shaders/compositor_height_to_shadow.glsl
+  shaders/compositor_lattice_deform.glsl
+  shaders/compositor_mac_advect_color.glsl
+  shaders/compositor_mac_advect_face.glsl
+  shaders/compositor_mac_curl.glsl
+  shaders/compositor_mac_div.glsl
+  shaders/compositor_mac_from_collocated.glsl
+  shaders/compositor_mac_grad.glsl
+  shaders/compositor_mac_maccormack_color.glsl
+  shaders/compositor_mac_maccormack_face.glsl
+  shaders/compositor_mac_to_collocated.glsl
+  shaders/compositor_mac_viscosity.glsl
+  shaders/compositor_mac_vorticity.glsl
+  shaders/compositor_mg_coarsen_weights.glsl
+  shaders/compositor_mg_init_weights.glsl
+  shaders/compositor_non_divergent_div.glsl
+  shaders/compositor_non_divergent_grad.glsl
+  shaders/compositor_non_divergent_jacobi.glsl
+  shaders/compositor_non_divergent_prolong.glsl
+  shaders/compositor_non_divergent_residual.glsl
+  shaders/compositor_non_divergent_restrict.glsl
+  shaders/compositor_ocean_evaluate.glsl
+  shaders/compositor_ocean_evaluate_prep.glsl
+  shaders/compositor_ocean_spectrum.glsl
+  shaders/compositor_polar_coordinates.glsl
+  shaders/compositor_prefix_sum.glsl
+  shaders/compositor_pyro_advect.glsl
+  shaders/compositor_pyro_advect_maccormack.glsl
+  shaders/compositor_pyro_buoyancy.glsl
+  shaders/compositor_pyro_combustion.glsl
+  shaders/compositor_pyro_dissipate.glsl
+  shaders/compositor_pyro_disturbance.glsl
+  shaders/compositor_pyro_emit.glsl
+  shaders/compositor_pyro_light.glsl
+  shaders/compositor_pyro_project_div.glsl
+  shaders/compositor_pyro_project_grad.glsl
+  shaders/compositor_pyro_project_jacobi.glsl
+  shaders/compositor_pyro_turbulence.glsl
+  shaders/compositor_pyro3d_advect_maccormack.glsl
+  shaders/compositor_pyro3d_advect_pack4.glsl
+  shaders/compositor_pyro3d_advect_sl.glsl
+  shaders/compositor_pyro3d_advect_unpack4.glsl
+  shaders/compositor_pyro3d_buoyancy.glsl
+  shaders/compositor_pyro3d_combustion.glsl
+  shaders/compositor_pyro3d_dissipate.glsl
+  shaders/compositor_pyro3d_disturbance.glsl
+  shaders/compositor_pyro3d_emit.glsl
+  shaders/compositor_pyro3d_light_prep.glsl
+  shaders/compositor_pyro3d_light_scatter.glsl
+  shaders/compositor_pyro3d_light_shadow.glsl
+  shaders/compositor_pyro3d_mg_div.glsl
+  shaders/compositor_pyro3d_mg_grad.glsl
+  shaders/compositor_pyro3d_mg_prolong.glsl
+  shaders/compositor_pyro3d_mg_rbgs.glsl
+  shaders/compositor_pyro3d_mg_residual.glsl
+  shaders/compositor_pyro3d_mg_restrict.glsl
+  shaders/compositor_pyro3d_preview_slice.glsl
+  shaders/compositor_pyro3d_raymarch.glsl
+  shaders/compositor_pyro3d_turbulence.glsl
+  shaders/compositor_pyro3d_vorticity_confine.glsl
+  shaders/compositor_pyro3d_vorticity_curl.glsl
+  shaders/compositor_reaction_diffusion.glsl
+  shaders/compositor_reaction_diffusion_split.glsl
+  shaders/compositor_ripple.glsl
+  shaders/compositor_sim_curl.glsl
+  shaders/compositor_sim_mask_scalar.glsl
+  shaders/compositor_sim_resample_float.glsl
+  shaders/compositor_sim_resample_float2.glsl
+  shaders/compositor_sim_vorticity.glsl
+  shaders/compositor_smooth_fill.glsl
+  shaders/compositor_solve_poisson.glsl
+  shaders/compositor_sphere_sample.glsl
+  shaders/compositor_star_glow.glsl
+  shaders/compositor_streak_blur.glsl
+  shaders/compositor_swirl.glsl
+  shaders/compositor_transform_3d.glsl
+  shaders/compositor_uv_adjacency.glsl
+  shaders/compositor_uv_adjacency_sim.glsl
   shaders/compositor_premultiply_alpha.glsl
   shaders/compositor_radial_lens_distortion.glsl
+  shaders/compositor_rasterize_curves_vert.glsl
+  shaders/compositor_rasterize_curves_frag.glsl
   shaders/compositor_rasterize_geometry_vert.glsl
   shaders/compositor_rasterize_geometry_frag.glsl
+  shaders/compositor_rasterize_geometry_attr_vert.glsl
+  shaders/compositor_rasterize_geometry_attr_frag.glsl
   shaders/compositor_geo_sdf_raster_vert.glsl
   shaders/compositor_geo_sdf_raster_frag.glsl
   shaders/compositor_geo_sdf_compute_distance.glsl
@@ -446,6 +544,7 @@ set(GLSL_SRC
 
   shaders/library/gpu_shader_compositor_alpha_over.glsl
   shaders/library/gpu_shader_compositor_bright_contrast.glsl
+  shaders/library/gpu_shader_compositor_normal_blend.glsl
   shaders/library/gpu_shader_compositor_channel_matte.glsl
   shaders/library/gpu_shader_compositor_chroma_matte.glsl
   shaders/library/gpu_shader_compositor_code_generation.glsl
@@ -478,10 +577,8 @@ set(GLSL_SRC
   shaders/library/gpu_shader_compositor_store.glsl
   shaders/library/gpu_shader_compositor_store_output.glsl
   shaders/library/gpu_shader_compositor_summed_area_table_lib.glsl
-  shaders/library/gpu_shader_compositor_terrain_lib.glsl
   shaders/library/gpu_shader_compositor_texture_utilities.glsl
   shaders/library/gpu_shader_compositor_type_conversion.glsl
-  shaders/library/webgl_fluid_pavel_common.glsl
 
   shaders/library/gpu_shader_function_combine_matrix.glsl
   shaders/library/gpu_shader_function_get_matrix_component.glsl

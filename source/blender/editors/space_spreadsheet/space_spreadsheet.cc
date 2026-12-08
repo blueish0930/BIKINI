@@ -377,7 +377,8 @@ Object *spreadsheet_get_object_eval(const SpaceSpreadsheet *sspreadsheet,
             OB_CURVES_LEGACY,
             OB_FONT,
             OB_CURVES,
-            OB_GREASE_PENCIL))
+            OB_GREASE_PENCIL,
+            OB_ARMATURE))
   {
     return nullptr;
   }
@@ -655,7 +656,8 @@ static void spreadsheet_main_region_listener(const wmRegionListenerParams *param
     }
     case NC_TEXTURE:
     case NC_GEOM:
-    case NC_NODE: {
+    case NC_NODE:
+    case NC_ANIMATION: {
       ED_region_tag_redraw(region);
       break;
     }

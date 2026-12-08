@@ -255,7 +255,7 @@ static void node_register()
   static bke::bNodeType ntype;
 
   geo_node_type_base(&ntype, "GeometryNodePython"_ustr, GEO_NODE_PYTHON);
-  ntype.ui_name = "Python";
+  ntype.ui_name = "Python Script";
   ntype.ui_description =
       "Run a Python script on the input GeometrySet (locals: geometry/geo, node, tree), "
       "then output the resulting geometry for downstream nodes";

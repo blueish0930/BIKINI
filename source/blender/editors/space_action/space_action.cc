@@ -310,7 +310,7 @@ static void action_main_region_draw_overlay(const bContext *C, ARegion *region)
   /* caches */
   GPU_matrix_push_projection();
   ui::view2d_view_orthoSpecial(region, v2d, true);
-  timeline_draw_cache(saction, obact, scene);
+  timeline_draw_cache(saction, obact, scene, CTX_wm_screen(C));
   GPU_matrix_pop_projection();
 
   /* scrubbing region */

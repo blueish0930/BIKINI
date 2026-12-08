@@ -24,6 +24,7 @@
 #include "BKE_anonymous_attribute_id.hh"
 #include "BKE_compute_context_cache.hh"
 #include "BKE_compute_contexts.hh"
+#include "BKE_armature_geometry.hh"
 #include "BKE_curves.hh"
 #include "BKE_geometry_nodes_gizmos_transforms.hh"
 #include "BKE_grease_pencil.hh"
@@ -119,6 +120,7 @@ GeometryInfoLog::GeometryInfoLog(const bke::GeometrySet &geometry_set)
                                            bke::GeometryComponent::Type::Mesh,
                                            bke::GeometryComponent::Type::PointCloud,
                                            bke::GeometryComponent::Type::GreasePencil,
+                                           bke::GeometryComponent::Type::Armature,
                                            bke::GeometryComponent::Type::Volume};
 
   /* Keep track handled attribute names to make sure that we do not return the same name twice.
@@ -212,6 +214,14 @@ GeometryInfoLog::GeometryInfoLog(const bke::GeometrySet &geometry_set)
               info.layer_names.append(layer_name);
             }
           }
+        }
+        break;
+      }
+      case bke::GeometryComponent::Type::Armature: {
+        const auto &armature_component = *static_cast<const bke::ArmatureComponent *>(component);
+        if (const bke::ArmatureGeometry *armature = armature_component.get()) {
+          ArmatureInfo &info = this->armature_info.emplace(ArmatureInfo());
+          info.bones_num = armature->bones_num();
         }
         break;
       }
@@ -628,8 +638,7 @@ void NodeTreeLog::ensure_execution_times()
     this->execution_time += tree_logger->execution_time;
   }
   if (!base_tree_loggers_.is_empty()) {
-    /* The latest evaluation only ran a part of this context. Show what all of it took. */
-    this->execution_time = {};
+    std::chrono::nanoseconds base_execution_time{};
     for (NodeTreeLogger *tree_logger : base_tree_loggers_) {
       for (const NodeTreeLogger::NodeExecutionTime &timings : tree_logger->node_execution_times) {
         if (this->use_base_log_for_node(timings.node_id)) {
@@ -642,7 +651,10 @@ void NodeTreeLog::ensure_execution_times()
           this->lookup_or_add_node_log(node_id).from_cache = true;
         }
       }
-      this->execution_time += tree_logger->execution_time;
+      base_execution_time += tree_logger->execution_time;
+    }
+    if (!root_log_->use_latest_tree_execution_time_ || this->execution_time.count() == 0) {
+      this->execution_time = base_execution_time;
     }
     for (NodeTreeLogger *tree_logger : base_tree_loggers_) {
       for (const NodeTreeLogger::NodeExecutionTime &frozen : tree_logger->frozen_overlay_times) {
@@ -1250,12 +1262,14 @@ void NodesEvalLog::inherit_cached_recursive_calls(NodesEvalLog &previous,
   }
 }
 
-void NodesEvalLog::set_base_log(std::shared_ptr<NodesEvalLog> previous)
+void NodesEvalLog::set_base_log(std::shared_ptr<NodesEvalLog> previous,
+                               const bool use_latest_tree_execution_time)
 {
   if (previous && previous->base_log_) {
     previous = previous->base_log_;
   }
   base_log_ = std::move(previous);
+  use_latest_tree_execution_time_ = use_latest_tree_execution_time;
   tree_logs_.clear();
 }
 
@@ -1509,13 +1523,7 @@ static NodesEvalLog *get_image_process_root_log(const SpaceNode &snode)
       return snode.edittree->runtime->image_process_eval_log.get();
     }
   }
-  if (snode.edittree->type == NTREE_IMAGE) {
-    if (snode.edittree->runtime == nullptr) {
-      return nullptr;
-    }
-    return snode.edittree->runtime->image_process_eval_log.get();
-  }
-  /* Nested path: nodetree is Image, edittree may already be handled above. */
+  /* GTE group instances log to the root evaluation, keyed by the editor's group path. */
   if (snode.nodetree && snode.nodetree->type == NTREE_IMAGE && snode.nodetree->runtime) {
     return snode.nodetree->runtime->image_process_eval_log.get();
   }

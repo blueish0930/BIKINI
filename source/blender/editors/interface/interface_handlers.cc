@@ -258,6 +258,7 @@ enum HandleButtonState : int {
   BUTTON_STATE_TEXTBOX_RESIZING,
   BUTTON_STATE_MENU_OPEN,
   BUTTON_STATE_WAIT_DRAG,
+  BUTTON_STATE_WAIT_DRAG_CAPTURE,
   BUTTON_STATE_EXIT,
 };
 
@@ -7046,7 +7047,7 @@ static int do_but_EXIT(bContext *C, Button *but, HandleButtonData *data, const w
       return ret;
     }
   }
-  else if (data->state == BUTTON_STATE_WAIT_DRAG) {
+  else if (ELEM(data->state, BUTTON_STATE_WAIT_DRAG, BUTTON_STATE_WAIT_DRAG_CAPTURE)) {
 
     /* this function also ends state */
     if (but_drag_init(C, but, data, event)) {
@@ -8219,6 +8220,17 @@ static int do_but_GRIP(
 static int do_but_LISTROW(bContext *C, Button *but, HandleButtonData *data, const wmEvent *event)
 {
   if (data->state == BUTTON_STATE_HIGHLIGHT) {
+    /* Variable rows own the press until click or drag is resolved. Passing the press to the
+     * node editor can start a box-select before a fast drag leaves the sidebar. */
+    if (event->type == LEFTMOUSE && event->val == KM_PRESS &&
+        but->dragtype == WM_DRAG_RNA && but->dragpoin &&
+        RNA_struct_is_a(static_cast<PointerRNA *>(but->dragpoin)->type, RNA_NodeTaskVariable))
+    {
+      button_activate_state(C, but, BUTTON_STATE_WAIT_DRAG_CAPTURE);
+      data->dragstartx = event->xy[0];
+      data->dragstarty = event->xy[1];
+      return WM_UI_HANDLER_BREAK;
+    }
     /* hack to pass on ctrl+click and double click to overlapping text
      * editing field for editing list item names
      */
@@ -10944,6 +10956,7 @@ static void button_tooltip_timer_reset(bContext *C, Button *but)
 static bool button_modal_state(HandleButtonState state)
 {
   return ELEM(state,
+              BUTTON_STATE_WAIT_DRAG_CAPTURE,
               BUTTON_STATE_WAIT_RELEASE,
               BUTTON_STATE_WAIT_KEY_EVENT,
               BUTTON_STATE_NUM_EDITING,
@@ -11147,7 +11160,7 @@ static void button_activate_state(bContext *C, Button *but, HandleButtonState st
   }
 
   /* Wait for mouse-move to enable drag. */
-  if (state == BUTTON_STATE_WAIT_DRAG) {
+  if (ELEM(state, BUTTON_STATE_WAIT_DRAG, BUTTON_STATE_WAIT_DRAG_CAPTURE)) {
     but->flag &= ~UI_SELECT;
   }
 

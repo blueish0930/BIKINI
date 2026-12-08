@@ -384,7 +384,7 @@ inline float sd_pyramid(const float3 &p, const float h)
   pp.z -= 0.5f;
   const float3 q(pp.z, h * pp.y - 0.5f * pp.x, h * pp.x + 0.5f * pp.y);
   const float s = std::max(-q.x, 0.0f);
-  const float t = clamp_f((q.y - 0.5f * q.z) / (m2 + 0.25f), 0.0f, 1.0f);
+  const float t = clamp_f((q.y - 0.5f * q.x) / (m2 + 0.25f), 0.0f, 1.0f);
   const float a = m2 * (q.x + s) * (q.x + s) + q.y * q.y;
   const float b = m2 * (q.x + 0.5f * t) * (q.x + 0.5f * t) + (q.y - m2 * t) * (q.y - m2 * t);
   const float d2 = std::min(q.y, -q.x * m2 - q.y * 0.5f) > 0.0f ? 0.0f : std::min(a, b);
@@ -603,9 +603,10 @@ inline float sd_hexagram_2d(const float2 &p, const float r)
 
 inline float sd_star_2d(const float2 &p, const float r, const int n, const float m)
 {
-  const float an = 3.14159265f / float(std::max(n, 2));
-  /* IQ: m interpolates n-gon (m=n) → pointy star (m→2+). m must be >2. */
-  const float en = 3.14159265f / std::max(m, 2.0001f);
+  const float nn = float(std::max(n, 2));
+  const float an = 3.14159265f / nn;
+  /* IQ: m interpolates n-gon (m=n) → pointy star (m→2+). m must be in (2, n]. */
+  const float en = 3.14159265f / clamp_f(m, 2.0001f, nn);
   const float2 acs(std::cos(an), std::sin(an));
   const float2 ecs(std::cos(en), std::sin(en));
   const float an2 = 2.0f * an;
@@ -649,8 +650,8 @@ inline float sd_ring_2d(const float2 &p, const float2 &n, const float r, const f
 {
   float2 pp = p;
   pp.x = std::fabs(pp.x);
-  /* mat2(n.x,n.y,-n.y,n.x) * p */
-  pp = float2(n.x * pp.x + n.y * pp.y, -n.y * pp.x + n.x * pp.y);
+  /* mat2(n.x,n.y,-n.y,n.x) * p (GLSL column-major) */
+  pp = float2(n.x * pp.x - n.y * pp.y, n.y * pp.x + n.x * pp.y);
   return std::max(std::fabs(length(pp) - r) - th * 0.5f,
                   length(float2(pp.x, std::max(0.0f, std::fabs(r - pp.y) - th * 0.5f))) *
                       sign_f(pp.x));
@@ -711,8 +712,9 @@ inline float sd_heart_2d(const float2 &p)
          sign_f(pp.x - pp.y);
 }
 
-inline float sd_cross_2d(const float2 &p, const float2 &b, const float r)
+inline float sd_cross_2d(const float2 &p, const float2 &b_in, const float r)
 {
+  const float2 b(std::max(b_in.x, b_in.y), std::min(b_in.x, b_in.y));
   float2 pp = abs2(p);
   if (pp.y > pp.x) {
     const float t = pp.x;
@@ -783,8 +785,8 @@ inline float sd_oriented_box_2d(const float2 &p, const float2 &a, const float2 &
   const float l = length(b - a);
   const float2 d = (b - a) * (1.0f / std::max(l, 1e-20f));
   float2 q = p - (a + b) * 0.5f;
-  /* mat2(d.x,-d.y,d.y,d.x) * q */
-  q = float2(d.x * q.x - d.y * q.y, d.y * q.x + d.x * q.y);
+  /* mat2(d.x,-d.y,d.y,d.x) * q (GLSL column-major) */
+  q = float2(d.x * q.x + d.y * q.y, -d.y * q.x + d.x * q.y);
   q = abs2(q) - float2(l, th) * 0.5f;
   return length(max2(q, float2(0.0f, 0.0f))) + std::min(std::max(q.x, q.y), 0.0f);
 }
@@ -809,11 +811,11 @@ inline float sd_stairs_2d(const float2 &p, const float2 &wh, const float n)
                      dot2(p - float2(ba.x, clamp_f(p.y, 0.0f, ba.y))));
   float s = sign_f(std::max(-p.y, p.x - ba.x));
   const float dia = length(wh);
-  /* rotate by wh */
-  float2 pp = float2(wh.x * p.x - wh.y * p.y, wh.y * p.x + wh.x * p.y) * (1.0f / std::max(dia, 1e-20f));
+  /* rotate by wh (GLSL column-major mat2) */
+  float2 pp = float2(wh.x * p.x + wh.y * p.y, -wh.y * p.x + wh.x * p.y) * (1.0f / std::max(dia, 1e-20f));
   const float id = clamp_f(std::round(pp.x / std::max(dia, 1e-20f)), 0.0f, n - 1.0f);
   pp.x = pp.x - id * dia;
-  pp = float2(wh.x * pp.x + wh.y * pp.y, -wh.y * pp.x + wh.x * pp.y) * (1.0f / std::max(dia, 1e-20f));
+  pp = float2(wh.x * pp.x - wh.y * pp.y, wh.y * pp.x + wh.x * pp.y) * (1.0f / std::max(dia, 1e-20f));
   const float hh = wh.y * 0.5f;
   pp.y -= hh;
   if (pp.y > hh * sign_f(pp.x)) {
@@ -1308,10 +1310,10 @@ inline float sdf_shape_distance(const SDFShapeType shape,
     case SDFShapeType::Arc2D:
       return sd_arc_2d(p2, sc, params.radius, params.thickness);
     case SDFShapeType::Ring2D:
-      return sd_ring_2d(p2, sc, params.radius, params.thickness);
+      return sd_ring_2d(p2, float2(sc.y, sc.x), params.radius, params.thickness);
     case SDFShapeType::Horseshoe2D:
       return sd_horseshoe_2d(
-          p2, sc, params.radius, float2(params.size.x, params.thickness));
+          p2, float2(sc.y, sc.x), params.radius, float2(params.size.x, params.thickness));
     case SDFShapeType::Vesica2D:
       return sd_vesica_2d(
           p2, params.radius, clamp_f(params.factor, 1e-4f, params.radius * 0.95f));

@@ -862,5 +862,310 @@ void FormatStringItemsAccessor::blend_read_data_item(BlendDataReader *reader, It
   BLO_read_string(reader, &item.name);
 }
 
+void sync_format_string_items_from_format_socket(bNodeTree &ntree,
+                                                 bNode &node,
+                                                 const bool allow_remove_unlinked)
+{
+  if (node.storage == nullptr) {
+    return;
+  }
+
+  bNodeSocket *fmt_sock = nullptr;
+  for (bNodeSocket &sock : node.inputs) {
+    if (sock.type == SOCK_STRING && STREQ(sock.identifier, "Format")) {
+      fmt_sock = &sock;
+      break;
+    }
+  }
+  if (fmt_sock == nullptr || fmt_sock->default_value == nullptr) {
+    return;
+  }
+
+  auto is_socket_linked = [&](const bNodeSocket *sock) -> bool {
+    if (sock == nullptr) {
+      return false;
+    }
+    for (const bNodeLink &link : ntree.links) {
+      if (link.tosock == sock && (link.flag & NODE_LINK_MUTED) == 0) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  /* Never mutate items when the Format string is driven by an incoming link. */
+  if (is_socket_linked(fmt_sock)) {
+    return;
+  }
+
+  const StringRef format(fmt_sock->default_value_typed<bNodeSocketValueString>()->value);
+
+  auto infer_type_from_spec = [](const StringRef spec) -> std::optional<eNodeSocketDatatype> {
+    if (spec.is_empty()) {
+      return std::nullopt;
+    }
+    if (spec.find('#') != StringRef::not_found) {
+      return (spec.find('.') != StringRef::not_found) ? SOCK_FLOAT : SOCK_INT;
+    }
+    const char last = spec.back();
+    if (ELEM(last, 'd', 'b', 'B', 'c', 'o', 'x', 'X')) {
+      return SOCK_INT;
+    }
+    if (ELEM(last, 'e', 'E', 'f', 'F', 'g', 'G', 'a', 'A', '%')) {
+      return SOCK_FLOAT;
+    }
+    return std::nullopt;
+  };
+
+  struct NamedPlaceholder {
+    std::string name;
+    std::optional<eNodeSocketDatatype> type;
+  };
+  Vector<NamedPlaceholder> named_placeholders;
+  Map<std::string, int> named_index_map;
+
+  int next_auto_pos = 0;
+  int max_pos_index = -1;
+  Map<int, std::optional<eNodeSocketDatatype>> pos_types;
+
+  auto record_placeholder = [&](const StringRef raw_id,
+                                const std::optional<eNodeSocketDatatype> inferred) -> bool {
+    if (raw_id.is_empty()) {
+      const int idx = next_auto_pos++;
+      if (idx >= 256) {
+        return false;
+      }
+      max_pos_index = std::max(max_pos_index, idx);
+      auto &slot = pos_types.lookup_or_add(idx, std::nullopt);
+      if (!slot.has_value() && inferred.has_value()) {
+        slot = inferred;
+      }
+      return true;
+    }
+    if (std::isdigit(static_cast<unsigned char>(raw_id[0]))) {
+      int idx = -1;
+      const std::from_chars_result res = std::from_chars(raw_id.begin(), raw_id.end(), idx);
+      if (res.ec != std::errc() || res.ptr != raw_id.end() || idx < 0 || idx >= 256) {
+        return false;
+      }
+      max_pos_index = std::max(max_pos_index, idx);
+      auto &slot = pos_types.lookup_or_add(idx, std::nullopt);
+      if (!slot.has_value() && inferred.has_value()) {
+        slot = inferred;
+      }
+      return true;
+    }
+    const std::string validated = FormatStringItemsAccessor::validate_name(raw_id);
+    if (validated.empty() || validated != raw_id) {
+      return false;
+    }
+    if (const int *existing_idx = named_index_map.lookup_ptr(validated)) {
+      if (!named_placeholders[*existing_idx].type.has_value() && inferred.has_value()) {
+        named_placeholders[*existing_idx].type = inferred;
+      }
+    }
+    else {
+      named_index_map.add_new(validated, int(named_placeholders.size()));
+      named_placeholders.append({validated, inferred});
+    }
+    return true;
+  };
+
+  int64_t pos = 0;
+  while (pos < format.size()) {
+    std::string dummy_out;
+    std::optional<std::string> err;
+    const int64_t start = node_fn_format_string_cc::find_next_format_start_or_end(
+        format, pos, dummy_out, err);
+    if (start < 0 || err.has_value()) {
+      /* Unescaped '}' mid-typing: leave existing items untouched. */
+      return;
+    }
+    if (start >= format.size()) {
+      break;
+    }
+    const std::optional<StringRef> group = node_fn_format_string_cc::find_format_specifier(
+        format.substr(start));
+    if (!group.has_value()) {
+      /* Unclosed '{' mid-typing: leave existing items untouched. */
+      return;
+    }
+    pos = start + group->size();
+    const StringRef inner = group->drop_prefix(1).drop_suffix(1);
+
+    /* Split on first top-level ':' outside nested braces. */
+    int64_t colon_pos = StringRef::not_found;
+    int depth = 0;
+    for (int64_t k = 0; k < inner.size(); k++) {
+      if (inner[k] == '{') {
+        depth++;
+      }
+      else if (inner[k] == '}') {
+        depth--;
+      }
+      else if (inner[k] == ':' && depth == 0) {
+        colon_pos = k;
+        break;
+      }
+    }
+
+    const StringRef raw_id = (colon_pos == StringRef::not_found) ? inner :
+                                                                   inner.substr(0, colon_pos);
+    const StringRef spec = (colon_pos == StringRef::not_found) ? StringRef() :
+                                                                 inner.substr(colon_pos + 1);
+
+    if (!record_placeholder(raw_id, infer_type_from_spec(spec))) {
+      return;
+    }
+
+    /* Also extract nested dynamic width/precision placeholders inside spec (always SOCK_INT). */
+    int64_t sp = 0;
+    while (sp < spec.size()) {
+      std::string spec_dummy;
+      std::optional<std::string> spec_err;
+      const int64_t sub_start = node_fn_format_string_cc::find_next_format_start_or_end(
+          spec, sp, spec_dummy, spec_err);
+      if (sub_start < 0 || spec_err.has_value()) {
+        return;
+      }
+      if (sub_start >= spec.size()) {
+        break;
+      }
+      const std::optional<StringRef> sub_group = node_fn_format_string_cc::find_format_specifier(
+          spec.substr(sub_start));
+      if (!sub_group.has_value()) {
+        return;
+      }
+      sp = sub_start + sub_group->size();
+      const StringRef sub_id = sub_group->drop_prefix(1).drop_suffix(1);
+      if (!record_placeholder(sub_id, SOCK_INT)) {
+        return;
+      }
+    }
+  }
+
+  auto is_item_linked = [&](const NodeFunctionFormatStringItem &item) -> bool {
+    const std::string sock_id = FormatStringItemsAccessor::socket_identifier_for_item(item);
+    for (const bNodeSocket &sock : node.inputs) {
+      if (sock.identifier == sock_id) {
+        return is_socket_linked(&sock);
+      }
+    }
+    return false;
+  };
+
+  auto &storage = *static_cast<NodeFunctionFormatString *>(node.storage);
+
+  auto replace_items_array = [&](Vector<NodeFunctionFormatStringItem> &new_items) {
+    MEM_SAFE_DELETE(storage.items);
+    storage.items_num = int(new_items.size());
+    if (storage.items_num > 0) {
+      storage.items = MEM_new_array<NodeFunctionFormatStringItem>(storage.items_num, __func__);
+      std::copy_n(new_items.data(), storage.items_num, storage.items);
+    }
+    else {
+      storage.items = nullptr;
+    }
+    if (storage.active_index >= storage.items_num) {
+      storage.active_index = std::max(0, storage.items_num - 1);
+    }
+  };
+
+  if (!named_placeholders.is_empty()) {
+    Vector<NodeFunctionFormatStringItem> new_items;
+    new_items.reserve(named_placeholders.size() + storage.items_num);
+    Set<int> consumed_old;
+
+    for (const NamedPlaceholder &ph : named_placeholders) {
+      int match_idx = -1;
+      for (int i = 0; i < storage.items_num; i++) {
+        if (!consumed_old.contains(i) && storage.items[i].name != nullptr &&
+            StringRef(storage.items[i].name) == ph.name)
+        {
+          match_idx = i;
+          break;
+        }
+      }
+      if (match_idx >= 0) {
+        consumed_old.add(match_idx);
+        NodeFunctionFormatStringItem kept = storage.items[match_idx];
+        if (!is_item_linked(kept) && ph.type.has_value() && ELEM(*ph.type, SOCK_INT, SOCK_FLOAT)) {
+          kept.socket_type = *ph.type;
+        }
+        new_items.append(kept);
+      }
+      else {
+        NodeFunctionFormatStringItem added{};
+        added.name = BLI_strdup(ph.name.c_str());
+        added.socket_type = ph.type.value_or(SOCK_STRING);
+        added.identifier = storage.next_identifier++;
+        new_items.append(added);
+      }
+    }
+
+    for (int i = 0; i < storage.items_num; i++) {
+      if (consumed_old.contains(i)) {
+        continue;
+      }
+      if (!allow_remove_unlinked || is_item_linked(storage.items[i])) {
+        new_items.append(storage.items[i]);
+      }
+      else {
+        MEM_SAFE_DELETE(storage.items[i].name);
+      }
+    }
+
+    replace_items_array(new_items);
+    return;
+  }
+
+  if (max_pos_index >= 0) {
+    const int required_num = max_pos_index + 1;
+    while (storage.items_num < required_num) {
+      const int slot = storage.items_num;
+      const eNodeSocketDatatype stype = pos_types.lookup_default(slot, std::nullopt)
+                                            .value_or(SOCK_STRING);
+      socket_items::add_item_with_socket_type_and_name<FormatStringItemsAccessor>(
+          ntree, node, stype, "Value");
+    }
+    for (int i = 0; i < std::min(required_num, storage.items_num); i++) {
+      if (const auto *opt = pos_types.lookup_ptr(i); opt != nullptr && opt->has_value()) {
+        if (!is_item_linked(storage.items[i]) && ELEM(**opt, SOCK_INT, SOCK_FLOAT)) {
+          storage.items[i].socket_type = **opt;
+        }
+      }
+    }
+    if (allow_remove_unlinked && storage.items_num > required_num) {
+      Vector<NodeFunctionFormatStringItem> new_items;
+      new_items.reserve(storage.items_num);
+      for (int i = 0; i < storage.items_num; i++) {
+        if (i < required_num || is_item_linked(storage.items[i])) {
+          new_items.append(storage.items[i]);
+        }
+        else {
+          MEM_SAFE_DELETE(storage.items[i].name);
+        }
+      }
+      replace_items_array(new_items);
+    }
+    return;
+  }
+
+  /* Zero placeholders in Format string: remove unlinked items only when Format was edited. */
+  if (allow_remove_unlinked && storage.items_num > 0) {
+    Vector<NodeFunctionFormatStringItem> new_items;
+    new_items.reserve(storage.items_num);
+    for (int i = 0; i < storage.items_num; i++) {
+      if (is_item_linked(storage.items[i])) {
+        new_items.append(storage.items[i]);
+      }
+      else {
+        MEM_SAFE_DELETE(storage.items[i].name);
+      }
+    }
+    replace_items_array(new_items);
+  }
+}
+
 }  // namespace nodes
 }  // namespace blender

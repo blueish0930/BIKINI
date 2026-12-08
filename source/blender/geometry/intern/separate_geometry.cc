@@ -8,6 +8,7 @@
 
 #include "GEO_separate_geometry.hh"
 
+#include "BKE_armature_geometry.hh"
 #include "BKE_curves.hh"
 #include "BKE_customdata.hh"
 #include "BKE_geometry_fields.hh"
@@ -99,6 +100,25 @@ static void delete_selected_instances(bke::GeometrySet &geometry_set,
   }
 
   instances.remove(selection, attribute_filter);
+}
+
+static void delete_selected_bones(bke::GeometrySet &geometry_set,
+                                  const fn::Field<bool> &selection_field,
+                                  const bke::AttributeFilter &attribute_filter)
+{
+  bke::ArmatureGeometry &armature = *geometry_set.get_armature_for_write();
+  bke::ArmatureFieldContext field_context{armature};
+
+  fn::FieldEvaluator evaluator{field_context, armature.bones_num()};
+  evaluator.set_selection(selection_field);
+  evaluator.evaluate();
+  const IndexMask selection = evaluator.get_evaluated_selection_as_mask();
+  if (selection.is_empty()) {
+    geometry_set.remove<bke::ArmatureComponent>();
+    return;
+  }
+
+  armature.remove(selection, attribute_filter);
 }
 
 static std::optional<Mesh *> separate_mesh_selection(const Mesh &mesh,
@@ -257,6 +277,12 @@ void separate_geometry(bke::GeometrySet &geometry_set,
   if (geometry_set.has_instances()) {
     if (domain == AttrDomain::Instance) {
       delete_selected_instances(geometry_set, selection, attribute_filter);
+      some_valid_domain = true;
+    }
+  }
+  if (geometry_set.has_armature()) {
+    if (domain == AttrDomain::Bone) {
+      delete_selected_bones(geometry_set, selection, attribute_filter);
       some_valid_domain = true;
     }
   }

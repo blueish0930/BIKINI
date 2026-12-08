@@ -603,6 +603,13 @@ static void try_delete_bake(
   }
   clear_data_block_references(*bake);
 
+  if (const bNode *node = nmd.node_group ? nmd.node_group->find_nested_node(bake_id) : nullptr;
+      node && node->is_type("GeometryNodeBoneDeform"_ustr))
+  {
+    /* OCoR modifies the evaluated result without changing any socket inputs. */
+    nmd.runtime->output_cache.reset();
+  }
+
   if (bake->packed) {
     nodes_modifier_packed_bake_free(bake->packed);
     bake->packed = nullptr;
@@ -1069,7 +1076,8 @@ static Vector<NodeBakeRequest> bake_single_node_gather_bake_request(bContext *C,
   if (node == nullptr) {
     return {};
   }
-  if (!ELEM(node->type_legacy, GEO_NODE_SIMULATION_OUTPUT, GEO_NODE_BAKE)) {
+  const bool is_bone_deform = node->is_type("GeometryNodeBoneDeform"_ustr);
+  if (!is_bone_deform && !ELEM(node->type_legacy, GEO_NODE_SIMULATION_OUTPUT, GEO_NODE_BAKE)) {
     return {};
   }
 
@@ -1077,7 +1085,7 @@ static Vector<NodeBakeRequest> bake_single_node_gather_bake_request(bContext *C,
   request.object = object;
   request.nmd = &nmd;
   request.bake_id = bake_id;
-  request.node_type = node->type_legacy;
+  request.node_type = is_bone_deform ? GEO_NODE_BAKE : node->type_legacy;
   request.blob_sharing = std::make_unique<bake::BlobWriteSharing>();
 
   const NodesModifierBake *bake = nmd.find_bake(bake_id);
@@ -1093,7 +1101,9 @@ static Vector<NodeBakeRequest> bake_single_node_gather_bake_request(bContext *C,
     }
   }
 
-  if (node->type_legacy == GEO_NODE_BAKE && bake->bake_mode == NODES_MODIFIER_BAKE_MODE_STILL) {
+  if (is_bone_deform ||
+      (node->type_legacy == GEO_NODE_BAKE && bake->bake_mode == NODES_MODIFIER_BAKE_MODE_STILL))
+  {
     const int current_frame = scene->r.cfra;
     request.frame_start = current_frame;
     request.frame_end = current_frame;

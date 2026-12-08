@@ -83,6 +83,11 @@ const EnumPropertyItem rna_enum_geometry_component_type_items[] = {
      ICON_VOLUME_DATA,
      "Volume",
      "Volume component containing volume grids"},
+    {int(bke::GeometryComponent::Type::Armature),
+     "ARMATURE",
+     ICON_ARMATURE_DATA,
+     "Armature",
+     "Armature component containing bone data"},
     {0, nullptr, 0, nullptr, nullptr},
 };
 
@@ -2967,18 +2972,18 @@ static void rna_SpaceNodeEditor_node_tree_set(PointerRNA *ptr,
   ScrArea *area = BKE_screen_find_area_from_space(reinterpret_cast<const bScreen *>(ptr->owner_id),
                                                   reinterpret_cast<const SpaceLink *>(snode));
   ARegion *region = BKE_area_find_region_type(area, RGN_TYPE_WINDOW);
-  /* Keep Image tree memory in sync when the user picks via node_tree (template_ID or API). */
-  if (ntree && ntree->type == NTREE_IMAGE) {
+  /* Keep standalone editor tree memory in sync when the user picks via node_tree (template_ID or API). */
+  if (ntree && ELEM(ntree->type, NTREE_IMAGE, NTREE_TASK)) {
     snode->selected_node_group = ntree;
   }
-  else if (STREQ(snode->tree_idname, "ImageNodeTree")) {
+  else if (STR_ELEM(snode->tree_idname, "ImageNodeTree", "TaskNodeTree")) {
     snode->selected_node_group = ntree;
   }
   ED_node_tree_start(region, snode, ntree, nullptr, nullptr);
 }
 
 /**
- * Image Process (and Geometry tool) header template_ID uses selected_node_group.
+ * Image Process, Task Editor (and Geometry tool) header template_ID uses selected_node_group.
  * Without a custom setter, the X (unlink) only nulls the DNA pointer — nodetree/edittree and
  * session restore still re-attach the previous tree on the next redraw.
  */
@@ -2994,11 +2999,11 @@ static void rna_SpaceNodeEditor_selected_node_group_set(PointerRNA *ptr,
 
   snode->selected_node_group = ntree;
 
-  if (STREQ(snode->tree_idname, "ImageNodeTree")) {
-    /* Root Image Process tree: unlink must clear path/nodetree so the empty template sticks. */
+  if (STR_ELEM(snode->tree_idname, "ImageNodeTree", "TaskNodeTree")) {
+    /* Root standalone tree: unlink must clear path/nodetree so the empty template sticks. */
     ED_node_tree_start(region, snode, ntree, nullptr, nullptr);
   }
-  else if (ntree && ntree->type == NTREE_IMAGE) {
+  else if (ntree && ELEM(ntree->type, NTREE_IMAGE, NTREE_TASK)) {
     ED_node_tree_start(region, snode, ntree, nullptr, nullptr);
   }
   /* Geometry tool groups: pointer only; pin/context paths own the active tree. */
@@ -3019,7 +3024,12 @@ static bool rna_SpaceNodeEditor_selected_node_group_poll(PointerRNA *space_node_
 
   /* Image editor remembers/selects independent ImageNodeTree data-blocks. */
   if (STREQ(space_node->tree_idname, "ImageNodeTree")) {
-    return ntree.type == NTREE_IMAGE;
+    return ntree.type == NTREE_IMAGE && !(ntree.flag & NTREE_HIDE_FROM_EDITOR_LIST);
+  }
+
+  /* Task editor remembers/selects independent TaskNodeTree data-blocks. */
+  if (STREQ(space_node->tree_idname, "TaskNodeTree")) {
+    return ntree.type == NTREE_TASK && !(ntree.flag & NTREE_HIDE_FROM_EDITOR_LIST);
   }
 
   if (ntree.type != NTREE_GEOMETRY) {
@@ -3253,6 +3263,38 @@ static void rna_SpaceNodeEditor_path_pop(SpaceNode *snode, bContext *C)
   ARegion *region = find_snode_region(snode, C);
   ED_node_tree_pop(region, snode);
   ed::space_node::tree_update(C);
+}
+
+static void rna_SpaceNodeEditor_image_resolution_get(PointerRNA *ptr, int *values)
+{
+  const SpaceNode *snode = static_cast<const SpaceNode *>(ptr->data);
+  if (snode && snode->nodetree && snode->nodetree->type == NTREE_IMAGE) {
+    values[0] = (snode->nodetree->image_resolution[0] > 0) ?
+                    snode->nodetree->image_resolution[0] :
+                    ((snode->image_resolution[0] > 0) ? snode->image_resolution[0] : 1024);
+    values[1] = (snode->nodetree->image_resolution[1] > 0) ?
+                    snode->nodetree->image_resolution[1] :
+                    ((snode->image_resolution[1] > 0) ? snode->image_resolution[1] : 1024);
+    return;
+  }
+  values[0] = (snode && snode->image_resolution[0] > 0) ? snode->image_resolution[0] : 1024;
+  values[1] = (snode && snode->image_resolution[1] > 0) ? snode->image_resolution[1] : 1024;
+}
+
+static void rna_SpaceNodeEditor_image_resolution_set(PointerRNA *ptr, const int *values)
+{
+  SpaceNode *snode = static_cast<SpaceNode *>(ptr->data);
+  if (!snode) {
+    return;
+  }
+  const int w = std::clamp(values[0], 1, 16384);
+  const int h = std::clamp(values[1], 1, 16384);
+  snode->image_resolution[0] = w;
+  snode->image_resolution[1] = h;
+  if (snode->nodetree && snode->nodetree->type == NTREE_IMAGE) {
+    snode->nodetree->image_resolution[0] = w;
+    snode->nodetree->image_resolution[1] = h;
+  }
 }
 
 static void rna_SpaceNodeEditor_image_resolution_update(Main * /*bmain*/,
@@ -4040,6 +4082,10 @@ static void rna_SpaceSpreadsheet_geometry_component_type_update(Main * /*bmain*/
       }
       break;
     }
+    case int(bke::GeometryComponent::Type::Armature): {
+      sspreadsheet->geometry_id.attribute_domain = uint8_t(bke::AttrDomain::Bone);
+      break;
+    }
   }
 }
 
@@ -4058,6 +4104,9 @@ const EnumPropertyItem *rna_SpaceSpreadsheet_attribute_domain_itemf(bContext * /
         Object *used_object = id_cast<Object *>(used_id);
         if (used_object->type == OB_POINTCLOUD) {
           component_type = bke::GeometryComponent::Type::PointCloud;
+        }
+        else if (used_object->type == OB_ARMATURE) {
+          component_type = bke::GeometryComponent::Type::Armature;
         }
         else {
           component_type = bke::GeometryComponent::Type::Mesh;
@@ -4091,6 +4140,11 @@ const EnumPropertyItem *rna_SpaceSpreadsheet_attribute_domain_itemf(bContext * /
     }
     if (component_type == bke::GeometryComponent::Type::Curve) {
       if (!ELEM(bke::AttrDomain(item->value), bke::AttrDomain::Point, bke::AttrDomain::Curve)) {
+        continue;
+      }
+    }
+    if (component_type == bke::GeometryComponent::Type::Armature) {
+      if (bke::AttrDomain(item->value) != bke::AttrDomain::Bone) {
         continue;
       }
     }
@@ -9110,6 +9164,10 @@ static void rna_def_space_node(BlenderRNA *brna)
   RNA_def_property_array(prop, 2);
   RNA_def_property_range(prop, 1, 16384);
   RNA_def_property_ui_range(prop, 1, 8192, 1, 0);
+  RNA_def_property_int_funcs(prop,
+                             "rna_SpaceNodeEditor_image_resolution_get",
+                             "rna_SpaceNodeEditor_image_resolution_set",
+                             nullptr);
   RNA_def_property_ui_text(
       prop,
       "Resolution",

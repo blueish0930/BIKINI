@@ -8,27 +8,43 @@
  * \ingroup nodes
  */
 
+#include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <optional>
+#include <sstream>
+#include "BLI_serialize.hh"
 
 #include "MEM_guardedalloc.h"
 
 #include "BLI_listbase.hh"
 #include "BLI_math_base.hh"
+#include "BLI_math_matrix.hh"
 #include "BLI_math_vector_types.hh"
+#include "BLI_memory_utils.hh"
+#include "BLI_set.hh"
+#include "BLI_stack.hh"
+#include "BLI_string_utf8.hh"
 #include "BLI_threads.hh"
 #include "BLI_vector.hh"
 
 #include "DNA_ID.h"
 #include "DNA_node_types.h"
 #include "DNA_scene_types.h"
+#include "DNA_screen_types.h"
+#include "DNA_space_types.h"
+#include "DNA_windowmanager_types.h"
 
+#include "BKE_anim_data.hh"
+#include "BKE_animsys.hh"
 #include "BKE_callbacks.hh"
 #include "BKE_compute_context_cache.hh"
 #include "BKE_compute_contexts.hh"
 #include "BKE_context.hh"
 #include "BKE_global.hh"
+#include "BKE_idprop.hh"
 #include "BKE_image.hh"
 #include "BKE_main.hh"
 #include "BKE_main_invariants.hh"
@@ -37,6 +53,10 @@
 #include "BKE_node_runtime.hh"
 #include "BKE_node_tree_update.hh"
 #include "BKE_scene.hh"
+#include "BKE_workspace.hh"
+
+#include "DEG_depsgraph.hh"
+#include "DEG_depsgraph_build.hh"
 
 #include "DRW_engine.hh"
 
@@ -60,31 +80,224 @@
 #include "COM_static_cache_manager.hh"
 #include "COM_undefined_node_operation.hh"
 
+#include "RNA_types.hh"
+
+#include "BLT_translation.hh"
+
+#include "WM_api.hh"
+#include "WM_types.hh"
+
 #include "NOD_eval_log.hh"
 #include "NOD_image.hh"
+#include "NOD_image_geometry_cache.hh"
 #include "NOD_image_points.hh"
+#include "NOD_image_preview.hh"
+#include "NOD_image_sim_zone.hh"
+#include "node_image_util.hh"
 
 namespace blender {
+
+namespace nodes {
+
+using compositor::Domain;
+
+ImagePreviewMode image_backdrop_mode(const bNodeTree &tree)
+{
+  if (tree.flag & NTREE_IMAGE_BACKDROP_STRETCH) {
+    return ImagePreviewMode::Stretch;
+  }
+  if (tree.flag & NTREE_IMAGE_BACKDROP_FIT) {
+    return ImagePreviewMode::Fit;
+  }
+  return ImagePreviewMode::CanvasSize;
+}
+
+void image_backdrop_mode_set(bNodeTree &tree, const ImagePreviewMode mode)
+{
+  tree.flag &= ~(NTREE_IMAGE_BACKDROP_STRETCH | NTREE_IMAGE_BACKDROP_FIT);
+  if (mode == ImagePreviewMode::Stretch) {
+    tree.flag |= NTREE_IMAGE_BACKDROP_STRETCH;
+  }
+  else if (mode == ImagePreviewMode::Fit) {
+    tree.flag |= NTREE_IMAGE_BACKDROP_FIT;
+  }
+}
+
+Domain image_preview_canvas_input(const Domain &input,
+                                  const Domain &canvas,
+                                  const ImagePreviewMode mode)
+{
+  using namespace compositor;
+  Domain placed = input;
+  if (mode == ImagePreviewMode::CanvasSize) {
+    const float2 offset = (float2(input.display_size) - float2(canvas.display_size)) * 0.5f;
+    placed.transformation = math::from_location<float3x3>(offset) * input.transformation;
+  }
+  else {
+    float2 scale = float2(canvas.display_size) / float2(input.display_size);
+    if (mode == ImagePreviewMode::Fit) {
+      scale = float2(math::min(scale.x, scale.y));
+    }
+    placed.transformation = math::from_scale<float3x3, 2>(scale) * input.transformation;
+  }
+  placed.realization_options.extension_x = Extension::Clip;
+  placed.realization_options.extension_y = Extension::Clip;
+  return placed;
+}
+
+static constexpr char preview_outline_key[] = "gte:preview_outline";
+
+void image_preview_set_outline(ImBuf &buffer, const Domain *input, const Domain &output)
+{
+  Vector<float2, 8> polygon{{0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f}};
+  if (input) {
+    const float2 input_origin = float2(input->data_offset) - float2(input->display_size) * 0.5f;
+    const float2 output_origin = float2(output.display_size) * 0.5f -
+                                 float2(output.data_offset);
+    for (float2 &point : polygon) {
+      point = (math::transform_point(
+                   input->transformation, input_origin + point * float2(input->data_size)) +
+               output_origin) /
+              float2(output.data_size);
+    }
+    /* Clip the transformed data window to the output raster before drawing its outline. */
+    for (const int axis : {0, 1}) {
+      for (const float boundary : {0.0f, 1.0f}) {
+        if (polygon.is_empty()) {
+          break;
+        }
+        Vector<float2, 8> clipped;
+        float2 previous = polygon.last();
+        const auto inside = [&](const float2 point) {
+          return boundary == 0.0f ? point[axis] >= boundary : point[axis] <= boundary;
+        };
+        for (const float2 point : polygon) {
+          if (inside(point) != inside(previous)) {
+            const float t = (boundary - previous[axis]) / (point[axis] - previous[axis]);
+            clipped.append(previous + (point - previous) * t);
+          }
+          if (inside(point)) {
+            clipped.append(point);
+          }
+          previous = point;
+        }
+        polygon = std::move(clipped);
+      }
+    }
+  }
+
+  Vector<float, 16> coordinates;
+  for (const float2 point : polygon) {
+    coordinates.append(point.x);
+    coordinates.append(point.y);
+  }
+  IDProperty *metadata = buffer.metadata_for_write();
+  IDP_ReplaceInGroup(
+      metadata, bke::idprop::create(preview_outline_key, coordinates.as_span()).release());
+}
+
+Span<float> image_preview_outline(const ImBuf &buffer)
+{
+  const IDProperty *property = IDP_GetPropertyFromGroup_null(buffer.metadata(), preview_outline_key);
+  if (property && property->type == IDP_ARRAY && property->subtype == IDP_FLOAT) {
+    return Span(IDP_array_float_get(property), property->len);
+  }
+  return {};
+}
+
+}  // namespace nodes
+
+static thread_local Vector<std::string> *active_output_names = nullptr;
+static compositor::StaticCacheManager *&image_process_persistent_cache_ptr()
+{
+  /* Heap-allocated so static dtor never runs after GPU_exit(); freed on session teardown. */
+  static compositor::StaticCacheManager *cache = nullptr;
+  return cache;
+}
+static compositor::StaticCacheManager &image_process_persistent_cache()
+{
+  compositor::StaticCacheManager *&cache = image_process_persistent_cache_ptr();
+  if (cache == nullptr) {
+    cache = new compositor::StaticCacheManager();
+  }
+  return *cache;
+}
+void image_nodes_record_output(const char *image_name)
+{
+  if (active_output_names && !active_output_names->contains(std::string(image_name))) {
+    active_output_names->append(image_name);
+  }
+}
 
 /* Offscreen camera render hooks; assigned in ED_spacetype_node (editors). */
 ImageProcessDrawViewFn image_process_view3d_fn = nullptr;
 ImageProcessCameraViewRenderGPUFn image_process_camera_view_render_gpu_fn = nullptr;
-ImageProcessRenderMaterialFn image_process_render_material_fn = nullptr;
-ImageProcessRenderMaterialFreeFn image_process_render_material_free_fn = nullptr;
+ImageProcessOffscreenFreeFn image_process_offscreen_free_fn = nullptr;
 
 void image_process_clear_session_caches()
 {
+  if (compositor::StaticCacheManager *&cache = image_process_persistent_cache_ptr();
+      cache != nullptr)
+  {
+    cache->free();
+    delete cache;
+    cache = nullptr;
+  }
   nodes::node_image_shadertoy_cc::free_session_caches();
   nodes::node_image_wrangle_cc::free_session_caches();
+  nodes::node_image_fft_cc::free_session_caches();
+  nodes::node_image_rasterize_geometry_cc::free_session_caches();
+  nodes::node_image_cache_cc::free_session_caches();
+  nodes::node_image_ocean_evaluate_cc::free_session_caches();
+  nodes::node_image_write_at_pixel_cc::free_session_caches();
+  gte_free_compute_shader_cache();
+  nodes::image_sim_zone::free_session_caches();
   nodes::image_points::clear_session_geometry_caches();
-  if (image_process_render_material_free_fn) {
-    image_process_render_material_free_fn();
+  nodes::image_geometry_cache::clear_all_caches();
+  if (image_process_offscreen_free_fn) {
+    image_process_offscreen_free_fn();
   }
 }
 
 namespace {
 
 using namespace compositor;
+
+static const ComputeContext *find_image_viewer_context(const bNodeTree &tree,
+                                                       const bNodeInstanceKey key,
+                                                       const bNodeInstanceKey target,
+                                                       const ComputeContext &context,
+                                                       bke::ComputeContextCache &cache,
+                                                       Set<const bNodeTree *> &parents)
+{
+  tree.ensure_topology_cache();
+  if (key.value == target.value) {
+    for (const bNode *viewer : tree.nodes_by_type("ImageNodeViewer"_ustr)) {
+      if (viewer->flag & NODE_DO_OUTPUT && !viewer->is_muted()) {
+        return &context;
+      }
+    }
+    return nullptr;
+  }
+  if (!parents.add(&tree)) {
+    return nullptr;
+  }
+  const ComputeContext *found = nullptr;
+  for (const bNode *group : tree.group_nodes()) {
+    if (!group->id || group->is_muted()) {
+      continue;
+    }
+    const bNodeTree &child = *id_cast<const bNodeTree *>(group->id);
+    const ComputeContext &child_context = cache.for_group_node(&context, group->identifier, &tree);
+    found = find_image_viewer_context(
+        child, bke::node_instance_key(key, &tree, group), target, child_context, cache, parents);
+    if (found) {
+      break;
+    }
+  }
+  parents.remove(&tree);
+  return found;
+}
 
 /* IMAGE_NODES_MVP: evaluation context that prefers GPU and captures viewer pixels. */
 class ImageNodesContext : public Context {
@@ -94,6 +307,7 @@ class ImageNodesContext : public Context {
   bNodeTree &node_tree_;
   int2 resolution_;
   const ComputeContext *active_compute_context_ = nullptr;
+  const bool viewer_only_;
   bool gpu_supported_ = true;
   Vector<std::unique_ptr<Result>> owned_inputs_;
   nodes::eval_log::NodesEvalLog *eval_log_ = nullptr;
@@ -105,12 +319,14 @@ class ImageNodesContext : public Context {
                     Scene &scene,
                     bNodeTree &node_tree,
                     const int2 resolution,
-                    nodes::eval_log::NodesEvalLog *eval_log)
+                    nodes::eval_log::NodesEvalLog *eval_log,
+                    const bool viewer_only)
       : Context(cache_manager, compute_context_cache),
         bmain_(bmain),
         scene_(scene),
         node_tree_(node_tree),
         resolution_(math::max(resolution, int2(1))),
+        viewer_only_(viewer_only),
         eval_log_(eval_log)
   {
     active_compute_context_ = &compute_context_cache.for_data_block(nullptr, scene.id);
@@ -143,6 +359,10 @@ class ImageNodesContext : public Context {
 
   bool use_gpu() const override
   {
+    const char *force_cpu = std::getenv("GTE_FORCE_CPU");
+    if (force_cpu != nullptr && force_cpu[0] == '1') {
+      return false;
+    }
     /* GPU-primary path, but never report GPU if the context was dropped (TexturePool::get()
      * would then dereference a null GPUContext at offset ~0x230). */
     return gpu_supported_ && GPU_context_active_get() != nullptr;
@@ -155,8 +375,8 @@ class ImageNodesContext : public Context {
 
   SideEffectOutputTypes needed_side_effect_output_types() const override
   {
-    return SideEffectOutputTypes::ViewerNode | SideEffectOutputTypes::FileOutputNode |
-           SideEffectOutputTypes::NodePreviews;
+    const auto viewer = SideEffectOutputTypes::ViewerNode | SideEffectOutputTypes::NodePreviews;
+    return viewer_only_ ? viewer : viewer | SideEffectOutputTypes::FileOutputNode;
   }
 
   const ComputeContext *viewer_compute_context() const override
@@ -171,46 +391,54 @@ class ImageNodesContext : public Context {
 
   void write_viewer(Result &viewer_result) override
   {
-    /* Same Viewer image as the compositor so the node editor backdrop displays results.
-     *
-     * Pure GPU path (GPU_texture_copy), matching render/intern/compositor.cc
-     * #write_viewer_image. The old download-to-CPU + per-pixel blit + re-upload stalled the
-     * UI on every Viewer cook (seconds at 1024²+). Image Output → shader without the editor
-     * open felt fine because that path did not hit this hot loop every refresh.
-     *
-     * Scale / Rotate / Translate / Transform only mutate the domain matrix (lazy) — realize
-     * onto the compositing domain before writing so those nodes affect the backdrop. */
+    const Domain canvas = this->get_compositing_domain();
+    const auto mode = nodes::image_backdrop_mode(node_tree_);
     Result *result_to_write = &viewer_result;
     SimpleOperation *realization_operation = nullptr;
     Result realize_input = this->create_result(viewer_result.type(), viewer_result.precision());
+    std::optional<Domain> placed_input;
 
     if (!viewer_result.is_single_value() && viewer_result.is_allocated()) {
+      placed_input = nodes::image_preview_canvas_input(viewer_result.domain(), canvas, mode);
+    }
+
+    if (placed_input && !Domain::is_equal(*placed_input, canvas)) {
+      realize_input.share_data(viewer_result);
+      Domain &input_domain = realize_input.domain();
+      input_domain = *placed_input;
+      if (input_domain.realization_options.interpolation != Interpolation::Nearest) {
+        /* Remove the realizer's centering correction: the origin alignment already places
+         * texel centers correctly when source and canvas have different parity. */
+        const int2 parity = int2(input_domain.data_size.x ^ canvas.data_size.x,
+                                 input_domain.data_size.y ^ canvas.data_size.y);
+        input_domain.transformation = math::translate(
+            input_domain.transformation, float2(parity.x & 1, parity.y & 1) * 0.5f);
+      }
       const InputDescriptor input_descriptor = {viewer_result.type(),
                                                 InputRealizationMode::OperationDomain};
       realization_operation = RealizeOnDomainOperation::construct_if_needed(
-          *this, viewer_result, input_descriptor, this->get_compositing_domain());
+          *this, realize_input, input_descriptor, canvas);
       if (realization_operation) {
-        realize_input.share_data(viewer_result);
         realization_operation->map_input_to_result(&realize_input);
         realization_operation->evaluate();
         result_to_write = &realization_operation->get_result();
+      }
+      else {
+        realize_input.release();
       }
     }
 
     Image *image = BKE_image_ensure_viewer(&bmain_, IMA_TYPE_COMPOSITE, "Viewer Node");
 
-    /* Prefer result size after realization (matches compositor viewer). Fall back to the
-     * Image Process compositing domain when the result is a single value. */
-    int2 size = math::max(this->get_compositing_domain().data_size, int2(1));
-    if (!result_to_write->is_single_value() && result_to_write->is_allocated()) {
-      size = math::max(int2(1), result_to_write->domain().data_size);
-    }
+    const int2 size = canvas.data_size;
 
     ImageUser image_user = {nullptr};
     BLI_thread_lock(LOCK_DRAW_IMAGE);
 
     void *lock = nullptr;
     ImBuf *image_buffer = BKE_image_acquire_ibuf_gpu(image, &image_user, &lock);
+    nodes::image_preview_set_outline(
+        *image_buffer, placed_input ? &*placed_input : nullptr, canvas);
 
     if (int2(image_buffer->x, image_buffer->y) != size) {
       IMB_free_byte_pixels(image_buffer);
@@ -338,6 +566,11 @@ class ImageNodesContext : public Context {
       case ResultType::Bool:
         result.set_single_value(static_cast<bNodeSocketValueBoolean *>(data)->value != 0);
         break;
+      case ResultType::String: {
+        const auto *value = static_cast<bNodeSocketValueString *>(data);
+        result.set_single_value(std::string(value->value ? value->value : ""));
+        break;
+      }
       case ResultType::Float2: {
         const float *v = static_cast<bNodeSocketValueVector *>(data)->value;
         result.set_single_value(float2(v[0], v[1]));
@@ -373,22 +606,44 @@ class ImageNodesContext : public Context {
     }
   }
 
+  void pin_tree_recursive(bNodeTree &tree, Set<bNodeTree *> &visited)
+  {
+    if (!visited.add(&tree)) {
+      return;
+    }
+    for (bNode &node : tree.nodes) {
+      if (node.runtime != nullptr) {
+        node.runtime->owner_tree = &tree;
+      }
+      bke::node_declaration_ensure(tree, node);
+      if (node.is_group() && node.id && GS(node.id->name) == ID_NT) {
+        bNodeTree &child = *reinterpret_cast<bNodeTree *>(node.id);
+        if (child.type == NTREE_IMAGE && !ID_IS_LINKED(&child.id)) {
+          pin_tree_recursive(child, visited);
+        }
+      }
+    }
+    tree.runtime->topology_cache_mutex.tag_dirty();
+    tree.ensure_topology_cache();
+    tree.ensure_interface_cache();
+    for (bNode &node : tree.nodes) {
+      if (node.runtime != nullptr) {
+        node.runtime->owner_tree = &tree;
+      }
+    }
+  }
+
   void evaluate()
   {
     using namespace blender::compositor;
     /* Python `tree.evaluate()` can run before the node tree update flushes. Force a
-     * topology rebuild so compositor socket iterators are not stale. */
-    for (bNode &node : node_tree_.nodes) {
-      if (node.runtime != nullptr) {
-        node.runtime->owner_tree = &node_tree_;
-      }
-      /* Shader textures (Noise / Voronoi / …) need Normalized UV implicit inputs.
-       * Python `tree.evaluate()` can run before a full ntree update rebuilt declarations. */
-      bke::node_declaration_ensure(node_tree_, node);
+     * topology rebuild so compositor socket iterators are not stale.
+     * Skip during nested TimeShift capture so we never invalidate the outer evaluator's
+     * active topology cache on the same thread. */
+    if (compositor::image_process_timeshift_capture_node_id() == 0) {
+      Set<bNodeTree *> visited_trees;
+      this->pin_tree_recursive(node_tree_, visited_trees);
     }
-    node_tree_.runtime->topology_cache_mutex.tag_dirty();
-    node_tree_.ensure_topology_cache();
-    node_tree_.ensure_interface_cache();
     /* ensure_topology_cache only writes owner_tree for nodes_by_id. Python-added zone
      * nodes can miss that map; pin every ListBase node so pass-through can key caches. */
     compositor::image_process_set_cook_tree_session_uid(node_tree_.id.session_uid);
@@ -398,13 +653,19 @@ class ImageNodesContext : public Context {
       }
     }
 
-    const bke::DataBlockComputeContext base_compute_context(nullptr, scene_.id);
+    const ComputeContext &base_compute_context = *active_compute_context_;
+    const bNodeInstanceKey base_key = bke::NODE_INSTANCE_KEY_BASE;
+    const bNodeInstanceKey target = node_tree_.active_viewer_key;
+    if (target.value != base_key.value && target.value != 0) {
+      Set<const bNodeTree *> parents;
+      if (const ComputeContext *viewer = find_image_viewer_context(
+              node_tree_, base_key, target, base_compute_context, this->compute_context_cache(), parents))
+      {
+        active_compute_context_ = viewer;
+      }
+    }
     /* Evaluate viewers and File Output (named Image datablock) nodes. */
-    NodeGroupOperation node_group_operation(
-        *this,
-        node_tree_,
-        NodeGroupOutputTypes::ViewerNode | NodeGroupOutputTypes::FileOutputNode,
-        base_compute_context);
+    NodeGroupOperation node_group_operation(*this, node_tree_, base_compute_context);
 
     for (const bNodeTreeInterfaceSocket *input_socket : node_tree_.interface_inputs()) {
       const ResultType type = get_node_interface_socket_result_type(*input_socket);
@@ -437,17 +698,364 @@ Vector<IndexRange> image_process_checkpoint_frame_ranges()
   return compositor::image_process_sim_checkpoint_frame_ranges();
 }
 
+Vector<int2> get_cached_frames_for_tree(const bNodeTree &ntree)
+{
+  Vector<int2> intervals;
+  for (const int2 &iv : node_image_cache_cc::get_cache_node_frame_ranges(ntree)) {
+    if (iv.x <= iv.y) {
+      intervals.append(iv);
+    }
+  }
+  for (const int2 &iv : image_sim_zone::get_sim_cached_frame_ranges(ntree)) {
+    if (iv.x <= iv.y) {
+      intervals.append(iv);
+    }
+  }
+  if (intervals.is_empty()) {
+    return intervals;
+  }
+  std::sort(intervals.begin(), intervals.end(), [](const int2 &a, const int2 &b) {
+    return a.x != b.x ? a.x < b.x : a.y < b.y;
+  });
+  Vector<int2> merged;
+  for (const int2 &iv : intervals) {
+    if (merged.is_empty() || iv.x > merged.last().y + 1) {
+      merged.append(iv);
+    }
+    else {
+      merged.last().y = std::max(merged.last().y, iv.y);
+    }
+  }
+  return merged;
+}
+
 }  // namespace nodes
 
-bool ntreeImageNodesEvaluate(
-    Main &bmain, Scene &scene, bNodeTree &ntree, bool *r_used_gpu, const int2 resolution)
+static bool image_node_is_sim_zone_output(const bNode &node)
 {
+  return node.is_type("ImageNodePyroSimOutput"_ustr) ||
+         node.is_type("ImageNodeFlowSimOutput"_ustr) ||
+         node.is_type("ImageNodeReactionDiffusionOutput"_ustr) ||
+         node.is_type("ImageNodeRippleOutput"_ustr) ||
+         node.is_type("GeometryNodeSimulationOutput"_ustr);
+}
+
+static bool image_group_has_sim_zone(const bNodeTree &ntree, Set<const bNodeTree *> &visited)
+{
+  if (!visited.add(&ntree)) {
+    return false;
+  }
+  ntree.ensure_topology_cache();
+  for (const bNode *node : ntree.all_nodes()) {
+    if (!node || node->is_muted()) {
+      continue;
+    }
+    if (image_node_is_sim_zone_output(*node)) {
+      return true;
+    }
+    if (node->is_group() && node->id && GS(node->id->name) == ID_NT) {
+      const bNodeTree &child = *reinterpret_cast<const bNodeTree *>(node->id);
+      if (child.type == NTREE_IMAGE && image_group_has_sim_zone(child, visited)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+static bool image_tree_contains_uid(const bNodeTree &ntree,
+                                    const uint target_uid,
+                                    Set<const bNodeTree *> &visited)
+{
+  if (ntree.id.session_uid == target_uid) {
+    return true;
+  }
+  if (!visited.add(&ntree)) {
+    return false;
+  }
+  ntree.ensure_topology_cache();
+  for (const bNode *group : ntree.group_nodes()) {
+    if (!group->is_muted() && group->id && GS(group->id->name) == ID_NT) {
+      const bNodeTree &child = *reinterpret_cast<const bNodeTree *>(group->id);
+      if (child.type == NTREE_IMAGE && image_tree_contains_uid(child, target_uid, visited)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+static Vector<int> image_active_output_terminals(const bNodeTree &ntree, const bool viewer_only)
+{
+  ntree.ensure_topology_cache();
+  Vector<int> ids;
+  for (const bNode *node : ntree.all_nodes()) {
+    if (!node || node->is_muted()) {
+      continue;
+    }
+    const bool is_viewer = node->is_type("ImageNodeViewer"_ustr) ||
+                           node->is_type("CompositorNodeViewer"_ustr);
+    const bool is_output = node->is_type("ImageNodeFileOutput"_ustr) ||
+                           node->is_type("CompositorNodeOutputFile"_ustr) ||
+                           node->is_type("ImageNodeBakeImage"_ustr);
+    if (is_viewer && (node->flag & NODE_DO_OUTPUT) != 0) {
+      ids.append(node->identifier);
+    }
+    else if (!viewer_only && is_output) {
+      ids.append(node->identifier);
+    }
+  }
+  return ids;
+}
+
+/** True ONLY when at least one unmuted Simulation Zone output is demanded by `terminals`. */
+static bool image_terminals_demand_sim_zone(const bNodeTree &ntree, const Span<int> terminals)
+{
+  if (terminals.is_empty()) {
+    return false;
+  }
+  ntree.ensure_topology_cache();
+  Stack<const bNode *> stack;
+  Set<const bNode *> visited;
+  Set<const bNodeTree *> visited_groups;
+
+  for (const int id : terminals) {
+    if (const bNode *node = ntree.node_by_id(id)) {
+      stack.push(node);
+    }
+  }
+
+  while (!stack.is_empty()) {
+    const bNode *node = stack.pop();
+    if (!node || !visited.add(node) || node->is_muted()) {
+      continue;
+    }
+    if (image_node_is_sim_zone_output(*node)) {
+      return true;
+    }
+    if (node->is_group() && node->id && GS(node->id->name) == ID_NT) {
+      const bNodeTree &group = *reinterpret_cast<const bNodeTree *>(node->id);
+      if (group.type == NTREE_IMAGE && image_group_has_sim_zone(group, visited_groups)) {
+        return true;
+      }
+    }
+    for (const bNodeSocket *input : node->input_sockets()) {
+      if (!input->is_available()) {
+        continue;
+      }
+      for (const bNodeSocket *from : input->logically_linked_sockets()) {
+        stack.push(&from->owner_node());
+      }
+    }
+  }
+  return false;
+}
+
+static bool image_node_is_time_dependent_type(const bNode &node)
+{
+  return node.is_type("GeometryNodeSimulationInput"_ustr) ||
+         node.is_type("GeometryNodeSimulationOutput"_ustr) ||
+         node.is_type("ImageNodePyroSimInput"_ustr) ||
+         node.is_type("ImageNodePyroSimOutput"_ustr) ||
+         node.is_type("ImageNodeFlowSimInput"_ustr) ||
+         node.is_type("ImageNodeFlowSimOutput"_ustr) ||
+         node.is_type("ImageNodeReactionDiffusionInput"_ustr) ||
+         node.is_type("ImageNodeReactionDiffusionOutput"_ustr) ||
+         node.is_type("ImageNodeRippleInput"_ustr) ||
+         node.is_type("ImageNodeRippleOutput"_ustr) ||
+         node.is_type("ImageNodeSceneTime"_ustr) ||
+         node.is_type("ImageNodeSceneFrame"_ustr) || /* alias of Scene Time */
+         node.is_type("ImageNodeTimeShift"_ustr) ||
+         node.is_type("ImageNodeCache"_ustr) ||
+         node.is_type("ImageNodeShaderToy"_ustr) || /* iTime from Scene Time */
+         node.is_type("ImageNodeCameraView"_ustr) || /* per-frame camera offscreen */
+         node.is_type("GeometryNodeInputSceneTime"_ustr) ||
+         node.is_type("CompositorNodeSceneTime"_ustr) ||
+         node.is_type("CompositorNodeTime"_ustr) ||
+         node.is_type("CompositorNodeMovieClip"_ustr) ||
+         node.is_type("CompositorNodeTrackPos"_ustr) ||
+         node.is_type("CompositorNodeStabilize"_ustr) ||
+         node.is_type("CompositorNodePlaneTrackDeform"_ustr) ||
+         node.is_type("CompositorNodeMovieDistortion"_ustr) ||
+         node.is_type("CompositorNodeKeyingScreen"_ustr);
+}
+
+static bool image_group_needs_frame(const bNodeTree &ntree, Set<const bNodeTree *> &visited)
+{
+  if (!visited.add(&ntree)) {
+    return false;
+  }
+  if (BKE_animdata_id_is_animated(&ntree.id)) {
+    return true;
+  }
+  ntree.ensure_topology_cache();
+  for (const bNode *node : ntree.all_nodes()) {
+    if (node->is_muted()) {
+      continue;
+    }
+    if (image_node_is_time_dependent_type(*node)) {
+      return true;
+    }
+    if ((node->is_group() || node->is_type("ImageNodeImportGeo"_ustr) ||
+         node->is_type("ImageNodeImportPoints"_ustr)) &&
+        node->id && GS(node->id->name) == ID_NT &&
+        image_group_needs_frame(*reinterpret_cast<const bNodeTree *>(node->id), visited))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** True when walking backward from `terminal` hits a time-dependent node (or animated tree). */
+static bool image_terminal_demand_needs_frame(const bNodeTree &ntree, const bNode &terminal)
+{
+  ntree.ensure_topology_cache();
+  if (BKE_animdata_id_is_animated(&ntree.id)) {
+    return true;
+  }
+
+  Stack<const bNode *> stack;
+  Set<const bNode *> visited;
+  Set<const bNodeTree *> visited_groups;
+  stack.push(&terminal);
+
+  while (!stack.is_empty()) {
+    const bNode *node = stack.pop();
+    if (!visited.add(node) || node->is_muted()) {
+      continue;
+    }
+
+    if (image_node_is_time_dependent_type(*node)) {
+      return true;
+    }
+
+    if ((node->is_group() || node->is_type("ImageNodeImportGeo"_ustr) ||
+         node->is_type("ImageNodeImportPoints"_ustr)) &&
+        node->id && GS(node->id->name) == ID_NT)
+    {
+      /* Group bodies and referenced GeometryNodeTrees can contain time dependencies too. */
+      const bNodeTree &group = *reinterpret_cast<const bNodeTree *>(node->id);
+      if (image_group_needs_frame(group, visited_groups)) {
+        return true;
+      }
+    }
+
+    for (const bNodeSocket *input : node->input_sockets()) {
+      if (!input->is_available()) {
+        continue;
+      }
+      for (const bNodeSocket *from : input->logically_linked_sockets()) {
+        stack.push(&from->owner_node());
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Terminals (Viewer / Image Output) whose demand path needs the scene frame.
+ * Used for partial frame cooks so Fluid preview does not re-evaluate independent modules.
+ */
+Vector<int> ntreeImageNodesFrameCookTerminals(const bNodeTree &ntree)
+{
+  ntree.ensure_topology_cache();
+  Vector<int> ids;
+  for (const bNode *node : ntree.all_nodes()) {
+    const bool is_viewer = node->is_type("ImageNodeViewer"_ustr) ||
+                           node->is_type("CompositorNodeViewer"_ustr);
+    const bool is_output = node->is_type("ImageNodeFileOutput"_ustr) ||
+                           node->is_type("CompositorNodeOutputFile"_ustr) ||
+                           node->is_type("ImageNodeBakeImage"_ustr);
+    if (node->is_muted() || (!is_viewer && !is_output) ||
+        (is_viewer && (node->flag & NODE_DO_OUTPUT) == 0))
+    {
+      continue;
+    }
+    if (image_terminal_demand_needs_frame(ntree, *node)) {
+      ids.append(node->identifier);
+    }
+  }
+  return ids;
+}
+
+bool image_nodes_eval_timeshift_subgraph(Main &bmain,
+                                         Scene &scene,
+                                         bNodeTree &ntree,
+                                         const int target_frame,
+                                         const int2 resolution,
+                                         const int capture_node_id)
+{
+  if (ntree.type != NTREE_IMAGE || capture_node_id == 0) {
+    return false;
+  }
+  const int saved_cfra = scene.r.cfra;
+  const int saved_capture = compositor::image_process_timeshift_capture_node_id();
+  struct RestoreGuard {
+    Scene &sc;
+    int cfra;
+    int cap;
+    ~RestoreGuard()
+    {
+      sc.r.cfra = cfra;
+      compositor::image_process_set_timeshift_capture_node_id(cap);
+    }
+  } guard{scene, saved_cfra, saved_capture};
+
+  scene.r.cfra = target_frame;
+  compositor::image_process_set_timeshift_capture_node_id(capture_node_id);
+
+  compositor::StaticCacheManager &cache_manager = image_process_persistent_cache();
+  bke::ComputeContextCache compute_context_cache;
+  ImageNodesContext context(cache_manager,
+                            compute_context_cache,
+                            bmain,
+                            scene,
+                            ntree,
+                            resolution,
+                            nullptr,
+                            false);
+  context.set_gpu_supported(DRW_gpu_context_is_enabled());
+  context.evaluate();
+  return true;
+}
+
+static bool image_process_input_skip_predicate(const compositor::Context &context,
+                                               const bNode &node,
+                                               const bNodeSocket &input)
+{
+  if (node.is_type("ImageNodeCache"_ustr)) {
+    return nodes::node_image_cache_cc::should_skip_upstream_image_input(
+        context, node, input.identifier);
+  }
+  if (StringRef(input.identifier) != "Image") {
+    return false;
+  }
+  if (node.is_type("ImageNodeTimeShift"_ustr)) {
+    return nodes::node_image_time_shift_cc::should_skip_upstream_image_input(context, node);
+  }
+  return false;
+}
+
+bool ntreeImageNodesEvaluate(Main &bmain,
+                             Scene &scene,
+                             bNodeTree &ntree,
+                             bool *r_used_gpu,
+                             const int2 resolution,
+                             const bool profile_gpu,
+                             const bool viewer_only)
+{
+  compositor::image_process_set_input_skip_fn(image_process_input_skip_predicate);
   if (ntree.type != NTREE_IMAGE) {
     if (r_used_gpu) {
       *r_used_gpu = false;
     }
     return false;
   }
+
+  /* Keep the last domain when the editor is switched away or its area is closed. */
+  ntree.runtime->image_process_resolution = math::max(resolution, int2(1));
 
   /* Nested multi-frame sim fill must not re-enter fill logic. */
   static thread_local int sim_fill_depth = 0;
@@ -456,17 +1064,16 @@ bool ntreeImageNodesEvaluate(
   bool used_gpu = false;
 
   auto cook_once = [&](nodes::eval_log::NodesEvalLog *eval_log) {
-    nodes::image_points::PointsGeometryCache points_cache;
-    nodes::image_points::StampAttrMapsCache stamp_attr_cache;
-    nodes::image_points::StampAttrGpuCache stamp_attr_gpu_cache;
-    nodes::image_points::set_active_cache(&points_cache);
-    nodes::image_points::set_active_stamp_attr_cache(&stamp_attr_cache);
-    nodes::image_points::set_active_stamp_attr_gpu_cache(&stamp_attr_gpu_cache);
-
-    StaticCacheManager cache_manager;
+    StaticCacheManager &cache_manager = image_process_persistent_cache();
     bke::ComputeContextCache compute_context_cache;
-    ImageNodesContext context(
-        cache_manager, compute_context_cache, bmain, scene, ntree, resolution, eval_log);
+    ImageNodesContext context(cache_manager,
+                              compute_context_cache,
+                              bmain,
+                              scene,
+                              ntree,
+                              resolution,
+                              eval_log,
+                              viewer_only);
 
     DRW_gpu_context_enable();
     const bool gpu_enabled = DRW_gpu_context_is_enabled();
@@ -474,46 +1081,169 @@ bool ntreeImageNodesEvaluate(
 
     /* Fresh sim input snapshots each cook so Output→Input feedback is not skipped. */
     compositor::image_process_prepare_cook();
+    nodes::image_sim_zone::prepare_cook();
 
+    Vector<std::string> output_names;
+    auto *previous_output_names = active_output_names;
+    active_output_names = &output_names;
+    const bool previous_profile = compositor::image_process_profile_gpu;
+    compositor::image_process_profile_gpu = profile_gpu && eval_log;
     context.evaluate();
+    compositor::image_process_profile_gpu = previous_profile;
+    active_output_names = previous_output_names;
+    io::serialize::ArrayValue names;
+    for (const std::string &name : output_names) names.append_str(name);
+    std::ostringstream names_json;
+    io::serialize::JsonFormatter().serialize(names_json, names);
+    ntree.runtime->image_output_names_json = names_json.str();
     used_gpu = context.use_gpu();
 
-    nodes::image_points::set_active_stamp_attr_gpu_cache(nullptr);
-    nodes::image_points::set_active_stamp_attr_cache(nullptr);
-    nodes::image_points::set_active_cache(nullptr);
-    stamp_attr_gpu_cache.clear();
-    stamp_attr_cache.clear();
-    points_cache.clear();
-
+    /* Preserve compiled compute shaders across different ImageNodeTrees so cooking tree B never
+     * evicts and forces recompilation of shaders used by tree A. */
+    compositor::CachedShaderContainer saved_shaders;
+    std::swap(cache_manager.cached_shaders, saved_shaders);
     cache_manager.reset();
+    std::swap(cache_manager.cached_shaders, saved_shaders);
     if (gpu_enabled) {
       gpu::TexturePool::get().reset();
     }
     DRW_gpu_context_disable();
   };
 
-  /* Timeshift-style fill: scrub outside dense cache seeks nearest checkpoint, then cooks
-   * intermediate frames forward to the target (see Geometry Nodes Time Shift fill).
+  /* Multi-frame catch-up (start_frame -> target_frame) is STRICTLY restricted to active,
+   * demanded Simulation Zones. Normal non-simulation trees always evaluate only `target_frame`
+   * in a single pass with zero catch-up loop or progress bar.
    *
    * NEVER fill while Paint Edit is force-scheduling a single Paint node — fill can re-cook
-   * up to 64 frames and blocks Enter Paint (Rasterize/Fluid trees feel frozen). */
+   * up to 64 frames and blocks Enter Paint. */
   if (sim_fill_depth == 0 && !compositor::image_process_paint_force_schedule_active()) {
-    const int resume = compositor::image_process_sim_resume_frame(ntree, target_frame);
-    if (resume < target_frame) {
-      sim_fill_depth++;
-      compositor::image_process_set_fluid_scrub_fill(true);
-      for (int frame = resume; frame < target_frame; frame++) {
-        scene.r.cfra = frame;
-        cook_once(nullptr);
+    const bool caller_filtered = compositor::image_process_terminal_filter_active();
+    Vector<int> active_terminals;
+    Span<int> demand_terminals;
+    if (caller_filtered) {
+      demand_terminals = compositor::image_process_terminal_filter_get();
+    }
+    else {
+      active_terminals = image_active_output_terminals(ntree, viewer_only);
+      if (compositor::image_process_cache_bake_active()) {
+        const uint bake_uid = compositor::image_process_cache_bake_tree_session_uid();
+        const int bake_id = compositor::image_process_cache_bake_node_identifier();
+        if (bake_uid == ntree.id.session_uid) {
+          if (!active_terminals.contains(bake_id)) {
+            active_terminals.append(bake_id);
+          }
+        }
+        else {
+          /* Include group nodes whose subtree holds the active Cache bake target. */
+          for (const bNode *group : ntree.group_nodes()) {
+            if (!group->is_muted() && group->id && GS(group->id->name) == ID_NT) {
+              const bNodeTree &child = *reinterpret_cast<const bNodeTree *>(group->id);
+              Set<const bNodeTree *> visited_sub;
+              if (child.type == NTREE_IMAGE &&
+                  image_tree_contains_uid(child, bake_uid, visited_sub) &&
+                  !active_terminals.contains(group->identifier))
+              {
+                active_terminals.append(group->identifier);
+              }
+            }
+          }
+        }
       }
-      compositor::image_process_set_fluid_scrub_fill(false);
-      scene.r.cfra = target_frame;
-      sim_fill_depth--;
+      demand_terminals = active_terminals.as_span();
+    }
+
+    if (image_terminals_demand_sim_zone(ntree, demand_terminals)) {
+      if (!caller_filtered) {
+        compositor::image_process_set_terminal_filter(active_terminals);
+      }
+      const int resume = nodes::image_sim_zone::sim_resume_frame(ntree, scene, target_frame);
+      if (!caller_filtered) {
+        compositor::image_process_clear_terminal_filter();
+      }
+      if (resume < target_frame) {
+        bool sim_fill_aborted = false;
+        sim_fill_depth++;
+        G.is_break = false;
+
+        const int total_steps = std::max(1, target_frame - resume + 1);
+        int last_solved_frame = resume - 1;
+        const bool interactive_ui = !G.background && BLI_thread_is_main();
+
+        BLI_SCOPED_DEFER([&]() {
+          sim_fill_depth--;
+          if (interactive_ui) {
+            WM_statusbar_progress_clear(&bmain);
+            for (wmWindowManager &wm : bmain.wm) {
+              for (wmWindow &win : wm.windows) {
+                WM_cursor_modal_restore(&win);
+              }
+            }
+          }
+        });
+
+        for (int frame = resume; frame < target_frame; frame++) {
+          if (interactive_ui) {
+            const float progress = float(frame - resume) / float(total_steps);
+            char label[128];
+            SNPRINTF_UTF8(label, "Simulating Frame %d / %d (ESC to Cancel)", frame, target_frame);
+            WM_statusbar_progress_set(&bmain, label, progress);
+            for (wmWindowManager &wm : bmain.wm) {
+              for (wmWindow &win : wm.windows) {
+                WM_cursor_time(&win, frame);
+              }
+            }
+            if (WM_event_check_escape()) {
+              sim_fill_aborted = true;
+              break;
+            }
+          }
+          else if (G.is_break) {
+            sim_fill_aborted = true;
+            break;
+          }
+
+          scene.r.cfra = frame;
+          cook_once(nullptr);
+          last_solved_frame = frame;
+
+          if ((interactive_ui && WM_event_check_escape()) || G.is_break) {
+            sim_fill_aborted = true;
+            break;
+          }
+        }
+
+        if (sim_fill_aborted) {
+          G.is_break = false;
+          scene.r.cfra = (last_solved_frame >= resume) ? last_solved_frame : resume;
+        }
+        else {
+          if (interactive_ui) {
+            const float progress = float(total_steps - 1) / float(total_steps);
+            char label[128];
+            SNPRINTF_UTF8(
+                label, "Simulating Frame %d / %d (ESC to Cancel)", target_frame, target_frame);
+            WM_statusbar_progress_set(&bmain, label, progress);
+          }
+          scene.r.cfra = target_frame;
+        }
+        if (interactive_ui) {
+          WM_main_add_notifier(NC_SCENE | ND_FRAME, &scene);
+        }
+      }
     }
   }
 
-  /* Fresh log for the final (view) cook so timings match the latest evaluation. */
+  /* Fresh log for the final (view) cook so timings match the latest evaluation.
+   * For partial terminal-filtered cooks, chain the previous log so unaffected Viewers keep
+   * their on-node preview thumbnails. */
   auto eval_log = std::make_unique<nodes::eval_log::NodesEvalLog>();
+  if ((viewer_only || compositor::image_process_terminal_filter_active()) &&
+      ntree.runtime->image_process_eval_log)
+  {
+    eval_log->set_base_log(std::shared_ptr<nodes::eval_log::NodesEvalLog>(
+                               std::move(ntree.runtime->image_process_eval_log)),
+                           true);
+  }
   cook_once(eval_log.get());
 
   /* Publish log for Node Editor timing overlay (SN_OVERLAY_SHOW_TIMINGS). */
@@ -529,6 +1259,117 @@ bool ntreeImageNodesEvaluate(
   }
 
   return true;
+}
+
+static void evaluate_node_tree_animdata_recursive(bNodeTree &ntree,
+                                                const AnimationEvalContext &anim_ctx,
+                                                Set<bNodeTree *> &visited)
+{
+  if (!visited.add(&ntree)) {
+    return;
+  }
+  if (ntree.adt) {
+    BKE_animsys_evaluate_animdata(&ntree.id, ntree.adt, &anim_ctx, ADT_RECALC_ALL, false);
+  }
+  ntree.ensure_topology_cache();
+  for (const bNode *node : ntree.all_nodes()) {
+    if (node->is_group() && node->id && GS(node->id->name) == ID_NT) {
+      bNodeTree *sub = reinterpret_cast<bNodeTree *>(node->id);
+      if (!ID_IS_LINKED(&sub->id)) {
+        evaluate_node_tree_animdata_recursive(*sub, anim_ctx, visited);
+      }
+    }
+  }
+}
+
+int ntreeImageNodesBakeFrameRange(Main &bmain,
+                                  Scene &scene,
+                                  bNodeTree &ntree,
+                                  const int start_frame,
+                                  const int end_frame_in,
+                                  const int2 resolution,
+                                  const char *label_prefix)
+{
+  if (ntree.type != NTREE_IMAGE) {
+    return 0;
+  }
+  const int end_frame = std::max(start_frame, end_frame_in);
+  const int total_frames = end_frame - start_frame + 1;
+  const int saved_cfra = scene.r.cfra;
+  const float saved_subframe = scene.r.subframe;
+  const bool interactive_ui = !G.background && BLI_thread_is_main();
+  const char *prefix = (label_prefix && label_prefix[0]) ? label_prefix : "Baking Cache";
+
+  ViewLayer *vl = scene.view_layers.first();
+  Depsgraph *depsgraph = vl ? BKE_scene_ensure_depsgraph(&bmain, &scene, vl) : nullptr;
+  auto step_frame_animation = [&](const int frame, const float subframe) {
+    scene.r.cfra = frame;
+    scene.r.subframe = subframe;
+    BKE_image_editors_update_frame(&bmain, frame);
+    if (depsgraph) {
+      DEG_graph_relations_update(depsgraph);
+      DEG_evaluate_on_framechange(
+          depsgraph, float(frame) + subframe, DEG_EVALUATE_SYNC_WRITEBACK_YES);
+    }
+    const AnimationEvalContext anim_ctx = BKE_animsys_eval_context_construct(
+        depsgraph, float(frame) + subframe);
+    Set<bNodeTree *> visited_trees;
+    evaluate_node_tree_animdata_recursive(ntree, anim_ctx, visited_trees);
+  };
+
+  G.is_break = false;
+  bool aborted = false;
+  int baked_count = 0;
+
+  BLI_SCOPED_DEFER([&]() {
+    step_frame_animation(saved_cfra, saved_subframe);
+    if (aborted) {
+      G.is_break = false;
+    }
+    if (interactive_ui) {
+      WM_statusbar_progress_clear(&bmain);
+      for (wmWindowManager &wm : bmain.wm) {
+        for (wmWindow &win : wm.windows) {
+          WM_cursor_modal_restore(&win);
+        }
+      }
+      WM_main_add_notifier(NC_ANIMATION | ND_ANIMCHAN, nullptr);
+      WM_main_add_notifier(NC_SCENE | ND_FRAME, &scene);
+    }
+  });
+
+  for (int frame = start_frame; frame <= end_frame; frame++) {
+    if (interactive_ui) {
+      const float progress = float(frame - start_frame) / float(total_frames);
+      char label[128];
+      SNPRINTF_UTF8(label, IFACE_("%s Frame %d / %d (ESC to Cancel)"), IFACE_(prefix), frame, end_frame);
+      WM_statusbar_progress_set(&bmain, label, progress);
+      for (wmWindowManager &wm : bmain.wm) {
+        for (wmWindow &win : wm.windows) {
+          WM_cursor_time(&win, frame);
+        }
+      }
+      if (WM_event_check_escape()) {
+        aborted = true;
+        break;
+      }
+    }
+    else if (G.is_break) {
+      aborted = true;
+      break;
+    }
+
+    step_frame_animation(frame, 0.0f);
+    ntreeImageNodesEvaluate(bmain, scene, ntree, nullptr, resolution);
+    baked_count++;
+
+    if ((interactive_ui && WM_event_check_escape()) || G.is_break) {
+      aborted = true;
+      break;
+    }
+  }
+
+  return baked_count;
 }
 
 void ntreeImageNodesEvaluateAll(Main &bmain, Scene *scene, const int2 resolution)
@@ -547,13 +1388,164 @@ void ntreeImageNodesEvaluateAll(Main &bmain, Scene *scene, const int2 resolution
       continue;
     }
     ntree.ensure_topology_cache();
-    /* Skip empty trees. */
+    /* Skip empty trees or pure helper node groups with no Image Output. */
     if (ntree.all_nodes().is_empty()) {
       continue;
     }
+    bool has_file_output = false;
+    for (const bNode *node : ntree.all_nodes()) {
+      if (!node->is_muted() && (node->is_type("ImageNodeFileOutput"_ustr) ||
+                                node->is_type("CompositorNodeOutputFile"_ustr)))
+      {
+        has_file_output = true;
+        break;
+      }
+    }
+    if (!has_file_output) {
+      continue;
+    }
+    const int2 eval_res = (ntree.image_resolution[0] > 0 && ntree.image_resolution[1] > 0) ?
+                              int2(ntree.image_resolution[0], ntree.image_resolution[1]) :
+                          (ntree.runtime && ntree.runtime->image_process_resolution.x > 0 &&
+                           ntree.runtime->image_process_resolution.y > 0) ?
+                              ntree.runtime->image_process_resolution :
+                              resolution;
     bool used_gpu = false;
-    ntreeImageNodesEvaluate(bmain, *scene, ntree, &used_gpu, resolution);
+    ntreeImageNodesEvaluate(bmain, *scene, ntree, &used_gpu, eval_res);
   }
+}
+
+/** Drive simulation and animated outputs independently of node-editor visibility. */
+static void image_process_frame_change_post_cb(Main *bmain,
+                                               PointerRNA **pointers,
+                                               const int num_pointers,
+                                               void * /*arg*/)
+{
+  if (!bmain || num_pointers == 0 || !pointers[0] || !pointers[0]->data) {
+    return;
+  }
+  /* Camera/render nodes can update a depsgraph while cooking. Do not re-enter evaluation. */
+  static thread_local bool is_evaluating = false;
+  if (is_evaluating) {
+    return;
+  }
+  is_evaluating = true;
+  Scene &scene = *static_cast<Scene *>(pointers[0]->data);
+
+  /* Collect ImageNodeTrees currently displayed in any open Node Editor so background/inactive
+   * trees NEVER overwrite the shared "Viewer Node" backdrop while scrubbing or playing! */
+  Set<const bNodeTree *> visible_gte_trees;
+  Set<const bNodeTree *> profiled_gte_trees;
+  for (wmWindowManager &wm : bmain->wm) {
+    for (wmWindow &win : wm.windows) {
+      const bScreen *screen = BKE_workspace_active_screen_get(win.workspace_hook);
+      if (!screen) {
+        continue;
+      }
+      for (const ScrArea &area : screen->areabase) {
+        if (area.spacetype != SPACE_NODE) {
+          continue;
+        }
+        const SpaceNode *snode = reinterpret_cast<const SpaceNode *>(area.spacedata.first());
+        if (snode && snode->nodetree && snode->nodetree->type == NTREE_IMAGE) {
+          visible_gte_trees.add(snode->nodetree);
+          if ((snode->overlay.flag & SN_OVERLAY_SHOW_OVERLAYS) &&
+              (snode->overlay.flag & SN_OVERLAY_SHOW_TIMINGS))
+          {
+            profiled_gte_trees.add(snode->nodetree);
+          }
+        }
+      }
+    }
+  }
+
+  for (bNodeTree &ntree : bmain->nodetrees) {
+    if (ntree.type != NTREE_IMAGE || ID_IS_LINKED(&ntree.id)) {
+      continue;
+    }
+    Vector<int> terminals = ntreeImageNodesFrameCookTerminals(ntree);
+    if (terminals.is_empty()) {
+      continue;
+    }
+    if (!visible_gte_trees.contains(&ntree)) {
+      /* Inactive/hidden tree: ONLY force-evaluate active (unmuted & linked) Image Output
+       * (`ImageNodeFileOutput`) terminals, NEVER Viewers or Simulation Zones alone! */
+      Vector<int> output_terminals;
+      ntree.ensure_topology_cache();
+      for (const int id : terminals) {
+        const bNode *node = ntree.node_by_id(id);
+        if (node && node->is_type("ImageNodeFileOutput"_ustr) && !node->is_muted()) {
+          const bNodeSocket *img_sock = node->input_by_identifier("Image"_ustr);
+          if (img_sock && img_sock->is_available() &&
+              !img_sock->logically_linked_sockets().is_empty())
+          {
+            output_terminals.append(id);
+          }
+        }
+      }
+      terminals = std::move(output_terminals);
+      if (terminals.is_empty()) {
+        continue;
+      }
+    }
+    /* Static/independent outputs must keep their pixels, just as in editor frame refresh. */
+    compositor::image_process_set_terminal_filter(terminals);
+    const int2 frame_res = (ntree.image_resolution[0] > 0 && ntree.image_resolution[1] > 0) ?
+                               int2(ntree.image_resolution[0], ntree.image_resolution[1]) :
+                           (ntree.runtime && ntree.runtime->image_process_resolution.x > 0 &&
+                            ntree.runtime->image_process_resolution.y > 0) ?
+                               ntree.runtime->image_process_resolution :
+                               int2(1024, 1024);
+    const bool profile_gpu = profiled_gte_trees.contains(&ntree);
+    ntreeImageNodesEvaluate(*bmain, scene, ntree, nullptr, frame_res, profile_gpu);
+    compositor::image_process_clear_terminal_filter();
+  }
+  is_evaluating = false;
+}
+
+/** Clear per-session GPU/CPU caches that hold raw node/ID/ImBuf pointers across load or undo. */
+static void image_process_clear_undo_caches()
+{
+  DRW_gpu_context_enable();
+  compositor::CachedShaderContainer saved_shaders;
+  std::swap(image_process_persistent_cache().cached_shaders, saved_shaders);
+  image_process_persistent_cache().free();
+  std::swap(image_process_persistent_cache().cached_shaders, saved_shaders);
+  nodes::node_image_fft_cc::free_session_caches();
+  nodes::node_image_rasterize_geometry_cc::free_session_caches();
+  nodes::node_image_ocean_evaluate_cc::free_session_caches();
+  nodes::node_image_write_at_pixel_cc::free_session_caches();
+  gte_free_compute_shader_cache();
+  nodes::image_sim_zone::free_session_caches();
+  nodes::image_points::clear_session_geometry_caches();
+  nodes::image_geometry_cache::clear_all_caches();
+  compositor::image_process_clear_zone_caches();
+  if (image_process_offscreen_free_fn) {
+    image_process_offscreen_free_fn();
+  }
+  DRW_gpu_context_disable();
+}
+
+static void image_process_save_pre_cb(Main *bmain,
+                                      PointerRNA ** /*pointers*/,
+                                      const int /*num_pointers*/,
+                                      void * /*arg*/)
+{
+  if (!bmain) {
+    return;
+  }
+  nodes::node_image_cache_cc::pack_caches_for_save(*bmain);
+}
+
+static void image_process_save_post_cb(Main *bmain,
+                                       PointerRNA ** /*pointers*/,
+                                       const int /*num_pointers*/,
+                                       void * /*arg*/)
+{
+  if (!bmain) {
+    return;
+  }
+  nodes::node_image_cache_cc::cleanup_packed_caches_after_save(*bmain);
 }
 
 static void image_process_load_post_cb(Main *bmain,
@@ -564,13 +1556,18 @@ static void image_process_load_post_cb(Main *bmain,
   if (!bmain) {
     return;
   }
+  DRW_gpu_context_enable();
+  nodes::node_image_cache_cc::free_session_caches();
+  DRW_gpu_context_disable();
+  image_process_clear_undo_caches();
+  nodes::node_image_cache_cc::unpack_caches_after_load(*bmain);
   /* Defer heavy cooks slightly: LOAD_POST runs before some depsgraph setup, but our evaluate
    * builds its own GPU context. Still safe to cook Image Outputs for shader reuse. */
   ntreeImageNodesEvaluateAll(*bmain, nullptr, int2(1024, 1024));
 }
 
 /** Undo/redo restores node trees but not Image Output pixel buffers written at cook time.
- * Recook so Image datablocks (and materials using them) do not go empty/black. */
+ * Clear stale session caches first, then recook so Image datablocks do not go empty/black. */
 static void image_process_undo_post_cb(Main *bmain,
                                        PointerRNA ** /*pointers*/,
                                        const int /*num_pointers*/,
@@ -579,7 +1576,10 @@ static void image_process_undo_post_cb(Main *bmain,
   if (!bmain) {
     return;
   }
-  ntreeImageNodesEvaluateAll(*bmain, nullptr, int2(1024, 1024));
+  /* Only drop stale GPU/CPU session caches here. Do NOT synchronously re-evaluate every
+   * ImageNodeTree in bmain on Ctrl+Z — open GTE Node Editors already receive NC_WM|ND_UNDO
+   * and re-cook only the active edited tree at its editor resolution. */
+  image_process_clear_undo_caches();
 }
 
 void ntreeImageNodesRegisterLoadHooks()
@@ -592,6 +1592,21 @@ void ntreeImageNodesRegisterLoadHooks()
   store_load.alloc = 0;
   BKE_callback_add(&store_load, BKE_CB_EVT_LOAD_POST);
 
+  static bCallbackFuncStore store_save_pre = {nullptr};
+  store_save_pre.func = image_process_save_pre_cb;
+  store_save_pre.alloc = 0;
+  BKE_callback_add(&store_save_pre, BKE_CB_EVT_SAVE_PRE);
+
+  static bCallbackFuncStore store_save_post = {nullptr};
+  store_save_post.func = image_process_save_post_cb;
+  store_save_post.alloc = 0;
+  BKE_callback_add(&store_save_post, BKE_CB_EVT_SAVE_POST);
+
+  static bCallbackFuncStore store_save_fail = {nullptr};
+  store_save_fail.func = image_process_save_post_cb;
+  store_save_fail.alloc = 0;
+  BKE_callback_add(&store_save_fail, BKE_CB_EVT_SAVE_POST_FAIL);
+
   static bCallbackFuncStore store_undo = {nullptr};
   store_undo.func = image_process_undo_post_cb;
   store_undo.alloc = 0;
@@ -601,6 +1616,11 @@ void ntreeImageNodesRegisterLoadHooks()
   store_redo.func = image_process_undo_post_cb;
   store_redo.alloc = 0;
   BKE_callback_add(&store_redo, BKE_CB_EVT_REDO_POST);
+
+  static bCallbackFuncStore store_frame_change = {nullptr};
+  store_frame_change.func = image_process_frame_change_post_cb;
+  store_frame_change.alloc = 0;
+  BKE_callback_add(&store_frame_change, BKE_CB_EVT_FRAME_CHANGE_POST);
 }
 
 void node_tree_image_default_init(const bContext *C, bNodeTree *ntree)

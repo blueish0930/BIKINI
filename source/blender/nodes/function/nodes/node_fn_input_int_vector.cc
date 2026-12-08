@@ -5,34 +5,85 @@
 #include "node_function_util.hh"
 #include "node_shader_util.hh"
 
+#include "RNA_access.hh"
 #include "UI_interface_layout.hh"
 #include "UI_resources.hh"
 
 namespace blender::nodes::node_fn_input_int_vector_cc {
 
+static bool input_is_live_linked(const bNode &node)
+{
+  const bNodeSocket *in = node.inputs.first();
+  if (!in) {
+    return false;
+  }
+  if (bke::node_tree_runtime::topology_cache_is_available(*in)) {
+    return in->is_logically_linked();
+  }
+  return in->link != nullptr && (in->link->flag & NODE_LINK_MUTED) == 0 &&
+         in->link->fromsock != nullptr;
+}
+
 static void node_declare(NodeDeclarationBuilder &b)
 {
+  b.use_custom_socket_order();
+  b.allow_any_socket_order();
+
   int dimensions = 3;
   if (const bNode *node = b.node_or_null()) {
     const auto &storage = *static_cast<NodeInputIntVector *>(node->storage);
     dimensions = storage.dimensions;
   }
-  b.add_output<decl::IntVector>("Vector"_ustr)
+  b.add_input<decl::IntVector>("Vector"_ustr)
       .dimensions(dimensions)
+      .hide_value()
+      .optional_label()
       .custom_draw([](CustomSocketDrawParams &params) {
+        if (input_is_live_linked(params.node)) {
+          params.draw_standard(params.layout);
+          return;
+        }
+        if (params.tree.type == NTREE_TASK) {
+          ui::Layout &row = params.layout.row(true);
+          PropertyRNA *property = RNA_struct_find_property(&params.node_ptr, "vector");
+          const int count = RNA_property_array_length(&params.node_ptr, property);
+          for (int index = 0; index < count; index++) {
+            row.prop(&params.node_ptr, property, index, 0, UI_ITEM_NONE, "", ICON_NONE);
+          }
+          return;
+        }
         params.layout.alignment_set(ui::LayoutAlign::Expand);
         ui::Layout &row = params.layout.row(true);
         row.column(true).prop(
             &params.node_ptr, "vector", ui::ITEM_R_SPLIT_EMPTY_NAME, "", ICON_NONE);
       });
+  b.add_output<decl::IntVector>("Vector"_ustr)
+      .dimensions(dimensions)
+      .optional_label()
+      .align_with_previous();
+}
+
+static void node_update(bNodeTree * /*ntree*/, bNode *node)
+{
+  bNodeSocket *in = node->inputs.first();
+  const auto *storage = static_cast<const NodeInputIntVector *>(node->storage);
+  if (in && storage && !input_is_live_linked(*node) && in->default_value) {
+    auto *val = in->default_value_typed<bNodeSocketValueIntVector>();
+    val->value[0] = storage->vector[0];
+    val->value[1] = storage->vector[1];
+    val->value[2] = storage->vector[2];
+  }
 }
 
 static int node_gpu(GPUMaterial *mat,
                     bNode *node,
                     bNodeExecData * /*execdata*/,
-                    GPUNodeStack * /*in*/,
+                    GPUNodeStack *in,
                     GPUNodeStack *out)
 {
+  if (input_is_live_linked(*node) && in && in[0].link) {
+    return GPU_stack_link(mat, node, "set_rgb", in, out);
+  }
   NodeInputIntVector *node_storage = static_cast<NodeInputIntVector *>(node->storage);
   /* Passed as float3 for now since GPU material graphs do not support integer vectors. */
   const float3 vector = float3(int3(node_storage->vector));
@@ -43,15 +94,36 @@ static void node_build_multi_function(NodeMultiFunctionBuilder &builder)
 {
   const bNode &bnode = builder.node();
   NodeInputIntVector *node_storage = static_cast<NodeInputIntVector *>(bnode.storage);
+  const bool linked = input_is_live_linked(bnode);
   switch (node_storage->dimensions) {
     case 2: {
-      int2 vector(node_storage->vector);
-      builder.construct_and_set_matching_fn<mf::CustomMF_Constant<int2>>(vector);
+      if (linked) {
+        static auto fn = mf::build::SI1_SO<int2, int2>(
+            "IntVector2 Passthrough", [](const int2 &v) { return v; });
+        builder.set_matching_fn(fn);
+      }
+      else {
+        const int2 vector(node_storage->vector);
+        builder.construct_and_set_matching_fn_cb([vector]() {
+          return mf::build::SI1_SO<int2, int2>(
+              "IntVector2 Constant", [vector](const int2 & /*ignored*/) { return vector; });
+        });
+      }
       break;
     }
     case 3: {
-      int3 vector(node_storage->vector);
-      builder.construct_and_set_matching_fn<mf::CustomMF_Constant<int3>>(vector);
+      if (linked) {
+        static auto fn = mf::build::SI1_SO<int3, int3>(
+            "IntVector3 Passthrough", [](const int3 &v) { return v; });
+        builder.set_matching_fn(fn);
+      }
+      else {
+        const int3 vector(node_storage->vector);
+        builder.construct_and_set_matching_fn_cb([vector]() {
+          return mf::build::SI1_SO<int3, int3>(
+              "IntVector3 Constant", [vector](const int3 & /*ignored*/) { return vector; });
+        });
+      }
       break;
     }
     default:
@@ -84,6 +156,7 @@ static void node_register()
   ntype.nclass = NODE_CLASS_INPUT;
   ntype.declare = node_declare;
   ntype.initfunc = node_init;
+  ntype.updatefunc = node_update;
   ntype.gpu_fn = node_gpu;
   ntype.draw_buttons_ex = node_layout_ex;
   bke::node_type_storage(

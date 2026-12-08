@@ -48,6 +48,66 @@ set(SRC
   nodes/node_geo_winding_number.cc
   nodes/node_geo_blur_attribute.cc
   nodes/node_geo_bone_info.cc
+  nodes/armature/node_geo_armature_util.hh
+  nodes/armature/node_geo_bone_length.cc
+  nodes/armature/node_geo_input_bone_name.cc
+  nodes/armature/node_geo_input_bone_rest_transform.cc
+  nodes/armature/node_geo_input_bone_world_transform.cc
+  nodes/armature/node_geo_input_bone_local_transform.cc
+  nodes/armature/node_geo_input_bone_parent_index.cc
+  nodes/armature/node_geo_find_bone.cc
+  nodes/armature/node_geo_create_bone.cc
+  nodes/armature/node_geo_curve_to_armature.cc
+  nodes/armature/node_geo_edge_to_armature.cc
+  nodes/armature/node_geo_edit_armature.cc
+  nodes/armature/node_geo_set_bone_name.cc
+  nodes/armature/node_geo_set_bone_parent.cc
+  nodes/armature/node_geo_set_bone_transform.cc
+  nodes/armature/node_geo_set_bone_shape.cc
+  nodes/armature/node_geo_reset_armature_pose.cc
+  nodes/armature/node_geo_bone_constraint_copy_location.cc
+  nodes/armature/node_geo_bone_constraint_copy_rotation.cc
+  nodes/armature/node_geo_bone_constraint_copy_scale.cc
+  nodes/armature/node_geo_bone_constraint_copy_transforms.cc
+  nodes/armature/node_geo_bone_constraint_limit_location.cc
+  nodes/armature/node_geo_bone_constraint_limit_rotation.cc
+  nodes/armature/node_geo_bone_constraint_limit_scale.cc
+  nodes/armature/node_geo_bone_constraint_limit_distance.cc
+  nodes/armature/node_geo_bone_constraint_maintain_volume.cc
+  nodes/armature/node_geo_bone_constraint_transformation.cc
+  nodes/armature/node_geo_bone_constraint_damped_track.cc
+  nodes/armature/node_geo_bone_constraint_locked_track.cc
+  nodes/armature/node_geo_bone_constraint_track_to.cc
+  nodes/armature/node_geo_bone_constraint_stretch_to.cc
+  nodes/armature/node_geo_bone_constraint_clamp_to.cc
+  nodes/armature/node_geo_bone_constraint_inverse_kinematics.cc
+  nodes/armature/node_geo_bone_constraint_spline_ik.cc
+  nodes/armature/node_geo_bone_constraint_child_of.cc
+  nodes/armature/node_geo_bone_constraint_floor.cc
+  nodes/armature/node_geo_bone_constraint_follow_path.cc
+  nodes/armature/node_geo_bone_constraint_pivot.cc
+  nodes/armature/node_geo_bone_constraint_shrinkwrap.cc
+  nodes/armature/node_geo_rig_control.cc
+  nodes/armature/node_geo_bone_capture.cc
+  nodes/armature/node_geo_bone_capture_correct.cc
+  nodes/armature/node_geo_bone_capture_mirror.cc
+  nodes/armature/node_geo_bone_deform.cc
+  nodes/armature/node_geo_orient_bones.cc
+  nodes/armature/node_geo_mirror_armature.cc
+  nodes/armature/node_geo_rig_doctor.cc
+  nodes/armature/node_geo_reverse_foot.cc
+  nodes/armature/node_geo_stabilize_joint.cc
+  nodes/armature/node_geo_smooth_bone_motion.cc
+  nodes/armature/node_geo_bone_ragdoll_solver.cc
+  nodes/armature/node_geo_dem_bones.cc
+  nodes/armature/node_geo_motionclip_create.cc
+  nodes/armature/node_geo_motionclip_pack.cc
+  nodes/armature/node_geo_motionclip_retime.cc
+  nodes/armature/node_geo_motionclip_evaluate.cc
+  nodes/armature/node_geo_motionclip_blend.cc
+  nodes/armature/node_geo_motionclip_extract_locomotion.cc
+  nodes/armature/node_geo_motionclip_extract.cc
+  nodes/armature/node_geo_motionclip_update.cc
   nodes/node_geo_boolean.cc
   nodes/node_geo_bounding_box.cc
   nodes/node_geo_camera_info.cc
@@ -264,8 +324,15 @@ set(SRC
   nodes/node_geo_field_to_list.cc
   nodes/node_geo_field_variance.cc
   nodes/node_geo_filter_list.cc
+  nodes/node_geo_flip_boundary.cc
+  nodes/node_geo_flip_collide.cc
+  nodes/node_geo_flip_common.hh
+  nodes/node_geo_flip_container.cc
   nodes/node_geo_flip_solver.cc
+  nodes/node_geo_flip_source.cc
+  nodes/node_geo_flip_surface.cc
   nodes/node_geo_flip_faces.cc
+  nodes/node_geo_force_field.cc
   nodes/node_geo_foreach_geometry_element.cc
   nodes/node_geo_geometry_clip.cc
   nodes/node_geo_geometry_materials.cc

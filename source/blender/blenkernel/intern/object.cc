@@ -5717,7 +5717,7 @@ SubsurfModifierData *BKE_object_get_last_subsurf_modifier(const Object *ob)
 
 void BKE_object_replace_data_on_shallow_copy(Object *ob, ID *new_data)
 {
-  ob->type = ObjectType(BKE_object_obdata_to_type(new_data));
+  ob->type = new_data ? ObjectType(BKE_object_obdata_to_type(new_data)) : OB_EMPTY;
   ob->data = new_data;
   ob->runtime->geometry_set_eval = nullptr;
   ob->runtime->contained_geometry_types = 0;

@@ -3,9 +3,12 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 #include "NOD_image_points.hh"
+#include "NOD_image_geometry_cache.hh"
 
 #include "BLI_array.hh"
 #include "BLI_map.hh"
+#include "BLI_math_euler.hh"
+#include "BLI_math_quaternion.hh"
 #include "BLI_math_quaternion_types.hh"
 #include "BLI_resource_scope.hh"
 #include "BLI_string.hh"
@@ -16,12 +19,15 @@
 #include "BLI_vector.hh"
 
 #include "DNA_ID.h"
+#include "DNA_collection_types.h"
+#include "DNA_curves_types.h"
 #include "DNA_node_types.h"
 #include "DNA_node_tree_interface_types.h"
 #include "DNA_object_types.h"
 
 #include "BKE_attribute.hh"
 #include "BKE_attribute_math.hh"
+#include "BKE_collection.hh"
 #include "BKE_compute_contexts.hh"
 #include "BKE_curves.hh"
 #include "BKE_geometry_fields.hh"
@@ -33,15 +39,21 @@
 #include "BKE_main.hh"
 #include "BKE_mesh.hh"
 #include "BKE_mesh_runtime.hh"
+#include "BKE_mesh_wrapper.hh"
 #include "BKE_node.hh"
 #include "BKE_node_runtime.hh"
 #include "BKE_node_socket_value.hh"
 #include "BKE_node_tree_interface.hh"
 #include "BKE_node_tree_update.hh"
+#include "BKE_object.hh"
+#include "BKE_object_types.hh"
 #include "BKE_pointcloud.hh"
+
+#include "DEG_depsgraph_query.hh"
 
 #include "GEO_join_geometries.hh"
 #include "GEO_realize_instances.hh"
+#include "GEO_transform.hh"
 
 #include "DNA_mesh_types.h"
 #include "DNA_pointcloud_types.h"
@@ -52,9 +64,9 @@
 #include "FN_field.hh"
 #include "FN_lazy_function_execute.hh"
 
-#include "NOD_eval_log.hh"
 #include "NOD_geometry_nodes_execute.hh"
 #include "NOD_geometry_nodes_lazy_function.hh"
+#include "NOD_menu_value.hh"
 
 #include "MEM_guardedalloc.h"
 
@@ -66,9 +78,6 @@ namespace lf = fn::lazy_function;
 /** \name Points geometry cache
  * \{ */
 
-static PointsGeometryCache *g_active_cache = nullptr;
-static StampAttrMapsCache *g_active_stamp_attr_cache = nullptr;
-static StampAttrGpuCache *g_active_stamp_attr_gpu_cache = nullptr;
 /**
  * session_uid of nested COP-Import Point tree → last successful cook geometry (for Bundle UI).
  * Heap-allocated and never destroyed: a file-scope Map dtor runs from atexit after #GPU_exit
@@ -80,112 +89,90 @@ static Map<uint, bke::GeometrySet> &import_geometry_cache()
   return *map;
 }
 
-void PointsGeometryCache::clear()
+struct ImportNodeGeoKey {
+  uint32_t tree_uid = 0;
+  int32_t node_id = 0;
+
+  uint64_t hash() const
+  {
+    return get_default_hash(tree_uid, node_id);
+  }
+  bool operator==(const ImportNodeGeoKey &other) const = default;
+};
+
+static Map<ImportNodeGeoKey, bke::GeometrySet> &import_node_geometry_cache()
 {
-  geometry_by_key_.clear();
+  static Map<ImportNodeGeoKey, bke::GeometrySet> *map =
+      new Map<ImportNodeGeoKey, bke::GeometrySet>();
+  return *map;
 }
 
-std::string PointsGeometryCache::store(bke::GeometrySet geometry)
+void store_last_import_node_geometry(const uint32_t tree_uid,
+                                     const int32_t node_id,
+                                     bke::GeometrySet geometry)
 {
-  /* Stable key from geometry content pointer is not needed; sequential cook is single-threaded. */
-  std::string key = "pts_" + std::to_string(geometry_by_key_.size());
-  geometry_by_key_.add_overwrite(key, std::move(geometry));
-  return key;
+  if (node_id == 0 || geometry.is_empty()) {
+    return;
+  }
+  geometry.ensure_owns_direct_data();
+  if (Mesh *mesh = geometry.get_mesh_for_write()) {
+    BKE_mesh_runtime_clear_cache(mesh);
+  }
+  import_node_geometry_cache().add_overwrite(ImportNodeGeoKey{tree_uid, node_id},
+                                             std::move(geometry));
 }
 
-const bke::GeometrySet *PointsGeometryCache::lookup(const StringRef key) const
+const bke::GeometrySet *lookup_upstream_geometry_for_signature(const bNode &node)
 {
-  return geometry_by_key_.lookup_ptr(key);
-}
-
-PointsGeometryCache *active_cache()
-{
-  return g_active_cache;
-}
-
-void set_active_cache(PointsGeometryCache *cache)
-{
-  g_active_cache = cache;
-}
-
-void StampAttrMapsCache::clear()
-{
-  maps_by_node_key_.clear();
-}
-
-void StampAttrMapsCache::store(const StringRef node_key, StampAttrMaps maps)
-{
-  maps_by_node_key_.add_overwrite(std::string(node_key), std::move(maps));
-}
-
-const StampAttrMaps *StampAttrMapsCache::lookup(const StringRef node_key) const
-{
-  return maps_by_node_key_.lookup_ptr(node_key);
-}
-
-const StampAttrMaps *StampAttrMapsCache::lookup_single_if_unique() const
-{
-  if (maps_by_node_key_.size() != 1) {
+  if (!node.runtime || !node.runtime->owner_tree || !node.runtime->owner_tree->runtime) {
     return nullptr;
   }
-  for (const auto &item : maps_by_node_key_.items()) {
-    return &item.value;
+  const bNodeTree &tree = *node.runtime->owner_tree;
+  tree.ensure_topology_cache();
+  const uint32_t tree_uid = tree.id.session_uid;
+
+  Set<int32_t> visited;
+  Vector<const bNode *> stack;
+  stack.append(&node);
+
+  while (!stack.is_empty()) {
+    const bNode *cur = stack.pop_last();
+    if (!cur || !visited.add(cur->identifier)) {
+      continue;
+    }
+    if (cur != &node) {
+      if (const bke::GeometrySet *by_node = import_node_geometry_cache().lookup_ptr(
+              ImportNodeGeoKey{tree_uid, cur->identifier}))
+      {
+        return by_node;
+      }
+      if (cur->id && GS(cur->id->name) == ID_NT &&
+          (cur->is_type("ImageNodeImportGeo"_ustr) ||
+           cur->is_type("ImageNodeImportPoints"_ustr)))
+      {
+        const bNodeTree &geo_tree = *reinterpret_cast<const bNodeTree *>(cur->id);
+        if (geo_tree.type == NTREE_GEOMETRY) {
+          if (const bke::GeometrySet *last = lookup_last_import_geo_geometry(geo_tree)) {
+            return last;
+          }
+        }
+      }
+    }
+    /* Follow Geometry inputs upstream through Rasterize Setup, Reroute, and chained Import Geo. */
+    for (const bNodeSocket *sock : cur->input_sockets()) {
+      if (!sock || !sock->is_available()) {
+        continue;
+      }
+      if (cur->is_reroute() || sock->type == SOCK_GEOMETRY) {
+        for (const bNodeLink *link : sock->directly_linked_links()) {
+          if (link && link->is_used() && !link->is_muted() && link->fromnode) {
+            stack.append(link->fromnode);
+          }
+        }
+      }
+    }
   }
   return nullptr;
-}
-
-int StampAttrMapsCache::size() const
-{
-  return int(maps_by_node_key_.size());
-}
-
-void StampAttrMapsCache::foreach_maps(
-    const FunctionRef<void(StringRef key, const StampAttrMaps &maps)> fn) const
-{
-  for (const auto &item : maps_by_node_key_.items()) {
-    fn(item.key, item.value);
-  }
-}
-
-StampAttrMapsCache *active_stamp_attr_cache()
-{
-  return g_active_stamp_attr_cache;
-}
-
-void set_active_stamp_attr_cache(StampAttrMapsCache *cache)
-{
-  g_active_stamp_attr_cache = cache;
-}
-
-void StampAttrGpuCache::clear()
-{
-  maps_by_node_key_.clear();
-}
-
-void StampAttrGpuCache::store(const StringRef node_key, StampAttrGpuMaps maps)
-{
-  maps_by_node_key_.add_overwrite(std::string(node_key), std::move(maps));
-}
-
-const StampAttrGpuMaps *StampAttrGpuCache::lookup(const StringRef node_key) const
-{
-  return maps_by_node_key_.lookup_ptr(node_key);
-}
-
-StampAttrGpuCache *active_stamp_attr_gpu_cache()
-{
-  return g_active_stamp_attr_gpu_cache;
-}
-
-void set_active_stamp_attr_gpu_cache(StampAttrGpuCache *cache)
-{
-  g_active_stamp_attr_gpu_cache = cache;
-}
-
-std::string stamp_node_cache_key(const bNode &node)
-{
-  return std::to_string(node.owner_tree().id.session_uid) + ":" +
-         std::to_string(node.identifier);
 }
 
 const bke::GeometrySet *lookup_last_import_points_geometry(const bNodeTree &geometry_tree)
@@ -219,6 +206,14 @@ void clear_session_geometry_caches()
     }
   }
   map.clear();
+
+  Map<ImportNodeGeoKey, bke::GeometrySet> &nmap = import_node_geometry_cache();
+  for (bke::GeometrySet &geo : nmap.values()) {
+    if (Mesh *mesh = geo.get_mesh_for_write()) {
+      BKE_mesh_runtime_clear_cache(mesh);
+    }
+  }
+  nmap.clear();
 }
 
 void tag_point_stamps_for_import_geometry(bNodeTree &host_tree, const bNode &import_points_node)
@@ -600,10 +595,10 @@ bNodeTree *ensure_import_nested_geometry_tree(Main &bmain, bNode &node)
   return nullptr;
 }
 
-static bool geo_fixed_interface_ok(const bNodeTree &ntree)
+static bool geo_fixed_output_interface_ok(const bNodeTree &ntree)
 {
   ntree.ensure_interface_cache();
-  if (!ntree.interface_inputs().is_empty() || ntree.interface_outputs().size() != 1) {
+  if (ntree.interface_outputs().size() != 1) {
     return false;
   }
   const bNodeTreeInterfaceSocket *sock = ntree.interface_outputs()[0];
@@ -613,11 +608,21 @@ static bool geo_fixed_interface_ok(const bNodeTree &ntree)
 
 static void ensure_fixed_geo_group_output_interface(bNodeTree &ntree)
 {
-  if (geo_fixed_interface_ok(ntree)) {
+  if (geo_fixed_output_interface_ok(ntree)) {
     return;
   }
 
-  ntree.tree_interface.clear_items();
+  /* Preserve all user-defined Group Inputs! Only normalize Group Outputs to a single Geometry. */
+  ntree.ensure_interface_cache();
+  Vector<bNodeTreeInterfaceItem *> outputs_to_remove;
+  for (bNodeTreeInterfaceSocket *sock : ntree.interface_outputs()) {
+    if (sock) {
+      outputs_to_remove.append(&sock->item);
+    }
+  }
+  for (bNodeTreeInterfaceItem *item : outputs_to_remove) {
+    ntree.tree_interface.remove_item(*item);
+  }
   ntree.tree_interface.add_socket("Geometry",
                                   "Geometry from the nested Geometry Node tree (mesh, curves, "
                                   "points, realized instances)",
@@ -638,16 +643,7 @@ void lock_import_geo_geometry_tree(bNodeTree &ntree)
 
   mark_import_geo_locked(ntree);
   ensure_fixed_geo_group_output_interface(ntree);
-
-  Vector<bNode *> to_remove;
-  for (bNode *node : ntree.all_nodes()) {
-    if (node->is_group_input()) {
-      to_remove.append(node);
-    }
-  }
-  for (bNode *node : to_remove) {
-    bke::node_remove_node(nullptr, ntree, *node, true);
-  }
+  /* Group Inputs are unlocked on Import Geometry so host node auto-syncs input sockets. */
 }
 
 bNodeTree *ensure_import_geo_geometry_tree(Main &bmain, bNode &import_geo_node)
@@ -876,11 +872,104 @@ static void write_field_attribute(bke::GeometrySet &geometry,
   writer.finish();
 }
 
-static bke::GeometrySet evaluate_nested_import_tree(const bNodeTree &geometry_tree,
-                                                    const bool as_points)
+static bke::SocketValueVariant default_variant_from_interface_socket(
+    const bNodeTreeInterfaceSocket &sock)
+{
+  bke::SocketValueVariant variant;
+  if (!sock.socket_typeinfo() || !sock.socket_data) {
+    return variant;
+  }
+  switch (eNodeSocketDatatype(sock.socket_typeinfo()->type)) {
+    case SOCK_FLOAT:
+      variant = bke::SocketValueVariant::From(
+          static_cast<const bNodeSocketValueFloat *>(sock.socket_data)->value);
+      break;
+    case SOCK_INT:
+      variant = bke::SocketValueVariant::From(
+          static_cast<const bNodeSocketValueInt *>(sock.socket_data)->value);
+      break;
+    case SOCK_BOOLEAN:
+      variant = bke::SocketValueVariant::From(
+          static_cast<const bNodeSocketValueBoolean *>(sock.socket_data)->value != 0);
+      break;
+    case SOCK_VECTOR: {
+      const auto *v = static_cast<const bNodeSocketValueVector *>(sock.socket_data);
+      variant = bke::SocketValueVariant::From(float3(v->value[0], v->value[1], v->value[2]));
+      break;
+    }
+    case SOCK_RGBA: {
+      const auto *c = static_cast<const bNodeSocketValueRGBA *>(sock.socket_data);
+      variant = bke::SocketValueVariant::From(
+          ColorGeometry4f(c->value[0], c->value[1], c->value[2], c->value[3]));
+      break;
+    }
+    case SOCK_ROTATION: {
+      const auto *r = static_cast<const bNodeSocketValueRotation *>(sock.socket_data);
+      variant = bke::SocketValueVariant::From(math::to_quaternion(
+          math::EulerXYZ(r->value_euler[0], r->value_euler[1], r->value_euler[2])));
+      break;
+    }
+    case SOCK_STRING: {
+      const auto *s = static_cast<const bNodeSocketValueString *>(sock.socket_data);
+      variant = bke::SocketValueVariant::From(std::string(s->value));
+      break;
+    }
+    case SOCK_OBJECT:
+      variant = bke::SocketValueVariant::From(
+          static_cast<const bNodeSocketValueObject *>(sock.socket_data)->value);
+      break;
+    case SOCK_COLLECTION:
+      variant = bke::SocketValueVariant::From(
+          static_cast<const bNodeSocketValueCollection *>(sock.socket_data)->value);
+      break;
+    case SOCK_IMAGE:
+      variant = bke::SocketValueVariant::From(
+          static_cast<const bNodeSocketValueImage *>(sock.socket_data)->value);
+      break;
+    case SOCK_MENU:
+      variant = bke::SocketValueVariant::From(
+          MenuValue(static_cast<const bNodeSocketValueMenu *>(sock.socket_data)->value));
+      break;
+    default:
+      break;
+  }
+  return variant;
+}
+
+static bke::GeometrySet evaluate_nested_import_tree(
+    const bNodeTree &geometry_tree,
+    const bool as_points,
+    const Scene *scene,
+    Depsgraph *depsgraph,
+    const bNode *host_node,
+    const Map<std::string, bke::SocketValueVariant> *group_inputs,
+    const uint64_t group_inputs_hash)
 {
   if (geometry_tree.type != NTREE_GEOMETRY) {
     return {};
+  }
+
+  /* Check GN LRU cache before evaluating the lazy-function graph. */
+  image_geometry_cache::GeometryEvalCacheKey cache_key;
+  cache_key.nested_tree_uid = geometry_tree.id.session_uid;
+  cache_key.tree_content_hash = image_geometry_cache::compute_node_tree_content_hash(
+      geometry_tree);
+  cache_key.group_input_hash = group_inputs_hash;
+  if (host_node) {
+    cache_key.group_input_hash ^=
+        image_geometry_cache::compute_host_node_inputs_hash(*host_node) + 0x9e3779b97f4a7c15ULL;
+  }
+  cache_key.scene_deps_hash = image_geometry_cache::compute_scene_deps_hash(
+      scene, depsgraph, &geometry_tree);
+  cache_key.as_points = as_points;
+
+  if (std::optional<bke::GeometrySet> cached = image_geometry_cache::lookup_eval_geometry(
+          cache_key))
+  {
+    if (!cached->is_empty()) {
+      store_last_import_points_geometry(geometry_tree, *cached);
+    }
+    return std::move(*cached);
   }
 
   /* Re-entrancy guard: Point Stamp declare / Capture Attribute UI can re-enter evaluation while
@@ -930,26 +1019,21 @@ static bke::GeometrySet evaluate_nested_import_tree(const bNodeTree &geometry_tr
         .fill(lf::ValueUsage::Unused);
   }
 
-  /* Eval log is expensive (socket value logging). Only build it when not inside Image Process
-   * cook (active_cache set during cook). UI attribute search can use the last cook's host log. */
-  std::unique_ptr<eval_log::NodesEvalLog> eval_log;
-  if (active_cache() == nullptr) {
-    eval_log = std::make_unique<eval_log::NodesEvalLog>();
-  }
-
-  /* Dummy self object so Object Info / Collection Info do not null-deref when called from Image
-   * Process (no modifier / operator context). Without a depsgraph, DEG_*_is_evaluated returns
-   * true; Object Info can still read original mesh data via object_get_evaluated_geometry_set. */
+  /* Dummy self object with valid ID/Object runtime so DEG_get_depsgraph_by_id / Object Info /
+   * Collection Info never null-deref id.runtime or object.runtime. */
+  bke::id::ID_Runtime dummy_id_runtime{};
+  bke::ObjectRuntime dummy_ob_runtime{};
   Object dummy_self = dna::shallow_zero_initialize();
   BLI_strncpy(dummy_self.id.name, "OBImportPointsSelf", sizeof(dummy_self.id.name));
+  dummy_self.id.runtime = &dummy_id_runtime;
+  dummy_self.runtime = &dummy_ob_runtime;
   GeoNodesModifierData modifier_data{};
   modifier_data.self_object = &dummy_self;
-  modifier_data.depsgraph = nullptr;
+  modifier_data.depsgraph = depsgraph;
 
   GeoNodesCallData call_data{};
   call_data.root_ntree = &geometry_tree;
   call_data.call_depth_limit = 64;
-  call_data.eval_log = eval_log.get();
   call_data.modifier_data = &modifier_data;
 
   GeoNodesUserData user_data;
@@ -965,14 +1049,27 @@ static bke::GeometrySet evaluate_nested_import_tree(const bNodeTree &geometry_tr
 
   geometry_tree.ensure_interface_cache();
 
-  /* No group inputs expected. If the LF graph still exposes main inputs (stale interface),
-   * supply empty SocketValueVariant so Capture Attribute graphs do not read null. */
+  /* Supply Group Input values (from host Import Geometry sockets, or interface defaults). */
+  const Span<const bNodeTreeInterfaceSocket *> iface_inputs = geometry_tree.interface_inputs();
   for (const int i : function.inputs.main.index_range()) {
     const int param_i = function.inputs.main[i];
     if (param_i < 0 || param_i >= num_inputs) {
       continue;
     }
     bke::SocketValueVariant &value = scope.construct<bke::SocketValueVariant>();
+    if (i < iface_inputs.size() && iface_inputs[i]) {
+      const bNodeTreeInterfaceSocket &iface_sock = *iface_inputs[i];
+      const bke::SocketValueVariant *provided =
+          (group_inputs && iface_sock.identifier) ?
+              group_inputs->lookup_ptr(std::string(iface_sock.identifier)) :
+              nullptr;
+      if (provided) {
+        value = *provided;
+      }
+      else {
+        value = default_variant_from_interface_socket(iface_sock);
+      }
+    }
     param_inputs[param_i] = &value;
   }
 
@@ -1015,11 +1112,6 @@ static bke::GeometrySet evaluate_nested_import_tree(const bNodeTree &geometry_tr
   lazy_function.execute(lf_params, lf_context);
   lazy_function.destruct_storage(lf_context.storage);
 
-  /* Keep eval log for UI attribute search when we created one (non-cook path). */
-  if (eval_log) {
-    const_cast<bNodeTree &>(geometry_tree).runtime->image_process_eval_log = std::move(eval_log);
-  }
-
   if (function.outputs.main.is_empty()) {
     for (const int i : IndexRange(num_outputs)) {
       if (param_set_outputs[i]) {
@@ -1029,13 +1121,32 @@ static bke::GeometrySet evaluate_nested_import_tree(const bNodeTree &geometry_tr
     return {};
   }
 
-  /* Main outputs follow interface order: Points, Rotation, Size, ID. */
+  /* Main outputs follow interface order. For Import Points (as_points) output 0 is Points;
+   * for Import Geometry (standard GeometryNodeTree) find the first SOCK_GEOMETRY output. */
   bke::GeometrySet geometry;
   const int main_start = function.outputs.main.start();
-  if (param_set_outputs[main_start]) {
-    bke::SocketValueVariant *variant = param_outputs[main_start].get<bke::SocketValueVariant>();
-    if (variant) {
-      geometry = variant->extract<bke::GeometrySet>();
+  int geo_output_offset = 0;
+  if (!as_points) {
+    geo_output_offset = -1;
+    const Span<const bNodeTreeInterfaceSocket *> iface_outputs = geometry_tree.interface_outputs();
+    for (const int i : iface_outputs.index_range()) {
+      if (iface_outputs[i] && iface_outputs[i]->socket_typeinfo() &&
+          iface_outputs[i]->socket_typeinfo()->type == SOCK_GEOMETRY)
+      {
+        geo_output_offset = i;
+        break;
+      }
+    }
+  }
+  if (geo_output_offset >= 0) {
+    const int geo_param_i = main_start + geo_output_offset;
+    if (geo_param_i < num_outputs && param_set_outputs[geo_param_i]) {
+      bke::SocketValueVariant *variant = param_outputs[geo_param_i].get<bke::SocketValueVariant>();
+      if (variant && variant->is_single() &&
+          variant->get_single_ptr().is_type<bke::GeometrySet>())
+      {
+        geometry = variant->extract<bke::GeometrySet>();
+      }
     }
   }
 
@@ -1090,22 +1201,140 @@ static bke::GeometrySet evaluate_nested_import_tree(const bNodeTree &geometry_tr
   }
 
   /* Keep a copy for Point Stamp Bundle declare/update (never re-eval mid tree-update).
-   * GeometrySet is share-counted; overwriting the same tree key does not grow unbounded. */
+   * Also store in shared GN LRU cache keyed by tree/inputs/scene hashes. */
   if (!geometry.is_empty()) {
     store_last_import_points_geometry(geometry_tree, geometry);
   }
+  image_geometry_cache::store_eval_geometry(cache_key, geometry);
 
   return geometry;
 }
 
-bke::GeometrySet evaluate_import_points_tree(const bNodeTree &geometry_tree)
+bke::GeometrySet evaluate_import_points_tree(const bNodeTree &geometry_tree,
+                                             const Scene *scene,
+                                             Depsgraph *depsgraph,
+                                             const bNode *host_node)
 {
-  return evaluate_nested_import_tree(geometry_tree, true);
+  return evaluate_nested_import_tree(
+      geometry_tree, true, scene, depsgraph, host_node, nullptr, 0ULL);
 }
 
-bke::GeometrySet evaluate_import_geo_tree(const bNodeTree &geometry_tree)
+bke::GeometrySet evaluate_import_geo_tree(
+    const bNodeTree &geometry_tree,
+    const Scene *scene,
+    Depsgraph *depsgraph,
+    const bNode *host_node,
+    const Map<std::string, bke::SocketValueVariant> *group_inputs,
+    const uint64_t group_inputs_hash)
 {
-  return evaluate_nested_import_tree(geometry_tree, false);
+  return evaluate_nested_import_tree(
+      geometry_tree, false, scene, depsgraph, host_node, group_inputs, group_inputs_hash);
+}
+
+bke::GeometrySet extract_object_geometry_set(const Object &object,
+                                             const Depsgraph *depsgraph,
+                                             const bool apply_transform,
+                                             const bool realize_instances)
+{
+  const Object *eval_ob = depsgraph ? DEG_get_evaluated(depsgraph, &object) : &object;
+  if (!eval_ob) {
+    eval_ob = &object;
+  }
+
+  bke::GeometrySet geometry;
+  if (eval_ob->runtime && eval_ob->runtime->geometry_set_eval) {
+    geometry = *eval_ob->runtime->geometry_set_eval;
+  }
+  else if (eval_ob->type == OB_MESH) {
+    if (const Mesh *mesh = BKE_object_get_evaluated_mesh(eval_ob)) {
+      geometry = bke::GeometrySet::from_mesh(
+          const_cast<Mesh *>(mesh), bke::GeometryOwnershipType::ReadOnly);
+    }
+    else if (Mesh *orig = BKE_object_get_original_mesh(const_cast<Object *>(eval_ob))) {
+      geometry = bke::GeometrySet::from_mesh(orig, bke::GeometryOwnershipType::ReadOnly);
+    }
+  }
+  else if (eval_ob->type == OB_CURVES && eval_ob->data) {
+    geometry = bke::GeometrySet::from_curves(
+        const_cast<Curves *>(id_cast<const Curves *>(eval_ob->data)),
+        bke::GeometryOwnershipType::ReadOnly);
+  }
+  else if (eval_ob->type == OB_POINTCLOUD && eval_ob->data) {
+    geometry = bke::GeometrySet::from_pointcloud(
+        const_cast<PointCloud *>(id_cast<const PointCloud *>(eval_ob->data)),
+        bke::GeometryOwnershipType::ReadOnly);
+  }
+
+  if (geometry.is_empty()) {
+    return geometry;
+  }
+
+  /* Materialize GPU Subdivision / BMesh wrappers BEFORE ensure_owns_direct_data() and
+   * BKE_mesh_runtime_clear_cache(), otherwise Subsurf modifiers get stripped back to the raw
+   * control cage! */
+  if (const Mesh *eval_mesh = geometry.get_mesh()) {
+    const Mesh *subd_mesh = BKE_mesh_wrapper_ensure_subdivision(eval_mesh);
+    if (subd_mesh && subd_mesh != eval_mesh) {
+      Mesh *copied = BKE_mesh_copy_for_eval(*subd_mesh);
+      BKE_mesh_wrapper_ensure_mdata(copied);
+      geometry.replace_mesh(copied);
+    }
+  }
+
+  geometry.ensure_owns_direct_data();
+  if (Mesh *mesh = geometry.get_mesh_for_write()) {
+    BKE_mesh_wrapper_ensure_mdata(mesh);
+  }
+  if (realize_instances && geometry.has_instances()) {
+    geometry::RealizeInstancesOptions options;
+    geometry = geometry::realize_instances(std::move(geometry), options).geometry;
+    if (const Mesh *rmesh = geometry.get_mesh()) {
+      const Mesh *subd = BKE_mesh_wrapper_ensure_subdivision(rmesh);
+      if (subd && subd != rmesh) {
+        Mesh *copied = BKE_mesh_copy_for_eval(*subd);
+        BKE_mesh_wrapper_ensure_mdata(copied);
+        geometry.replace_mesh(copied);
+      }
+    }
+  }
+  if (apply_transform) {
+    geometry::transform_geometry(geometry, eval_ob->object_to_world());
+  }
+  if (Mesh *mesh = geometry.get_mesh_for_write()) {
+    BKE_mesh_runtime_clear_cache(mesh);
+  }
+  return geometry;
+}
+
+bke::GeometrySet extract_collection_geometry_set(const Collection &collection,
+                                                 const Depsgraph *depsgraph,
+                                                 const bool apply_transform,
+                                                 const bool realize_instances)
+{
+  Vector<bke::GeometrySet> sets;
+  FOREACH_COLLECTION_OBJECT_RECURSIVE_BEGIN (const_cast<Collection *>(&collection), ob) {
+    if (!ob) {
+      continue;
+    }
+    bke::GeometrySet ob_geo = extract_object_geometry_set(
+        *ob, depsgraph, apply_transform, realize_instances);
+    if (!ob_geo.is_empty()) {
+      sets.append(std::move(ob_geo));
+    }
+  }
+  FOREACH_COLLECTION_OBJECT_RECURSIVE_END;
+
+  if (sets.is_empty()) {
+    return {};
+  }
+  if (sets.size() == 1) {
+    return std::move(sets[0]);
+  }
+  bke::GeometrySet joined = geometry::join_geometries(sets, {});
+  if (Mesh *mesh = joined.get_mesh_for_write()) {
+    BKE_mesh_runtime_clear_cache(mesh);
+  }
+  return joined;
 }
 
 /** \} */

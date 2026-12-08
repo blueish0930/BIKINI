@@ -6,12 +6,14 @@
 
 #include "COM_closure.hh"
 #include "COM_init.hh"
+#include "COM_result.hh"
 
 namespace blender::compositor {
 
 static void register_cpp_types()
 {
   BLI_CPP_TYPE_REGISTER(ClosurePtr, CPPTypeFlags::None);
+  BLI_CPP_TYPE_REGISTER(GeometryPtr, CPPTypeFlags::EqualityComparable);
 }
 
 void init()

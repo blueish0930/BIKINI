@@ -258,8 +258,21 @@ enum eNode_Flag : int {
   // NODE_ACTIVE_PREVIEW = 1 << 18, /* deprecated */
   /** Active node that is used to paint on. */
   NODE_ACTIVE_PAINT_CANVAS = 1 << 19,
+  /** Task Node Editor: pause execution before running this node. */
+  NODE_TASK_BREAKPOINT = 1 << 20,
 };
 ENUM_OPERATORS(eNode_Flag)
+
+/** Task Node Editor per-node execution status (runtime only). */
+enum eTaskNodeStatus : int8_t {
+  TASK_NODE_STATUS_IDLE = 0,
+  TASK_NODE_STATUS_QUEUED = 1,
+  TASK_NODE_STATUS_RUNNING = 2,
+  TASK_NODE_STATUS_DONE = 3,
+  TASK_NODE_STATUS_CACHED = 4,
+  TASK_NODE_STATUS_FAILED = 5,
+  TASK_NODE_STATUS_PAUSED = 6,
+};
 
 /** bNode::update */
 enum eNode_Update : short {
@@ -301,8 +314,10 @@ enum eNodeTree_Type : int {
   /** GPU image processing tree (Compositor/Copernicus-style). */
   NTREE_IMAGE = 4,
   /* --- IMAGE_NODES_MVP end --- */
-  /** Object Editor: object properties, slots, modifiers, hierarchy. */
-  NTREE_OBJECT = 5,
+  /* NTREE_OBJECT = 5: RETIRED (legacy BIKINI Object Editor). Never reuse 5; old .blend
+   * files with "ObjectNodeTree" safely degrade to undefined trees on load. */
+  /** Task Node Editor: explicit-run automation & batch task graphs. */
+  NTREE_TASK = 6,
 };
 
 /** #NodeTree.flag */
@@ -328,6 +343,13 @@ enum eNodeTree_Flag : int {
    * adding "Weight" input sockets.
    */
   NTREE_IS_GPU_SHADER_INTERNAL = 1 << 6,
+  /** GTE groups retain each image input's own raster, including small FFT spectra. */
+  NTREE_IMAGE_NATIVE_INPUTS = 1 << 7,
+  /* Bits 8–11 were used by the former GTE and Task usage switches. */
+  /** Hide a GTE or Task tree from the editor header's node group list. */
+  NTREE_HIDE_FROM_EDITOR_LIST = 1 << 12,
+  NTREE_IMAGE_BACKDROP_STRETCH = 1 << 13,
+  NTREE_IMAGE_BACKDROP_FIT = 1 << 14,
 };
 ENUM_OPERATORS(eNodeTree_Flag)
 
@@ -997,96 +1019,6 @@ enum eNodeSDFShape_Type : char {
 enum eNodeFractalPrimitive_Type : char {
   NODE_FRACTAL_PRIM_MANDELBROT = 0,
   NODE_FRACTAL_PRIM_JULIA = 1,
-};
-
-/** GPU Texture Editor terrain primitive (Gaea-style). #bNode::custom1 */
-enum eNodeTerrainPrimitive_Type : short {
-  NODE_TERRAIN_PRIM_MOUNTAIN = 0,
-  NODE_TERRAIN_PRIM_MOUNTAIN_RANGE = 1,
-  NODE_TERRAIN_PRIM_RIDGE = 2,
-  NODE_TERRAIN_PRIM_CANYON = 3,
-  NODE_TERRAIN_PRIM_CRATER = 4,
-  NODE_TERRAIN_PRIM_DUNES = 5,
-  NODE_TERRAIN_PRIM_ISLAND = 6,
-  NODE_TERRAIN_PRIM_VOLCANO = 7,
-  NODE_TERRAIN_PRIM_SLUMP = 8,
-  NODE_TERRAIN_PRIM_PLATES = 9,
-  NODE_TERRAIN_PRIM_CRACKS = 10,
-  NODE_TERRAIN_PRIM_RUGGED = 11,
-  NODE_TERRAIN_PRIM_MOUNTAINOUS = 12,
-};
-
-/** GPU Texture Editor erosion suite. #bNode::custom1 */
-enum eNodeTerrainErosion_Type : short {
-  NODE_TERRAIN_ERO_COMBINED = 0,
-  NODE_TERRAIN_ERO_HYDRAULIC = 1,
-  NODE_TERRAIN_ERO_HYDRAULIC2 = 2,
-  NODE_TERRAIN_ERO_THERMAL = 3,
-  NODE_TERRAIN_ERO_THERMAL2 = 4,
-  NODE_TERRAIN_ERO_HYDROFIX = 5,
-  NODE_TERRAIN_ERO_EASY = 6,
-  NODE_TERRAIN_ERO_WIZARD = 7,
-};
-
-/** GPU Texture Editor terrain simulations (snow/water/debris). #bNode::custom1 */
-enum eNodeTerrainSimulate_Type : short {
-  NODE_TERRAIN_SIM_SNOW = 0,
-  NODE_TERRAIN_SIM_SNOWFIELD = 1,
-  NODE_TERRAIN_SIM_DUSTING = 2,
-  NODE_TERRAIN_SIM_RIVERS = 3,
-  NODE_TERRAIN_SIM_SEA = 4,
-  NODE_TERRAIN_SIM_LAKE = 5,
-  NODE_TERRAIN_SIM_SEDIMENTS = 6,
-  NODE_TERRAIN_SIM_CRUMBLE = 7,
-  NODE_TERRAIN_SIM_GLACIER = 8,
-  NODE_TERRAIN_SIM_ANASTOMOSIS = 9,
-};
-
-/** GPU Texture Editor terrain modify. #bNode::custom1 */
-enum eNodeTerrainModify_Type : short {
-  NODE_TERRAIN_MOD_TERRACE = 0,
-  NODE_TERRAIN_MOD_STRATIFY = 1,
-  NODE_TERRAIN_MOD_WARP = 2,
-  NODE_TERRAIN_MOD_SLOPE_WARP = 3,
-  NODE_TERRAIN_MOD_FOLD = 4,
-  NODE_TERRAIN_MOD_THERMAL_SHAPER = 5,
-  NODE_TERRAIN_MOD_STEPS = 6,
-  NODE_TERRAIN_MOD_SANDSTONE = 7,
-  NODE_TERRAIN_MOD_CLAMP = 8,
-  NODE_TERRAIN_MOD_RECURVE = 9,
-};
-
-/** GPU Texture Editor terrain derive/masks. #bNode::custom1 */
-enum eNodeTerrainDerive_Type : short {
-  NODE_TERRAIN_DRV_SLOPE = 0,
-  NODE_TERRAIN_DRV_CURVATURE = 1,
-  NODE_TERRAIN_DRV_FLOW = 2,
-  NODE_TERRAIN_DRV_HEIGHT = 3,
-  NODE_TERRAIN_DRV_PEAKS = 4,
-  NODE_TERRAIN_DRV_OCCLUSION = 5,
-  NODE_TERRAIN_DRV_ANGLE = 6,
-  NODE_TERRAIN_DRV_SOIL = 7,
-};
-
-/** GPU Texture Editor terrain colorize. #bNode::custom1 */
-enum eNodeTerrainColor_Type : short {
-  NODE_TERRAIN_COL_SATMAP = 0,
-  NODE_TERRAIN_COL_WEATHERING = 1,
-  NODE_TERRAIN_COL_SUPERCOLOR = 2,
-  NODE_TERRAIN_COL_WATERCOLOR = 3,
-};
-
-/** GPU Texture Editor heightfield combine. #bNode::custom1 */
-enum eNodeTerrainCombine_Type : short {
-  NODE_TERRAIN_CMB_MIX = 0,
-  NODE_TERRAIN_CMB_ADD = 1,
-  NODE_TERRAIN_CMB_SUBTRACT = 2,
-  NODE_TERRAIN_CMB_MULTIPLY = 3,
-  NODE_TERRAIN_CMB_MAX = 4,
-  NODE_TERRAIN_CMB_MIN = 5,
-  NODE_TERRAIN_CMB_SCREEN = 6,
-  NODE_TERRAIN_CMB_OVERLAY = 7,
-  NODE_TERRAIN_CMB_HYPOT = 8,
 };
 
 /** Parallax Occlusion Mapping shader node. #NodeShaderParallax::mode */
@@ -2251,6 +2183,14 @@ struct bNodeTree {
   /** Image representing what the node group does. */
   struct PreviewImage *preview = nullptr;
 
+  /** Persistent typed tree variables for TaskNodeTree. */
+  struct NodeTaskVariable *task_variables = nullptr;
+  int task_variables_num = 0;
+  int active_task_variable_index = 0;
+
+  /** Per-tree output resolution for GPU Texture Editor (ImageNodeTree), used when run as top-level tree. */
+  int image_resolution[2] = {1024, 1024};
+
   bke::bNodeTreeRuntime *runtime = nullptr;
 
 #ifdef __cplusplus
@@ -3329,6 +3269,7 @@ enum GeometryNodeWrangleDomain : int8_t {
   GEO_NODE_WRANGLE_CORNER = 3,
   GEO_NODE_WRANGLE_INSTANCE = 4,
   GEO_NODE_WRANGLE_CURVE = 5,
+  GEO_NODE_WRANGLE_BONE = 6,
 };
 
 enum NodeGeometryWrangleItemKind : int8_t {
@@ -4216,6 +4157,37 @@ struct NodeGeometryEditElements {
   float (*positions)[3] = nullptr;
 };
 
+enum GeometryNodeEditArmatureMode : int8_t {
+  GEO_NODE_EDIT_ARMATURE_MODE_EDIT = 0,
+  GEO_NODE_EDIT_ARMATURE_MODE_POSE = 1,
+};
+
+struct NodeGeometryEditArmatureBone {
+  char name[64] = "";
+  int32_t parent_index = -1;
+  int32_t _pad = 0;
+  float rest_transform[4][4] = {};
+  float world_transform[4][4] = {};
+};
+
+/**
+ * Storage for Geometry Nodes "Edit Armature".
+ *
+ * Stores the committed armature bones (both rest and posed world transforms) directly in node
+ * storage so both Edit Mode and Pose Mode edits persist across .blend save/load.
+ */
+struct NodeGeometryEditArmature {
+  DNA_DEFINE_CXX_METHODS(NodeGeometryEditArmature)
+
+  int32_t bones_num = 0;
+  /** #GeometryNodeEditArmatureMode (Edit Mode or Pose Mode). */
+  int8_t edit_mode = 0;
+  /** Non-zero when the node holds a committed edit result. */
+  int8_t has_result = 0;
+  char _pad[2] = {};
+  NodeGeometryEditArmatureBone *bones = nullptr;
+};
+
 struct NodeGeometryUVUnwrap {
   DNA_DEFINE_CXX_METHODS(NodeGeometryUVUnwrap)
 
@@ -4246,94 +4218,12 @@ struct NodeGeometrySimulationInput {
   int32_t output_node_id = 0;
 };
 
-/** Image Process Fluid Simulation zone input (pairs with #NodeImageFluidSimOutput). */
-struct NodeImageFluidSimInput {
-  DNA_DEFINE_CXX_METHODS(NodeImageFluidSimInput)
+/** Generic Image Process Simulation Zone input (Pyro, Flow, Reaction-Diffusion, Ripple). */
+struct NodeImageSimZoneInput {
+  DNA_DEFINE_CXX_METHODS(NodeImageSimZoneInput)
 
-  /** bNode.identifier of the corresponding fluid output node. */
+  /** bNode.identifier of the corresponding zone output node. */
   int32_t output_node_id = 0;
-};
-
-/**
- * Image Process Fluid Simulation zone output / black-box solver settings.
- * Multi-frame cache mirrors Image Process Simulation zone dense + checkpoint.
- */
-/** Color field item for Image Process Fluid zone (like Simulation state items).
- * Must stay trivially copyable for #dna::array helpers (no DNA_DEFINE_CXX_METHODS). */
-struct NodeImageFluidColorItem {
-  char *name = nullptr;
-  /** Stable socket identifier even when name/order changes. */
-  int identifier = 0;
-  char _pad[4] = {};
-};
-
-/**
- * Per-edge domain boundary for Image Process 2D fluid (Stam set_bnd style).
- * Matches #blender::nodes::image_fluid::FluidBoundary.
- */
-typedef enum eNodeImageFluidBoundary {
-  NODE_IMAGE_FLUID_BOUNDARY_OUTFLOW = 0, /** Dye/velocity leave the domain (open). */
-  NODE_IMAGE_FLUID_BOUNDARY_WRAP = 1,    /** Periodic: opposite edges identify. */
-  NODE_IMAGE_FLUID_BOUNDARY_BOUNCE = 2,  /** Wall: normal velocity reflected. */
-} eNodeImageFluidBoundary;
-
-struct NodeImageFluidSimOutput {
-  DNA_DEFINE_CXX_METHODS(NodeImageFluidSimOutput)
-
-  /**
-   * Legacy multi-frame dense cache size (unused: realtime fluid keeps GPU last-frame only).
-   * Kept for DNA/RNA blend compatibility; runtime ignores values > 0.
-   */
-  int cached_frames = 0;
-  /**
-   * Legacy checkpoint rate (unused; 0 = off). Kept for DNA/RNA blend compatibility.
-   */
-  int checkpoint_rate = 0;
-  /** Geometric Multigrid V-cycles per pressure projection. */
-  int pressure_vcycles = 2;
-  /** Jacobi iterations on the coarsest Multigrid level. */
-  int pressure_iterations = 12;
-  /** Jacobi pre/post smoothing iterations at every Multigrid level. */
-  int pressure_smooth_iterations = 2;
-  /** SIM_RESOLUTION (web default 128) — velocity grid minimum edge. */
-  int sim_resolution = 128;
-  /** DYE_RESOLUTION (realtime default 512; web often 1024). */
-  int dye_resolution = 512;
-  /**
-   * WebGL-style velocity dissipation during advection.
-   * DNA id `viscosity` kept for blend files.
-   */
-  float viscosity = 0.0f;
-  /**
-   * Dye dissipation (0 = dye does not fade).
-   * DNA id `dissipation` kept for blend files.
-   */
-  float dissipation = 0.0f;
-  /**
-   * Pressure warm-start residual 0–1 (web default 0.8).
-   * DNA id `buoyancy` kept for blend files.
-   */
-  float buoyancy = 0.0f;
-  /** Curl confinement (0 = off for clean sim; raise for artistic swirl). */
-  float vorticity = 0.0f;
-  /** Multiplier on scene frame delta time (web caps ~1/60). */
-  float dt_scale = 1.0f;
-  /** SPLAT_RADIUS (web default 0.25). */
-  float splat_radius = 0.25f;
-  /** SPLAT_FORCE (web default 6000). */
-  float splat_force = 6000.0f;
-  char warm_start_pressure = 1;
-  char _pad_ws[7] = {};
-
-  /** Dynamic Color fields (single sockets + extend), not multi-input. */
-  NodeImageFluidColorItem *color_items = nullptr;
-  int color_items_num = 0;
-  int color_active_index = 0;
-  int color_next_identifier = 0;
-  char boundary_left = NODE_IMAGE_FLUID_BOUNDARY_BOUNCE;
-  char boundary_right = NODE_IMAGE_FLUID_BOUNDARY_BOUNCE;
-  char boundary_bottom = NODE_IMAGE_FLUID_BOUNDARY_BOUNCE;
-  char boundary_top = NODE_IMAGE_FLUID_BOUNDARY_BOUNCE;
 };
 
 struct NodeGeometrySimulationOutput {
@@ -4938,77 +4828,150 @@ struct NodeExpression {
   NodeExpressionItems expression_items;
 };
 
-/** Object Editor: pick an existing object (or the view-layer active object). */
-struct NodeObjectInput {
-  DNA_DEFINE_CXX_METHODS(NodeObjectInput)
-  char use_active = 0;
-  char _pad[7] = {};
+struct NodeTaskScriptItem {
+  char *name = nullptr;
+  short socket_type = 0; /* eNodeSocketDatatype */
+  int16_t structure_type = 0; /* 0 = Single, 1 = List */
+  int identifier = 0;
 };
 
-/** Object Editor: primitive type + name for newly created objects. */
-struct NodeObjectCreate {
-  DNA_DEFINE_CXX_METHODS(NodeObjectCreate)
-  int object_type = 1; /* ObjectType, default OB_MESH. */
-  char _pad[4] = {};
-  char name[/*MAX_NAME*/ 64] = "Object";
-};
+struct NodeTaskScriptItems {
+  DNA_DEFINE_CXX_METHODS(NodeTaskScriptItems)
 
-/** Object Editor: which transform channels to write. */
-struct NodeObjectSetTransform {
-  DNA_DEFINE_CXX_METHODS(NodeObjectSetTransform)
-  char apply_location = 1;
-  char apply_rotation = 1;
-  char apply_scale = 1;
-  char _pad[5] = {};
-};
-
-/** Object Editor: bind / clear parent (native-style options). */
-struct NodeObjectParent {
-  DNA_DEFINE_CXX_METHODS(NodeObjectParent)
-  char keep_transform = 1;
-  char mode = 0;      /* 0 = bind, 1 = clear */
-  char bind_type = 0; /* 0 = object, 1 = object without inverse */
-  char clear_type = 0; /* 0 = clear, 1 = keep transform, 2 = clear inverse */
+  NodeTaskScriptItem *items = nullptr;
+  int items_num = 0;
+  int active_index = 0;
+  int next_identifier = 0;
   char _pad[4] = {};
 };
 
-/** Object Editor: one material slot (native-style list item). */
-struct NodeObjectMaterialSlotItem {
-  struct Material *material = nullptr;
-  char name[/*MAX_NAME*/ 64] = "";
+struct NodeTaskPythonScript {
+  DNA_DEFINE_CXX_METHODS(NodeTaskPythonScript)
+
+  NodeTaskScriptItems input_items;
+  NodeTaskScriptItems output_items;
 };
 
-/** Object Editor: material slot list (add/remove like Properties). */
-struct NodeObjectMaterialSlots {
-  DNA_DEFINE_CXX_METHODS(NodeObjectMaterialSlots)
-  NodeObjectMaterialSlotItem *items = nullptr;
+struct NodeTaskForEachInput {
+  DNA_DEFINE_CXX_METHODS(NodeTaskForEachInput)
+
+  int32_t output_node_id = 0;
+  int16_t item_socket_type = 7; /* eNodeSocketDatatype, default SOCK_STRING (7) */
+  int8_t execution_mode = 0;    /* 0 = SEQUENTIAL, 1 = PARALLEL_SUBPROCESS */
+  int8_t error_policy = 0;      /* 0 = CONTINUE, 1 = ABORT */
+  int8_t cache_mode = 0;        /* 0 = OFF, 1 = HASH_OUTPUT */
+  char _pad[3] = {};
+  int32_t max_workers = 4;
+};
+
+struct NodeTaskWedgeItem {
+  char *name = nullptr;
+  char *values_spec = nullptr;
+  short socket_type = 6; /* SOCK_INT (6), SOCK_FLOAT (0), SOCK_STRING (7), SOCK_BOOLEAN (4) */
+  short mode = 0;        /* 0 = VALUES_LIST, 1 = RANGE */
+  int identifier = 0;
+  float range_start = 0.0f;
+  float range_stop = 1.0f;
+  int32_t range_steps = 3;
+  char _pad[4] = {};
+};
+
+struct NodeTaskWedgeItems {
+  DNA_DEFINE_CXX_METHODS(NodeTaskWedgeItems)
+
+  NodeTaskWedgeItem *items = nullptr;
   int items_num = 0;
   int active_index = 0;
+  int next_identifier = 0;
+  char _pad[4] = {};
 };
 
-/** Object Editor: one modifier stack item. */
-struct NodeObjectModifierItem {
-  int type = 0; /* eModifierType */
-  char show_viewport = 1;
-  char show_render = 1;
-  char show_in_editmode = 1;
-  char _pad = {};
-  char name[/*MAX_NAME*/ 64] = "";
+struct NodeTaskWedgeInput {
+  DNA_DEFINE_CXX_METHODS(NodeTaskWedgeInput)
+
+  int32_t output_node_id = 0;
+  int8_t execution_mode = 0; /* 0 = SEQUENTIAL, 1 = PARALLEL_SUBPROCESS */
+  int8_t error_policy = 0;   /* 0 = CONTINUE, 1 = ABORT */
+  int8_t cache_mode = 0;     /* 0 = OFF, 1 = HASH_OUTPUT */
+  char _pad[1] = {};
+  int32_t max_workers = 4;
+  char _pad2[4] = {};
+  NodeTaskWedgeItems wedge_items;
 };
 
-/** Object Editor: modifier stack list (add/remove like Properties). */
-struct NodeObjectModifiers {
-  DNA_DEFINE_CXX_METHODS(NodeObjectModifiers)
-  NodeObjectModifierItem *items = nullptr;
-  int items_num = 0;
-  int active_index = 0;
+struct NodeTaskZoneOutput {
+  DNA_DEFINE_CXX_METHODS(NodeTaskZoneOutput)
+
+  NodeTaskScriptItems capture_items;
 };
 
-/** Object Editor: viewport display extras. */
-struct NodeObjectViewportDisplay {
-  DNA_DEFINE_CXX_METHODS(NodeObjectViewportDisplay)
-  int display_type = 5; /* eDrawType, default OB_TEXTURE. */
-  int bounds_type = 0;  /* eObject_BoundType */
+struct NodeTaskListOp {
+  DNA_DEFINE_CXX_METHODS(NodeTaskListOp)
+
+  int16_t item_socket_type = 7; /* eNodeSocketDatatype, default SOCK_STRING (7) */
+  char _pad[6] = {};
+};
+
+struct NodeTaskBundleItems {
+  DNA_DEFINE_CXX_METHODS(NodeTaskBundleItems)
+
+  NodeTaskScriptItems items;
+};
+
+struct NodeTaskCustomEvent {
+  DNA_DEFINE_CXX_METHODS(NodeTaskCustomEvent)
+
+  char event_name[64] = "CustomEvent";
+  NodeTaskScriptItems items;
+};
+
+/** Persistent binding for the unified Task Settings node. Socket values live in bNode. */
+struct NodeTaskSettings {
+  DNA_DEFINE_CXX_METHODS(NodeTaskSettings)
+
+  int target = 0; /* Modifier, Operator, Export, Import, Render, Bake. */
+  int file_format = 0;
+  char operator_id[128] = "object.shade_smooth";
+  char render_engine[64] = "CYCLES";
+};
+
+/** Persistent typed variable declaration stored on bNodeTree for TaskNodeTree. */
+struct NodeTaskVariable {
+  char name[64] = "";
+  char default_string[512] = ""; /* String, FilePath, or JSON Bundle default. */
+  float default_vector[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+  float default_float = 0.0f;
+  int default_int = 0;
+  int16_t socket_type = 0;      /* eNodeSocketDatatype */
+  int8_t subtype = 0;           /* 0 = NONE, 1 = FILEPATH */
+  int8_t default_bool = 0;
+  int8_t expose_to_runner = 0;
+  int8_t structure_type = 0; /* 0 = Single, 1 = List */
+  char _pad[2] = {};
+  struct ID *default_id = nullptr;
+};
+
+/** Storage for TaskNodeGetVariable and TaskNodeSetVariable. */
+struct NodeTaskVariableRef {
+  DNA_DEFINE_CXX_METHODS(NodeTaskVariableRef)
+
+  char variable_name[64] = "";
+};
+
+/** Storage for TaskNodeRepeatInput and TaskNodeWhileInput zone pairing. */
+struct NodeTaskZoneInput {
+  DNA_DEFINE_CXX_METHODS(NodeTaskZoneInput)
+
+  int32_t output_node_id = 0;
+  int32_t _pad = 0;
+};
+
+/** Storage for TaskNodePartition item socket type. */
+struct NodeTaskPartition {
+  DNA_DEFINE_CXX_METHODS(NodeTaskPartition)
+
+  int16_t item_socket_type = 7; /* SOCK_STRING (7), SOCK_OBJECT, or SOCK_BUNDLE */
+  char _pad[6] = {};
 };
 
 struct NodeComment {

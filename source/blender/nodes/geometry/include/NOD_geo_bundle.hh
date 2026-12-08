@@ -13,9 +13,8 @@ namespace blender::nodes {
 inline bool socket_type_supported_in_bundle(const eNodeSocketDatatype socket_type,
                                             const int ntree_type)
 {
-  /* Image Process: only Float / Color / Vector items. */
-  if (ntree_type == NTREE_IMAGE) {
-    return ELEM(socket_type, SOCK_FLOAT, SOCK_RGBA, SOCK_VECTOR);
+  if (ntree_type == NTREE_IMAGE && ELEM(socket_type, SOCK_CUSTOM, SOCK_COLOR_RAMP, SOCK_CURVE)) {
+    return false;
   }
   return bke::node_tree_type_supports_socket_type_static(ntree_type, socket_type);
 }

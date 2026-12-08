@@ -20,16 +20,25 @@
 
 #include "BLI_listbase_wrapper.hh"
 #include "BLI_math_color_c.hh"
+#include "BLI_math_matrix.hh"
 #include "BLI_math_matrix_c.hh"
 #include "BLI_math_matrix_types.hh"
+#include "BLI_math_quaternion.hh"
 #include "BLI_math_rotation_c.hh"
+#include "BLI_math_vector.hh"
 #include "BLI_math_vector_c.hh"
 #include "BLI_utildefines.hh"
+#include "BLI_virtual_array.hh"
 
 #include "BKE_action.hh"
 #include "BKE_armature.hh"
+#include "BKE_armature_geometry.hh"
+#include "BKE_curves.hh"
 #include "BKE_deform.hh"
+#include "BKE_geometry_set.hh"
+#include "BKE_mesh.hh"
 #include "BKE_object.hh"
+#include "BKE_object_types.hh"
 #include "BKE_pose.hh"
 
 #include "DEG_depsgraph_query.hh"
@@ -2146,6 +2155,241 @@ void Armatures::draw_armature_pose(Armatures::DrawContext *ctx)
     }
     if (arm.flag & ARM_DRAWAXES) {
       draw_axes(ctx, bone_ptr, arm);
+    }
+  }
+}
+
+void Armatures::draw_armature_geometry(const bke::ArmatureGeometry &armature,
+                                       const float4x4 &object_to_world,
+                                       const ObjectRef &ob_ref,
+                                       Resources &res,
+                                       const State &state)
+{
+  if (!enabled_ || armature.is_empty()) {
+    return;
+  }
+
+  const bool draw_as_wire = (ob_ref.object->dt < OB_SOLID);
+  const bool is_transparent = draw_transparent;
+  BoneBuffers &bone_buf = is_transparent ? transparent_ : opaque_;
+  const bool is_filled = !draw_transparent && !draw_as_wire;
+
+  const UniformData &theme = res.theme;
+  const float4 ob_wire_col = res.object_wire_color(ob_ref, state);
+  float const_wire = (!is_filled || is_transparent) ? 1.0f : 0.0f;
+  if ((ob_ref.object->base_flag & BASE_SELECTED) && show_outline) {
+    const_wire = 1.5f;
+  }
+  const auto sel_id = res.select_id(ob_ref);
+
+  const Span<float4x4> world_transforms = armature.world_transforms();
+  const Span<int> parent_indices = armature.parent_indices();
+  const int bones_num = armature.bones_num();
+  const VArray<int8_t> types = armature.bone_shape_types();
+  const VArray<float3> offsets = armature.bone_shape_offsets();
+  const VArray<math::Quaternion> rotations = armature.bone_shape_rotations();
+  const VArray<float3> scales = armature.bone_shape_scales();
+  const VArray<bool> wireframes = armature.bone_shape_wireframes();
+  const std::optional<VArray<ColorGeometry4f>> colors = armature.bone_shape_colors();
+  const bke::AttributeReader<ColorGeometry4f> debug_colors =
+      armature.attributes().lookup<ColorGeometry4f>(".debug_color", bke::AttrDomain::Bone);
+  const bool show_viewer_color = state.show_attribute_viewer() &&
+                                 (ob_ref.preview_base_geometry() != nullptr);
+  const bke::AttributeReader<ColorGeometry4f> viewer_colors =
+      show_viewer_color ?
+          armature.attributes().lookup<ColorGeometry4f>(".viewer", bke::AttrDomain::Bone) :
+          bke::AttributeReader<ColorGeometry4f>{};
+  const float viewer_opacity = math::clamp(state.overlay.viewer_attribute_opacity, 0.0f, 1.0f);
+  const VArray<int> custom_indices = armature.bone_shape_geometry_indices();
+
+  for (const int i : IndexRange(bones_num)) {
+    const float4x4 &bone_local = world_transforms[i];
+    if (bke::bone_length_from_transform(bone_local) < 1e-6f) {
+      continue;
+    }
+
+    float4 col_solid = theme.colors.bone_solid;
+    float3 wire_rgb(ob_wire_col);
+    if (colors) {
+      const ColorGeometry4f color = (*colors)[i];
+      const float factor = math::clamp(color.a, 0.0f, 1.0f);
+      col_solid = float4(math::interpolate(float3(col_solid), float3(color.r, color.g, color.b), factor), 1.0f);
+      wire_rgb = math::interpolate(wire_rgb, float3(color.r, color.g, color.b), factor);
+    }
+    if (debug_colors) {
+      const ColorGeometry4f dc = debug_colors.varray[i];
+      const float alpha = math::clamp(dc.a, 0.0f, 1.0f);
+      if (alpha > 1e-4f) {
+        const float3 rgb(math::clamp(dc.r, 0.0f, 1.0f),
+                         math::clamp(dc.g, 0.0f, 1.0f),
+                         math::clamp(dc.b, 0.0f, 1.0f));
+        col_solid = float4(math::interpolate(float3(col_solid), rgb, alpha), 1.0f);
+        wire_rgb = math::interpolate(wire_rgb, rgb, alpha);
+      }
+    }
+    else if (viewer_colors && viewer_opacity > 1e-4f) {
+      const ColorGeometry4f vc = viewer_colors.varray[i];
+      const float3 rgb(math::clamp(vc.r, 0.0f, 1.0f),
+                       math::clamp(vc.g, 0.0f, 1.0f),
+                       math::clamp(vc.b, 0.0f, 1.0f));
+      col_solid = float4(math::interpolate(float3(col_solid), rgb, viewer_opacity), 1.0f);
+      wire_rgb = math::interpolate(wire_rgb, rgb, viewer_opacity);
+    }
+    float col_hint[4];
+    bone_hint_color_shade(col_hint, col_solid);
+
+    const bool fill = is_filled && !wireframes[i];
+    const float4 col_wire(wire_rgb, fill ? const_wire : std::max(1.0f, const_wire));
+    const float4 line_color(wire_rgb, 1.0f);
+    const float4x4 bone_mat = object_to_world * bone_local *
+                              math::from_loc_rot_scale<float4x4>(offsets[i], rotations[i], scales[i]);
+    const float3 head = bone_mat.location();
+    const float3 tail = head + bone_mat.y_axis();
+    using bke::BoneShapeType;
+    switch (BoneShapeType(types[i])) {
+      default:
+      case BoneShapeType::Octahedral: {
+        float4x4 tail_mat = bone_mat;
+        tail_mat.location() = tail;
+        if (fill) {
+          bone_buf.octahedral_fill_buf.append({bone_mat, col_solid, col_hint}, sel_id);
+          bone_buf.sphere_fill_buf.append({bone_mat, col_solid, col_hint}, sel_id);
+          bone_buf.sphere_fill_buf.append({tail_mat, col_solid, col_hint}, sel_id);
+        }
+        if (col_wire.w > 0.0f) {
+          bone_buf.octahedral_outline_buf.append({bone_mat, col_wire}, sel_id);
+          bone_buf.sphere_outline_buf.append({bone_mat, col_wire}, sel_id);
+          bone_buf.sphere_outline_buf.append({tail_mat, col_wire}, sel_id);
+        }
+        break;
+      }
+      case BoneShapeType::Stick: {
+        const float4 body = fill ? col_solid : line_color;
+        bone_buf.stick_buf.append({head, tail, line_color, body, body, body}, sel_id);
+        break;
+      }
+      case BoneShapeType::Box: {
+        const float4x4 box = bone_mat * math::from_scale<float4x4>(float3(0.14f, 1.0f, 0.14f));
+        if (fill) {
+          bone_buf.bbones_fill_buf.append({box, col_solid, col_hint}, sel_id);
+        }
+        if (col_wire.w > 0.0f) {
+          bone_buf.bbones_outline_buf.append({box, col_wire}, sel_id);
+        }
+        break;
+      }
+      case BoneShapeType::Sphere: {
+        const float4x4 sphere = bone_mat * math::from_loc_scale<float4x4>(
+                                               float3(0.0f, 0.5f, 0.0f), float3(8.0f));
+        if (fill) {
+          bone_buf.sphere_fill_buf.append({sphere, col_solid, col_hint}, sel_id);
+        }
+        if (col_wire.w > 0.0f) {
+          bone_buf.sphere_outline_buf.append({sphere, col_wire}, sel_id);
+        }
+        break;
+      }
+      case BoneShapeType::Wire:
+        bone_buf.wire_buf.append(head, tail, line_color, sel_id);
+        break;
+      case BoneShapeType::Custom: {
+        const bke::GeometrySet *shape = armature.custom_shape_geometry(custom_indices[i]);
+        if (!shape) {
+          break;
+        }
+        if (const Mesh *read_mesh = shape->get_mesh()) {
+          /* The draw cache is mutable runtime data of the evaluated mesh. */
+          Mesh &mesh = const_cast<Mesh &>(*read_mesh);
+          DRW_mesh_batch_cache_validate(mesh);
+          BoneInstanceData data;
+          data.mat44 = bone_mat;
+          if (fill) {
+            if (draw::Batch *surface = DRW_mesh_batch_cache_get_surface(mesh)) {
+              data.set_color(col_solid);
+              data.set_hint_color(col_hint);
+              bone_buf.custom_shape_fill_get_buffer(surface).append(data, sel_id);
+            }
+            if (col_wire.w > 0.0f) {
+              if (draw::Batch *outline = DRW_mesh_batch_cache_get_edge_detection(mesh, nullptr)) {
+                data.set_color(col_wire);
+                bone_buf.custom_shape_outline_get_buffer(outline).append(data, sel_id);
+              }
+            }
+          }
+          draw::Batch *edges = fill ? DRW_mesh_batch_cache_get_loose_edges(mesh) :
+                                      DRW_mesh_batch_cache_get_all_edges(mesh);
+          if (edges) {
+            data.set_hint_color(line_color);
+            data.set_color(float4(wire_rgb, 1.0f / WIRE_WIDTH_COMPRESSION));
+            bone_buf.custom_shape_wire_get_buffer(edges).append(data, sel_id);
+          }
+          drw_get().delayed_mesh_extraction.lookup_or_add(&mesh, ob_ref.object);
+        }
+        if (const Curves *curves_id = shape->get_curves()) {
+          const bke::CurvesGeometry &curves = curves_id->geometry.wrap();
+          const OffsetIndices<int> points_by_curve = curves.evaluated_points_by_curve();
+          const Span<float3> points = curves.evaluated_positions();
+          const VArray<bool> cyclic = curves.cyclic();
+          for (const int curve : curves.curves_range()) {
+            const Span<float3> spline = points.slice(points_by_curve[curve]);
+            const int segments = spline.size() - (cyclic[curve] ? 0 : 1);
+            for (int point = 0; point < segments; point++) {
+              bone_buf.wire_buf.append(
+                  math::transform_point(bone_mat, spline[point]),
+                  math::transform_point(bone_mat, spline[(point + 1) % spline.size()]),
+                  line_color,
+                  sel_id);
+            }
+          }
+        }
+        break;
+      }
+    }
+
+    if (show_relations && i < parent_indices.size()) {
+      const int parent_idx = parent_indices[i];
+      if (parent_idx >= 0 && parent_idx < bones_num && parent_idx != i) {
+        const float4x4 &parent_local = world_transforms[parent_idx];
+        const float3 head_ws = math::transform_point(object_to_world, bone_local.location());
+        const float3 parent_tail_ws = math::transform_point(
+            object_to_world,
+            parent_local.location() +
+                float3(parent_local[1].x, parent_local[1].y, parent_local[1].z));
+        if (math::distance_squared(head_ws, parent_tail_ws) > 1e-8f) {
+          bone_buf.relations_buf.append(head_ws, parent_tail_ws, theme.colors.wire);
+        }
+      }
+    }
+  }
+}
+
+void Armatures::geometry_object_sync(const ObjectRef &ob_ref, Resources &res, const State &state)
+{
+  if (!enabled_ || ob_ref.object->dt == OB_BOUNDBOX) {
+    return;
+  }
+
+  const float4x4 object_to_world = ob_ref.is_range() ? ob_ref.object_to_world(0) :
+                                                       ob_ref.object->object_to_world();
+
+  if (ob_ref.preview_base_geometry()) {
+    const DupliObject *dupli = ob_ref.dupli_object();
+    if (dupli && dupli->preview_armature) {
+      this->draw_armature_geometry(*dupli->preview_armature, object_to_world, ob_ref, res, state);
+    }
+    return;
+  }
+
+  /* OB_ARMATURE objects already draw their bones via draw_armature_pose/edit. */
+  if (ob_ref.object->type == OB_ARMATURE) {
+    return;
+  }
+
+  if (ob_ref.object->runtime && ob_ref.object->runtime->geometry_set_eval != nullptr) {
+    if (const bke::ArmatureGeometry *armature =
+            ob_ref.object->runtime->geometry_set_eval->get_armature())
+    {
+      this->draw_armature_geometry(*armature, object_to_world, ob_ref, res, state);
     }
   }
 }

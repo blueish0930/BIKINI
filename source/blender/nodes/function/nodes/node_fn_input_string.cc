@@ -7,6 +7,7 @@
 
 #include "NOD_socket_search_link.hh"
 
+#include "BLI_string.hh"
 #include "BLT_translation.hh"
 
 #include "UI_interface.hh"
@@ -19,25 +20,72 @@
 
 namespace blender::nodes::node_fn_input_string_cc {
 
+static bool input_is_live_linked(const bNode &node)
+{
+  const bNodeSocket *in = node.inputs.first();
+  if (!in) {
+    return false;
+  }
+  if (bke::node_tree_runtime::topology_cache_is_available(*in)) {
+    return in->is_logically_linked();
+  }
+  return in->link != nullptr && (in->link->flag & NODE_LINK_MUTED) == 0 &&
+         in->link->fromsock != nullptr;
+}
+
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.add_output<decl::String>("String"_ustr).custom_draw([](CustomSocketDrawParams &params) {
-    params.layout.alignment_set(ui::LayoutAlign::Expand);
-    params.layout.textbox_with_state(
-        &params.node_ptr,
-        "string",
-        RNA_pointer_get(&params.node_ptr, "textbox_state").data_as<TextboxState>(),
-        "",
-        IFACE_("String"));
-  });
+  b.use_custom_socket_order();
+  b.allow_any_socket_order();
+
+  b.add_input<decl::String>("String"_ustr)
+      .hide_value()
+      .optional_label()
+      .custom_draw([](CustomSocketDrawParams &params) {
+        if (input_is_live_linked(params.node)) {
+          params.draw_standard(params.layout);
+          return;
+        }
+        params.layout.alignment_set(ui::LayoutAlign::Expand);
+        if (params.tree.type == NTREE_TASK) {
+          params.layout.prop(&params.node_ptr, "string", ui::ITEM_R_SPLIT_EMPTY_NAME, "", ICON_NONE);
+          return;
+        }
+        params.layout.textbox_with_state(
+            &params.node_ptr,
+            "string",
+            RNA_pointer_get(&params.node_ptr, "textbox_state").data_as<TextboxState>(),
+            "",
+            IFACE_("String"));
+      });
+  b.add_output<decl::String>("String"_ustr).optional_label().align_with_previous();
+}
+
+static void node_update(bNodeTree * /*ntree*/, bNode *node)
+{
+  bNodeSocket *in = node->inputs.first();
+  const auto *storage = static_cast<const NodeInputString *>(node->storage);
+  if (in && storage && !input_is_live_linked(*node) && in->default_value) {
+    auto *val = in->default_value_typed<bNodeSocketValueString>();
+    STRNCPY(val->value, storage->string ? storage->string : "");
+  }
 }
 
 static void node_build_multi_function(NodeMultiFunctionBuilder &builder)
 {
   const bNode &bnode = builder.node();
+  if (input_is_live_linked(bnode)) {
+    static auto fn = mf::build::SI1_SO<std::string, std::string>(
+        "String Passthrough", [](const std::string &str) { return str; });
+    builder.set_matching_fn(fn);
+    return;
+  }
   NodeInputString *node_storage = static_cast<NodeInputString *>(bnode.storage);
   std::string string = std::string((node_storage->string) ? node_storage->string : "");
-  builder.construct_and_set_matching_fn<mf::CustomMF_Constant<std::string>>(std::move(string));
+  builder.construct_and_set_matching_fn_cb([string = std::move(string)]() {
+    return mf::build::SI1_SO<std::string, std::string>(
+        "String Constant", [string](const std::string & /*ignored*/) { return string; });
+  });
 }
 
 static void node_init(bNodeTree * /*tree*/, bNode *node)
@@ -117,6 +165,7 @@ static void node_register()
   ntype.nclass = NODE_CLASS_INPUT;
   ntype.declare = node_declare;
   ntype.initfunc = node_init;
+  ntype.updatefunc = node_update;
   bke::node_type_storage(ntype, "NodeInputString", node_storage_free, node_storage_copy);
   ntype.build_multi_function = node_build_multi_function;
   ntype.blend_write_storage_content = node_blend_write;

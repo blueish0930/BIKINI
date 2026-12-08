@@ -230,12 +230,59 @@ class NODE_HT_header(Header):
             layout.separator_spacer()
 
             layout.template_ID(snode, "selected_node_group", new="node.new_node_tree")
-        elif snode.tree_type == 'ObjectNodeTree':
+        elif snode.tree_type == 'TaskNodeTree':
             NODE_MT_editor_menus.draw_collapsible(context, layout)
 
             layout.separator_spacer()
 
             layout.template_ID(snode, "selected_node_group", new="node.new_node_tree")
+
+            edit_tree = snode.edit_tree
+            controls = layout.row(align=True)
+            controls.enabled = edit_tree is not None
+            controls.operator("node.task_run", text="Run", icon='PLAY')
+            if edit_tree is not None and any(n.bl_idname=='TaskNodeEventTick' for n in edit_tree.nodes):
+                controls.operator('node.task_toggle_tick', text='Tick', icon='REC',
+                                  depress=edit_tree.task_tick_enabled)
+
+            if edit_tree is not None:
+                try:
+                    import bl_task_nodes
+                    state = bl_task_nodes.get_state(edit_tree)
+                except Exception:
+                    state = None
+                if state:
+                    status = state.get("status", "IDLE")
+                    completed = state.get("completed", 0)
+                    total = state.get("total", 0)
+                    current_node = state.get("current_node", "")
+                    elapsed_ms = state.get("elapsed_ms", 0.0)
+                    if status == "RUNNING":
+                        progress = f"{completed}/{total}" if total > 0 else f"{completed}"
+                        running_label = iface_("Running")
+                        label_text = (
+                            f"{running_label} {current_node} ({progress})"
+                            if current_node
+                            else f"{running_label} ({progress})"
+                        )
+                        layout.label(text=label_text, icon='SORTTIME', translate=False)
+                    elif status == "PAUSED":
+                        paused_label = iface_("Paused")
+                        label_text = f"{paused_label}: {current_node}" if current_node else paused_label
+                        layout.label(text=label_text, icon='PAUSE', translate=False)
+                    elif status == "DONE":
+                        time_str = f"{elapsed_ms:.0f}ms" if elapsed_ms < 1000.0 else f"{elapsed_ms / 1000.0:.2f}s"
+                        layout.label(
+                            text=f"{iface_('Done')} ({completed}, {time_str})",
+                            icon='CHECKMARK',
+                            translate=False,
+                        )
+                    elif status == "FAILED":
+                        failed_label = iface_("Failed")
+                        label_text = f"{failed_label}: {current_node}" if current_node else failed_label
+                        layout.label(text=label_text, icon='ERROR', translate=False)
+                    elif status == "STOPPED":
+                        layout.label(text="Stopped", icon='CANCEL')
         elif snode.tree_type == 'LuxCoreMaterialNodeTree':
             # Same header as the shader editor: slot popover + one material ID.
             # A second template_ID for the node tree looked like another material
@@ -286,15 +333,22 @@ class NODE_HT_header(Header):
             row.active = snode.node_tree is not None
             sub = row.row(align=True)
             sub.active = snode.show_backdrop
+            top_tree = snode.node_tree
+            if snode.tree_type == 'ImageNodeTree' and top_tree is not None:
+                sub.prop(top_tree, "backdrop_mode", text="")
             sub.prop(snode, "backdrop_channels", icon_only=True, text="")
 
-            # Image Process: compact W×H (output pixel size; point layout is resolution-stable).
+            # Image Process: compact W×H (per-tree output pixel size, applied when run as top-level tree).
             if snode.tree_type == 'ImageNodeTree':
                 res = row.row(align=True)
                 res.ui_units_x = 7.0
                 res.scale_x = 0.9
-                res.prop(snode, "image_resolution", index=0, text="W")
-                res.prop(snode, "image_resolution", index=1, text="H")
+                if top_tree is not None and hasattr(top_tree, "image_resolution"):
+                    res.prop(top_tree, "image_resolution", index=0, text="W")
+                    res.prop(top_tree, "image_resolution", index=1, text="H")
+                else:
+                    res.prop(snode, "image_resolution", index=0, text="W")
+                    res.prop(snode, "image_resolution", index=1, text="H")
 
             # Gizmo toggle and popover (compositor only).
             if is_compositor:
@@ -390,8 +444,8 @@ class NODE_MT_add(node_add_menu.AddNodeMenu):
         elif tree_type == 'ImageNodeTree':
             layout.menu_contents("NODE_MT_image_node_add_all")
         # --- IMAGE_NODES_MVP end ---
-        elif tree_type == 'ObjectNodeTree':
-            layout.menu_contents("NODE_MT_object_node_add_all")
+        elif tree_type == 'TaskNodeTree':
+            layout.menu_contents("NODE_MT_task_node_add_all")
         elif tree_type == 'LuxCoreMaterialNodeTree':
             layout.menu_contents("NODE_MT_luxcore_node_add_all")
         elif nodeitems_utils.has_node_categories(context):
@@ -430,8 +484,8 @@ class NODE_MT_swap(node_add_menu.SwapNodeMenu):
         elif tree_type == 'ImageNodeTree':
             layout.menu_contents("NODE_MT_image_node_swap_all")
         # --- IMAGE_NODES_MVP end ---
-        elif tree_type == 'ObjectNodeTree':
-            layout.menu_contents("NODE_MT_object_node_swap_all")
+        elif tree_type == 'TaskNodeTree':
+            layout.menu_contents("NODE_MT_task_node_swap_all")
         elif tree_type == 'LuxCoreMaterialNodeTree':
             layout.menu_contents("NODE_MT_luxcore_node_swap_all")
 
@@ -820,6 +874,15 @@ class NODE_MT_context_menu(Menu):
 
             layout.separator()
 
+        if snode.tree_type == 'TaskNodeTree':
+            layout.operator_context = 'INVOKE_DEFAULT'
+            layout.operator("node.task_toggle_breakpoint", text="Toggle Breakpoint", icon='RADIOBUT_ON')
+            layout.operator("node.task_run_to_selected", text="Run To Selected", icon='TRACKING_FORWARDS_SINGLE')
+            layout.operator("node.task_run_from_selected", text="Run From Selected", icon='PLAY')
+            layout.operator("node.task_dirty_selected", text="Dirty Selected Cache", icon='FILE_REFRESH')
+
+            layout.separator()
+
         layout.operator("node.delete_copy_reconnect", text="Cut")
         layout.operator("node.clipboard_copy", text="Copy", icon='COPYDOWN')
         layout.operator("node.clipboard_paste", text="Paste", icon='PASTEDOWN')
@@ -1134,6 +1197,10 @@ class NODE_PT_overlay(Panel):
             col.separator()
             col.prop(overlay, "show_timing", text="Timings")
 
+        if snode.tree_type == 'TaskNodeTree':
+            col.separator()
+            col.prop(overlay, "show_timing", text="Timings")
+
 
 class NODE_MT_node_tree_interface_context_menu(Menu):
     bl_label = "Node Tree Interface Specials"
@@ -1242,6 +1309,11 @@ class NODE_PT_node_tree_properties(Panel):
                 usage_col = body.column(align=True)
                 usage_col.prop(group, "is_strip_modifier")
                 usage_col.prop(group, "allow_usage_in_scene_compositor_effect")
+        elif group.bl_idname in {'ImageNodeTree', 'TaskNodeTree'}:
+            header, body = col.panel("group_usage")
+            header.label(text="Usage")
+            if body:
+                body.prop(group, "show_in_editor_list")
 
 
 class NODE_PT_node_tree_animation(Panel):

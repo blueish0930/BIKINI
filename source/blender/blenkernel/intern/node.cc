@@ -98,6 +98,7 @@
 #include "RNA_prototypes.hh"
 
 #include "NOD_common.hh"
+#include "NOD_task.hh"
 #include "NOD_composite.hh"
 #include "NOD_dependencies.hh"
 #include "NOD_geo_bake.hh"
@@ -273,6 +274,17 @@ static void ntree_copy_data(Main * /*bmain*/,
         ntree_src->nested_node_refs, ntree_src->nested_node_refs_num, ntree_dst->nested_node_refs);
   }
 
+  if (ntree_src->task_variables && ntree_src->task_variables_num > 0) {
+    ntree_dst->task_variables = MEM_new_array<NodeTaskVariable>(
+        size_t(ntree_src->task_variables_num), __func__);
+    uninitialized_copy_n(
+        ntree_src->task_variables, ntree_src->task_variables_num, ntree_dst->task_variables);
+  }
+  else {
+    ntree_dst->task_variables = nullptr;
+    ntree_dst->task_variables_num = 0;
+  }
+
   if (flag & LIB_ID_COPY_NO_PREVIEW) {
     ntree_dst->preview = nullptr;
   }
@@ -282,14 +294,6 @@ static void ntree_copy_data(Main * /*bmain*/,
 
   ntree_dst->description = BLI_strdup_null(ntree_src->description);
 
-  /* Copies do not inherit ID_FLAG_FAKEUSER. Re-apply it so duplicated GPU Texture
-   * Editor graphs survive Purge Unused Data the same way newly created ones do. */
-  if (ELEM(ntree_dst->type, NTREE_IMAGE, NTREE_OBJECT) &&
-      (ntree_dst->id.flag & ID_FLAG_EMBEDDED_DATA) == 0 &&
-      (ntree_dst->id.tag & ID_TAG_NO_MAIN) == 0)
-  {
-    id_fake_user_set(&ntree_dst->id);
-  }
 }
 
 static void ntree_free_data(ID *id)
@@ -344,6 +348,7 @@ static void ntree_free_data(ID *id)
   if (ntree->nested_node_refs) {
     MEM_delete(ntree->nested_node_refs);
   }
+  MEM_SAFE_DELETE(ntree->task_variables);
 
   MEM_SAFE_DELETE(ntree->description);
   BKE_previewimg_id_free(&ntree->id);
@@ -440,19 +445,6 @@ void node_node_foreach_id(bNode *node, LibraryForeachIDData *data)
 {
   BKE_LIB_FOREACHID_PROCESS_ID(data, node->id, IDWALK_CB_USER);
 
-  /* File-read liblink runs this before `node_tree_set_type()`, so `node->typeinfo` is still the
-   * dangling pointer written to the .blend. Do not call `is_type()` here. Compare the DNA
-   * `idname` instead. Deleted / unknown CGAL nodes keep their old storage pointer and would
-   * otherwise crash in UString comparison. */
-  if (node->storage && STREQ(node->idname, "ObjectNodeSetMaterialSlots")) {
-    auto *storage = static_cast<NodeObjectMaterialSlots *>(node->storage);
-    if (storage->items) {
-      for (int i = 0; i < storage->items_num; i++) {
-        BKE_LIB_FOREACHID_PROCESS_IDSUPER(data, storage->items[i].material, IDWALK_CB_USER);
-      }
-    }
-  }
-
   BKE_LIB_FOREACHID_PROCESS_FUNCTION_CALL(
       data, IDP_foreach_property(node->prop, IDP_TYPE_FILTER_ID, [&](IDProperty *prop) {
         BKE_lib_query_idpropertiesForeachIDLink_callback(prop, data);
@@ -489,6 +481,10 @@ static void node_foreach_id(ID *id, LibraryForeachIDData *data)
   }
 
   ntree->tree_interface.foreach_id(data);
+
+  for (int i = 0; i < ntree->task_variables_num; i++) {
+    BKE_LIB_FOREACHID_PROCESS_ID(data, ntree->task_variables[i].default_id, IDWALK_CB_USER);
+  }
 
   if (ntree->runtime->eval_dependencies) {
     for (ID *&id_ref : ntree->runtime->eval_dependencies->ids.values()) {
@@ -1502,6 +1498,7 @@ void node_tree_blend_write(BlendWriter *writer, bNodeTree *ntree)
   writer->write_struct(ntree->compositor_node_asset_traits);
 
   writer->write_struct_array(ntree->nested_node_refs_num, ntree->nested_node_refs);
+  writer->write_struct_array(ntree->task_variables_num, ntree->task_variables);
 
   BKE_previewimg_blend_write(writer, ntree->preview);
 
@@ -2104,6 +2101,11 @@ static void remove_unsupported_sockets(ListBaseT<bNodeSocket> *sockets,
 static void node_blend_read_data_storage(BlendDataReader *reader, bNodeTree *ntree, bNode *node)
 {
   if (!node->storage) {
+    if (STREQ(node->idname, "TaskNodeSwitch")) {
+      /* Switch used fixed sockets before it acquired dynamic branch storage. Initialize it
+       * before type validation, which rejects built-in nodes missing required storage. */
+      task_switch_ensure_storage(*node);
+    }
     return;
   }
 
@@ -2326,6 +2328,7 @@ void node_tree_blend_read_data(BlendDataReader *reader, ID *owner_id, bNodeTree 
   BLO_read_struct(reader, CompositorNodeAssetTraits, &ntree->compositor_node_asset_traits);
 
   BLO_read_array_and_validate_size(reader, &ntree->nested_node_refs, &ntree->nested_node_refs_num);
+  BLO_read_array_and_validate_size(reader, &ntree->task_variables, &ntree->task_variables_num);
 
   BLO_read_struct(reader, PreviewImage, &ntree->preview);
   BKE_previewimg_blend_read(reader, ntree->preview);
@@ -4890,12 +4893,12 @@ bNode *node_copy_with_mapping(bNodeTree *dst_tree,
     dst_link.out = socket_map.lookup(dst_link.out);
   }
 
-  if ((flag & LIB_ID_CREATE_NO_USER_REFCOUNT) == 0) {
-    id_us_plus(node_dst->id);
-  }
-
   if (node_src.typeinfo->copyfunc) {
     node_src.typeinfo->copyfunc(dst_tree, node_dst, &node_src);
+  }
+
+  if ((flag & LIB_ID_CREATE_NO_USER_REFCOUNT) == 0) {
+    id_us_plus(node_dst->id);
   }
 
   if (dst_tree) {
@@ -5491,14 +5494,6 @@ static bNodeTree *node_tree_add_tree_do(Main *bmain,
   idname.copy_utf8_truncated(ntree->idname);
   ntree_set_typeinfo(ntree, node_tree_type_find(idname));
 
-  /* GPU Texture Editor trees are standalone editor graphs (no Scene / Modifier owner).
-   * SpaceNode only holds a weak USER_ONE, so without a fake user they are deleted by
-   * File > Clean Up > Purge Unused Data. Same pattern as Text / Mask / Brush. */
-  if (ELEM(ntree->type, NTREE_IMAGE, NTREE_OBJECT) && bmain != nullptr &&
-      (ntree->id.flag & ID_FLAG_EMBEDDED_DATA) == 0)
-  {
-    id_fake_user_set(&ntree->id);
-  }
 
   return ntree;
 }
@@ -5762,13 +5757,8 @@ void node_tree_set_output(bNodeTree &ntree)
     if (node.typeinfo->nclass == NODE_CLASS_OUTPUT) {
       /* we need a check for which output node should be tagged like this, below an exception */
       if (node.is_type("CompositorNodeOutputFile"_ustr) ||
-          node.is_type("ImageNodeFileOutput"_ustr) ||
-          node.is_type("ImageNodeBakeImage"_ustr) || node.is_type("ObjectNodeOutput"_ustr))
+          node.is_type("ImageNodeFileOutput"_ustr) || node.is_type("ImageNodeBakeImage"_ustr))
       {
-        /* Every Object Output is live: all connected objects stay used / highlighted. */
-        if (node.is_type("ObjectNodeOutput"_ustr)) {
-          node.flag |= NODE_DO_OUTPUT;
-        }
         continue;
       }
       const bool node_is_output = node.is_type("CompositorNodeViewer"_ustr) ||

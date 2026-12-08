@@ -47,13 +47,13 @@ void node_tex_voronoi_f1_1d(float3 /*coord*/,
                             float smoothness,
                             float exponent,
                             float randomness,
+                            bool tiling,
                             float period_1d,
                             float2 period_2d,
                             float3 period_3d,
                             float period_w,
                             float metric,
                             float normalize,
-                            float tiling,
                             float &outDistance,
                             float4 &outColor,
                             float3 & /*outPosition*/,
@@ -65,7 +65,7 @@ void node_tex_voronoi_f1_1d(float3 /*coord*/,
   INITIALIZE_VORONOIPARAMS(SHD_VORONOI_F1)
 
   w *= scale;
-  params.period = quantize_period(float4(period_1d * tiling, 0.0f, 0.0f, 0.0f));
+  params.period = quantize_period(float4(period_1d * float(tiling), 0.0f, 0.0f, 0.0f));
 
   params.max_distance = 0.5f + 0.5f * params.randomness;
   VoronoiOutput Output = fractal_voronoi_x_fx(params, w);
@@ -84,13 +84,13 @@ void node_tex_voronoi_smooth_f1_1d(float3 /*coord*/,
                                    float smoothness,
                                    float exponent,
                                    float randomness,
+                                   bool tiling,
                                    float period_1d,
                                    float2 period_2d,
                                    float3 period_3d,
                                    float period_w,
                                    float metric,
                                    float normalize,
-                                   float tiling,
                                    float &outDistance,
                                    float4 &outColor,
                                    float3 & /*outPosition*/,
@@ -102,7 +102,7 @@ void node_tex_voronoi_smooth_f1_1d(float3 /*coord*/,
   INITIALIZE_VORONOIPARAMS(SHD_VORONOI_SMOOTH_F1)
 
   w *= scale;
-  params.period = quantize_period(float4(period_1d * tiling, 0.0f, 0.0f, 0.0f));
+  params.period = quantize_period(float4(period_1d * float(tiling), 0.0f, 0.0f, 0.0f));
 
   params.max_distance = 0.5f + 0.5f * params.randomness;
   VoronoiOutput Output = fractal_voronoi_x_fx(params, w);
@@ -121,13 +121,13 @@ void node_tex_voronoi_f2_1d(float3 /*coord*/,
                             float smoothness,
                             float exponent,
                             float randomness,
+                            bool tiling,
                             float period_1d,
                             float2 period_2d,
                             float3 period_3d,
                             float period_w,
                             float metric,
                             float normalize,
-                            float tiling,
                             float &outDistance,
                             float4 &outColor,
                             float3 & /*outPosition*/,
@@ -139,7 +139,7 @@ void node_tex_voronoi_f2_1d(float3 /*coord*/,
   INITIALIZE_VORONOIPARAMS(SHD_VORONOI_F2)
 
   w *= scale;
-  params.period = quantize_period(float4(period_1d * tiling, 0.0f, 0.0f, 0.0f));
+  params.period = quantize_period(float4(period_1d * float(tiling), 0.0f, 0.0f, 0.0f));
 
   params.max_distance = (0.5f + 0.5f * params.randomness) * 2.0f;
   VoronoiOutput Output = fractal_voronoi_x_fx(params, w);
@@ -158,13 +158,13 @@ void node_tex_voronoi_distance_to_edge_1d(float3 /*coord*/,
                                           float smoothness,
                                           float exponent,
                                           float randomness,
+                                          bool tiling,
                                           float period_1d,
                                           float2 period_2d,
                                           float3 period_3d,
                                           float period_w,
                                           float metric,
                                           float normalize,
-                                          float tiling,
                                           float &outDistance,
                                           float4 & /*outColor*/,
                                           float3 & /*outPosition*/,
@@ -176,7 +176,7 @@ void node_tex_voronoi_distance_to_edge_1d(float3 /*coord*/,
   INITIALIZE_VORONOIPARAMS(SHD_VORONOI_DISTANCE_TO_EDGE)
 
   w *= scale;
-  params.period = quantize_period(float4(period_1d * tiling, 0.0f, 0.0f, 0.0f));
+  params.period = quantize_period(float4(period_1d * float(tiling), 0.0f, 0.0f, 0.0f));
 
   params.max_distance = 0.5f + 0.5f * params.randomness;
   outDistance = fractal_voronoi_distance_to_edge(params, w);
@@ -192,13 +192,13 @@ void node_tex_voronoi_n_sphere_radius_1d(float3 /*coord*/,
                                          float smoothness,
                                          float exponent,
                                          float randomness,
+                                         bool tiling,
                                          float period_1d,
                                          float2 period_2d,
                                          float3 period_3d,
                                          float period_w,
                                          float metric,
                                          float normalize,
-                                         float tiling,
                                          float & /*outDistance*/,
                                          float4 & /*outColor*/,
                                          float3 & /*outPosition*/,
@@ -210,7 +210,7 @@ void node_tex_voronoi_n_sphere_radius_1d(float3 /*coord*/,
   INITIALIZE_VORONOIPARAMS(SHD_VORONOI_N_SPHERE_RADIUS)
 
   w *= scale;
-  params.period = quantize_period(float4(period_1d * tiling, 0.0f, 0.0f, 0.0f));
+  params.period = quantize_period(float4(period_1d * float(tiling), 0.0f, 0.0f, 0.0f));
 
   outRadius = voronoi_n_sphere_radius(params, wrap_coord(w, params.period));
 }
@@ -227,13 +227,13 @@ void node_tex_voronoi_f1_2d(float3 coord,
                             float smoothness,
                             float exponent,
                             float randomness,
+                            bool tiling,
                             float period_1d,
                             float2 period_2d,
                             float3 period_3d,
                             float period_w,
                             float metric,
                             float normalize,
-                            float tiling,
                             float &outDistance,
                             float4 &outColor,
                             float3 &outPosition,
@@ -245,7 +245,7 @@ void node_tex_voronoi_f1_2d(float3 coord,
   INITIALIZE_VORONOIPARAMS(SHD_VORONOI_F1)
 
   coord *= scale;
-  params.period = quantize_period(float4(period_2d * tiling, 0.0f, 0.0f));
+  params.period = quantize_period(float4(period_2d * float(tiling), 0.0f, 0.0f));
 
   params.max_distance = voronoi_distance(
       float2(0.0f), float2(0.5f + 0.5f * params.randomness), params);
@@ -265,13 +265,13 @@ void node_tex_voronoi_smooth_f1_2d(float3 coord,
                                    float smoothness,
                                    float exponent,
                                    float randomness,
+                                   bool tiling,
                                    float period_1d,
                                    float2 period_2d,
                                    float3 period_3d,
                                    float period_w,
                                    float metric,
                                    float normalize,
-                                   float tiling,
                                    float &outDistance,
                                    float4 &outColor,
                                    float3 &outPosition,
@@ -283,7 +283,7 @@ void node_tex_voronoi_smooth_f1_2d(float3 coord,
   INITIALIZE_VORONOIPARAMS(SHD_VORONOI_SMOOTH_F1)
 
   coord *= scale;
-  params.period = quantize_period(float4(period_2d * tiling, 0.0f, 0.0f));
+  params.period = quantize_period(float4(period_2d * float(tiling), 0.0f, 0.0f));
 
   params.max_distance = voronoi_distance(
       float2(0.0f), float2(0.5f + 0.5f * params.randomness), params);
@@ -303,13 +303,13 @@ void node_tex_voronoi_f2_2d(float3 coord,
                             float smoothness,
                             float exponent,
                             float randomness,
+                            bool tiling,
                             float period_1d,
                             float2 period_2d,
                             float3 period_3d,
                             float period_w,
                             float metric,
                             float normalize,
-                            float tiling,
                             float &outDistance,
                             float4 &outColor,
                             float3 &outPosition,
@@ -321,7 +321,7 @@ void node_tex_voronoi_f2_2d(float3 coord,
   INITIALIZE_VORONOIPARAMS(SHD_VORONOI_F2)
 
   coord *= scale;
-  params.period = quantize_period(float4(period_2d * tiling, 0.0f, 0.0f));
+  params.period = quantize_period(float4(period_2d * float(tiling), 0.0f, 0.0f));
 
   params.max_distance = voronoi_distance(
                             float2(0.0f), float2(0.5f + 0.5f * params.randomness), params) *
@@ -342,13 +342,13 @@ void node_tex_voronoi_distance_to_edge_2d(float3 coord,
                                           float smoothness,
                                           float exponent,
                                           float randomness,
+                                          bool tiling,
                                           float period_1d,
                                           float2 period_2d,
                                           float3 period_3d,
                                           float period_w,
                                           float metric,
                                           float normalize,
-                                          float tiling,
                                           float &outDistance,
                                           float4 & /*outColor*/,
                                           float3 & /*outPosition*/,
@@ -360,7 +360,7 @@ void node_tex_voronoi_distance_to_edge_2d(float3 coord,
   INITIALIZE_VORONOIPARAMS(SHD_VORONOI_DISTANCE_TO_EDGE)
 
   coord *= scale;
-  params.period = quantize_period(float4(period_2d * tiling, 0.0f, 0.0f));
+  params.period = quantize_period(float4(period_2d * float(tiling), 0.0f, 0.0f));
 
   params.max_distance = 0.5f + 0.5f * params.randomness;
   outDistance = fractal_voronoi_distance_to_edge(params, coord.xy);
@@ -376,13 +376,13 @@ void node_tex_voronoi_n_sphere_radius_2d(float3 coord,
                                          float smoothness,
                                          float exponent,
                                          float randomness,
+                                         bool tiling,
                                          float period_1d,
                                          float2 period_2d,
                                          float3 period_3d,
                                          float period_w,
                                          float metric,
                                          float normalize,
-                                         float tiling,
                                          float & /*outDistance*/,
                                          float4 & /*outColor*/,
                                          float3 & /*outPosition*/,
@@ -394,7 +394,7 @@ void node_tex_voronoi_n_sphere_radius_2d(float3 coord,
   INITIALIZE_VORONOIPARAMS(SHD_VORONOI_N_SPHERE_RADIUS)
 
   coord *= scale;
-  params.period = quantize_period(float4(period_2d * tiling, 0.0f, 0.0f));
+  params.period = quantize_period(float4(period_2d * float(tiling), 0.0f, 0.0f));
 
   outRadius = voronoi_n_sphere_radius(params, wrap_coord(coord.xy, params.period));
 }
@@ -411,13 +411,13 @@ void node_tex_voronoi_f1_3d(float3 coord,
                             float smoothness,
                             float exponent,
                             float randomness,
+                            bool tiling,
                             float period_1d,
                             float2 period_2d,
                             float3 period_3d,
                             float period_w,
                             float metric,
                             float normalize,
-                            float tiling,
                             float &outDistance,
                             float4 &outColor,
                             float3 &outPosition,
@@ -429,7 +429,7 @@ void node_tex_voronoi_f1_3d(float3 coord,
   INITIALIZE_VORONOIPARAMS(SHD_VORONOI_F1)
 
   coord *= scale;
-  params.period = quantize_period(float4(period_3d * tiling, 0.0f));
+  params.period = quantize_period(float4(period_3d * float(tiling), 0.0f));
 
   params.max_distance = voronoi_distance(
       float3(0.0f), float3(0.5f + 0.5f * params.randomness), params);
@@ -449,13 +449,13 @@ void node_tex_voronoi_smooth_f1_3d(float3 coord,
                                    float smoothness,
                                    float exponent,
                                    float randomness,
+                                   bool tiling,
                                    float period_1d,
                                    float2 period_2d,
                                    float3 period_3d,
                                    float period_w,
                                    float metric,
                                    float normalize,
-                                   float tiling,
                                    float &outDistance,
                                    float4 &outColor,
                                    float3 &outPosition,
@@ -467,7 +467,7 @@ void node_tex_voronoi_smooth_f1_3d(float3 coord,
   INITIALIZE_VORONOIPARAMS(SHD_VORONOI_SMOOTH_F1)
 
   coord *= scale;
-  params.period = quantize_period(float4(period_3d * tiling, 0.0f));
+  params.period = quantize_period(float4(period_3d * float(tiling), 0.0f));
 
   params.max_distance = voronoi_distance(
       float3(0.0f), float3(0.5f + 0.5f * params.randomness), params);
@@ -487,13 +487,13 @@ void node_tex_voronoi_f2_3d(float3 coord,
                             float smoothness,
                             float exponent,
                             float randomness,
+                            bool tiling,
                             float period_1d,
                             float2 period_2d,
                             float3 period_3d,
                             float period_w,
                             float metric,
                             float normalize,
-                            float tiling,
                             float &outDistance,
                             float4 &outColor,
                             float3 &outPosition,
@@ -505,7 +505,7 @@ void node_tex_voronoi_f2_3d(float3 coord,
   INITIALIZE_VORONOIPARAMS(SHD_VORONOI_F2)
 
   coord *= scale;
-  params.period = quantize_period(float4(period_3d * tiling, 0.0f));
+  params.period = quantize_period(float4(period_3d * float(tiling), 0.0f));
 
   params.max_distance = voronoi_distance(
                             float3(0.0f), float3(0.5f + 0.5f * params.randomness), params) *
@@ -526,13 +526,13 @@ void node_tex_voronoi_distance_to_edge_3d(float3 coord,
                                           float smoothness,
                                           float exponent,
                                           float randomness,
+                                          bool tiling,
                                           float period_1d,
                                           float2 period_2d,
                                           float3 period_3d,
                                           float period_w,
                                           float metric,
                                           float normalize,
-                                          float tiling,
                                           float &outDistance,
                                           float4 & /*outColor*/,
                                           float3 & /*outPosition*/,
@@ -544,7 +544,7 @@ void node_tex_voronoi_distance_to_edge_3d(float3 coord,
   INITIALIZE_VORONOIPARAMS(SHD_VORONOI_DISTANCE_TO_EDGE)
 
   coord *= scale;
-  params.period = quantize_period(float4(period_3d * tiling, 0.0f));
+  params.period = quantize_period(float4(period_3d * float(tiling), 0.0f));
 
   params.max_distance = 0.5f + 0.5f * params.randomness;
   outDistance = fractal_voronoi_distance_to_edge(params, coord);
@@ -560,13 +560,13 @@ void node_tex_voronoi_n_sphere_radius_3d(float3 coord,
                                          float smoothness,
                                          float exponent,
                                          float randomness,
+                                         bool tiling,
                                          float period_1d,
                                          float2 period_2d,
                                          float3 period_3d,
                                          float period_w,
                                          float metric,
                                          float normalize,
-                                         float tiling,
                                          float & /*outDistance*/,
                                          float4 & /*outColor*/,
                                          float3 & /*outPosition*/,
@@ -578,7 +578,7 @@ void node_tex_voronoi_n_sphere_radius_3d(float3 coord,
   INITIALIZE_VORONOIPARAMS(SHD_VORONOI_N_SPHERE_RADIUS)
 
   coord *= scale;
-  params.period = quantize_period(float4(period_3d * tiling, 0.0f));
+  params.period = quantize_period(float4(period_3d * float(tiling), 0.0f));
 
   outRadius = voronoi_n_sphere_radius(params, wrap_coord(coord, params.period));
 }
@@ -595,13 +595,13 @@ void node_tex_voronoi_f1_4d(float3 coord,
                             float smoothness,
                             float exponent,
                             float randomness,
+                            bool tiling,
                             float period_1d,
                             float2 period_2d,
                             float3 period_3d,
                             float period_w,
                             float metric,
                             float normalize,
-                            float tiling,
                             float &outDistance,
                             float4 &outColor,
                             float3 &outPosition,
@@ -614,7 +614,7 @@ void node_tex_voronoi_f1_4d(float3 coord,
 
   w *= scale;
   coord *= scale;
-  params.period = quantize_period(float4(period_3d, period_w) * tiling);
+  params.period = quantize_period(float4(period_3d, period_w) * float(tiling));
 
   params.max_distance = voronoi_distance(
       float4(0.0f), float4(0.5f + 0.5f * params.randomness), params);
@@ -635,13 +635,13 @@ void node_tex_voronoi_smooth_f1_4d(float3 coord,
                                    float smoothness,
                                    float exponent,
                                    float randomness,
+                                   bool tiling,
                                    float period_1d,
                                    float2 period_2d,
                                    float3 period_3d,
                                    float period_w,
                                    float metric,
                                    float normalize,
-                                   float tiling,
                                    float &outDistance,
                                    float4 &outColor,
                                    float3 &outPosition,
@@ -654,7 +654,7 @@ void node_tex_voronoi_smooth_f1_4d(float3 coord,
 
   w *= scale;
   coord *= scale;
-  params.period = quantize_period(float4(period_3d, period_w) * tiling);
+  params.period = quantize_period(float4(period_3d, period_w) * float(tiling));
 
   params.max_distance = voronoi_distance(
       float4(0.0f), float4(0.5f + 0.5f * params.randomness), params);
@@ -675,13 +675,13 @@ void node_tex_voronoi_f2_4d(float3 coord,
                             float smoothness,
                             float exponent,
                             float randomness,
+                            bool tiling,
                             float period_1d,
                             float2 period_2d,
                             float3 period_3d,
                             float period_w,
                             float metric,
                             float normalize,
-                            float tiling,
                             float &outDistance,
                             float4 &outColor,
                             float3 &outPosition,
@@ -694,7 +694,7 @@ void node_tex_voronoi_f2_4d(float3 coord,
 
   w *= scale;
   coord *= scale;
-  params.period = quantize_period(float4(period_3d, period_w) * tiling);
+  params.period = quantize_period(float4(period_3d, period_w) * float(tiling));
 
   params.max_distance = voronoi_distance(
                             float4(0.0f), float4(0.5f + 0.5f * params.randomness), params) *
@@ -716,13 +716,13 @@ void node_tex_voronoi_distance_to_edge_4d(float3 coord,
                                           float smoothness,
                                           float exponent,
                                           float randomness,
+                                          bool tiling,
                                           float period_1d,
                                           float2 period_2d,
                                           float3 period_3d,
                                           float period_w,
                                           float metric,
                                           float normalize,
-                                          float tiling,
                                           float &outDistance,
                                           float4 & /*outColor*/,
                                           float3 & /*outPosition*/,
@@ -735,7 +735,7 @@ void node_tex_voronoi_distance_to_edge_4d(float3 coord,
 
   w *= scale;
   coord *= scale;
-  params.period = quantize_period(float4(period_3d, period_w) * tiling);
+  params.period = quantize_period(float4(period_3d, period_w) * float(tiling));
 
   params.max_distance = 0.5f + 0.5f * params.randomness;
   outDistance = fractal_voronoi_distance_to_edge(params, float4(coord, w));
@@ -751,13 +751,13 @@ void node_tex_voronoi_n_sphere_radius_4d(float3 coord,
                                          float smoothness,
                                          float exponent,
                                          float randomness,
+                                         bool tiling,
                                          float period_1d,
                                          float2 period_2d,
                                          float3 period_3d,
                                          float period_w,
                                          float metric,
                                          float normalize,
-                                         float tiling,
                                          float & /*outDistance*/,
                                          float4 & /*outColor*/,
                                          float3 & /*outPosition*/,
@@ -770,7 +770,7 @@ void node_tex_voronoi_n_sphere_radius_4d(float3 coord,
 
   w *= scale;
   coord *= scale;
-  params.period = quantize_period(float4(period_3d, period_w) * tiling);
+  params.period = quantize_period(float4(period_3d, period_w) * float(tiling));
 
   outRadius = voronoi_n_sphere_radius(params, wrap_coord(float4(coord, w), params.period));
 }

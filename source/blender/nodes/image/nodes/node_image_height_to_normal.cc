@@ -4,11 +4,18 @@
 
 /* Convert a height (displacement) map into a tangent-space normal map. */
 
+#include <string>
+
 #include "BLI_math_vector.hh"
 #include "BLI_math_vector_types.hh"
 
+#include "GPU_shader.hh"
+#include "GPU_state.hh"
+
 #include "COM_node_operation.hh"
 #include "COM_utilities.hh"
+
+#include "gpu_shader_create_info.hh"
 
 #include "node_image_util.hh"
 
@@ -16,8 +23,6 @@ namespace blender::nodes::node_image_height_to_normal_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Color>("Height"_ustr)
       .default_value({0.5f, 0.5f, 0.5f, 1.0f})
       .hide_value()
@@ -25,7 +30,6 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description("Height map; luminance (or red channel) is used as height");
   b.add_output<decl::Color>("Normal"_ustr)
       .structure_type(StructureType::Dynamic)
-      .align_with_previous()
       .description("Tangent-space normal map (OpenGL-style, RGB = XYZ * 0.5 + 0.5)");
 
   b.add_input<decl::Float>("Scale"_ustr)
@@ -58,6 +62,71 @@ class HeightToNormalOperation : public NodeOperation {
     return this->context().get_compositing_domain();
   }
 
+  bool execute_gpu()
+  {
+    Result &input = this->get_input("Height");
+    Result &output = this->get_result("Normal");
+
+    const Domain domain = this->compute_domain();
+    const int2 size = domain.data_size;
+    output.allocate_texture(domain);
+
+    const float scale = this->get_input("Scale").get_single_value_default<float>();
+    const bool invert = this->get_input("Invert").get_single_value_default<bool>();
+    const float sign = invert ? -1.0f : 1.0f;
+    const float2 scale_uv(0.5f * float(size.x) * scale * sign,
+                          0.5f * float(size.y) * scale * sign);
+
+    const gpu::TextureFormat out_fmt = Result::gpu_texture_format(output.type(),
+                                                                  output.precision());
+    const std::string key = "h2n:" + std::to_string(int(out_fmt));
+    gpu::Shader *shader = gte_cached_compute_shader(key, [&]() -> gpu::Shader * {
+      using namespace blender::gpu::shader;
+      ShaderCreateInfo info("pyGPU_Shader");
+      info.local_group_size(16, 16);
+      info.push_constant(Type::int2_t, "out_size");
+      info.push_constant(Type::float2_t, "scale_uv");
+      info.sampler(0, ImageType::Float2D, "height_tx");
+      info.image(0, out_fmt, Qualifier::write, ImageReadWriteType::Float2D, "out_img");
+      info.compute_source_generated = R"GLSL(
+float luma(vec4 c) { return c.r * 0.2126 + c.g * 0.7152 + c.b * 0.0722; }
+void main()
+{
+  ivec2 texel = ivec2(gl_GlobalInvocationID.xy);
+  if (texel.x >= out_size.x || texel.y >= out_size.y) { return; }
+  ivec2 in_sz = textureSize(height_tx, 0);
+  ivec2 p = clamp(texel, ivec2(0), in_sz - 1);
+  float h_l = luma(texelFetch(height_tx, ivec2(max(p.x - 1, 0), p.y), 0));
+  float h_r = luma(texelFetch(height_tx, ivec2(min(p.x + 1, in_sz.x - 1), p.y), 0));
+  float h_d = luma(texelFetch(height_tx, ivec2(p.x, max(p.y - 1, 0)), 0));
+  float h_u = luma(texelFetch(height_tx, ivec2(p.x, min(p.y + 1, in_sz.y - 1)), 0));
+  float dx = (h_r - h_l) * scale_uv.x;
+  float dy = (h_u - h_d) * scale_uv.y;
+  vec3 n = normalize(vec3(-dx, -dy, 1.0));
+  imageStore(out_img, texel, vec4(n * 0.5 + 0.5, 1.0));
+}
+)GLSL";
+      return GPU_shader_create_from_info_python(
+          reinterpret_cast<const GPUShaderCreateInfo *>(&info));
+    });
+    if (!shader) {
+      output.release();
+      return false;
+    }
+
+    GPU_shader_bind(shader);
+    GPU_shader_uniform_2iv(shader, "out_size", size);
+    GPU_shader_uniform_2fv(shader, "scale_uv", scale_uv);
+    input.bind_as_texture(shader, "height_tx");
+    output.bind_as_image(shader, "out_img");
+    compute_dispatch_threads_at_least(shader, size);
+    output.unbind_as_image();
+    input.unbind_as_texture();
+    GPU_shader_unbind();
+    GPU_memory_barrier(GPU_BARRIER_SHADER_IMAGE_ACCESS | GPU_BARRIER_TEXTURE_FETCH);
+    return true;
+  }
+
   void execute() override
   {
     Result &input = this->get_input("Height");
@@ -67,6 +136,10 @@ class HeightToNormalOperation : public NodeOperation {
       /* Flat height → flat normal pointing up. */
       output.allocate_single_value();
       output.set_single_value(Color(0.5f, 0.5f, 1.0f, 1.0f));
+      return;
+    }
+
+    if (this->context().use_gpu() && this->execute_gpu()) {
       return;
     }
 

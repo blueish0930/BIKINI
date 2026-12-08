@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <variant>
@@ -42,6 +43,9 @@ struct VFont;
 struct Scene;
 struct Text;
 struct Mask;
+namespace bke {
+struct GeometrySet;
+}
 }  // namespace blender
 
 namespace blender::compositor {
@@ -74,6 +78,7 @@ enum class ResultType : uint8_t {
   Text,
   Mask,
   Bundle,
+  Geometry,
   Closure,
 };
 
@@ -93,6 +98,7 @@ enum class ResultStorageType : uint8_t {
   CPUImage,
 };
 
+using GeometryPtr = std::shared_ptr<const bke::GeometrySet>;
 using Color = ColorSceneLinear4f<eAlpha::Premultiplied>;
 
 /* ------------------------------------------------------------------------------------------------
@@ -182,6 +188,7 @@ class Result {
                Text *,
                Mask *,
                nodes::BundlePtr,
+               GeometryPtr,
                ClosurePtr>
       single_value_ = std::monostate{};
   /* The domain of the result. This only matters if the result was not a single value. See the
@@ -205,6 +212,12 @@ class Result {
   /* Construct a result of an appropriate type and precision based on the given GPU texture format
    * within the given context. */
   Result(Context &context, gpu::TextureFormat format);
+
+  /** Reuse cache-owned data in a new evaluation without retaining the previous Context. */
+  void set_context(Context &context)
+  {
+    context_ = &context;
+  }
 
   /* Returns true if the given type can only be used with single value results. Consequently, it is
    * always allocated on the CPU and GPU code paths needn't support the type. */

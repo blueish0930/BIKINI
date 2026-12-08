@@ -9,6 +9,7 @@
 #pragma once
 
 #include <memory>
+#include <string>
 
 #include "BLI_cache_mutex.hh"
 #include "BLI_math_vector_types.hh"
@@ -166,6 +167,9 @@ class bNodeTreeRuntime : NonCopyable, NonMovable {
    */
   std::unique_ptr<nodes::eval_log::NodesEvalLog> image_process_eval_log;
 
+  /** Last evaluation domain, also used by frame cooks after closing the node editor. */
+  int2 image_process_resolution = int2(1024, 1024);
+
   /**
    * Storage of nodes based on their identifier. Also used as a contiguous array of nodes to
    * allow simpler and more cache friendly iteration. Supports lookup by integer or by node.
@@ -284,6 +288,17 @@ class bNodeTreeRuntime : NonCopyable, NonMovable {
   bool has_undefined_nodes_or_sockets = false;
   bNode *group_output_node = nullptr;
   Vector<bNode *> root_frames;
+
+  /** Task Node Editor: last JSON result or error from evaluate_multi_function_node(). */
+  std::string task_mf_result_json;
+  /** Actual Image Output datablock names written by the latest Image tree cook. */
+  std::string image_output_names_json = "[]";
+  /** Task Node Editor: newline-separated "from_node\tfrom_sock_id\tto_node\tto_sock_id" Exec links. */
+  std::string task_traversed_links;
+  /** Task Node Editor: currently executing/paused Exec link key. */
+  std::string task_active_link;
+  /** Task Node Editor: total elapsed execution time in milliseconds for heat-bar normalization. */
+  float task_total_elapsed_ms = 0.0f;
 };
 
 /**
@@ -442,6 +457,15 @@ class bNodeRuntime : NonCopyable, NonMovable {
 
   /** Panel runtime state. */
   Array<bNodePanelRuntime> panels;
+
+  /** Task Node Editor runtime state (NTREE_TASK). Written by Python bl_task_nodes, read by node_draw.cc. */
+  int8_t task_status = 0;        /* eTaskNodeStatus */
+  float task_elapsed_ms = -1.0f; /* < 0 means no timing recorded */
+  std::string task_message;      /* short error/status line (drawn below FAILED node) */
+  std::string task_work_items;   /* Phase 3 dot strip: each char '0'..'6' maps to eTaskNodeStatus */
+  int task_selected_work_item = -1; /* Currently inspected work item index (-1 = none) */
+  std::string task_preview_image; /* Transient bpy.data.images name for Render/Bake/Image thumbnails */
+  bool task_show_preview = true;  /* Toggle in-node image thumbnail display */
 };
 
 /**

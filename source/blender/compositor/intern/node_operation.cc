@@ -23,6 +23,7 @@
 #include "COM_bundle_item.hh"
 #include "COM_context.hh"
 #include "COM_input_descriptor.hh"
+#include "COM_node_group_operation.hh"
 #include "COM_node_operation.hh"
 #include "COM_operation.hh"
 #include "COM_result.hh"
@@ -81,7 +82,9 @@ class ScopedNodeTimer {
                   nodes::eval_log::NodesEvalLog *log)
       : node_(node), compute_context_(compute_context), log_(log)
   {
-    start_ = nodes::eval_log::Clock::now();
+    if (log_) {
+      start_ = nodes::eval_log::Clock::now();
+    }
   }
 
   ~ScopedNodeTimer()
@@ -89,7 +92,8 @@ class ScopedNodeTimer {
     if (!log_) {
       return;
     }
-    const nodes::eval_log::TimePoint end = nodes::eval_log::Clock::now();
+    const nodes::eval_log::TimePoint now = nodes::eval_log::Clock::now();
+    const nodes::eval_log::TimePoint end = std::max(now, start_ + std::chrono::nanoseconds(1));
     nodes::eval_log::NodeTreeLogger &tree_logger = log_->get_local_tree_logger(compute_context_);
     tree_logger.node_execution_times.append(*tree_logger.allocator,
                                             {node_.identifier, start_, end});
@@ -98,6 +102,14 @@ class ScopedNodeTimer {
 
 void NodeOperation::evaluate()
 {
+  if (image_process_profile_gpu && this->context().is_image_process() &&
+      this->context().use_gpu() &&
+      (this->node().is_group() || this->node().is_type("ImageNodeFileOutput"_ustr)))
+  {
+    /* Drain previously submitted work outside this timer. Group timings should start with the
+     * group itself, and a texture readback should not pay for the rest of the graph. */
+    GPU_finish();
+  }
   const ScopedNodeTimer node_timer{
       this->node(), this->get_compute_context(), this->context().nodes_evaluation_log()};
   if (this->context().use_gpu()) {

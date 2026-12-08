@@ -5815,7 +5815,7 @@ class ShaderToyOperation : public NodeOperation {
 
     const NodeImageShaderToy &storage = node_storage(this->node());
     if (!this->context().use_gpu()) {
-      this->add_warning(NodeWarningType::Error, "ShaderToy requires GPU evaluation");
+      this->add_warning(NodeWarningType::Error, TIP_("ShaderToy requires GPU evaluation"));
       this->fill_error_color(color_out, Color(1.0f, 0.0f, 0.4f, 1.0f));
       return;
     }
@@ -6159,7 +6159,7 @@ static void NODE_OT_shadertoy_reset_buffers(wmOperatorType *ot)
 static std::string compile_all_passes(const NodeImageShaderToy &storage)
 {
   if (!pass_has_code(storage.code_common, storage.code_image)) {
-    return "Image pass has no mainImage() / mainCubemap()";
+    return TIP_("Image pass has no mainImage() / mainCubemap()");
   }
   const Vector<ShaderParam> params = params_from_storage(storage);
   const gpu::TextureFormat fmt = gpu::TextureFormat::SFLOAT_32_32_32_32;

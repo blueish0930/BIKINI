@@ -26,6 +26,7 @@
 #include "DNA_grease_pencil_types.h"
 #include "DNA_pointcloud_types.h"
 
+#include "BKE_armature_geometry.hh"
 #include "BKE_attribute.hh"
 #include "BKE_wrangle_array.hh"
 #include "BKE_bvhutils.hh"
@@ -129,6 +130,22 @@ class AttributeTexts : Overlay {
                                                   dupli->instance_idx[s]);
           }
         }
+      }
+    }
+
+    /* Preview ArmatureGeometry (Viewer node). */
+    if (const DupliObject *dupli = ob_ref.dupli_object(); dupli && dupli->preview_armature) {
+      add_attributes_to_text_cache(
+          state, dt, dupli->preview_armature->attributes(), object_to_world, include_viewer, nullptr);
+      return;
+    }
+
+    /* Evaluated ArmatureGeometry on Geometry Nodes modifier output. */
+    if (object.runtime->geometry_set_eval != nullptr) {
+      if (const bke::ArmatureGeometry *armature = object.runtime->geometry_set_eval->get_armature())
+      {
+        add_attributes_to_text_cache(
+            state, dt, armature->attributes(), object_to_world, include_viewer, nullptr);
       }
     }
 

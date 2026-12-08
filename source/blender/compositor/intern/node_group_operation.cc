@@ -21,6 +21,8 @@
 
 #include "NOD_eval_log.hh"
 
+#include "GPU_state.hh"
+
 #include "COM_context.hh"
 #include "COM_input_descriptor.hh"
 #include "COM_node_group_operation.hh"
@@ -32,199 +34,10 @@
 
 namespace blender::compositor {
 
-/* Image Process: force an image-like Result to the compositing domain (nearest resample / expand).
- * IMPORTANT: Result::share_data / allocate_texture require !is_allocated — always release first. */
-static void force_result_to_compositing_domain(Context &context, Result &result)
-{
-  if (Result::is_single_value_only_type(result.type())) {
-    return;
-  }
-  if (!result.is_allocated() && !result.is_single_value()) {
-    return;
-  }
+thread_local bool image_process_profile_gpu = false;
 
-  const Domain target = context.get_compositing_domain();
-  if (target.data_size.x < 1 || target.data_size.y < 1) {
-    return;
-  }
-
-  /* Already matches. */
-  if (!result.is_single_value() && result.is_allocated() &&
-      result.domain().data_size == target.data_size)
-  {
-    return;
-  }
-
-  auto replace_with = [&](Result &replacement) {
-    /* Drop old data then take ownership of replacement's buffer. */
-    result.release();
-    result.share_data(replacement);
-    replacement.release();
-  };
-
-  auto expand_single = [&](auto fill_pixel) {
-    Result dst = context.create_result(result.type());
-    dst.allocate_texture(target, false, ResultStorageType::CPUImage);
-    parallel_for(target.data_size, [&](const int2 texel) { fill_pixel(dst, texel); });
-    if (context.use_gpu()) {
-      Result gpu = dst.upload_to_gpu(true);
-      dst.release();
-      replace_with(gpu);
-    }
-    else {
-      replace_with(dst);
-    }
-  };
-
-  if (result.is_single_value()) {
-    switch (result.type()) {
-      case ResultType::Color: {
-        const Color c = result.get_single_value_default<Color>();
-        if (context.use_gpu()) {
-          result.release();
-          result.allocate_texture(target, false, ResultStorageType::GPUImage);
-          if (gpu::Texture *tex = result.gpu_texture()) {
-            GPU_texture_clear(tex, GPU_DATA_FLOAT, c);
-          }
-          else {
-            result.release();
-            expand_single([&](Result &dst, const int2 texel) { dst.store_pixel(texel, c); });
-          }
-        }
-        else {
-          expand_single([&](Result &dst, const int2 texel) { dst.store_pixel(texel, c); });
-        }
-        break;
-      }
-      case ResultType::Float: {
-        const float v = result.get_single_value_default<float>();
-        expand_single([&](Result &dst, const int2 texel) { dst.store_pixel(texel, v); });
-        break;
-      }
-      case ResultType::Float2: {
-        const float2 v = result.get_single_value_default<float2>();
-        expand_single([&](Result &dst, const int2 texel) { dst.store_pixel(texel, v); });
-        break;
-      }
-      case ResultType::Float3: {
-        const float3 v = result.get_single_value_default<float3>();
-        expand_single([&](Result &dst, const int2 texel) { dst.store_pixel(texel, v); });
-        break;
-      }
-      case ResultType::Float4: {
-        const float4 v = result.get_single_value_default<float4>();
-        expand_single([&](Result &dst, const int2 texel) { dst.store_pixel(texel, v); });
-        break;
-      }
-      case ResultType::Int: {
-        const int v = result.get_single_value_default<int>();
-        expand_single([&](Result &dst, const int2 texel) { dst.store_pixel(texel, v); });
-        break;
-      }
-      case ResultType::Bool: {
-        const bool v = result.get_single_value_default<bool>();
-        expand_single([&](Result &dst, const int2 texel) { dst.store_pixel(texel, v); });
-        break;
-      }
-      default:
-        break;
-    }
-    return;
-  }
-
-  /* Texture → texture nearest resample. */
-  Result src_cpu = context.use_gpu() ? result.download_to_cpu() :
-                                       context.create_result(result.type());
-  if (!context.use_gpu()) {
-    /* Borrow without claiming ownership of `result` — download path owns its copy. */
-    src_cpu.share_data(result);
-  }
-  const int2 src_size = src_cpu.domain().data_size;
-  if (src_size.x < 1 || src_size.y < 1) {
-    src_cpu.release();
-    return;
-  }
-
-  Result dst = context.create_result(result.type());
-  dst.allocate_texture(target, false, ResultStorageType::CPUImage);
-
-  auto sample_src = [&](const int2 texel) -> int2 {
-    return int2(math::clamp(int(float(texel.x) * src_size.x / float(target.data_size.x)),
-                            0,
-                            src_size.x - 1),
-                math::clamp(int(float(texel.y) * src_size.y / float(target.data_size.y)),
-                            0,
-                            src_size.y - 1));
-  };
-
-  switch (result.type()) {
-    case ResultType::Color:
-      parallel_for(target.data_size, [&](const int2 texel) {
-        dst.store_pixel(texel, src_cpu.load_pixel<Color>(sample_src(texel)));
-      });
-      break;
-    case ResultType::Float:
-      parallel_for(target.data_size, [&](const int2 texel) {
-        dst.store_pixel(texel, src_cpu.load_pixel<float>(sample_src(texel)));
-      });
-      break;
-    case ResultType::Float2:
-      parallel_for(target.data_size, [&](const int2 texel) {
-        dst.store_pixel(texel, src_cpu.load_pixel<float2>(sample_src(texel)));
-      });
-      break;
-    case ResultType::Float3:
-      parallel_for(target.data_size, [&](const int2 texel) {
-        dst.store_pixel(texel, src_cpu.load_pixel<float3>(sample_src(texel)));
-      });
-      break;
-    case ResultType::Float4:
-      parallel_for(target.data_size, [&](const int2 texel) {
-        dst.store_pixel(texel, src_cpu.load_pixel<float4>(sample_src(texel)));
-      });
-      break;
-    case ResultType::Int:
-      parallel_for(target.data_size, [&](const int2 texel) {
-        dst.store_pixel(texel, src_cpu.load_pixel<int>(sample_src(texel)));
-      });
-      break;
-    case ResultType::Bool:
-      parallel_for(target.data_size, [&](const int2 texel) {
-        dst.store_pixel(texel, src_cpu.load_pixel<bool>(sample_src(texel)));
-      });
-      break;
-    default:
-      dst.release();
-      src_cpu.release();
-      return;
-  }
-
-  src_cpu.release();
-  if (context.use_gpu()) {
-    Result gpu = dst.upload_to_gpu(true);
-    dst.release();
-    replace_with(gpu);
-  }
-  else {
-    replace_with(dst);
-  }
-}
-
-static void force_image_process_group_inputs_to_domain(NodeGroupOperation &operation)
-{
-  if (operation.node_group().type != NTREE_IMAGE) {
-    return;
-  }
-  /* Group Input sockets feed the fixed texture resolution. Only expand Color singles; Float/Vector
-   * parameter sockets must remain true single values. */
-  for (const bNodeTreeInterfaceSocket *input : operation.node_group().interface_inputs()) {
-    Result &result = operation.get_input(input->identifier);
-    if (result.is_single_value() && result.type() != ResultType::Color) {
-      continue;
-    }
-    force_result_to_compositing_domain(operation.context(), result);
-  }
-}
+/* When a GTE ImageNodeTree is referenced as a node group, preserve each input's incoming
+ * resolution rather than resampling to the top-level compositing domain. */
 
 NodeGroupOperation::NodeGroupOperation(Context &context,
                                        const bNodeTree &node_group,
@@ -261,12 +74,15 @@ class ScopedNodeGroupTimer {
  private:
   const ComputeContext &compute_context_;
   nodes::eval_log::NodesEvalLog *log_;
+  bool wait_for_gpu_;
 
   nodes::eval_log::TimePoint start_;
 
  public:
-  ScopedNodeGroupTimer(const ComputeContext &compute_context, nodes::eval_log::NodesEvalLog *log)
-      : compute_context_(compute_context), log_(log)
+  ScopedNodeGroupTimer(const ComputeContext &compute_context,
+                       nodes::eval_log::NodesEvalLog *log,
+                       const bool wait_for_gpu)
+      : compute_context_(compute_context), log_(log), wait_for_gpu_(wait_for_gpu)
   {
     start_ = nodes::eval_log::Clock::now();
   }
@@ -276,13 +92,16 @@ class ScopedNodeGroupTimer {
     if (!log_) {
       return;
     }
+    if (wait_for_gpu_) {
+      GPU_finish();
+    }
     const nodes::eval_log::TimePoint end = nodes::eval_log::Clock::now();
     nodes::eval_log::NodeTreeLogger &tree_logger = log_->get_local_tree_logger(compute_context_);
     tree_logger.execution_time = end - start_;
   }
 };
 
-static int read_repeat_iterations_socket(const bNode &node)
+static int read_repeat_iterations_socket(const bNode &node, const NodeGroupOperation &operation)
 {
   int n = 1;
   for (const bNodeSocket *input : node.input_sockets()) {
@@ -296,12 +115,61 @@ static int read_repeat_iterations_socket(const bNode &node)
       n = val->value;
     }
     if (input->is_logically_linked()) {
-      if (const bNodeSocket *from = input->logically_linked_sockets().is_empty() ?
-                                        nullptr :
-                                        input->logically_linked_sockets()[0])
-      {
-        if (const auto *from_val = from->default_value_typed<bNodeSocketValueInt>()) {
+      const bNodeSocket *from = input->logically_linked_sockets().is_empty() ?
+                                    nullptr :
+                                    input->logically_linked_sockets()[0];
+      /* Follow passthrough constant nodes (Integer / Value / Boolean) when their input is linked. */
+      for (int hop = 0; hop < 16 && from != nullptr; hop++) {
+        const bNode &owner = from->owner_node();
+        if (owner.is_type("FunctionNodeInputInt"_ustr) ||
+            owner.is_type("ShaderNodeValue"_ustr) ||
+            owner.is_type("FunctionNodeInputBool"_ustr))
+        {
+          const bNodeSocket *pass_in = owner.inputs.first();
+          if (pass_in != nullptr && pass_in->is_logically_linked() &&
+              !pass_in->logically_linked_sockets().is_empty())
+          {
+            from = pass_in->logically_linked_sockets()[0];
+            continue;
+          }
+        }
+        break;
+      }
+      if (from != nullptr) {
+        if (from->owner_node().is_group_input()) {
+          if (const Result *group_in = operation.try_get_input(from->identifier)) {
+            if (group_in->is_single_value()) {
+              switch (group_in->type()) {
+                case ResultType::Int:
+                  n = group_in->get_single_value<int>();
+                  break;
+                case ResultType::Float:
+                  n = int(math::round(group_in->get_single_value<float>()));
+                  break;
+                case ResultType::Bool:
+                  n = group_in->get_single_value<bool>() ? 1 : 0;
+                  break;
+                default:
+                  break;
+              }
+            }
+          }
+        }
+        else if (from->owner_node().is_type("FunctionNodeInputInt"_ustr) &&
+                 from->owner_node().storage != nullptr)
+        {
+          n = static_cast<const NodeInputInt *>(from->owner_node().storage)->integer;
+        }
+        else if (from->owner_node().is_type("FunctionNodeInputBool"_ustr) &&
+                 from->owner_node().storage != nullptr)
+        {
+          n = static_cast<const NodeInputBool *>(from->owner_node().storage)->boolean ? 1 : 0;
+        }
+        else if (const auto *from_val = from->default_value_typed<bNodeSocketValueInt>()) {
           n = from_val->value;
+        }
+        else if (const auto *from_fval = from->default_value_typed<bNodeSocketValueFloat>()) {
+          n = int(math::round(from_fval->value));
         }
       }
     }
@@ -317,14 +185,16 @@ static bool is_terminal_image_output(const bNode &node)
          node.is_type("ImageNodeFileOutput"_ustr) || node.is_type("ImageNodeBakeImage"_ustr);
 }
 
-static int schedule_repeat_iterations(const Schedule &schedule)
+static int schedule_repeat_iterations(const Schedule &schedule,
+                                      const NodeGroupOperation &operation)
 {
   int repeat_iterations = 1;
   for (const bNode *node : schedule.nodes) {
     if (!node->is_type("GeometryNodeRepeatInput"_ustr) || node->is_muted()) {
       continue;
     }
-    repeat_iterations = math::max(repeat_iterations, read_repeat_iterations_socket(*node));
+    repeat_iterations = math::max(repeat_iterations,
+                                  read_repeat_iterations_socket(*node, operation));
   }
   return math::max(repeat_iterations, 1);
 }
@@ -352,8 +222,14 @@ static VectorSet<const bNode *> repeat_state_nodes(const Schedule &schedule)
 {
   Set<const bNode *> needed;
   Vector<const bNode *> stack;
+  const bke::bNodeTreeZones *zones = schedule.node_group.zones();
   for (const bNode *node : schedule.nodes) {
     if (node->is_type("GeometryNodeRepeatOutput"_ustr)) {
+      stack.append(node);
+    }
+    else if (node->is_type("ImageNodeViewer"_ustr) && zones &&
+             zones->get_zone_by_node(node->identifier) != nullptr)
+    {
       stack.append(node);
     }
   }
@@ -403,7 +279,7 @@ static Result *get_node_group_result_for_socket(NodeGroupOperation &operation,
 void NodeGroupOperation::evaluate_schedule_multipass(const Schedule &schedule)
 {
   const int repeat_iterations = (node_group_.type == NTREE_IMAGE) ?
-                                    schedule_repeat_iterations(schedule) :
+                                    schedule_repeat_iterations(schedule, *this) :
                                     1;
 
   /* The passes before the last one only advance the state of the Repeat zones. */
@@ -412,8 +288,7 @@ void NodeGroupOperation::evaluate_schedule_multipass(const Schedule &schedule)
     state_schedule.nodes = repeat_state_nodes(schedule);
   }
 
-  for (int iter = 0; iter < repeat_iterations; iter++) {
-    image_process_set_repeat_iteration(iter);
+  image_process_evaluate_repeat_passes(repeat_iterations, [&](const int iter) {
     const bool is_last = iter == repeat_iterations - 1;
     const Schedule &pass_schedule = (is_last || state_schedule.nodes.is_empty()) ?
                                         schedule :
@@ -421,20 +296,21 @@ void NodeGroupOperation::evaluate_schedule_multipass(const Schedule &schedule)
     NodeTreeEvaluator node_tree_evaluator(
         this->context(), pass_schedule, *this, compute_context_);
     node_tree_evaluator.evaluate();
-  }
-
-  image_process_set_repeat_iteration(0);
+  });
 }
 
 void NodeGroupOperation::execute()
 {
   const ScopedNodeGroupTimer node_group_timer{compute_context_,
-                                              this->context().nodes_evaluation_log()};
+                                              this->context().nodes_evaluation_log(),
+                                              image_process_profile_gpu &&
+                                                  this->context().is_image_process() &&
+                                                  this->context().use_gpu()};
   auto socket_result_fn = [&](const bNodeSocket &socket) {
     return get_node_group_result_for_socket(*this, socket);
   };
 
-  force_image_process_group_inputs_to_domain(*this);
+  /* Preserve incoming texture resolutions when evaluated as a referenced node group. */
 
   /* Houdini-style demand cook: only nodes feeding Viewer / File Output / Bake are scheduled.
    * Unused Repeat/Simulation zones never enter the schedule and cannot affect performance. */
@@ -480,7 +356,7 @@ void NodeGroupOperation::execute()
         const Schedule schedule = compute_schedule(
             this->context(), this->node_group(), compute_context_, socket_result_fn);
         Vector<int> repeat_zones;
-        if (schedule_repeat_iterations(schedule) > 1) {
+        if (schedule_repeat_iterations(schedule, *this) > 1) {
           repeat_zones = schedule_repeat_zones(schedule);
         }
         TerminalGroup *group = nullptr;

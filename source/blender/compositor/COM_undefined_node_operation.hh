@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include "BLI_function_ref.hh"
 #include "BLI_index_range.hh"
 #include "BLI_span.hh"
 #include "BLI_vector.hh"
@@ -26,12 +27,13 @@ NodeOperation *get_undefined_node_operation(Context &context, const bNode &node)
  */
 NodeOperation *get_pass_through_matching_sockets_operation(Context &context, const bNode &node);
 
+/** Run a schedule with its own Repeat feedback, including when groups nest. */
+void image_process_evaluate_repeat_passes(int iterations, FunctionRef<void(int)> evaluate_pass);
 /** Image Process Repeat zone: current iteration index for multi-pass evaluation. */
-void image_process_set_repeat_iteration(int iteration);
 int image_process_get_repeat_iteration();
 
 /**
- * Drop all Image Process Repeat / Simulation zone GPU caches.
+ * Drop all Image Process Simulation zone GPU caches.
  * Must run before #GPU_exit — static maps hold Result textures that free Vulkan images.
  */
 void image_process_clear_zone_caches();
@@ -54,6 +56,16 @@ uint image_process_paint_force_tree_session_uid();
 int image_process_paint_force_node_identifier();
 
 /**
+ * Image Process Cache Bake: force-schedule the active Cache target node (even if unconnected
+ * downstream or inside a nested Node Group).
+ */
+void image_process_set_cache_bake_target(uint tree_session_uid, int node_identifier);
+void image_process_clear_cache_bake_target();
+bool image_process_cache_bake_active();
+uint image_process_cache_bake_tree_session_uid();
+int image_process_cache_bake_node_identifier();
+
+/**
  * Image Process multi-frame fill start. Simulation uses single-slot feedback only (always
  * returns `target_frame` for sim). Fluid may still request a short fill window.
  */
@@ -70,12 +82,8 @@ void image_process_sim_invalidate_after(const bNodeTree &ntree, int keep_frame);
  */
 Vector<IndexRange> image_process_sim_cached_frame_ranges();
 
-/** Fluid checkpoint frames only. Drawn as brighter ticks. */
+/** Checkpoint frames only. Drawn as brighter ticks. */
 Vector<IndexRange> image_process_sim_checkpoint_frame_ranges();
-
-/** Set during multi-frame scrub fill so Fluid zones route to preview_interval. */
-void image_process_set_fluid_scrub_fill(bool active);
-bool image_process_get_fluid_scrub_fill();
 
 /**
  * Image Process partial cook: only schedule these terminal node identifiers (Viewer / File Output
@@ -98,5 +106,19 @@ uint image_process_cook_tree_session_uid();
 
 /** Wipe Image Process Simulation feedback for one zone (by Output node id). */
 void image_process_reset_sim_zone(uint session_uid, int32_t output_node_id);
+
+/** Active Time Shift capture target node identifier (0 when inactive, thread-local). */
+void image_process_set_timeshift_capture_node_id(int node_identifier);
+int image_process_timeshift_capture_node_id();
+
+/** Optional predicate allowing Image Process nodes (Cache hit / Time Shift) to skip unneeded
+ * upstream branches in scheduler.cc::is_input_needed(). */
+using ImageProcessInputSkipFn = bool (*)(const Context &context,
+                                         const bNode &node,
+                                         const bNodeSocket &input);
+void image_process_set_input_skip_fn(ImageProcessInputSkipFn fn);
+bool image_process_should_skip_input(const Context &context,
+                                     const bNode &node,
+                                     const bNodeSocket &input);
 
 }  // namespace blender::compositor

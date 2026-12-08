@@ -14,6 +14,7 @@ window.VEX_CATS = [
   { id: "sample", zh: "采样", en: "Sample" },
   { id: "geo", zh: "几何", en: "Geometry" },
   { id: "topology", zh: "拓扑", en: "Topology" },
+  { id: "armature", zh: "骨骼", en: "Armature" },
   { id: "field", zh: "场统计", en: "Field" }
 ];
 
@@ -745,11 +746,16 @@ window.VEX_FUNCS = [
     params: [P("name", "in", "string")],
     ret: "rotation", zh: "读 rotation 通道。", en: "Read a rotation channel.",
     ex: "r@orient = chr(\"rot\");" }),
-  F({ id: "chs", cat: "channel", name: "chs",
-    sigs: ["chs(name) -> string"],
-    params: [P("name", "in", "string")],
-    ret: "string", zh: "读 string 通道。", en: "Read a string channel.",
-    ex: "s@name = chs(\"label\");" }),
+  F({ id: "cht", cat: "channel", name: "cht",
+    sigs: ["cht(name) -> str"],
+    params: [
+      P("name", "in", "string", "面板上的文本插座名（常量字符串）。", "Text socket name on the node panel (a constant string).")
+    ],
+    ret: "编译期插入的代码",
+    zh: "在编译前把面板上同名文本插座的内容当成 VEX 代码插入。插座内容里的 ch* 调用也会被扫描并生成对应插座；未连接或不是单个常量字符串时编译报错，缺失的参数按 0 补齐。",
+    en: "Insert the contents of that panel text socket as VEX code before compiling. ch* calls inside it are discovered and create sockets too; an unlinked or non-constant socket is a compile error, and missing values are padded with zeros.",
+    ex: "v@P += v@N * cht(\"code\");\n// 面板 code 插座里写：\nv@P.y += chf(\"amp\");" }),
+
   F({ id: "chramp", cat: "channel", name: "chramp",
     sigs: ["chramp(name, pos) -> color", "float f = chramp(name, pos)"],
     params: [
@@ -1192,6 +1198,73 @@ window.VEX_FUNCS = [
     params: [P("geo", "in", "int"), P("point", "in", "int"), P("curveindex", "out", "int"), P("orderincurve", "out", "int")],
     ret: "int[]", zh: "返回 [curve, order]。", en: "Returns [curve, order].",
     ex: "int[] co = pointcurve(0, i@index);" }),
+
+  /* ---- Armature ---- */
+  F({ id: "bone", cat: "armature", name: "bone",
+    sigs: [
+      "bone(geo, attr, index) -> any",
+      "bone(attr, index) -> any",
+      "bone(geo, attr) -> any",
+      "bone(attr) -> any"
+    ],
+    params: [
+      P("geo", "in", "int", "几何输入编号，可省略（默认 0）。", "Geometry input index, optional (default 0)."),
+      P("attr", "in", "string", "骨骼域（Bone）上的属性名，支持自定义存储属性以及内置属性（\"name\"、\"parent_index\"、\"rest_transform\"、\"world_transform\"、\"P\"）。", "Attribute name on the Bone domain; supports custom stored attributes as well as built-ins (\"name\", \"parent_index\", \"rest_transform\", \"world_transform\", \"P\")."),
+      P("index", "in", "int", "骨骼索引，可省略（默认当前元素索引）。", "Bone index, optional (default current element index).")
+    ],
+    ret: "按属性类型",
+    zh: "采样指定几何输入中某根骨骼上的任意存储属性或内置属性（支持在 Bone 域自采样，或在 Point/Face 等其他域跨输入采样骨架属性）。仅 Geometry Wrangle（CPU）。",
+    en: "Sample any stored or built-in attribute from a bone on a geometry input (works both on the Bone domain and cross-domain from Point/Face/etc.). Geometry Wrangle only (CPU).",
+    ex: "// Run over: Bone — 读取父骨骼的自定义属性与姿态矩阵\nint p = boneparent(0, i@bonenum);\nif (p >= 0) {\n    f@parent_stiff = bone(0, \"stiffness\", p);\n    matrix pm = bone(0, \"world_transform\", p);\n    s@parent_name = bone(0, \"name\", p);\n}\n\n// Run over: Point — 采样输入 1 骨架中第 0 根骨骼的位置\nv@bone0_pos = bone(1, \"P\", 0);" }),
+  F({ id: "nbones", cat: "armature", name: "nbones",
+    sigs: ["nbones(geo) -> int", "nbones() -> int"],
+    params: [
+      P("geo", "in", "int", "几何输入编号，可省略（默认 0）。", "Geometry input index, optional (default 0).")
+    ],
+    ret: "int",
+    zh: "返回指定几何输入中骨架的骨骼总数；不含骨架时返回 0。仅 Geometry Wrangle（CPU）。",
+    en: "Return the total number of bones in the armature of a geometry input; returns 0 if none. Geometry Wrangle only (CPU).",
+    ex: "// Run over: Point — 遍历输入 1 骨架的全部骨骼\nint n = nbones(1);\nfor (int i = 0; i < n; ++i) {\n    vector bp = bone(1, \"P\", i);\n}" }),
+  F({ id: "findbone", cat: "armature", name: "findbone",
+    sigs: ["findbone(geo, name) -> int", "findbone(name) -> int"],
+    params: [
+      P("geo", "in", "int", "几何输入编号，可省略（默认 0）。", "Geometry input index, optional (default 0)."),
+      P("name", "in", "string", "要查找的骨骼名称。", "Bone name to look up.")
+    ],
+    ret: "int",
+    zh: "按名称在骨架中查找骨骼索引（哈希表 O(1) 查询）；未找到或输入不含骨架时返回 -1。仅 Geometry Wrangle（CPU）。",
+    en: "Find a bone index by name in the armature (O(1) hash lookup); returns -1 if not found or if the input has no armature. Geometry Wrangle only (CPU).",
+    ex: "// Run over: Bone\nint root = findbone(0, \"pelvis\");\nif (i@bonenum == root) {\n    v@P.z += 0.1;\n}" }),
+  F({ id: "bonelocal", cat: "armature", name: "bonelocal",
+    sigs: ["bonelocal(geo, index) -> matrix", "bonelocal(index) -> matrix", "bonelocal() -> matrix"],
+    params: [
+      P("geo", "in", "int", "几何输入编号，可省略（默认 0）。", "Geometry input index, optional (default 0)."),
+      P("index", "in", "int", "骨骼索引，可省略（默认当前骨骼）。", "Bone index, optional (default current bone).")
+    ],
+    ret: "matrix",
+    zh: "读取指定骨骼相对于父骨骼与静止姿态（Rest）的局部姿态增量矩阵（invert(local_rest) * local_pose）。静止态下返回单位矩阵；索引无效时返回单位矩阵。仅 Geometry Wrangle（CPU）。",
+    en: "Read a bone's parent-local pose delta relative to its rest transform (invert(local_rest) * local_pose). Returns identity at rest or when the index is invalid. Geometry Wrangle only (CPU).",
+    ex: "// Run over: Bone\nmatrix local_delta = bonelocal(0, i@bonenum);\n4@local_delta = local_delta;" }),
+  F({ id: "bonelength", cat: "armature", name: "bonelength",
+    sigs: ["bonelength(geo, index) -> float", "bonelength(index) -> float", "bonelength() -> float"],
+    params: [
+      P("geo", "in", "int", "几何输入编号，可省略（默认 0）。", "Geometry input index, optional (default 0)."),
+      P("index", "in", "int", "骨骼索引，可省略（默认当前骨骼）。", "Bone index, optional (default current bone).")
+    ],
+    ret: "float",
+    zh: "读取指定骨骼当前的姿态长度（取 world_transform 局部 +Y 轴向量长度）。索引无效时返回 0。仅 Geometry Wrangle（CPU）。",
+    en: "Read a bone's current posed length (magnitude of the local +Y column of world_transform). Returns 0 when invalid. Geometry Wrangle only (CPU).",
+    ex: "// Run over: Bone\nf@len = bonelength(0, i@bonenum);" }),
+  F({ id: "boneparent", cat: "armature", name: "boneparent",
+    sigs: ["boneparent(geo, index) -> int", "boneparent(index) -> int", "boneparent() -> int"],
+    params: [
+      P("geo", "in", "int", "几何输入编号，可省略（默认 0）。", "Geometry input index, optional (default 0)."),
+      P("index", "in", "int", "骨骼索引，可省略（默认当前骨骼）。", "Bone index, optional (default current bone).")
+    ],
+    ret: "int",
+    zh: "读取指定骨骼的父骨骼索引；根骨骼或索引无效时返回 -1。仅 Geometry Wrangle（CPU）。",
+    en: "Read a bone's parent index; returns -1 for root bones or invalid indices. Geometry Wrangle only (CPU).",
+    ex: "// Run over: Bone\nint p = boneparent(0, i@bonenum);\ni@is_root = (p < 0);" }),
 
   /* ---- Field ---- */
   F({ id: "accumulate", cat: "field", name: "accumulate",

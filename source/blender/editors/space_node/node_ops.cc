@@ -44,6 +44,8 @@ void node_operatortypes()
   WM_operatortype_append(NODE_OT_select_elements_reset);
   WM_operatortype_append(NODE_OT_edit_elements_edit);
   WM_operatortype_append(NODE_OT_edit_elements_reset);
+  WM_operatortype_append(NODE_OT_edit_armature_edit);
+  WM_operatortype_append(NODE_OT_edit_armature_reset);
   WM_operatortype_append(NODE_OT_paint_edit);
   WM_operatortype_append(NODE_OT_paint_reset);
 
@@ -179,6 +181,10 @@ void node_keymap(wmKeyConfig *keyconf)
     WM_keymap_add_item(keymap, "NODE_OT_edit_elements_edit", &params);
     params.type = EVT_PADENTER;
     WM_keymap_add_item(keymap, "NODE_OT_edit_elements_edit", &params);
+    params.type = EVT_RETKEY;
+    WM_keymap_add_item(keymap, "NODE_OT_edit_armature_edit", &params);
+    params.type = EVT_PADENTER;
+    WM_keymap_add_item(keymap, "NODE_OT_edit_armature_edit", &params);
     params.type = EVT_RETKEY;
     WM_keymap_add_item(keymap, "NODE_OT_paint_edit", &params);
     params.type = EVT_PADENTER;

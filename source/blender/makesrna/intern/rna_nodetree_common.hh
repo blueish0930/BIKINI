@@ -19,7 +19,11 @@
 #include "NOD_geometry_nodes_modal_events.hh"
 
 #ifdef RNA_RUNTIME
+#  include <algorithm>
+
 #  include "BLI_function_ref.hh"
+#  include "BLI_string_utf8.hh"
+#  include "BLI_string_utils.hh"
 
 #  include "BKE_main_invariants.hh"
 #  include "BKE_node.hh"
@@ -48,13 +52,14 @@
 #  include "NOD_image.hh" /* IMAGE_NODES_MVP */
 #  include "NOD_image_points.hh"
 #  include "NOD_image_bake.hh"
-#  include "NOD_image_fluid.hh"
+#  include "NOD_image_cache.hh"
 #  include "NOD_geo_expression.hh"
 #  include "NOD_geo_wrangle.hh"
 #  include "NOD_geometry_nodes_output_cache.hh"
 #  include "NOD_shader_hlsl.hh"
 #  include "NOD_image_wrangle.hh"
 #  include "NOD_shader_wrangle.hh"
+#  include "NOD_task.hh"
 #  include "WM_keymap.hh"
 #endif
 
@@ -73,10 +78,10 @@ extern const EnumPropertyItem sh_tex_prop_interpolation_items[];
  * rna_nodes_*.cc files, so declare them for all of them. */
 using nodes::ExpressionInputItemsAccessor;
 using nodes::ExpressionItemsAccessor;
-using nodes::FluidColorItemsAccessor;
 using nodes::HLSLInputItemsAccessor;
 using nodes::HLSLOutputItemsAccessor;
 using nodes::ImageBakeItemsAccessor;
+using nodes::ImageCacheItemsAccessor;
 using nodes::ShaderWrangleFieldItemsAccessor;
 using nodes::ShaderWrangleInputItemsAccessor;
 using nodes::ShaderWrangleOutputItemsAccessor;
@@ -84,6 +89,14 @@ using nodes::WrangleGeoItemsAccessor;
 using nodes::WrangleInputItemsAccessor;
 using nodes::ImageWrangleInputItemsAccessor;
 using nodes::ImageWrangleOutputItemsAccessor;
+using nodes::TaskBreakBundleItemsAccessor;
+using nodes::TaskMakeBundleItemsAccessor;
+using nodes::TaskMakeListItemsAccessor;
+using nodes::TaskSequenceItemsAccessor;
+using nodes::TaskSwitchItemsAccessor;
+using nodes::TaskScriptInputItemsAccessor;
+using nodes::TaskScriptOutputItemsAccessor;
+using nodes::TaskWedgeItemsAccessor;
 
 struct IDProperty;
 struct Main;
@@ -295,6 +308,21 @@ template<typename Accessors> void rna_Node_ItemArray_item_color_get(PointerRNA *
   const UString socket_type_idname = *bke::node_static_socket_type(
       Accessors::get_socket_type(item), 0);
   ED_node_type_draw_color(socket_type_idname.c_str(), values);
+}
+
+template<typename Accessor>
+typename Accessor::ItemT *rna_Node_ItemArray_new(ID *id, bNode *node, Main *bmain)
+{
+  using ItemT = typename Accessor::ItemT;
+
+  bNodeTree *ntree = reinterpret_cast<bNodeTree *>(id);
+  ItemT *new_item = nodes::socket_items::add_item<Accessor>(*node);
+
+  BKE_ntree_update_tag_node_property(ntree, node);
+  BKE_main_ensure_invariants(*bmain, ntree->id);
+  WM_main_add_notifier(NC_NODE | NA_EDITED, ntree);
+
+  return new_item;
 }
 
 template<typename Accessor>

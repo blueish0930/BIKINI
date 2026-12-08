@@ -17,9 +17,9 @@ static bool fn_node_poll_default(const bke::bNodeType * /*ntype*/,
                                  const bNodeTree *ntree,
                                  const char **r_disabled_hint)
 {
-  /* Function nodes are only supported in simulation node trees so far. */
-  if (!STREQ(ntree->idname, "GeometryNodeTree")) {
-    *r_disabled_hint = RPT_("Not a geometry node tree");
+  /* Function nodes are supported in Geometry and Task node trees. */
+  if (!STR_ELEM(ntree->idname, "GeometryNodeTree", "TaskNodeTree")) {
+    *r_disabled_hint = RPT_("Not a geometry or task node tree");
     return false;
   }
   return true;
@@ -35,17 +35,24 @@ void fn_node_type_base(bke::bNodeType *ntype,
   ntype->gather_link_search_ops = nodes::search_link_ops_for_basic_node;
 }
 
-static bool fn_cmp_node_poll_default(const bke::bNodeType * /*ntype*/,
+static bool fn_cmp_node_poll_default(const bke::bNodeType *ntype,
                                      const bNodeTree *ntree,
                                      const char **r_disabled_hint)
 {
+  if (STREQ(ntree->idname, "TaskNodeTree")) {
+    if (ntype != nullptr && ntype->idname == "FunctionNodeInputMenu"_ustr) {
+      *r_disabled_hint = RPT_("Menu input node is not supported in task node trees");
+      return false;
+    }
+    return true;
+  }
   if (!STR_ELEM(ntree->idname,
                 "GeometryNodeTree",
                 "CompositorNodeTree",
                 "ImageNodeTree",
                 "ShaderNodeTree"))
   {
-    *r_disabled_hint = RPT_("Not a geometry, compositor, image, or shader node tree");
+    *r_disabled_hint = RPT_("Not a geometry, compositor, image, shader, or task node tree");
     return false;
   }
   return true;

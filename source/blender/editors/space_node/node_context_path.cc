@@ -353,6 +353,9 @@ Vector<ui::ContextPathItem> context_path_for_space_node(const bContext &C)
   else if (ED_node_is_compositor(snode)) {
     get_context_path_node_compositor(C, *snode, context_path);
   }
+  else if (ED_node_is_image(snode)) {
+    context_path_add_node_tree_and_node_groups(*snode, context_path);
+  }
 
   return context_path;
 }

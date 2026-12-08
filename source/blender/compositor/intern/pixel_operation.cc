@@ -2,6 +2,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include <algorithm>
+#include <chrono>
 #include <limits>
 #include <string>
 
@@ -37,6 +39,43 @@ PixelOperation::PixelOperation(Context &context,
       compute_context_(compute_context),
       is_single_value_(is_single_value)
 {
+  compile_unit_node_ids_.reserve(node_tree_evaluator_.pixel_compile_unit().size());
+  for (const bNode *node : node_tree_evaluator_.pixel_compile_unit()) {
+    if (node != nullptr) {
+      compile_unit_node_ids_.append(node->identifier);
+    }
+  }
+}
+
+void PixelOperation::evaluate()
+{
+  nodes::eval_log::NodesEvalLog *log = this->context().nodes_evaluation_log();
+  if (log == nullptr) {
+    Operation::evaluate();
+    return;
+  }
+
+  const nodes::eval_log::TimePoint start = nodes::eval_log::Clock::now();
+  Operation::evaluate();
+  const nodes::eval_log::TimePoint end = nodes::eval_log::Clock::now();
+
+  if (compile_unit_node_ids_.is_empty()) {
+    return;
+  }
+
+  const int64_t node_count = std::max<int64_t>(compile_unit_node_ids_.size(), 1);
+  const std::chrono::nanoseconds elapsed_ns = std::max(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(end - start),
+      std::chrono::nanoseconds(node_count));
+  const std::chrono::nanoseconds per_node_ns = std::max(elapsed_ns / node_count,
+                                                        std::chrono::nanoseconds(1));
+  const nodes::eval_log::TimePoint node_end = start + per_node_ns;
+
+  nodes::eval_log::NodeTreeLogger &tree_logger = log->get_local_tree_logger(compute_context_);
+  for (const int32_t node_id : compile_unit_node_ids_) {
+    tree_logger.node_execution_times.append(*tree_logger.allocator,
+                                            {node_id, start, node_end});
+  }
 }
 
 const PixelCompileUnit &PixelOperation::compile_unit() const

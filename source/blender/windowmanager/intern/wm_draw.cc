@@ -28,11 +28,15 @@
 #include "BLI_math_vector_c.hh"
 #include "BLI_math_vector_types.hh"
 #include "BLI_rect.hh"
+#include "BLI_threads.hh"
+#include "BLI_time.hh"
 #include "BLI_utildefines.hh"
 
 #include "BKE_context.hh"
+#include "BKE_global.hh"
 #include "BKE_image.hh"
 #include "BKE_layer.hh"
+#include "BKE_main.hh"
 #include "BKE_scene.hh"
 #include "BKE_screen.hh"
 #include "BKE_view3d_runtime.hh"
@@ -1742,9 +1746,13 @@ void WM_cursor_overlay_tag_redraw(wmWindow *win, ARegion * /*region*/)
   }
 }
 
+static thread_local bool g_wm_draw_in_progress = false;
+
 void wm_draw_update(bContext *C)
 {
   PRF_scope(ProfileCategory::Draw);
+  g_wm_draw_in_progress = true;
+  BLI_SCOPED_DEFER([]() { g_wm_draw_in_progress = false; });
 
   Main *bmain = CTX_data_main(C);
   wmWindowManager *wm = CTX_wm_manager(C);
@@ -1868,6 +1876,77 @@ void WM_redraw_windows(bContext *C)
   CTX_wm_window_set(C, win_prev);
   CTX_wm_area_set(C, area_prev);
   CTX_wm_region_set(C, region_prev);
+}
+
+void WM_statusbar_progress_flush_redraw(Main *bmain)
+{
+  if (G.background || !BLI_thread_is_main() || bmain == nullptr || g_wm_draw_in_progress) {
+    return;
+  }
+  wmWindowManager *wm = static_cast<wmWindowManager *>(bmain->wm.first());
+  if (wm == nullptr) {
+    return;
+  }
+  /* Throttle statusbar repaints to ~20 Hz so fast sim frames don't stall on swap-buffers. */
+  static double last_draw_time = 0.0;
+  float progress = 0.0f;
+  const bool active = WM_statusbar_progress_get(&progress, nullptr);
+  const double now = BLI_time_now_seconds();
+  if (active && progress > 0.001f && (now - last_draw_time) < 0.05) {
+    return;
+  }
+  last_draw_time = now;
+
+  g_wm_draw_in_progress = true;
+  BLI_SCOPED_DEFER([]() { g_wm_draw_in_progress = false; });
+
+  bContext *C = CTX_create();
+  CTX_data_main_set(C, bmain);
+  CTX_wm_manager_set(C, wm);
+
+  const bool rna_disallow_writes = true;
+  CTX_rna_disallow_write_set_p(C, &rna_disallow_writes);
+
+  GPU_context_main_lock();
+  GPU_render_begin();
+  for (wmWindow &win : wm->windows) {
+    if (!win.runtime->ghostwin) {
+      continue;
+    }
+#ifdef WIN32
+    const GHOST_IWindow *ghost_window = static_cast<GHOST_IWindow *>(win.runtime->ghostwin);
+    if (ghost_window->getState() == GHOST_kWindowStateMinimized) {
+      continue;
+    }
+#endif
+    bScreen *screen = WM_window_get_active_screen(&win);
+    ScrArea *status_area = screen ? WM_window_status_area_find(&win, screen) : nullptr;
+    if (!status_area) {
+      continue;
+    }
+    CTX_wm_window_set(C, &win);
+    CTX_wm_screen_set(C, screen);
+    CTX_wm_area_set(C, status_area);
+
+    wm_window_make_drawable(wm, &win);
+    wm_window_swap_buffer_acquire(&win);
+    GPU_context_begin_frame(static_cast<GPUContext *>(win.runtime->gpuctx));
+
+    for (ARegion &region : status_area->regionbase) {
+      if (!region.runtime->visible) {
+        continue;
+      }
+      CTX_wm_region_set(C, &region);
+      wm_draw_region_test(C, status_area, &region);
+    }
+    wm_draw_window_onscreen(C, &win, -1, true);
+    GPU_context_end_frame(static_cast<GPUContext *>(win.runtime->gpuctx));
+    wm_window_swap_buffer_release(&win);
+  }
+  GPU_render_end();
+  GPU_context_main_unlock();
+
+  CTX_free(C);
 }
 
 /** \} */

@@ -55,6 +55,11 @@ class ItemDeclaration;
 
 namespace ed::space_node {
 
+void node_task_add_property_search_button(const bNode &node, PointerRNA &socket_ptr, ui::Layout &layout);
+void node_task_add_string_search_button(const bNode &node, PointerRNA &ptr,
+                                       const char *value_property, const char *search_property,
+                                       ui::Layout &layout, const char *placeholder);
+
 struct DefaultClosureZone {
   Vector<bNode *> nodes;
   bNode *input_node = nullptr;

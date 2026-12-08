@@ -2,11 +2,18 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include <string>
+
 #include "BLI_math_vector_types.hh"
+
+#include "GPU_shader.hh"
+#include "GPU_state.hh"
 
 #include "COM_node_operation.hh"
 #include "COM_result.hh"
 #include "COM_utilities.hh"
+
+#include "gpu_shader_create_info.hh"
 
 #include "node_image_util.hh"
 
@@ -14,8 +21,6 @@ namespace blender::nodes::node_image_divergence_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Vector>("Vector"_ustr)
       .default_value({0.0f, 0.0f, 0.0f})
       .hide_value()
@@ -23,7 +28,6 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description("2D or 3D vector field; only X and Y are used for divergence");
   b.add_output<decl::Float>("Divergence"_ustr)
       .structure_type(StructureType::Dynamic)
-      .align_with_previous()
       .description("∂Vx/∂x + ∂Vy/∂y via central differences (pixel spacing 1)");
 }
 
@@ -61,6 +65,67 @@ class DivergenceOperation : public NodeOperation {
  public:
   using NodeOperation::NodeOperation;
 
+  bool execute_gpu()
+  {
+    Result &input = this->get_input("Vector");
+    Result &output = this->get_result("Divergence");
+    const Domain domain = this->compute_domain();
+    const int2 size = domain.data_size;
+    output.allocate_texture(domain);
+
+    const bool is_1d = (input.type() == ResultType::Float);
+    const gpu::TextureFormat out_fmt = Result::gpu_texture_format(output.type(),
+                                                                  output.precision());
+    const std::string key = "div:" + std::to_string(is_1d ? 1 : 2) + ":" +
+                            std::to_string(int(out_fmt));
+    gpu::Shader *shader = gte_cached_compute_shader(key, [&]() -> gpu::Shader * {
+      using namespace blender::gpu::shader;
+      ShaderCreateInfo info("pyGPU_Shader");
+      info.local_group_size(16, 16);
+      info.push_constant(Type::int2_t, "out_size");
+      info.sampler(0, ImageType::Float2D, "vec_tx");
+      info.image(0, out_fmt, Qualifier::write, ImageReadWriteType::Float2D, "out_img");
+      std::string src = "void main()\n{\n"
+                        "  ivec2 texel = ivec2(gl_GlobalInvocationID.xy);\n"
+                        "  if (texel.x >= out_size.x || texel.y >= out_size.y) { return; }\n"
+                        "  ivec2 left = ivec2(max(texel.x - 1, 0), texel.y);\n"
+                        "  ivec2 right = ivec2(min(texel.x + 1, out_size.x - 1), texel.y);\n"
+                        "  ivec2 down = ivec2(texel.x, max(texel.y - 1, 0));\n"
+                        "  ivec2 up = ivec2(texel.x, min(texel.y + 1, out_size.y - 1));\n"
+                        "  float vx_r = texelFetch(vec_tx, right, 0).x;\n"
+                        "  float vx_l = texelFetch(vec_tx, left, 0).x;\n"
+                        "  float dx = (right.x != left.x) ? (vx_r - vx_l) / float(right.x - left.x) : 0.0;\n";
+      if (is_1d) {
+        src += "  float dy = 0.0;\n";
+      }
+      else {
+        src += "  float vy_u = texelFetch(vec_tx, up, 0).y;\n"
+               "  float vy_d = texelFetch(vec_tx, down, 0).y;\n"
+               "  float dy = (up.y != down.y) ? (vy_u - vy_d) / float(up.y - down.y) : 0.0;\n";
+      }
+      src += "  float d = dx + dy;\n"
+             "  imageStore(out_img, texel, vec4(d, d, d, 1.0));\n}\n";
+      info.compute_source_generated = src;
+      return GPU_shader_create_from_info_python(
+          reinterpret_cast<const GPUShaderCreateInfo *>(&info));
+    });
+    if (!shader) {
+      output.release();
+      return false;
+    }
+
+    GPU_shader_bind(shader);
+    GPU_shader_uniform_2iv(shader, "out_size", size);
+    input.bind_as_texture(shader, "vec_tx");
+    output.bind_as_image(shader, "out_img");
+    compute_dispatch_threads_at_least(shader, size);
+    output.unbind_as_image();
+    input.unbind_as_texture();
+    GPU_shader_unbind();
+    GPU_memory_barrier(GPU_BARRIER_SHADER_IMAGE_ACCESS | GPU_BARRIER_TEXTURE_FETCH);
+    return true;
+  }
+
   void execute() override
   {
     Result &input = this->get_input("Vector");
@@ -70,6 +135,10 @@ class DivergenceOperation : public NodeOperation {
       /* Constant field → zero divergence. */
       output.allocate_single_value();
       output.set_single_value(0.0f);
+      return;
+    }
+
+    if (this->context().use_gpu() && this->execute_gpu()) {
       return;
     }
 

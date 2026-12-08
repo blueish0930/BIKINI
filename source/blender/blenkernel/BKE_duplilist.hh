@@ -42,6 +42,8 @@ struct DupliObject {
   int8_t level;
   /* If this dupli object is belongs to a preview, this is non-null. */
   const bke::GeometrySet *preview_base_geometry;
+  /** Viewer armatures have no object data-block. Borrowed from the evaluated geometry. */
+  const bke::ArmatureGeometry *preview_armature;
   /* Index of the top-level instance this dupli is part of or -1 when unused. */
   int preview_instance_index;
 

@@ -10,6 +10,7 @@
 #include "RNA_access.hh"
 #include "RNA_enum_types.hh"
 
+#include "BKE_armature_geometry.hh"
 #include "BKE_attribute_legacy_convert.hh"
 #include "BKE_grease_pencil.hh"
 #include "BKE_instances.hh"
@@ -187,11 +188,23 @@ static void node_geo_exec(GeoNodeExecParams params)
       for (const GeometryComponent::Type type : {GeometryComponent::Type::Mesh,
                                                  GeometryComponent::Type::PointCloud,
                                                  GeometryComponent::Type::Curve,
-                                                 GeometryComponent::Type::GreasePencil})
+                                                 GeometryComponent::Type::GreasePencil,
+                                                 GeometryComponent::Type::Armature})
       {
         if (geometry_set.has(type)) {
           GeometryComponent &component = geometry_set.get_component_for_write(type);
-          if (bke::try_capture_field_on_geometry(component, name, domain, selection, field)) {
+          if (type == GeometryComponent::Type::Armature && domain == AttrDomain::Bone &&
+              name == "position" && data_type == bke::AttrType::Float3)
+          {
+            bke::ArmatureGeometry &armature = *geometry_set.get_armature_for_write();
+            bke::ArmatureFieldContext context(armature);
+            fn::FieldEvaluator evaluator{context, armature.bones_num()};
+            evaluator.set_selection(selection);
+            evaluator.add_with_destination(field,
+                                           bke::armature_position_varray_for_write(armature));
+            evaluator.evaluate();
+          }
+          else if (bke::try_capture_field_on_geometry(component, name, domain, selection, field)) {
             if (component.type() == GeometryComponent::Type::Mesh) {
               Mesh &mesh = *geometry_set.get_mesh_for_write();
               bke::mesh_ensure_default_color_attribute_on_add(mesh, name, domain, data_type);

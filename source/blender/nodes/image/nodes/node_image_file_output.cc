@@ -20,6 +20,9 @@
 
 #include "DEG_depsgraph.hh"
 
+#include "GPU_state.hh"
+#include "GPU_texture.hh"
+
 #include "IMB_colormanagement.hh"
 #include "IMB_imbuf.hh"
 #include "IMB_partial_update.hh"
@@ -34,6 +37,7 @@
 #include "COM_simple_operation.hh"
 
 #include "node_image_util.hh"
+#include "NOD_image.hh"
 
 namespace blender::nodes::node_image_file_output_cc {
 
@@ -51,6 +55,48 @@ static void node_declare(NodeDeclarationBuilder &b)
 
 using namespace blender::compositor;
 
+static Color result_single_value_to_color(const Result &result)
+{
+  switch (result.type()) {
+    case ResultType::Color:
+      return result.get_single_value_default<Color>();
+    case ResultType::Float: {
+      const float v = result.get_single_value_default<float>();
+      return Color(v, v, v, 1.0f);
+    }
+    case ResultType::Float2: {
+      const float2 v = result.get_single_value_default<float2>();
+      return Color(v.x, v.y, 0.0f, 1.0f);
+    }
+    case ResultType::Float3: {
+      const float3 v = result.get_single_value_default<float3>();
+      return Color(v.x, v.y, v.z, 1.0f);
+    }
+    case ResultType::Float4: {
+      const float4 v = result.get_single_value_default<float4>();
+      return Color(v.x, v.y, v.z, v.w);
+    }
+    case ResultType::Int: {
+      const float v = float(result.get_single_value_default<int>());
+      return Color(v, v, v, 1.0f);
+    }
+    case ResultType::Int2: {
+      const int2 v = result.get_single_value_default<int2>();
+      return Color(float(v.x), float(v.y), 0.0f, 1.0f);
+    }
+    case ResultType::Int3: {
+      const int3 v = result.get_single_value_default<int3>();
+      return Color(float(v.x), float(v.y), float(v.z), 1.0f);
+    }
+    case ResultType::Bool: {
+      const float v = result.get_single_value_default<bool>() ? 1.0f : 0.0f;
+      return Color(v, v, v, 1.0f);
+    }
+    default:
+      return Color(0.0f, 0.0f, 0.0f, 1.0f);
+  }
+}
+
 class FileOutputOperation : public NodeOperation {
  public:
   using NodeOperation::NodeOperation;
@@ -58,13 +104,16 @@ class FileOutputOperation : public NodeOperation {
   void execute() override
   {
     Result &image_result = this->get_input("Image");
-    const std::string name = this->get_input("Name").get_single_value_default<std::string>();
+    const Result &name_result = this->get_input("Name");
+    const std::string name = (name_result.type() == ResultType::String) ?
+                                 name_result.get_single_value_default<std::string>() :
+                                 std::string();
     if (name.empty()) {
       return;
     }
 
-    /* Bake domain transforms (Scale/Rotate/Translate/Transform) onto compositing domain
-     * before writing pixels — same contract as ImageNodesContext::write_viewer. */
+    /* Realize lazy transforms within the input raster dimensions. The editor canvas is
+     * solely a preview concern and must not change image output dimensions. */
     Result *result_to_write = &image_result;
     SimpleOperation *realization_operation = nullptr;
     Result realize_input = this->context().create_result(image_result.type(),
@@ -76,7 +125,7 @@ class FileOutputOperation : public NodeOperation {
           this->context(),
           image_result,
           input_descriptor,
-          this->context().get_compositing_domain());
+          Domain(image_result.domain().data_size));
       if (realization_operation) {
         realize_input.share_data(image_result);
         realization_operation->map_input_to_result(&realize_input);
@@ -86,10 +135,9 @@ class FileOutputOperation : public NodeOperation {
     }
 
     Main &bmain = const_cast<Main &>(this->context().get_main());
-    /* Single-value Color expands to the editor texture resolution (compositing domain). */
-    const int2 size = result_to_write->is_single_value() ?
-                          math::max(int2(1), this->context().get_compositing_domain().data_size) :
-                          math::max(int2(1), result_to_write->domain().data_size);
+    /* A uniform input has no raster. Use a single pixel until the graph sets a resolution. */
+    const int2 size = result_to_write->is_single_value() ? int2(1) :
+                                                          result_to_write->domain().data_size;
     if (size.x < 1 || size.y < 1) {
       if (realization_operation) {
         realization_operation->get_result().release();
@@ -136,6 +184,7 @@ class FileOutputOperation : public NodeOperation {
     }
 
     id_us_ensure_real(&image->id);
+    image_nodes_record_output(image->id.name + 2);
 
     ImageUser image_user = {nullptr};
     BLI_thread_lock(LOCK_DRAW_IMAGE);
@@ -164,13 +213,23 @@ class FileOutputOperation : public NodeOperation {
       }
     }
 
-    IMB_alloc_float_pixels(image_buffer, 4, false);
+    if ((!image_buffer->float_data() || image_buffer->channels != 4) &&
+        !IMB_alloc_float_pixels(image_buffer, 4, false))
+    {
+      BKE_image_release_ibuf(image, image_buffer, lock);
+      BLI_thread_unlock(LOCK_DRAW_IMAGE);
+      if (realization_operation) {
+        realization_operation->get_result().release();
+        delete realization_operation;
+      }
+      return;
+    }
     float *dst = image_buffer->float_data_for_write();
     const int pixel_count = size.x * size.y;
-    std::memset(dst, 0, size_t(pixel_count) * 4 * sizeof(float));
+    const size_t pixel_bytes = size_t(pixel_count) * 4 * sizeof(float);
 
     if (result_to_write->is_single_value()) {
-      const Color color = result_to_write->get_single_value_default<Color>();
+      const Color color = result_single_value_to_color(*result_to_write);
       for (int i = 0; i < pixel_count; i++) {
         dst[i * 4 + 0] = color.r;
         dst[i * 4 + 1] = color.g;
@@ -178,18 +237,18 @@ class FileOutputOperation : public NodeOperation {
         dst[i * 4 + 3] = color.a;
       }
     }
-    else if (result_to_write->is_allocated()) {
-      if (this->context().use_gpu()) {
-        Result cpu_result = result_to_write->download_to_cpu();
-        if (cpu_result.cpu_data().data()) {
-          std::memcpy(dst, cpu_result.cpu_data().data(), size_t(pixel_count) * 4 * sizeof(float));
-        }
-        cpu_result.release();
+    else if (result_to_write->is_allocated() && result_to_write->type() == ResultType::Color) {
+      if (result_to_write->is_stored_on_gpu()) {
+        /* Read the RGBA result straight into the Image buffer. */
+        GPU_memory_barrier(GPU_BARRIER_TEXTURE_UPDATE);
+        GPU_texture_read(*result_to_write, GPU_DATA_FLOAT, 0, dst);
       }
-      else if (result_to_write->cpu_data().data()) {
-        std::memcpy(
-            dst, result_to_write->cpu_data().data(), size_t(pixel_count) * 4 * sizeof(float));
+      else {
+        std::memcpy(dst, result_to_write->cpu_data().data(), pixel_bytes);
       }
+    }
+    else {
+      std::memset(dst, 0, pixel_bytes);
     }
 
     image->flag |= IMA_VIEW_AS_RENDER;

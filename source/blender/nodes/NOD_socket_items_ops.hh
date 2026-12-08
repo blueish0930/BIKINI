@@ -217,6 +217,24 @@ inline void add_item(wmOperatorType *ot,
   static const char *item_name_id = "item_name";
 
   ot->invoke = [](bContext *C, wmOperator *op, const wmEvent *event) {
+    if constexpr (Accessor::has_type) {
+      if (!RNA_struct_property_is_set(op->ptr, socket_type_id)) {
+        SpaceNode *snode = C ? CTX_wm_space_node(C) : nullptr;
+        if (snode && snode->edittree) {
+          const int ntree_type = snode->edittree->type;
+          eNodeSocketDatatype default_type = SOCK_FLOAT;
+          if (ntree_type != NTREE_IMAGE &&
+              Accessor::supports_socket_type(SOCK_GEOMETRY, ntree_type))
+          {
+            default_type = SOCK_GEOMETRY;
+          }
+          else if (Accessor::supports_socket_type(SOCK_RGBA, ntree_type)) {
+            default_type = SOCK_RGBA;
+          }
+          RNA_enum_set(op->ptr, socket_type_id, int(default_type));
+        }
+      }
+    }
     const bool show_dialog = RNA_boolean_get(op->ptr, "show_dialog");
     const bool needs_dialog = Accessor::has_type || Accessor::has_name;
     if (show_dialog && needs_dialog) {
@@ -282,7 +300,9 @@ inline void add_item(wmOperatorType *ot,
       }
       else {
         /* Prefer Geometry in GN, Color in Image Process, else Float. */
-        if (Accessor::supports_socket_type(SOCK_GEOMETRY, ntree->type)) {
+        if (ntree->type != NTREE_IMAGE &&
+            Accessor::supports_socket_type(SOCK_GEOMETRY, ntree->type))
+        {
           socket_type = SOCK_GEOMETRY;
         }
         else if (Accessor::supports_socket_type(SOCK_RGBA, ntree->type)) {

@@ -6,6 +6,8 @@
  * Image Process SDF Shape — IQ 2D + 3D catalog, Distance only.
  */
 
+#include <string>
+
 #include "BLI_math_vector_types.hh"
 #include "BLI_task.hh"
 
@@ -15,6 +17,9 @@
 
 #include "BLT_translation.hh"
 
+#include "GPU_shader.hh"
+#include "GPU_state.hh"
+
 #include "COM_node_operation.hh"
 #include "COM_utilities.hh"
 
@@ -23,7 +28,12 @@
 #include "UI_interface_layout.hh"
 #include "UI_resources.hh"
 
+#include "gpu_shader_create_info.hh"
+
 #include "node_image_util.hh"
+
+extern "C" const char datatoc_gpu_shader_material_sdf_shape_glsl_tmp[];
+extern "C" const int datatoc_gpu_shader_material_sdf_shape_glsl_tmp_size;
 
 namespace blender::nodes::node_image_sdf_shape_cc {
 
@@ -52,8 +62,8 @@ static void node_declare(NodeDeclarationBuilder &b)
                    .description("Half-extents / 2D size XY")
                    .make_available([](bNode &node) { node.custom1 = NODE_SDF_SHAPE_BOX; });
   auto &height = b.add_input<decl::Float>("Height"_ustr)
-                     .default_value(0.8f)
-                     .min(0.0f)
+                     .default_value(0.6f)
+                     .min(-10000.0f)
                      .max(10000.0f)
                      .description("Height / half-height / cut depth")
                      .make_available([](bNode &node) { node.custom1 = NODE_SDF_SHAPE_CAPSULE; });
@@ -148,9 +158,130 @@ static void node_layout(ui::Layout &layout, bContext * /*C*/, PointerRNA *ptr)
   col.prop(ptr, "shape_type", UI_ITEM_NONE, IFACE_("Shape"), ICON_NONE);
 }
 
+static void set_unlinked_float(bNode *node, const char *name, const float val)
+{
+  bNodeSocket *sock = bke::node_find_socket(*node, SOCK_IN, UString(name));
+  if (sock && !sock->is_logically_linked()) {
+    sock->default_value_typed<bNodeSocketValueFloat>()->value = val;
+  }
+}
+
+static void set_unlinked_vec3(bNode *node, const char *name, const float x, const float y, const float z)
+{
+  bNodeSocket *sock = bke::node_find_socket(*node, SOCK_IN, UString(name));
+  if (sock && !sock->is_logically_linked()) {
+    float *v = sock->default_value_typed<bNodeSocketValueVector>()->value;
+    v[0] = x;
+    v[1] = y;
+    v[2] = z;
+  }
+}
+
+static void apply_shape_defaults(bNode *node, const SDFShapeType shape)
+{
+  /* Reset to clean baseline defaults, then tune per-shape so every shape is immediately visible
+   * and well-proportioned on the [-1, 1]^2 canvas. */
+  set_unlinked_float(node, "Radius", 0.45f);
+  set_unlinked_vec3(node, "Size", 0.45f, 0.35f, 0.25f);
+  set_unlinked_float(node, "Height", 0.6f);
+  set_unlinked_float(node, "Minor Radius", 0.14f);
+  set_unlinked_float(node, "Roundness", 0.08f);
+  set_unlinked_float(node, "Top Radius", 0.18f);
+  set_unlinked_float(node, "Offset", 0.0f);
+  set_unlinked_vec3(node, "Point A", -0.45f, -0.25f, 0.0f);
+  set_unlinked_vec3(node, "Point B", 0.45f, 0.25f, 0.0f);
+  set_unlinked_vec3(node, "Point C", 0.0f, 0.5f, 0.0f);
+  set_unlinked_float(node, "Angle", 1.047198f);
+  set_unlinked_float(node, "Thickness", 0.1f);
+  set_unlinked_float(node, "Count", 5.0f);
+  set_unlinked_float(node, "Factor", 0.25f);
+
+  switch (shape) {
+    case SDFShapeType::CutSphere:
+    case SDFShapeType::CutHollowSphere:
+    case SDFShapeType::CutDisk2D:
+      set_unlinked_float(node, "Radius", 0.5f);
+      set_unlinked_float(node, "Height", 0.15f);
+      set_unlinked_float(node, "Thickness", 0.08f);
+      break;
+    case SDFShapeType::DeathStar:
+    case SDFShapeType::Moon2D:
+      set_unlinked_float(node, "Radius", 0.5f);
+      set_unlinked_float(node, "Minor Radius", 0.4f);
+      set_unlinked_float(node, "Factor", 0.3f);
+      break;
+    case SDFShapeType::ChamferBox2D:
+      set_unlinked_vec3(node, "Size", 0.5f, 0.35f, 0.25f);
+      set_unlinked_float(node, "Factor", 0.12f);
+      break;
+    case SDFShapeType::Parallelogram2D:
+      set_unlinked_vec3(node, "Size", 0.4f, 0.3f, 0.25f);
+      set_unlinked_float(node, "Height", 0.35f);
+      set_unlinked_float(node, "Factor", 0.2f);
+      break;
+    case SDFShapeType::Vesica2D:
+      set_unlinked_float(node, "Radius", 0.55f);
+      set_unlinked_float(node, "Factor", 0.28f);
+      break;
+    case SDFShapeType::Star2D:
+      set_unlinked_float(node, "Radius", 0.55f);
+      set_unlinked_float(node, "Count", 5.0f);
+      set_unlinked_float(node, "Factor", 3.0f);
+      break;
+    case SDFShapeType::Cross2D:
+      /* sdCross requires arm half-length >= 2 * arm half-width for exact interior SDF. */
+      set_unlinked_vec3(node, "Size", 0.55f, 0.15f, 0.0f);
+      set_unlinked_float(node, "Thickness", 0.0f);
+      break;
+    case SDFShapeType::Stairs2D:
+      set_unlinked_vec3(node, "Size", 0.18f, 0.14f, 0.0f);
+      set_unlinked_float(node, "Count", 5.0f);
+      break;
+    case SDFShapeType::RoundedCross2D:
+      set_unlinked_float(node, "Height", 0.45f);
+      break;
+    case SDFShapeType::OrientedBox2D:
+      set_unlinked_vec3(node, "Point A", -0.45f, -0.25f, 0.0f);
+      set_unlinked_vec3(node, "Point B", 0.45f, 0.25f, 0.0f);
+      set_unlinked_float(node, "Thickness", 0.2f);
+      break;
+    case SDFShapeType::Triangle2D:
+      set_unlinked_vec3(node, "Point A", -0.5f, -0.35f, 0.0f);
+      set_unlinked_vec3(node, "Point B", 0.5f, -0.35f, 0.0f);
+      set_unlinked_vec3(node, "Point C", 0.0f, 0.5f, 0.0f);
+      break;
+    case SDFShapeType::Horseshoe2D:
+      set_unlinked_float(node, "Radius", 0.45f);
+      set_unlinked_vec3(node, "Size", 0.25f, 0.3f, 0.0f);
+      set_unlinked_float(node, "Thickness", 0.08f);
+      break;
+    case SDFShapeType::Ring2D:
+    case SDFShapeType::Arc2D:
+      set_unlinked_float(node, "Radius", 0.5f);
+      set_unlinked_float(node, "Thickness", 0.12f);
+      break;
+    default:
+      break;
+  }
+}
+
 static void node_init(bNodeTree * /*ntree*/, bNode *node)
 {
   node->custom1 = NODE_SDF_SHAPE_SPHERE;
+  node->custom2 = NODE_SDF_SHAPE_SPHERE + 1;
+}
+
+static void node_update(bNodeTree * /*ntree*/, bNode *node)
+{
+  if (node->custom2 == 0) {
+    /* Loaded from an older file: preserve user values, just sync tracker. */
+    node->custom2 = node->custom1 + 1;
+    return;
+  }
+  if (node->custom2 != node->custom1 + 1) {
+    apply_shape_defaults(node, SDFShapeType(node->custom1));
+    node->custom2 = node->custom1 + 1;
+  }
 }
 
 using namespace blender::compositor;
@@ -217,8 +348,132 @@ class SDFShapeOperation : public NodeOperation {
     return p;
   }
 
+  bool execute_gpu()
+  {
+    Result &vector_in = this->get_input("Vector");
+    Result &dist_out = this->get_result("Distance");
+
+    const SDFShapeParams params = this->read_params();
+    const int shape = this->node().custom1;
+    const bool vector_is_single = vector_in.is_single_value();
+    const blender::float3 vector_single = vector_in.get_single_value_default<blender::float3>();
+
+    const Domain domain = this->compute_domain();
+    const int2 size_px = domain.data_size;
+    dist_out.allocate_texture(domain);
+    const gpu::TextureFormat out_fmt = Result::gpu_texture_format(dist_out.type(),
+                                                                  dist_out.precision());
+
+    const std::string key = "sdf_shape:" + std::to_string(vector_is_single ? 0 : 1) + ":" +
+                            std::to_string(int(out_fmt));
+    gpu::Shader *shader = gte_cached_compute_shader(key, [&]() -> gpu::Shader * {
+      std::string lib(datatoc_gpu_shader_material_sdf_shape_glsl_tmp,
+                      datatoc_gpu_shader_material_sdf_shape_glsl_tmp_size);
+      const size_t node_pos = lib.find("void node_sdf_shape(");
+      if (node_pos != std::string::npos) {
+        lib.resize(node_pos);
+      }
+      /* Strip #line directives and [[node]] markers if any. */
+      std::string clean;
+      clean.reserve(lib.size() + 1024);
+      clean += "#define float2 vec2\n#define float3 vec3\n#define float4 vec4\n";
+      size_t pos = 0;
+      while (pos < lib.size()) {
+        size_t eol = lib.find('\n', pos);
+        if (eol == std::string::npos) {
+          eol = lib.size();
+        }
+        StringRef line(lib.data() + pos, eol - pos);
+        if (!line.startswith("#line") && !line.startswith("[[")) {
+          clean.append(line.data(), line.size());
+          clean.push_back('\n');
+        }
+        pos = eol + 1;
+      }
+      clean += "void main()\n{\n"
+               "  ivec2 texel = ivec2(gl_GlobalInvocationID.xy);\n"
+               "  if (texel.x >= out_size.x || texel.y >= out_size.y) { return; }\n";
+      if (vector_is_single) {
+        clean += "  vec3 p = vec3(((float(texel.x) + 0.5) / float(out_size.x)) * 2.0 - 1.0,\n"
+                 "                ((float(texel.y) + 0.5) / float(out_size.y)) * 2.0 - 1.0,\n"
+                 "                vec_z);\n";
+      }
+      else {
+        clean += "  vec3 p = texelFetch(vec_tx, texel, 0).xyz;\n";
+      }
+      clean += "  float d = evaluate_sdf_shape(p, p_params0.x, p_size.xyz, p_params0.y,\n"
+               "                               p_params0.z, p_params0.w, p_params1.x, p_params1.y,\n"
+               "                               p_pa.xyz, p_pb.xyz, p_pc.xyz, p_params1.z,\n"
+               "                               p_params1.w, p_params2.x, p_params2.y, p_params2.z);\n"
+               "  imageStore(out_img, texel, vec4(d, d, d, 1.0));\n}\n";
+
+      using namespace blender::gpu::shader;
+      ShaderCreateInfo info("pyGPU_Shader");
+      info.local_group_size(16, 16);
+      info.push_constant(Type::int2_t, "out_size");
+      info.push_constant(Type::float4_t, "p_params0");
+      info.push_constant(Type::float4_t, "p_params1");
+      info.push_constant(Type::float4_t, "p_params2");
+      info.push_constant(Type::float4_t, "p_size");
+      info.push_constant(Type::float4_t, "p_pa");
+      info.push_constant(Type::float4_t, "p_pb");
+      info.push_constant(Type::float4_t, "p_pc");
+      if (vector_is_single) {
+        info.push_constant(Type::float_t, "vec_z");
+      }
+      else {
+        info.sampler(0, ImageType::Float2D, "vec_tx");
+      }
+      info.image(0, out_fmt, Qualifier::write, ImageReadWriteType::Float2D, "out_img");
+      info.compute_source_generated = clean;
+      return GPU_shader_create_from_info_python(
+          reinterpret_cast<const GPUShaderCreateInfo *>(&info));
+    });
+    if (!shader) {
+      dist_out.release();
+      return false;
+    }
+
+    const float4 p0(params.radius, params.height, params.minor_radius, params.roundness);
+    const float4 p1(params.top_radius, params.offset, params.angle, params.thickness);
+    const float4 p2(params.count, params.factor, float(shape), 0.0f);
+    const float4 ps(params.size.x, params.size.y, params.size.z, 0.0f);
+    const float4 pa(params.point_a.x, params.point_a.y, params.point_a.z, 0.0f);
+    const float4 pb(params.point_b.x, params.point_b.y, params.point_b.z, 0.0f);
+    const float4 pc(params.point_c.x, params.point_c.y, params.point_c.z, 0.0f);
+
+    GPU_shader_bind(shader);
+    GPU_shader_uniform_2iv(shader, "out_size", size_px);
+    GPU_shader_uniform_4fv(shader, "p_params0", p0);
+    GPU_shader_uniform_4fv(shader, "p_params1", p1);
+    GPU_shader_uniform_4fv(shader, "p_params2", p2);
+    GPU_shader_uniform_4fv(shader, "p_size", ps);
+    GPU_shader_uniform_4fv(shader, "p_pa", pa);
+    GPU_shader_uniform_4fv(shader, "p_pb", pb);
+    GPU_shader_uniform_4fv(shader, "p_pc", pc);
+    if (vector_is_single) {
+      GPU_shader_uniform_1f(shader, "vec_z", vector_single.z);
+    }
+    else {
+      vector_in.bind_as_texture(shader, "vec_tx");
+    }
+    dist_out.bind_as_image(shader, "out_img");
+    compute_dispatch_threads_at_least(shader, size_px);
+    dist_out.unbind_as_image();
+    if (!vector_is_single) {
+      vector_in.unbind_as_texture();
+    }
+    GPU_shader_unbind();
+    GPU_memory_barrier(GPU_BARRIER_SHADER_IMAGE_ACCESS | GPU_BARRIER_TEXTURE_FETCH);
+    return true;
+  }
+
   void execute() override
   {
+    if (this->context().use_gpu() && this->execute_gpu()) {
+      return;
+    }
+
     Result &vector_in = this->get_input("Vector");
     Result &dist_out = this->get_result("Distance");
 
@@ -288,6 +543,7 @@ static void node_register()
   ntype.declare = node_declare;
   ntype.draw_buttons = node_layout;
   ntype.initfunc = node_init;
+  ntype.updatefunc = node_update;
   ntype.get_compositor_operation = get_compositor_operation;
 
   bke::node_register_type(ntype);

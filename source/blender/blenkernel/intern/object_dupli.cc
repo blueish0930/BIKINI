@@ -954,6 +954,15 @@ static void make_duplis_geometry_set_impl(const DupliContext *ctx,
       make_dupli(ctx, ctx->object, &grease_pencil->id, parent_transform, component_index++);
     }
   }
+  if (ctx->preview_base_geometry) {
+    if (const bke::ArmatureGeometry *armature = geometry_set.get_armature()) {
+      if (DupliObject *dupli = make_dupli(
+              ctx, ctx->object, nullptr, parent_transform, component_index++))
+      {
+        dupli->preview_armature = armature;
+      }
+    }
+  }
   const bool creates_duplis_for_components = component_index >= 1;
 
   const Instances *instances = geometry_set.get_instances();

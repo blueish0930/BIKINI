@@ -333,6 +333,62 @@ void template_running_jobs(Layout *layout, bContext *C)
     });
   }
 
+  /* Main-thread synchronous progress (e.g. GTE simulation catch-up). */
+  float sb_progress = 0.0f;
+  const char *sb_label = nullptr;
+  if (!owner && WM_statusbar_progress_get(&sb_progress, &sb_label)) {
+    const uiFontStyle *fstyle = UI_FSTYLE_WIDGET;
+    const bool active = !G.is_break;
+    const char *name = active ? ((sb_label && sb_label[0]) ? sb_label : IFACE_("Simulating...")) :
+                                RPT_("Canceling...");
+
+    Layout *row = &layout->row(false);
+    block = row->block();
+
+    const int textwidth = fontstyle_string_width(fstyle, name);
+    uiDefIconTextBut(block,
+                     ButtonType::Label,
+                     ICON_PHYSICS,
+                     name,
+                     0,
+                     0,
+                     textwidth + UI_UNIT_X * 1.5f,
+                     UI_UNIT_Y,
+                     nullptr,
+                     "");
+
+    row = &layout->row(true);
+    row->active_set(active);
+    block = row->block();
+
+    char text[8];
+    SNPRINTF_UTF8(text, "%d%%", int(sb_progress * 100.0f));
+    ButtonProgress *but_progress = static_cast<ButtonProgress *>(
+        uiDefIconTextBut(block,
+                         ButtonType::Progress,
+                         ICON_NONE,
+                         text,
+                         UI_UNIT_X,
+                         0,
+                         UI_UNIT_X * 6.0f,
+                         UI_UNIT_Y,
+                         nullptr,
+                         nullptr));
+    but_progress->progress_factor = sb_progress;
+
+    Button *but = uiDefIconTextBut(block,
+                                   ButtonType::But,
+                                   ICON_PANEL_CLOSE,
+                                   "",
+                                   0,
+                                   0,
+                                   UI_UNIT_X,
+                                   UI_UNIT_Y,
+                                   nullptr,
+                                   TIP_("Cancel simulation catch-up (ESC)"));
+    button_func_set(but, set_global_break);
+  }
+
   /* Not using the jobs system, but should be shown everywhere where jobs are shown too. */
   if (asset_system::remote_library_has_unfinished_asset_downloads()) {
     uiDefIconTextBut(block,

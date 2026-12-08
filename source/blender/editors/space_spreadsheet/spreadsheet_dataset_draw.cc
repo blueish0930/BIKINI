@@ -13,6 +13,7 @@
 #include "DNA_space_types.h"
 #include "DNA_windowmanager_types.h"
 
+#include "BKE_armature_geometry.hh"
 #include "BKE_context.hh"
 #include "BKE_curves.hh"
 #include "BKE_grease_pencil.hh"
@@ -549,6 +550,49 @@ class InstancesViewItem : public DataSetViewItem {
   }
 };
 
+class ArmatureViewItem : public DataSetViewItem {
+ private:
+  bool has_armature_;
+
+ public:
+  ArmatureViewItem(const bool has_armature) : has_armature_(has_armature)
+  {
+    label_ = IFACE_("Armature");
+  }
+
+  void build_row(ui::Layout &row) override
+  {
+    if (!has_armature_) {
+      row.active_set(false);
+    }
+    row.label(label_, ICON_ARMATURE_DATA);
+  }
+};
+
+class ArmatureBoneDomainViewItem : public DataSetViewItem {
+ private:
+  const bke::ArmatureGeometry *armature_;
+
+ public:
+  ArmatureBoneDomainViewItem(const bke::ArmatureGeometry *armature) : armature_(armature)
+  {
+    label_ = IFACE_("Bone");
+  }
+
+  std::optional<GeometryDataIdentifier> get_geometry_data_id() const override
+  {
+    return GeometryDataIdentifier{
+        bke::GeometryComponent::Type::Armature, std::nullopt, bke::AttrDomain::Bone};
+  }
+
+  void build_row(ui::Layout &row) override
+  {
+    row.label(label_, ICON_BONE_DATA);
+    const int count = armature_ ? armature_->bones_num() : 0;
+    draw_count(*this, count);
+  }
+};
+
 class GeometryBundleViewItem : public DataSetViewItem {
  private:
   bool has_bundle_items_;
@@ -669,6 +713,9 @@ class GeometryDataSetTreeView : public ui::AbstractTreeView {
     const bke::Instances *instances = geometry.get_instances();
     this->build_tree_for_instances(instances, parent);
 
+    const bke::ArmatureGeometry *armature = geometry.get_armature();
+    this->build_tree_for_armature(armature, parent);
+
     const nodes::Bundle *bundle = geometry.bundle();
     this->build_tree_for_bundle(bundle, parent);
   }
@@ -741,6 +788,18 @@ class GeometryDataSetTreeView : public ui::AbstractTreeView {
   void build_tree_for_instances(const bke::Instances *instances, ui::TreeViewItemContainer &parent)
   {
     parent.add_tree_item<InstancesViewItem>(instances);
+  }
+
+  void build_tree_for_armature(const bke::ArmatureGeometry *armature,
+                               ui::TreeViewItemContainer &parent)
+  {
+    auto &armature_item = parent.add_tree_item<ArmatureViewItem>(armature != nullptr);
+    armature_item.uncollapse_by_default();
+    if (!armature) {
+      return;
+    }
+
+    armature_item.add_tree_item<ArmatureBoneDomainViewItem>(armature);
   }
 
   void build_tree_for_bundle(const nodes::Bundle *bundle, ui::TreeViewItemContainer &parent)

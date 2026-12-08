@@ -43,6 +43,7 @@
 #include "BLI_string.hh"
 #include "BLI_string_utf8.hh"
 #include "BLI_system.hh"
+#include "BLI_threads.hh"
 #include "BLI_time.hh"
 
 #include "BLT_translation.hh"
@@ -2927,6 +2928,78 @@ void WM_progress_clear(wmWindow *win)
     GHOST_IWindow *ghost_window = static_cast<GHOST_IWindow *>(win->runtime->ghostwin);
     ghost_window->endProgressBar();
   }
+}
+
+namespace {
+struct StatusbarProgressState {
+  bool active = false;
+  float progress = 0.0f;
+  char label[128] = "";
+};
+StatusbarProgressState g_statusbar_progress;
+}  // namespace
+
+bool WM_event_check_escape()
+{
+  if (G.background || !BLI_thread_is_main() || g_system == nullptr) {
+    return G.is_break;
+  }
+  if (g_system->processEvents(false)) {
+    g_system->dispatchEvents();
+  }
+  return G.is_break;
+}
+
+void WM_statusbar_progress_set(Main *bmain, const char *label, const float progress)
+{
+  g_statusbar_progress.active = true;
+  g_statusbar_progress.progress = std::clamp(progress, 0.0f, 1.0f);
+  STRNCPY_UTF8(g_statusbar_progress.label, label ? label : "");
+
+  if (G.background || !BLI_thread_is_main() || bmain == nullptr) {
+    return;
+  }
+  for (wmWindowManager &wm : bmain->wm) {
+    for (wmWindow &win : wm.windows) {
+      WM_progress_set(&win, g_statusbar_progress.progress);
+      WM_window_status_area_tag_redraw(&win);
+    }
+  }
+  WM_statusbar_progress_flush_redraw(bmain);
+}
+
+void WM_statusbar_progress_clear(Main *bmain)
+{
+  if (!g_statusbar_progress.active) {
+    return;
+  }
+  g_statusbar_progress.active = false;
+  g_statusbar_progress.progress = 0.0f;
+  g_statusbar_progress.label[0] = '\0';
+
+  if (G.background || !BLI_thread_is_main() || bmain == nullptr) {
+    return;
+  }
+  for (wmWindowManager &wm : bmain->wm) {
+    for (wmWindow &win : wm.windows) {
+      WM_progress_clear(&win);
+      WM_window_status_area_tag_redraw(&win);
+    }
+  }
+}
+
+bool WM_statusbar_progress_get(float *r_progress, const char **r_label)
+{
+  if (!g_statusbar_progress.active) {
+    return false;
+  }
+  if (r_progress) {
+    *r_progress = g_statusbar_progress.progress;
+  }
+  if (r_label) {
+    *r_label = g_statusbar_progress.label;
+  }
+  return true;
 }
 
 /** \} */

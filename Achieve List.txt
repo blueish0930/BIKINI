@@ -1,0 +1,152 @@
+--------Achieve List---------
+V1：
+几何节点：
+String属性；
+几何节点Portal；        
+几何Clip；
+设置默认闭包；
+loop细分；
+nearest neighbours；
+//viewport camera；
+模拟区Cache Limit；
+debug节点；     
+enable input/output优化；
+timeshift（模拟区要回到第一帧重置cache，这是原生问题）；
+Sparse Matrix Math、Linear Solver、Mesh Laplace；
+Object info Seed;
+Repeat Zone的break；
+select，edit element；
+heat geodesic；
+instant mesh，quadwild，tri remesh；
+voronoi破碎；
+delauney3D
+图染色；
+tangent field；
+gradient，divergence；
+curve intersection；
+expression，自动补全语法；
+// python节点
+write at index；
+rbf interpolate；
+
+
+
+界面ui与便捷操作：
+视口叠加层属性预览优化；
+节点组separator和message；
+抖动分离和插入多个节点；       
+按住U+拖动对齐节点；
+电子表格属性排序；
+节点组参数，加入下一行；
+ctrl lmb节点组参数改名，高亮提示；
+节点组menu支持多选，输出list；
+ctrl lmb接口socket，修改接口数据类型；
+alt lmb接口socket，修改接口形状；
+
+
+着色器：
+image socket；
+sdf shape，fractal；改fair
+expression；
+HLSL节点
+
+合成器：GPU Texture Editor节点，用于评估另一个节点树的节点组
+
+新的编辑器data block reference graph；
+
+新的编辑器GPU Texture Editor：
+import point, Point Stamp，Normal to height，height to normal,simulation,repeat；
+Rasterize Geo, Fluid Sim;
+sample at pixel, write at pixel;
+paint；
+histogram；
+sdf shape，fractal；
+bake image；image output；
+
+
+
+V2：
+Texture：Camera view；
+island uv，island padding；
+支持portal功能；
+fft，import geo，geo sdf；render material；
+shadertoy
+
+
+着色器：支持portal功能；
+字符串节点；
+
+GN：Box2D/3D(WIP)；jolt solver(WIP)；
+移植CGAL几何库153个新节点；
+set group input default，guide geo；
+attribute transfer；
+get/set vector/matrix component；
+make it stand;
+optiaml transport
+
+
+新的物体编辑器；
+
+杂项：按G只移动不插入节点；优化rename的高亮；
+改为shift lmb修改数据类型；
+不同编辑器之间节点组复制粘贴；
+dirty评估而不是整树评估，ctrl click快捷操作；
+电子表格优化，group，attribute filter；
+优化drag search或创建节点组时，会导致重新评估几何节点
+优化纹理绘制性能，屏幕空间绘制后投影，轻松8k画贴图；
+
+
+---V3:
+GN:curvature节点新增total curvature输出;
+wrangle节点,vex语言，array数组属性，高效的编译效率；
+补上了sdf shape，fractal节点；
+modal tool模态工具；
+flip solver(WIP);
+Curve, Ramp新接口类型；
+
+着色器：parallax occlusion节点；
+Billboard节点；
+wrangle节点；
+ddx，ddy；
+
+合成器：denoise节点新增dlss4.5类型；
+dlss5滤镜；
+
+渲染：合并dlss4.5视口降噪并支持渲染降噪dlss4.5；
+合并Luxcore渲染引擎；
+
+
+杂项：节点编辑器叠加层显示节点原名称；
+noise,voronoi增加tiling选项。
+节点组lock功能；（被移除）
+angled node link style；
+节点编辑器Coordinate背景；
+节点编辑器缩略图；
+网格编辑模式镜像编辑优化，支持镜像修改拓扑，UV编辑器镜像修改；
+优化，修改模拟区后面的节点不会丢失cache；
+支持给集合k帧；
+纹理绘制支持图层；
+
+
+---V4:
+GN:节点组支持递归+递归树可视化+每一层的debug预览；
+Flip Solver性能优化20x以上；
+vex支持cht插入代码,支持array(chi('pts'))的constant list input
+vex支持chramp，chcurve接口，优化代码风格
+UV Distortion节点优化了输出结果；
+mesh laplacian节点支持自定义权重输入;
+Edge Ring ID;
+Dissolve Edges;
+Foreach新增groupID模式
+Rest Rigid Body；
+Developable Surface,Panelization;
+uv unwrap新增bijective，arap；
+几何节点矩阵存储格式改为标准的分量插值；
+新增armature几何数据，object info可直接读取骨架物体；
+完整的骨骼约束，bone capture，bone deform等相关节点64个新节点；
+
+
+着色器：支持全部矩阵类运算，支持读取矩阵属性；
+解除了ev的属性引用数量限制，采用缓冲区来读取更多属性
+
+新增任务编辑器：类UE蓝图的Execute Graph处理任务；支持wedge zone，替换参数值

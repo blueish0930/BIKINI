@@ -840,16 +840,6 @@ static bool id_is_enforced_used(ID &id, UnusedIDsData &data)
       }
       break;
     }
-    case ID_NT: {
-      /* GPU Texture Editor (NTREE_IMAGE) trees are independent editor graphs. They are only
-       * weakly referenced from SpaceNode (USER_ONE) and have no Scene/Modifier owner, so a
-       * zero user-count does not mean unused work. Same idea as viewer images. */
-      const bNodeTree &ntree = reinterpret_cast<bNodeTree &>(id);
-      if (ELEM(ntree.type, NTREE_IMAGE, NTREE_OBJECT)) {
-        return true;
-      }
-      break;
-    }
     default:
       break;
   }

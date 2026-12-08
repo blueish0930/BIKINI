@@ -8,6 +8,7 @@
 
 #include "BLI_map.hh"
 #include "BLI_string_ref.hh"
+#include "BLI_vector.hh"
 #include "BLI_vector_set.hh"
 
 #include "COM_context.hh"
@@ -107,12 +108,17 @@ class PixelOperation : public Operation {
   /* True if the operation operates on single values, that is, all of its inputs and outputs are
    * single values. */
   const bool is_single_value_;
+  /* Node identifiers belonging to this pixel compile unit, preserved for per-node timing logs
+   * after the evaluator clears its transient compile unit. */
+  Vector<int32_t> compile_unit_node_ids_;
 
  public:
   PixelOperation(Context &context,
                  NodeTreeEvaluator &node_tree_evaluator,
                  const ComputeContext &compute_context,
                  const bool is_single_value);
+
+  void evaluate() override;
 
   /** Nodes compiled into this pixel operation (for Image Process multipass reuse). */
   const PixelCompileUnit &compile_unit() const;

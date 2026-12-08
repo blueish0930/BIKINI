@@ -820,7 +820,7 @@ static int element_number_kind(const StringRef name)
 /** Names that are a number of the current element instead of an attribute. Read-only. */
 static bool is_element_index_name(const StringRef name)
 {
-  return name == "index" || name == "elemnum" || element_number_kind(name) >= 0;
+  return name == "index" || name == "elemnum" || name == "bonenum" || element_number_kind(name) >= 0;
 }
 
 static std::string canonical_attr_name(const StringRef name)
@@ -2684,6 +2684,9 @@ struct Compiler {
    * `pixel(name, x, y)` reads one of the variables. */
   Map<std::string, Type> predeclared_at;
   Map<std::string, Type> predeclared_vars;
+  Set<std::string> predeclared_outputs;
+  Set<std::string> setpixel_outputs;
+  Map<std::string, Program::PixelWriteMode> setpixel_modes;
   /** Image Wrangle: a name without `@` is a variable, never an attribute. */
   bool strict_names = false;
 
@@ -3039,6 +3042,13 @@ struct Compiler {
   void emit_store_attr(const std::string &aname, const Type t)
   {
     const int slot = attr_slot(aname, t, true);
+    /* On bones, v@P aliases the translation of 4@world_transform. Read the actual matrix,
+     * since stores through the vector alias can update it between accesses. */
+    if (aname == "world_transform") {
+      attr_local.remove("position");
+      emit(Op::StoreAttr, slot);
+      return;
+    }
     emit(Op::Dup);
     emit(Op::StoreAttr, slot);
     emit(Op::StoreLocal, ensure_attr_local(aname));
@@ -3137,6 +3147,12 @@ struct Compiler {
       m.add("noise", int(Builtin::Noise));
       m.add("hash", int(Builtin::Hash));
       m.add("rand", int(Builtin::Rand));
+      m.add("findbone", int(Builtin::FindBone));
+      m.add("bonelocal", int(Builtin::BoneLocal));
+      m.add("bonelength", int(Builtin::BoneLength));
+      m.add("boneparent", int(Builtin::BoneParent));
+      m.add("bone", int(Builtin::Bone));
+      m.add("nbones", int(Builtin::Nbones));
       m.add("npoints", int(Builtin::Npoints));
       m.add("nfaces", int(Builtin::Nfaces));
       m.add("nedges", int(Builtin::Nedges));
@@ -3442,7 +3458,7 @@ Type Compiler::compile_expr(Expr *e, const bool as_stmt, const Type hint)
         e->type = Type::Int;
         return Type::Int;
       }
-      if (e->name == "numpt" || e->name == "numelem") {
+      if (e->name == "numpt" || e->name == "numelem" || e->name == "numbones") {
         emit(Op::PushNpoints);
         e->type = Type::Int;
         return Type::Int;
@@ -3491,7 +3507,7 @@ Type Compiler::compile_expr(Expr *e, const bool as_stmt, const Type hint)
         e->type = Type::Int;
         return Type::Int;
       }
-      if (e->name == "numpt" || e->name == "numelem") {
+      if (e->name == "numpt" || e->name == "numelem" || e->name == "numbones") {
         emit(Op::PushNpoints);
         e->type = Type::Int;
         return Type::Int;
@@ -3585,12 +3601,12 @@ Type Compiler::compile_expr(Expr *e, const bool as_stmt, const Type hint)
         return Type::Bool;
       }
       else if (e->op == "==") {
-        emit(Op::Eq);
+        emit(Op::Eq, int(ta == Type::String && tb == Type::String));
         e->type = Type::Bool;
         return Type::Bool;
       }
       else if (e->op == "!=") {
-        emit(Op::Ne);
+        emit(Op::Ne, int(ta == Type::String && tb == Type::String));
         e->type = Type::Bool;
         return Type::Bool;
       }
@@ -3712,32 +3728,106 @@ Type Compiler::compile_expr(Expr *e, const bool as_stmt, const Type hint)
         e->type = Type::Int;
         return Type::Int;
       }
-      if (e->name == "pixel" && strict_names) {
-        /* `pixel(image, x, y)`: an input of an Image Wrangle at another pixel. Only the
-         * shader can do that. The instructions here keep the stack and the type right and
-         * read the input at the current pixel. */
-        Expr *input = (e->args.size() == 3) ? e->args[0] : nullptr;
-        if (input == nullptr || !ELEM(input->kind, ExprKind::Ident, ExprKind::LitString) ||
-            (input->kind == ExprKind::Ident && find_local(input->name)))
+      if (strict_names && ELEM(e->name, "pixel", "buffer", "setpixel", "image_width", "image_height")) {
+        /* These accesses run on the GPU. Here we validate the arguments and maintain the
+         * bytecode stack and type information for the shared VEX front end. */
+        const bool write = e->name == "setpixel";
+        const bool interpolate = e->name == "buffer";
+        const int num_args = write ? 4 : (interpolate || e->name == "pixel") ? 3 : 1;
+        const bool has_boundary_mode = interpolate && e->args.size() == 4;
+        const bool has_write_mode = write && e->args.size() == 5;
+        Expr *socket = e->args.is_empty() ? nullptr : e->args[0];
+        if ((!has_boundary_mode && !has_write_mode && e->args.size() != num_args) || !socket ||
+            !ELEM(socket->kind, ExprKind::Ident, ExprKind::LitString) ||
+            (socket->kind == ExprKind::Ident && find_local(socket->name)))
         {
-          fail_at(input ? input : e,
-                  "pixel(image, x, y): the first argument is the name of an image input");
+          const char *signature = write ? "(output, x, y, value [, mode])" :
+                                  interpolate ? "(input, x, y [, mode])" :
+                                  num_args == 3 ? "(input, x, y)" : "(input)";
+          fail_at(e, e->name + "(): expected " + signature);
           return Type::Void;
         }
-        const std::string aname = canonical_attr_name(input->name);
-        const Type *input_type = predeclared_vars.lookup_ptr(aname);
-        if (input_type == nullptr) {
-          fail_at(input, "pixel(): '" + input->name + "' is not an input of the node");
+        if (has_boundary_mode &&
+            (e->args[3]->kind != ExprKind::LitString ||
+             !ELEM(e->args[3]->name, "clamp", "repeat")))
+        {
+          fail_at(e->args[3], "buffer(): mode must be the literal \"clamp\" or \"repeat\"");
           return Type::Void;
         }
-        compile_expr(e->args[1], false, Type::Int);
-        emit(Op::Pop);
-        compile_expr(e->args[2], false, Type::Int);
-        emit(Op::Pop);
-        const Type t = *input_type;
-        emit_push_attr(aname, t);
-        e->type = t;
-        return t;
+        Program::PixelWriteMode write_mode = Program::PixelWriteMode::Set;
+        if (has_write_mode) {
+          if (e->args[4]->kind != ExprKind::LitString ||
+              !ELEM(e->args[4]->name, "set", "sum", "min", "max"))
+          {
+            fail_at(e->args[4],
+                    "setpixel(): mode must be the literal \"set\", \"sum\", \"min\", or \"max\"");
+            return Type::Void;
+          }
+          if (e->args[4]->name == "sum") {
+            write_mode = Program::PixelWriteMode::Sum;
+          }
+          else if (e->args[4]->name == "min") {
+            write_mode = Program::PixelWriteMode::Min;
+          }
+          else if (e->args[4]->name == "max") {
+            write_mode = Program::PixelWriteMode::Max;
+          }
+        }
+        const std::string name = canonical_attr_name(socket->name);
+        const Type *socket_type = predeclared_vars.lookup_ptr(name);
+        if (!socket_type || predeclared_outputs.contains(name) != write) {
+          fail_at(socket, e->name + "(): expected a named " + (write ? "Output" : "Field input"));
+          return Type::Void;
+        }
+        if (num_args >= 3) {
+          for (const int axis : {1, 2}) {
+            Expr *coord = e->args[axis];
+            const Type type = compile_expr(coord, false, interpolate ? Type::Float : Type::Int);
+            if (type != Type::Int && !(interpolate && type == Type::Float)) {
+              fail_at(coord, e->name + "(): coordinates must be " + (interpolate ? "numeric" : "integers"));
+              return Type::Void;
+            }
+            emit(Op::Pop);
+          }
+        }
+        if (write) {
+          const Type value_type = compile_expr(e->args[3], false, *socket_type);
+          if (!check_assignable(e->args[3], value_type, *socket_type, socket)) {
+            return Type::Void;
+          }
+          if (type_is_matrix(value_type)) {
+            fail_at(e->args[3], "setpixel(): cannot store a matrix in an image pixel");
+            return Type::Void;
+          }
+          if (const Program::PixelWriteMode *prev_mode = setpixel_modes.lookup_ptr(name)) {
+            if (*prev_mode != write_mode) {
+              fail_at(e, "Output '" + name + "' uses conflicting setpixel() modes");
+              return Type::Void;
+            }
+          }
+          else {
+            setpixel_modes.add_new(name, write_mode);
+          }
+          setpixel_outputs.add(name);
+          emit(Op::Pop);
+        }
+        if (write || num_args == 1) {
+          if (!write) {
+            emit_push_attr(name, *socket_type);
+            emit(Op::Pop);
+          }
+          emit(Op::PushI, add_const_i(1));
+          e->type = Type::Int;
+        }
+        else {
+          emit_push_attr(name, *socket_type);
+          e->type = interpolate && ELEM(*socket_type, Type::Int, Type::Bool) ? Type::Float : *socket_type;
+          if (e->type != *socket_type) {
+            emit(Op::Pop);
+            emit(Op::PushF, add_const_f(0.0f));
+          }
+        }
+        return e->type;
       }
       const int bid = builtin_from_name(e->name);
       if (bid < 0) {
@@ -4215,7 +4305,8 @@ Type Compiler::compile_expr(Expr *e, const bool as_stmt, const Type hint)
                                   Builtin::Face,
                                   Builtin::Corner,
                                   Builtin::Curve,
-                                  Builtin::Instance);
+                                  Builtin::Instance,
+                                  Builtin::Bone);
       int sample_name_i = -1;
       int static_sample_i = -1;
       if (is_sample) {
@@ -4315,6 +4406,9 @@ Type Compiler::compile_expr(Expr *e, const bool as_stmt, const Type hint)
           }
           else if (builtin == Builtin::Curve) {
             sample_domain = 5;
+          }
+          else if (builtin == Builtin::Bone) {
+            sample_domain = 6;
           }
           for (const int i : prog.element_samples.index_range()) {
             const Program::ElementSample &sample = prog.element_samples[i];
@@ -4995,6 +5089,12 @@ Type Compiler::compile_expr(Expr *e, const bool as_stmt, const Type hint)
             e->type = unary_math_result_type(e);
           }
           break;
+        case Builtin::BoneLocal:
+          e->type=Type::Matrix;
+          break;
+        case Builtin::BoneLength:
+          e->type=Type::Float;
+          break;
         case Builtin::Atan2:
         case Builtin::Pow:
         case Builtin::Min:
@@ -5004,7 +5104,10 @@ Type Compiler::compile_expr(Expr *e, const bool as_stmt, const Type hint)
         case Builtin::Clamp:
           e->type = unary_math_result_type(e);
           break;
+        case Builtin::FindBone:
+        case Builtin::BoneParent:
         case Builtin::Npoints:
+        case Builtin::Nbones:
         case Builtin::Nedges:
         case Builtin::Nfaces:
         case Builtin::Ncorners:
@@ -5269,7 +5372,8 @@ Type Compiler::compile_expr(Expr *e, const bool as_stmt, const Type hint)
         case Builtin::Face:
         case Builtin::Corner:
         case Builtin::Curve:
-        case Builtin::Instance: {
+        case Builtin::Instance:
+        case Builtin::Bone: {
           Type st = Type::Float;
           if (sample_name_i >= 0 && e->args[sample_name_i]) {
             const Expr *na = e->args[sample_name_i];
@@ -5282,11 +5386,19 @@ Type Compiler::compile_expr(Expr *e, const bool as_stmt, const Type hint)
             if (nm == "position" || attr_name_is_normal(nm)) {
               st = Type::Vector;
             }
-            else if (nm == "id" || nm == "material_index") {
+            else if (nm == "id" || nm == "material_index" || nm == "parent_index") {
               st = Type::Int;
             }
             else if (nm == "color") {
               st = Type::Color;
+            }
+            else if (builtin == Builtin::Bone && nm == "name") {
+              st = Type::String;
+            }
+            else if (builtin == Builtin::Bone &&
+                     (nm == "rest_transform" || nm == "world_transform"))
+            {
+              st = Type::Matrix;
             }
           }
           e->type = st;
@@ -6139,7 +6251,8 @@ bool Compiler::try_emit_gather_samples(Stmt *s)
                          Builtin::Face,
                          Builtin::Corner,
                          Builtin::Curve,
-                         Builtin::Instance))
+                         Builtin::Instance,
+                         Builtin::Bone))
     {
       return reject("sample-builtin");
     }
@@ -6175,6 +6288,9 @@ bool Compiler::try_emit_gather_samples(Stmt *s)
     }
     else if (Builtin(bid) == Builtin::Curve) {
       domain = 5;
+    }
+    else if (Builtin(bid) == Builtin::Bone) {
+      domain = 6;
     }
     const std::string attr_name = canonical_attr_name(name->name);
     int sample_slot = -1;
@@ -6558,7 +6674,7 @@ static bool gpu_builtin_ok(const StringRef name)
       "scale",   "chf",        "chi",      "chv",      "chb",      "chc",      "chm",
       "chr",     "ch",
       "pointneighbours", "point_neighbours", "pointneighbors", "point_neighbors",
-      "neighbours", "neighbors", "pixel", nullptr};
+      "neighbours", "neighbors", "pixel", "buffer", "setpixel", "image_width", "image_height", nullptr};
   for (int i = 0; ok[i]; i++) {
     if (name == ok[i]) {
       return true;
@@ -6652,10 +6768,51 @@ static void gpu_material_dialect(std::string &s)
   replace_word("mat4", "float4x4");
 }
 
+/** The GPU's general-purpose VEX array holds 120 words. Lower small literal lookup tables to
+ * scalar selections instead, so shaders do not initialize or index that storage per pixel. */
+static Vector<int> gpu_literal_int_array(const Stmt &declaration)
+{
+  const Expr *init = declaration.expr;
+  if (declaration.var_type != Type::IntArray || !init ||
+      !(init->kind == ExprKind::VecLit || (init->kind == ExprKind::Call && init->name == "array")) ||
+      init->args.is_empty() || init->args.size() > 8)
+  {
+    return {};
+  }
+
+  Vector<int> values;
+  for (const Expr *item : init->args) {
+    if (item->kind == ExprKind::LitInt) {
+      values.append(item->i);
+    }
+    else if (item->kind == ExprKind::Unary && item->op == "-" && item->a &&
+             item->a->kind == ExprKind::LitInt && item->a->i >= 0)
+    {
+      values.append(-item->a->i);
+    }
+    else {
+      return {};
+    }
+  }
+  return values;
+}
+
+static std::string gpu_int_array_select(const Span<int> values, const IndexRange range)
+{
+  if (range.size() == 1) {
+    return std::to_string(values[range.first()]);
+  }
+  const int64_t left_size = range.size() / 2;
+  return "(index < " + std::to_string(range.start() + left_size) + " ? " +
+         gpu_int_array_select(values, range.take_front(left_size)) + " : " +
+         gpu_int_array_select(values, range.drop_front(left_size)) + ")";
+}
+
 static void gpu_emit_program(const Vector<Stmt *> &stmts,
                              const Vector<Stmt *> &user_fn_stmts,
                              Program &prog,
                              const bool shader_material,
+                             const bool image_wrangle,
                              const uint64_t src_hash)
 {
   prog.gpu_ok = false;
@@ -6668,6 +6825,8 @@ static void gpu_emit_program(const Vector<Stmt *> &stmts,
   prog.gpu_elem_nums = 0;
   prog.gpu_samples.clear();
   prog.gpu_pixel_inputs.clear();
+  prog.gpu_pixel_outputs.clear();
+  prog.gpu_pixel_output_modes.clear();
 
   std::string fail;
   bool has_loop = false;
@@ -6696,11 +6855,18 @@ static void gpu_emit_program(const Vector<Stmt *> &stmts,
   char uf_pfx[24];
   snprintf(uf_pfx, sizeof(uf_pfx), "wr%x_", uint32_t(src_hash));
 
-  std::function<void(Expr *)> scan_e;
-  std::function<void(Stmt *)> scan_s;
-  scan_e = [&](Expr *e) {
+  Set<StringRef> local_names;
+  Set<StringRef> general_array_names;
+  Set<const Stmt *> scoped_declarations;
+  std::function<void(Expr *, bool)> scan_e;
+  std::function<void(Stmt *, bool)> scan_s;
+  scan_e = [&](Expr *e, const bool write_target) {
     if (!e || !fail.empty()) {
       return;
+    }
+    if (image_wrangle && e->kind == ExprKind::Ident) {
+      /* Any use outside an indexed read needs the normal array representation. */
+      general_array_names.add(e->name);
     }
     if (e->kind == ExprKind::LitString) {
       /* String values are only used as sample names / channel names. */
@@ -6829,30 +6995,46 @@ static void gpu_emit_program(const Vector<Stmt *> &stmts,
         }
       }
     }
-    scan_e(e->a);
-    scan_e(e->b);
-    scan_e(e->c);
+    const bool is_indexed_read = image_wrangle && !write_target && e->kind == ExprKind::Index &&
+                                 e->a && e->a->kind == ExprKind::Ident;
+    if (!is_indexed_read) {
+      const bool mutates_operand = ELEM(e->kind, ExprKind::Assign, ExprKind::Postfix) ||
+                                   (e->kind == ExprKind::Unary && ELEM(e->op, "++", "--"));
+      scan_e(e->a, write_target || mutates_operand);
+    }
+    scan_e(e->b, false);
+    scan_e(e->c, false);
     for (Expr *a : e->args) {
-      scan_e(a);
+      scan_e(a, false);
     }
   };
-  scan_s = [&](Stmt *s) {
+  scan_s = [&](Stmt *s, const bool in_lexical_block) {
     if (!s || !fail.empty()) {
       return;
+    }
+    if (image_wrangle && s->kind == StmtKind::VarDecl) {
+      /* Leave shadowed names and declarations in unbraced control flow on the general path. */
+      if (!local_names.add(s->var_name)) {
+        general_array_names.add(s->var_name);
+      }
+      if (in_lexical_block && s->var_type == Type::IntArray) {
+        scoped_declarations.add(s);
+      }
     }
     if (ELEM(s->kind, StmtKind::While, StmtKind::For)) {
       has_loop = true;
     }
-    scan_e(s->expr);
-    scan_s(s->s0);
-    scan_s(s->s1);
+    scan_e(s->expr, false);
+    scan_s(s->s0, false);
+    scan_s(s->s1, false);
     for (Stmt *b : s->body) {
-      scan_s(b);
+      scan_s(b, s->kind == StmtKind::Block);
     }
   };
   for (Stmt *s : stmts) {
-    scan_s(s);
+    scan_s(s, true);
   }
+  bool uses_builtin_array_constructor = true;
   for (Stmt *fn : user_fn_stmts) {
     if (fn == nullptr) {
       continue;
@@ -6867,7 +7049,13 @@ static void gpu_emit_program(const Vector<Stmt *> &stmts,
         break;
       }
     }
-    scan_s(fn->s0);
+    if (image_wrangle) {
+      uses_builtin_array_constructor &= fn->var_name != "array";
+      for (const std::string &param : fn->param_names) {
+        general_array_names.add(param);
+      }
+    }
+    scan_s(fn->s0, false);
   }
   if (!fail.empty()) {
     abort_gpu();
@@ -6955,6 +7143,12 @@ static void gpu_emit_program(const Vector<Stmt *> &stmts,
     Type type = Type::Float;
     bool lattice = false;
     bool intish = false;
+    int constant_array = -1;
+  };
+  std::string constant_array_helpers;
+  int constant_array_count = 0;
+  auto constant_array_name = [](const int index) {
+    return "wr_const_array_" + std::to_string(index);
   };
   Vector<GpuLocal> local_stack;
   auto find_local = [&](const StringRef n) -> GpuLocal * {
@@ -7098,9 +7292,15 @@ static void gpu_emit_program(const Vector<Stmt *> &stmts,
       return "float(" + v.s + ")";
     }
     if (t == Type::Int) {
+      if (type_is_vec_like(v.type) || v.type == Type::Rotation) {
+        return "int((" + v.s + ").x)";
+      }
       return "int(" + v.s + ")";
     }
     if (t == Type::Bool) {
+      if (type_is_vec_like(v.type) || v.type == Type::Rotation) {
+        return "((" + v.s + ").x != 0.0)";
+      }
       return "bool(" + v.s + ")";
     }
     if (t == Type::Vector2) {
@@ -7396,6 +7596,20 @@ static void gpu_emit_program(const Vector<Stmt *> &stmts,
   };
 
   /* Keep arithmetic recursion outside the large builtin emitter's stack frame. */
+  /* VEX accepts any int or float as a condition (`if (n)`, `while (1)`, `a && b` on ints);
+   * GLSL needs bool, so compare against zero instead of passing the value through. */
+  auto as_cond = [&](const GpuVal &v) -> std::string {
+    if (v.type == Type::Bool) {
+      return v.s;
+    }
+    if (v.type == Type::Int) {
+      return "((" + v.s + ")!=0)";
+    }
+    if (v.type == Type::Float) {
+      return "((" + v.s + ")!=0.0)";
+    }
+    return cast_to(v, Type::Bool);
+  };
   auto emit_binary = [&](Expr *e) -> GpuVal {
     GpuVal r;
         GpuVal a = em(e->a, scalar_find_operand_hint(e->a));
@@ -7557,7 +7771,7 @@ static void gpu_emit_program(const Vector<Stmt *> &stmts,
           r.type = Type::Bool;
         }
         else if (e->op == "&&" || e->op == "||") {
-          r.s = "((" + as + ")" + e->op + "(" + bs + "))";
+          r.s = "(" + as_cond(a) + e->op + as_cond(b) + ")";
           r.type = Type::Bool;
         }
         else {
@@ -7614,7 +7828,7 @@ static void gpu_emit_program(const Vector<Stmt *> &stmts,
           r.type = Type::Int;
           return r;
         }
-        if (e->name == "numpt" || e->name == "numelem") {
+        if (e->name == "numpt" || e->name == "numelem" || e->name == "numbones") {
           if (shader_material) {
             bad("GPU: npoints is not available in shader wrangle");
           }
@@ -7689,7 +7903,7 @@ static void gpu_emit_program(const Vector<Stmt *> &stmts,
           r.intish = a.intish;
         }
         else if (e->op == "!") {
-          r.s = "!(" + a.s + ")";
+          r.s = "!(" + as_cond(a) + ")";
           r.type = Type::Bool;
         }
         else {
@@ -7746,6 +7960,14 @@ static void gpu_emit_program(const Vector<Stmt *> &stmts,
         return r;
       }
       case ExprKind::Index: {
+        if (e->a && e->a->kind == ExprKind::Ident) {
+          if (const GpuLocal *local = find_local(e->a->name); local && local->constant_array >= 0) {
+            const int index = local->constant_array;
+            r.s = constant_array_name(index) + "(" + cast_to(em(e->b, Type::Int), Type::Int) + ")";
+            r.type = Type::Int;
+            return r;
+          }
+        }
         GpuVal a = em(e->a, Type::Void);
         GpuVal i = em(e->b, Type::Int);
         if (type_is_array(a.type)) {
@@ -7769,7 +7991,7 @@ static void gpu_emit_program(const Vector<Stmt *> &stmts,
         GpuVal t = em(e->b, hint);
         GpuVal f = em(e->c, hint);
         r.type = t.type;
-        r.s = "((" + c.s + ") ? (" + cast_to(t, r.type) + ") : (" + cast_to(f, r.type) + "))";
+        r.s = "((" + as_cond(c) + ") ? (" + cast_to(t, r.type) + ") : (" + cast_to(f, r.type) + "))";
         /* `rank >= 3 ? 1.0 : 0.0` must stay an integer lattice offset so
          * `cell + i1` uses integer add, not a float add the backend can
          * reassociate inside `hash4(cell + i1)`. */
@@ -7954,20 +8176,66 @@ static void gpu_emit_program(const Vector<Stmt *> &stmts,
         auto arg = [&](const int i, Type h = Type::Void) {
           return (i < int(e->args.size())) ? em(e->args[i], h) : GpuVal{"0.0", Type::Float};
         };
-        if (fn == "pixel") {
+        if (image_wrangle && ELEM(fn, "pixel", "buffer", "setpixel", "image_width", "image_height")) {
           /* The first argument only names the input, it is not evaluated. */
-          const int ai = (e->args.size() == 3 && e->args[0]) ? attr_i(e->args[0]->name) : -1;
-          if (ai < 0 || !shader_material) {
-            bad("GPU: pixel() reads an image input of an Image Wrangle");
+          const int ai = attr_i(e->args[0]->name);
+          if (ai < 0) {
+            bad("GPU: " + fn + "() requires a named socket");
             r.s = "0.0";
             return r;
           }
-          if (!prog.gpu_pixel_inputs.contains(prog.attrs[ai].name)) {
-            prog.gpu_pixel_inputs.append(prog.attrs[ai].name);
+          const AttrInfo &attr = prog.attrs[ai];
+          if (fn == "setpixel") {
+            if (attr.write) {
+              bad("Output '" + attr.name + "' uses both setpixel() and direct assignment");
+              return r;
+            }
+            Program::PixelWriteMode mode = Program::PixelWriteMode::Set;
+            if (e->args.size() == 5) {
+              if (e->args[4]->name == "sum") {
+                mode = Program::PixelWriteMode::Sum;
+              }
+              else if (e->args[4]->name == "min") {
+                mode = Program::PixelWriteMode::Min;
+              }
+              else if (e->args[4]->name == "max") {
+                mode = Program::PixelWriteMode::Max;
+              }
+            }
+            const int existing = prog.gpu_pixel_outputs.first_index_of_try(attr.name);
+            if (existing < 0) {
+              prog.gpu_pixel_outputs.append(attr.name);
+              prog.gpu_pixel_output_modes.append(mode);
+            }
+            else if (prog.gpu_pixel_output_modes[existing] != mode) {
+              bad("Output '" + attr.name + "' uses conflicting setpixel() modes");
+              return r;
+            }
+            r.s = "wr_setpixel_" + attr_local(ai) + "(" + cast_to(arg(1, Type::Int), Type::Int) +
+                  ", " + cast_to(arg(2, Type::Int), Type::Int) + ", " +
+                  cast_to(arg(3, attr.type), attr.type) + ")";
+            r.type = Type::Int;
+            return r;
           }
-          r.s = "wr_pixel_" + attr_local(ai) + "(" + cast_to(arg(1, Type::Int), Type::Int) +
-                ", " + cast_to(arg(2, Type::Int), Type::Int) + ")";
-          r.type = prog.attrs[ai].type;
+          if (!prog.gpu_pixel_inputs.contains(attr.name)) {
+            prog.gpu_pixel_inputs.append(attr.name);
+          }
+          if (fn == "pixel") {
+            r.s = "wr_pixel_" + attr_local(ai) + "(" + cast_to(arg(1, Type::Int), Type::Int) +
+                  ", " + cast_to(arg(2, Type::Int), Type::Int) + ")";
+            r.type = attr.type;
+          }
+          else if (fn == "buffer") {
+            const bool repeat = e->args.size() == 4 && e->args[3]->name == "repeat";
+            r.s = "wr_buffer_" + attr_local(ai) + "(" + cast_to(arg(1, Type::Float), Type::Float) +
+                  ", " + cast_to(arg(2, Type::Float), Type::Float) +
+                  (repeat ? ", true)" : ", false)");
+            r.type = ELEM(attr.type, Type::Int, Type::Bool) ? Type::Float : attr.type;
+          }
+          else {
+            r.s = "wr_image_size_" + attr_local(ai) + "()." + (fn == "image_width" ? "x" : "y");
+            r.type = Type::Int;
+          }
           return r;
         }
         const int ufi = user_fn_index(fn);
@@ -9012,6 +9280,23 @@ static void gpu_emit_program(const Vector<Stmt *> &stmts,
       }
       case StmtKind::VarDecl: {
         Type t = s->var_type;
+        if (scoped_declarations.contains(s) && !general_array_names.contains(s->var_name) &&
+            uses_builtin_array_constructor)
+        {
+          const Vector<int> values = gpu_literal_int_array(*s);
+          if (!values.is_empty()) {
+            const int index = constant_array_count++;
+            const std::string count = std::to_string(values.size());
+            /* Match wr_arr_i: negative indices count from the end; out of bounds yields zero. */
+            constant_array_helpers += "int " + constant_array_name(index) + "(int index)\n{\n" +
+                                      "  if (index < 0) index += " + count + ";\n" +
+                                      "  if (index < 0 || index >= " + count + ") return 0;\n" +
+                                      "  return " +
+                                      gpu_int_array_select(values, values.index_range()) + ";\n}\n";
+            local_stack.append({s->var_name, t, false, false, index});
+            return "";
+          }
+        }
         GpuVal init;
         const bool has_init = s->expr != nullptr;
         if (has_init) {
@@ -9073,14 +9358,14 @@ static void gpu_emit_program(const Vector<Stmt *> &stmts,
         return line + extra;
       }
       case StmtKind::If: {
-        std::string b = "  if (" + em(s->expr, Type::Bool).s + ") {\n" + ems(s->s0) + "  }\n";
+        std::string b = "  if (" + as_cond(em(s->expr, Type::Bool)) + ") {\n" + ems(s->s0) + "  }\n";
         if (s->s1) {
           b += "  else {\n" + ems(s->s1) + "  }\n";
         }
         return b;
       }
       case StmtKind::While:
-        return "  while (" + em(s->expr, Type::Bool).s + ") {\n" + ems(s->s0) + "  }\n";
+        return "  while (" + as_cond(em(s->expr, Type::Bool)) + ") {\n" + ems(s->s0) + "  }\n";
       case StmtKind::For: {
         const int mark = int(local_stack.size());
         std::string init, incr, cond = "true";
@@ -9099,7 +9384,7 @@ static void gpu_emit_program(const Vector<Stmt *> &stmts,
           init = em(s->s0->expr, Type::Void).s;
         }
         if (s->expr) {
-          cond = em(s->expr, Type::Bool).s;
+          cond = as_cond(em(s->expr, Type::Bool));
         }
         if (s->s1 && s->s1->kind == StmtKind::Expr && s->s1->expr) {
           incr = em(s->s1->expr, Type::Void).s;
@@ -9286,8 +9571,8 @@ static void gpu_emit_program(const Vector<Stmt *> &stmts,
         "float3 wr_fwidth(float3 v, KernelGlobals kg) { return v * 0.0; }\n"
         "float4 wr_fwidth(float4 v, KernelGlobals kg) { return v * 0.0; }\n"
         "#endif\n";
-    prog.gpu_helpers = std::string("#undef mix\n#undef lerp\n") + interp + deriv +
-                       color_convert + helpers;
+    prog.gpu_helpers = std::string("#undef mix\n#undef lerp\n") + interp + deriv + color_convert +
+                       constant_array_helpers + helpers;
     prog.gpu_src = body;
     prog.gpu_ok = true;
     return;
@@ -10005,6 +10290,7 @@ static CompileOutput compile_impl(const StringRef source,
     names_key += '\x1f';
     names_key += char('A' + int(predeclared.type));
     names_key += predeclared.at ? '@' : '.';
+    names_key += predeclared.output ? 'o' : 'i';
     names_key += '\n';
   }
   const uint64_t key = get_default_hash(source) ^
@@ -10081,6 +10367,9 @@ static CompileOutput compile_impl(const StringRef source,
       continue;
     }
     (predeclared.at ? c.predeclared_at : c.predeclared_vars).add(attr_name, predeclared.type);
+    if (predeclared.output) {
+      c.predeclared_outputs.add(attr_name);
+    }
     AttrInfo attr;
     attr.name = attr_name;
     attr.type = predeclared.type;
@@ -10094,16 +10383,13 @@ static CompileOutput compile_impl(const StringRef source,
       if (e == nullptr || e->kind != ExprKind::Attr || !c.error.empty()) {
         continue;
       }
-      const Type *type = c.predeclared_at.lookup_ptr(canonical_attr_name(e->name));
+      const std::string name = canonical_attr_name(e->name);
+      const Type *type = c.predeclared_at.lookup_ptr(name);
       if (type == nullptr) {
-        if (c.predeclared_vars.contains(canonical_attr_name(e->name))) {
-          c.fail_at(e,
-                    "@" + e->name + ": inputs and outputs are used like variables, write " +
-                        e->name);
-        }
-        else {
-          c.fail_at(e, "@" + e->name + ": the node has no value of the pixel of this name");
-        }
+        type = c.predeclared_vars.lookup_ptr(name);
+      }
+      if (type == nullptr) {
+        c.fail_at(e, "@" + e->name + ": the node has no Field or pixel attribute of this name");
         break;
       }
       if (!e->attr_prefixed) {
@@ -10336,6 +10622,15 @@ static CompileOutput compile_impl(const StringRef source,
     c.prog.local_count = main_local_count;
   }
 
+  if (c.error.empty() && strict_names) {
+    for (const AttrInfo &attr : c.prog.attrs) {
+      if (attr.write && c.setpixel_outputs.contains(attr.name)) {
+        c.fail("Output '" + attr.name + "' uses both setpixel() and direct assignment");
+        break;
+      }
+    }
+  }
+
   if (!c.error.empty()) {
     out.error = c.error;
     out.warning = c.warning;
@@ -10348,7 +10643,7 @@ static CompileOutput compile_impl(const StringRef source,
   out.diags = c.diags;
   out.program = std::make_shared<Program>(std::move(c.prog));
   optimize_program(*out.program);
-  gpu_emit_program(stmts, parser.fns, *out.program, shader_material, key);
+  gpu_emit_program(stmts, parser.fns, *out.program, shader_material, strict_names, key);
   store_cache();
   return out;
 }

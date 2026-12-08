@@ -5719,6 +5719,9 @@ static void widget_menubut_embossn(const Button * /*but*/,
   widget_init(&wtb);
   wtb.draw_inner = false;
   wtb.draw_outline = false;
+  wtb.draw_emboss = false;
+  /* The widget batch draws the button quad even when only the arrow is visible. */
+  round_box_edges(&wtb, 0, rect, 0.0f);
 
   /* decoration */
   shape_preset_trias_from_rect_menu(&wtb.tria1, rect);

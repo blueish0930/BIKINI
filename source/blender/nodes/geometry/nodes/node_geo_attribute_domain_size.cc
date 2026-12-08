@@ -4,6 +4,7 @@
 
 #include "NOD_rna_define.hh"
 
+#include "BKE_armature_geometry.hh"
 #include "BKE_curves.hh"
 #include "BKE_grease_pencil.hh"
 #include "BKE_instances.hh"
@@ -61,6 +62,11 @@ static void node_declare(NodeDeclarationBuilder &b)
                              node.custom1 = int16_t(GeometryComponent::Type::GreasePencil);
                            })
                            .available(false);
+  auto &total_bones = b.add_output<decl::Int>("Bone Count"_ustr)
+                          .make_available([](bNode &node) {
+                            node.custom1 = int16_t(GeometryComponent::Type::Armature);
+                          })
+                          .available(false);
 
   const bNode *node = b.node_or_null();
   if (node != nullptr) {
@@ -83,6 +89,9 @@ static void node_declare(NodeDeclarationBuilder &b)
         break;
       case GeometryComponent::Type::GreasePencil:
         total_layers.available(true);
+        break;
+      case GeometryComponent::Type::Armature:
+        total_bones.available(true);
         break;
       default:
         break;
@@ -160,6 +169,16 @@ static void node_geo_exec(GeoNodeExecParams params)
       }
       break;
     }
+    case GeometryComponent::Type::Armature: {
+      if (const bke::ArmatureGeometry *armature = geometry_set.get_armature()) {
+        const AttributeAccessor attributes = armature->attributes();
+        params.set_output("Bone Count"_ustr, attributes.domain_size(AttrDomain::Bone));
+      }
+      else {
+        params.set_default_remaining_outputs();
+      }
+      break;
+    }
     default:
       params.set_default_remaining_outputs();
       break;
@@ -185,7 +204,8 @@ static void node_rna(StructRNA *srna)
                                                int(GeometryComponent::Type::Curve),
                                                int(GeometryComponent::Type::PointCloud),
                                                int(GeometryComponent::Type::Instance),
-                                               int(GeometryComponent::Type::GreasePencil));
+                                               int(GeometryComponent::Type::GreasePencil),
+                                               int(GeometryComponent::Type::Armature));
                                  });
       });
 }

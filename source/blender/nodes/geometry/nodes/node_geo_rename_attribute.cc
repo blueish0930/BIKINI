@@ -74,6 +74,7 @@ static void node_geo_exec(GeoNodeExecParams params)
              GeometryComponent::Type::Curve,
              GeometryComponent::Type::Instance,
              GeometryComponent::Type::GreasePencil,
+             GeometryComponent::Type::Armature,
          })
     {
       if (!geometry.has(type)) {

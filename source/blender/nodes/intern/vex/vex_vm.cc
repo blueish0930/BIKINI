@@ -816,6 +816,10 @@ Value set_index_value(Value arr, const int raw_i, const Value &elem, const VMEnv
 bool is_geo_builtin(const Builtin id)
 {
   switch (id) {
+    case Builtin::FindBone:
+    case Builtin::BoneLocal:
+    case Builtin::BoneLength:
+    case Builtin::BoneParent:
     case Builtin::CornersOfFace:
     case Builtin::CornersOfVertex:
     case Builtin::CornersOfEdge:
@@ -877,6 +881,7 @@ bool is_geo_builtin(const Builtin id)
     case Builtin::Nedges:
     case Builtin::Nfaces:
     case Builtin::Ncorners:
+    case Builtin::Nbones:
       return true;
     default:
       return false;
@@ -1661,6 +1666,9 @@ Value load_attr_value(const AttrRT &a, const int index, VMEnv &env)
       if (a.rv) {
         return Value::from_vec(a.rv[index]);
       }
+      if (a.wm || a.rm) {
+        return Value::from_vec((a.wm ? a.wm : a.rm)[index].location());
+      }
       break;
     case Type::Vector2:
       if (a.w2) {
@@ -1798,6 +1806,9 @@ void store_attr_value(AttrRT &a, const int index, const Value &v, VMEnv &env)
       if (a.wv) {
         a.wv[index] = v.as_vec();
       }
+      else if (a.wm) {
+        a.wm[index].location() = v.as_vec();
+      }
       break;
     case Type::Vector2:
       if (a.w2) {
@@ -1920,6 +1931,9 @@ void attr_add_inplace(AttrRT &a, const int index, const Value &v)
     case Type::Vector:
       if (a.wv) {
         a.wv[index] += v.as_vec();
+      }
+      else if (a.wm) {
+        a.wm[index].location() = float3(a.wm[index].location()) + v.as_vec();
       }
       break;
     case Type::Vector2:
@@ -4004,6 +4018,13 @@ Value call_builtin(const Builtin id,
     case Builtin::Nedges:
     case Builtin::Nfaces:
     case Builtin::Ncorners:
+    case Builtin::Nbones:
+      if (id == Builtin::Nbones) {
+        if (env.topo_fn) {
+          return env.topo_fn(env.topo_user, int(id), args, env, error);
+        }
+        return Value::from_int(0);
+      }
       if (!args.is_empty() && env.topo_fn) {
         return env.topo_fn(env.topo_user, int(id), args, env, error);
       }
@@ -4022,9 +4043,13 @@ Value call_builtin(const Builtin id,
     case Builtin::Face:
     case Builtin::Corner:
     case Builtin::Curve:
-    case Builtin::Instance: {
+    case Builtin::Instance:
+    case Builtin::Bone: {
       int domain = 0;
-      if (id == Builtin::Curve) {
+      if (id == Builtin::Bone) {
+        domain = 6;
+      }
+      else if (id == Builtin::Curve) {
         domain = 5;
       }
       else if (id == Builtin::Instance) {
@@ -6004,13 +6029,17 @@ static bool vm_interp(const Program &program,
       case Op::Eq: {
         Value b = pop();
         Value a = pop();
-        push(Value::from_bool(a.as_float() == b.as_float()));
+        push(Value::from_bool(a.type == Type::String && b.type == Type::String ?
+                                  value_string(a, env) == value_string(b, env) :
+                                  a.as_float() == b.as_float()));
         break;
       }
       case Op::Ne: {
         Value b = pop();
         Value a = pop();
-        push(Value::from_bool(a.as_float() != b.as_float()));
+        push(Value::from_bool(a.type == Type::String && b.type == Type::String ?
+                                  value_string(a, env) != value_string(b, env) :
+                                  a.as_float() != b.as_float()));
         break;
       }
       case Op::And: {
@@ -7645,7 +7674,15 @@ static bool vm_run_wavefront(const Program &program,
               case Op::Eq:
               case Op::Ne:
                 for_lanes(bits, [&](const int l) {
-                  const float b = pop(l).as_float(), a = pop(l).as_float();
+                  const Value rhs = pop(l), lhs = pop(l);
+                  if (ELEM(in.op, Op::Eq, Op::Ne) && lhs.type == Type::String &&
+                      rhs.type == Type::String)
+                  {
+                    const bool equal = value_string(lhs, lanes[l]) == value_string(rhs, lanes[l]);
+                    push(l, Value::from_bool(in.op == Op::Eq ? equal : !equal));
+                    return;
+                  }
+                  const float b = rhs.as_float(), a = lhs.as_float();
                   const bool value = in.op == Op::Lt ? a < b :
                                      in.op == Op::Le ? a <= b :
                                      in.op == Op::Gt ? a > b :
@@ -10161,13 +10198,17 @@ bool vm_run_array(const Program &program,
       case Op::Eq: {
         Value b = pop();
         Value a = pop();
-        push(Value::from_bool(a.as_float() == b.as_float()));
+        push(Value::from_bool(a.type == Type::String && b.type == Type::String ?
+                                  value_string(a, env) == value_string(b, env) :
+                                  a.as_float() == b.as_float()));
         break;
       }
       case Op::Ne: {
         Value b = pop();
         Value a = pop();
-        push(Value::from_bool(a.as_float() != b.as_float()));
+        push(Value::from_bool(a.type == Type::String && b.type == Type::String ?
+                                  value_string(a, env) != value_string(b, env) :
+                                  a.as_float() != b.as_float()));
         break;
       }
       case Op::And: {

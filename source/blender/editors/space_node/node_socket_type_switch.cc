@@ -65,6 +65,7 @@
 #include "NOD_geo_closure.hh"
 #include "NOD_geo_expression.hh"
 #include "NOD_shader_hlsl.hh"
+#include "NOD_image_cache.hh"
 #include "NOD_image_wrangle.hh"
 #include "NOD_shader_wrangle.hh"
 #include "NOD_socket.hh"
@@ -333,6 +334,11 @@ static std::optional<SocketTypeTarget> resolve_socket_items(bNodeTree &tree,
       return t;
     }
     return resolve_item_accessor<ImageWrangleInputItemsAccessor>(
+        tree, node, socket, "socket_type", SocketTypeTargetKind::SocketDatatype);
+  }
+
+  if (node.is_type("ImageNodeCache"_ustr)) {
+    return resolve_item_accessor<ImageCacheItemsAccessor>(
         tree, node, socket, "socket_type", SocketTypeTargetKind::SocketDatatype);
   }
 

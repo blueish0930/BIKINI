@@ -66,10 +66,17 @@ static bool sh_geo_poll_default(const bke::bNodeType * /*ntype*/,
   return true;
 }
 
-static bool common_poll_default(const bke::bNodeType * /*ntype*/,
+static bool common_poll_default(const bke::bNodeType *ntype,
                                 const bNodeTree *ntree,
                                 const char **r_disabled_hint)
 {
+  if (STREQ(ntree->idname, "TaskNodeTree")) {
+    if (ntype != nullptr && ntype->build_multi_function != nullptr) {
+      return true;
+    }
+    *r_disabled_hint = RPT_("Node is not supported in task node trees");
+    return false;
+  }
   if (!STR_ELEM(ntree->idname,
                 "ShaderNodeTree",
                 "GeometryNodeTree",

@@ -876,7 +876,7 @@ int BKE_object_material_count_eval(const Object *ob)
   }
   BLI_assert(ob->data != nullptr);
   const ID *id = get_evaluated_object_data_with_materials(const_cast<Object *>(ob));
-  const short *len_p = BKE_id_material_len_p(const_cast<ID *>(id));
+  const short *len_p = id ? BKE_id_material_len_p(const_cast<ID *>(id)) : nullptr;
   return std::max(ob->totcol, len_p ? *len_p : 0);
 }
 
@@ -935,6 +935,9 @@ int BKE_id_material_used_with_fallback_eval(const ID &id)
 int BKE_object_material_used_with_fallback_eval(const Object &ob)
 {
   const ID *data = get_evaluated_object_data_with_materials(&ob);
+  if (data == nullptr) {
+    return 1;
+  }
   return BKE_id_material_used_with_fallback_eval(*data);
 }
 

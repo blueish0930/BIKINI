@@ -33,6 +33,8 @@
 
 #include "NOD_node_extra_info.hh"
 
+#include "COM_context.hh"
+#include "COM_undefined_node_operation.hh"
 #include "COM_algorithm_extract_alpha.hh"
 #include "COM_node_operation.hh"
 #include "COM_utilities.hh"
@@ -342,6 +344,9 @@ class RenderLayerOperation : public NodeOperation {
 
 static NodeOperation *get_compositor_operation(Context &context, const bNode &node)
 {
+  if (context.is_image_process()) {
+    return get_undefined_node_operation(context, node);
+  }
   return new RenderLayerOperation(context, node);
 }
 
@@ -350,6 +355,7 @@ static void node_register()
   static bke::bNodeType ntype;
 
   cmp_node_type_base(&ntype, "CompositorNodeRLayers"_ustr, CMP_NODE_R_LAYERS);
+  ntype.poll = cmp_node_poll_compositor_only;
   ntype.ui_name = "Render Layers";
   ntype.ui_description = "Input render passes from a scene render";
   ntype.enum_name_legacy = "R_LAYERS";

@@ -17,6 +17,10 @@
 #include "overlay_base.hh"
 #include "overlay_shader_shared.hh"
 
+namespace blender::bke {
+class ArmatureGeometry;
+}
+
 namespace blender::draw::overlay {
 enum eArmatureDrawMode {
   ARM_DRAW_MODE_OBJECT,
@@ -568,6 +572,21 @@ class Armatures : Overlay {
     DrawContext ctx = create_draw_context(ob_ref, res, state, draw_mode);
     draw_armature_pose(&ctx);
   }
+
+  /**
+   * Draw an #ArmatureGeometry (e.g. from Geometry Nodes modifier output or Viewer preview)
+   * without requiring `Object::pose`.
+   */
+  void draw_armature_geometry(const bke::ArmatureGeometry &armature,
+                              const float4x4 &object_to_world,
+                              const ObjectRef &ob_ref,
+                              Resources &res,
+                              const State &state);
+
+  /**
+   * Sync any #ArmatureComponent present on `ob_ref`'s evaluated geometry set or Viewer preview.
+   */
+  void geometry_object_sync(const ObjectRef &ob_ref, Resources &res, const State &state);
 
   void end_sync(Resources &res, const State & /*state*/) final
   {

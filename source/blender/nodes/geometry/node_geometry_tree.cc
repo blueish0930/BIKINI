@@ -74,13 +74,10 @@ static void geometry_node_tree_get_from_context(const bContext *C,
 
 static void geometry_node_tree_update(bNodeTree *ntree)
 {
-  /* Import Points / Import Geo nested trees: re-lock fixed Group Output and strip Group Input
+  /* Legacy Import Points nested trees: re-lock fixed Group Output and strip Group Input
    * whenever the tree is updated from the N-panel or nodes. */
   if (ntree && nodes::image_points::is_import_points_geometry_tree(*ntree)) {
     nodes::image_points::lock_import_points_geometry_tree(*ntree);
-  }
-  if (ntree && nodes::image_points::is_import_geo_geometry_tree(*ntree)) {
-    nodes::image_points::lock_import_geo_geometry_tree(*ntree);
   }
 
   bke::node_tree_set_output(*ntree);

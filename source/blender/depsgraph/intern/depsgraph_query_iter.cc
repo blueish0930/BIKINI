@@ -503,7 +503,7 @@ bool evil::DEG_iterator_temp_object_from_dupli(const Object *dupli_parent,
   r_temp_object->dt = std::min(r_temp_object->dt, dupli_parent->dt);
   copy_v4_v4(r_temp_object->color, dupli_parent->color);
   r_temp_object->runtime->select_id = dupli_parent->runtime->select_id;
-  if (dupli->ob->data != dupli->ob_data) {
+  if (dupli->preview_armature || dupli->ob->data != dupli->ob_data) {
     BKE_object_replace_data_on_shallow_copy(r_temp_object, dupli->ob_data);
   }
 

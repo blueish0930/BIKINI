@@ -7,6 +7,9 @@
  */
 
 #include "BLI_map.hh"
+#include "BLT_translation.hh"
+#include <map>
+#include "RNA_prototypes.hh"
 #include "BLI_set.hh"
 #include "BLI_string.hh"
 #include "BLI_string_ref.hh"
@@ -308,6 +311,135 @@ void node_geometry_add_attribute_search_button(const bContext & /*C*/,
   button_func_search_set_sep_string(but, UI_MENU_ARROW_SEP);
   button_func_search_set(
       but, nullptr, attribute_search_update_fn, data, attribute_search_exec_fn, nullptr);
+}
+
+/* Editable RNA path search follows the Geometry Nodes attribute field interaction. */
+static void task_property_search_update(const bContext *C, void *arg, const char *str,
+                                       ui::SearchItems *items, const bool is_first)
+{
+  auto &data = *static_cast<AttributeSearchData *>(arg);
+  SpaceNode *space = CTX_wm_space_node(C);
+  bNodeTree *tree = space ? space->edittree : nullptr;
+  bNode *node = tree ? tree->node_by_id(data.node_id) : nullptr;
+  bNodeSocket *socket = node ? bke::node_find_socket(*node, SOCK_IN, UString(data.socket_identifier)) : nullptr;
+  if (!socket) return;
+  PointerRNA ptr = RNA_pointer_create_discrete(&tree->id, RNA_NodeSocket, socket);
+  PropertyRNA *prop = RNA_struct_find_property(&ptr, "task_property_path");
+  if (!prop) return;
+  static std::map<std::string, std::string> paths;
+  const char *query = is_first ? "" : str;
+  if (!is_first && str[0]) {
+    auto [it, added] = paths.try_emplace(str, str);
+    ui::search_item_add(items, str, &it->second, ICON_NONE, 0, 0);
+  }
+  RNA_property_string_search(C, &ptr, prop, query, [&](StringPropertySearchVisitParams candidate) {
+    if (query[0] && !BLI_strcasestr(candidate.text.c_str(), query) &&
+        (!candidate.info || !BLI_strcasestr(candidate.info->c_str(), query))) return;
+    auto [it, added] = paths.try_emplace(candidate.text, candidate.text);
+    const std::string label = candidate.text + UI_SEP_CHAR_S + candidate.info.value_or("");
+    ui::search_item_add(items, label, &it->second, ICON_NONE, ui::BUT_HAS_SEP_CHAR, 0);
+  });
+}
+static void task_property_search_exec(bContext *C, void *arg, void *selected)
+{
+  if (!selected) return;
+  auto &data = *static_cast<AttributeSearchData *>(arg);
+  SpaceNode *space = CTX_wm_space_node(C);
+  bNodeTree *tree = space ? space->edittree : nullptr;
+  bNode *node = tree ? tree->node_by_id(data.node_id) : nullptr;
+  bNodeSocket *socket = node ? bke::node_find_socket(*node, SOCK_IN, UString(data.socket_identifier)) : nullptr;
+  if (!socket) return;
+  PointerRNA ptr = RNA_pointer_create_discrete(&tree->id, RNA_NodeSocket, socket);
+  PropertyRNA *prop = RNA_struct_find_property(&ptr, "default_value");
+  RNA_property_string_set(&ptr, prop, static_cast<std::string *>(selected)->c_str());
+  RNA_property_update(C, &ptr, prop);
+  ED_undo_push(C, "Set Property Data Path");
+}
+void node_task_add_property_search_button(const bNode &node, PointerRNA &socket_ptr, ui::Layout &layout)
+{
+  const char *tooltip = node_socket_get_description(socket_ptr.data_as<bNodeSocket>());
+  ui::Button *button = uiDefIconTextButR(layout.block(), ui::ButtonType::SearchMenu,
+      ICON_NONE, "", 0, 0, 10 * UI_UNIT_X, UI_UNIT_Y, &socket_ptr, "default_value", 0, tooltip);
+  ui::button_placeholder_set(button, IFACE_("Data Path"));
+  auto *data = MEM_new_zeroed<AttributeSearchData>(__func__);
+  data->node_id = node.identifier;
+  STRNCPY_UTF8(data->socket_identifier, socket_ptr.data_as<bNodeSocket>()->identifier);
+  ui::button_func_search_set_results_are_suggestions(button, true);
+  ui::button_func_search_set(button, nullptr, task_property_search_update, data, task_property_search_exec, nullptr);
+}
+
+/* Explicit editable search callbacks also support node properties. RNA's implicit
+ * string suggestions rebuild Settings declarations while editing, losing popup selection. */
+struct TaskStringSearchData {
+  int node_id;
+  char socket_id[64];
+  char value_property[64];
+  char search_property[64];
+};
+static PointerRNA task_string_search_pointer(const bContext *C, const TaskStringSearchData &data)
+{
+  SpaceNode *space = CTX_wm_space_node(C);
+  bNodeTree *tree = space ? space->edittree : nullptr;
+  bNode *node = tree ? tree->node_by_id(data.node_id) : nullptr;
+  if (!node) return PointerRNA{};
+  if (!data.socket_id[0]) return RNA_pointer_create_discrete(&tree->id, RNA_Node, node);
+  bNodeSocket *socket = bke::node_find_socket(*node, SOCK_IN, UString(data.socket_id));
+  return socket ? RNA_pointer_create_discrete(&tree->id, RNA_NodeSocket, socket) : PointerRNA{};
+}
+static void task_string_search_update(const bContext *C, void *arg, const char *str,
+                                     ui::SearchItems *items, const bool is_first)
+{
+  auto &data = *static_cast<TaskStringSearchData *>(arg);
+  PointerRNA ptr = task_string_search_pointer(C, data);
+  if (!ptr.data) return;
+  PropertyRNA *prop = RNA_struct_find_property(&ptr, data.search_property);
+  if (!prop) return;
+  static std::map<std::string, std::string> values;
+  const char *query = is_first ? "" : str;
+  if (query[0]) {
+    auto [it, inserted] = values.try_emplace(query, query);
+    ui::search_item_add(items, query, &it->second, ICON_NONE, 0, 0);
+  }
+  RNA_property_string_search(C, &ptr, prop, query, [&](StringPropertySearchVisitParams candidate) {
+    if (query[0] && !BLI_strcasestr(candidate.text.c_str(), query) &&
+        (!candidate.info || !BLI_strcasestr(candidate.info->c_str(), query))) return;
+    auto [it, inserted] = values.try_emplace(candidate.text, candidate.text);
+    const std::string label = candidate.text + UI_SEP_CHAR_S + candidate.info.value_or("");
+    ui::search_item_add(items, label, &it->second, ICON_NONE, ui::BUT_HAS_SEP_CHAR, 0);
+  });
+}
+static void task_string_search_exec(bContext *C, void *arg, void *selected)
+{
+  if (!selected) return;
+  auto &data = *static_cast<TaskStringSearchData *>(arg);
+  PointerRNA ptr = task_string_search_pointer(C, data);
+  if (!ptr.data) return;
+  PropertyRNA *prop = RNA_struct_find_property(&ptr, data.value_property);
+  if (!prop) return;
+  RNA_property_string_set(&ptr, prop, static_cast<std::string *>(selected)->c_str());
+  RNA_property_update(C, &ptr, prop);
+  ED_undo_push(C, "Set Task Search Value");
+}
+void node_task_add_string_search_button(const bNode &node, PointerRNA &ptr,
+                                       const char *value_property, const char *search_property,
+                                       ui::Layout &layout, const char *placeholder)
+{
+  const bNodeSocket *socket = RNA_struct_is_a(ptr.type, RNA_NodeSocket) ?
+                                  ptr.data_as<bNodeSocket>() :
+                                  nullptr;
+  const char *tooltip = socket ? node_socket_get_description(socket) : nullptr;
+  ui::Button *button = uiDefIconTextButR(layout.block(), ui::ButtonType::SearchMenu,
+      ICON_NONE, "", 0, 0, 10 * UI_UNIT_X, UI_UNIT_Y, &ptr, value_property, 0, tooltip);
+  ui::button_placeholder_set(button, placeholder);
+  auto *data = MEM_new_zeroed<TaskStringSearchData>(__func__);
+  data->node_id = node.identifier;
+  if (RNA_struct_is_a(ptr.type, RNA_NodeSocket)) {
+    STRNCPY_UTF8(data->socket_id, ptr.data_as<bNodeSocket>()->identifier);
+  }
+  STRNCPY_UTF8(data->value_property, value_property);
+  STRNCPY_UTF8(data->search_property, search_property);
+  ui::button_func_search_set_results_are_suggestions(button, true);
+  ui::button_func_search_set(button, nullptr, task_string_search_update, data, task_string_search_exec, nullptr);
 }
 
 }  // namespace ed::space_node

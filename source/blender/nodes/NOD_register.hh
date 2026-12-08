@@ -27,7 +27,7 @@ void register_shader_nodes();
 void register_texture_nodes();
 /* IMAGE_NODES_MVP */
 void register_image_nodes();
-void register_object_nodes();
+void register_task_nodes();
 void register_named_portal_nodes();
 
 /**

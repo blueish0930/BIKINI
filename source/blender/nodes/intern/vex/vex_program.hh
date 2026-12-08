@@ -760,6 +760,12 @@ enum class Builtin : uint16_t {
    * attribute equals the value, in increasing order. The geometry can be left out.
    */
   ValueToIndex,
+  FindBone,
+  BoneLocal,
+  BoneLength,
+  BoneParent,
+  Bone,
+  Nbones,
 };
 
 /** Widget behind a `chramp()` / `chcurve()` parameter. */
@@ -1100,11 +1106,15 @@ struct Program {
   };
   Vector<GpuCh> gpu_ch;
   /**
-   * Inputs of an Image Wrangle that the code reads at another pixel, `pixel(name, x, y)`.
-   * The emitted GLSL calls `wr_pixel_<attribute local>(x, y)` for them, a function the node
-   * defines: only the node knows which texture an input is.
+   * Image Wrangle inputs queried by pixel(), buffer(), or the image size functions.
+   * The node binds these at their native sizes and emits the texture access functions.
    */
   Vector<std::string> gpu_pixel_inputs;
+  enum class PixelWriteMode : uint8_t { Set = 0, Sum = 1, Min = 2, Max = 3 };
+  /** Image Wrangle outputs written by setpixel(), with no implicit per-pixel store. */
+  Vector<std::string> gpu_pixel_outputs;
+  /** Parallel to gpu_pixel_outputs: write/atomic reduction mode per output. */
+  Vector<PixelWriteMode> gpu_pixel_output_modes;
   struct RampParm {
     std::string name;
     RampKind kind = RampKind::ColorRamp;

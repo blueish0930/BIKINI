@@ -87,8 +87,8 @@ static std::string browser_label_for_id(const ID &id)
       case NTREE_IMAGE:
         tag = "GPU Texture Editor";
         break;
-      case NTREE_OBJECT:
-        tag = "Object Editor";
+      case NTREE_TASK:
+        tag = "Task Editor";
         break;
       case NTREE_TEXTURE:
         tag = "Texture";

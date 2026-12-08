@@ -9,6 +9,8 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "DNA_ID.h"
+
 #include "BLI_fnmatch.hh"
 #include "BLI_function_ref.hh"
 #include "BLI_listbase.hh"
@@ -825,6 +827,13 @@ static void template_uilist_layout_draw(const bContext *C,
                                  active_propname,
                                  org_i,
                                  flt_flag);
+
+          /* Task variables are dragged as RNA items, independently of the active row.
+           * Own the pointer wrapper so redraws cannot invalidate the drag payload. */
+          if (RNA_struct_is_a(itemptr->type, RNA_NodeTaskVariable)) {
+            button_drag_set_rna(but, MEM_new<PointerRNA>(__func__, *itemptr));
+            button_dragflag_enable(but, BUT_DRAG_FULL_BUT | BUT_DRAGPOIN_FREE);
+          }
 
           /* Items should be able to set context pointers for the layout. But the list-row button
            * swallows events, so it needs the context storage too for handlers to see it. */

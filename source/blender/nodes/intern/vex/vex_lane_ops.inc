@@ -252,13 +252,17 @@ case Op::Ge: {
 case Op::Eq: {
   Value b = pop();
   Value a = pop();
-  push(Value::from_bool(a.as_float() == b.as_float()));
+  push(Value::from_bool(a.type == Type::String && b.type == Type::String ?
+                            value_string(a, local) == value_string(b, local) :
+                            a.as_float() == b.as_float()));
   break;
 }
 case Op::Ne: {
   Value b = pop();
   Value a = pop();
-  push(Value::from_bool(a.as_float() != b.as_float()));
+  push(Value::from_bool(a.type == Type::String && b.type == Type::String ?
+                            value_string(a, local) != value_string(b, local) :
+                            a.as_float() != b.as_float()));
   break;
 }
 case Op::And: {

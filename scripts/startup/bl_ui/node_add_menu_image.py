@@ -16,23 +16,49 @@ class NODE_MT_image_node_input_base(node_add_menu.NodeMenu):
 
     def draw(self, _context):
         layout = self.layout
+        self.draw_menu(layout, path="Input/Constant")
+        layout.separator()
         self.node_operator(layout, "CompositorNodeImage")
         self.node_operator(layout, "ImageNodePaint")
+        self.node_operator(layout, "ImageNodeFont")
+        self.node_operator(layout, "ImageNodeRasterizeSetup")
         self.node_operator(layout, "ImageNodeRasterizeGeometry")
+        self.node_operator(layout, "ImageNodeRasterizeCurves")
         self.node_operator(layout, "ImageNodeGeoSDF")
+        self.node_operator(layout, "ImageNodeGeoToAdjacency")
         self.node_operator(layout, "ImageNodeCameraView")
-        self.node_operator(layout, "ImageNodeRenderMaterial")
-        self.node_operator(layout, "ImageNodeImportPoints")
         self.node_operator(layout, "ImageNodeImportGeo")
+        self.node_operator(layout, "ImageNodePointsFromBlobs")
         self.node_operator(layout, "CompositorNodeBokehImage")
         self.node_operator(layout, "CompositorNodeRGB")
         self.node_operator(layout, "CompositorNodeImageInfo")
         self.node_operator(layout, "CompositorNodeImageCoordinates")
         self.node_operator_with_outputs(
-            _context, layout, "ImageNodeSceneFrame", ["Frame", "Seconds"])
+            _context, layout, "ImageNodeSceneTime", ["Frame", "Seconds"])
         self.node_operator(layout, "NodeGroupInput")
         self.node_operator(layout, "CompositorNodeNamedPortal")
         self.draw_assets_for_catalog(layout, self.bl_label)
+
+
+class NODE_MT_image_node_input_constant_base(node_add_menu.NodeMenu):
+    bl_label = "Constant"
+    menu_path = "Input/Constant"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.node_operator(layout, "FunctionNodeInputBool")
+        self.node_operator(layout, "CompositorNodeRGB")
+        self.node_operator(layout, "ShaderNodeRGB", label="Color (RGB)")
+        self.node_operator(layout, "FunctionNodeInputColorRamp")
+        self.node_operator(layout, "FunctionNodeInputCurve")
+        self.node_operator(layout, "FunctionNodeInputInt")
+        self.node_operator(layout, "FunctionNodeInputIntVector")
+        self.node_operator(layout, "GeometryNodeInputObject")
+        self.node_operator(layout, "FunctionNodeInputRotation")
+        self.node_operator(layout, "FunctionNodeInputString")
+        self.node_operator(layout, "ShaderNodeValue")
+        self.node_operator(layout, "FunctionNodeInputVector")
+        self.draw_assets_for_catalog(layout, self.menu_path)
 
 
 class NODE_MT_image_node_output_base(node_add_menu.NodeMenu):
@@ -45,6 +71,8 @@ class NODE_MT_image_node_output_base(node_add_menu.NodeMenu):
         self.node_operator(layout, "ImageNodeFileOutput")
         # Bake Image writes files to a directory (single or named bundle slots).
         self.node_operator(layout, "ImageNodeBakeImage")
+        self.node_operator(layout, "ImageNodeCache")
+        self.node_operator(layout, "ImageNodeTimeShift")
         self.node_operator(layout, "NodeGroupOutput")
         self.draw_assets_for_catalog(layout, self.bl_label)
 
@@ -73,6 +101,7 @@ class NODE_MT_image_node_color_base(node_add_menu.NodeMenu):
         layout.separator()
         self.node_operator(layout, "CompositorNodeInvert")
         self.node_operator(layout, "CompositorNodeRGBToBW")
+        self.node_operator(layout, "ImageNodeCompare")
         # Keep thin Image-only alias for compatibility.
         self.node_operator(layout, "ImageNodeBrightContrast")
         self.draw_assets_for_catalog(layout, self.bl_label)
@@ -104,14 +133,17 @@ class NODE_MT_image_node_filter_base(node_add_menu.NodeMenu):
     def draw(self, context):
         layout = self.layout
         self.draw_menu(layout, path="Filter/Blur")
+        self.draw_menu(layout, path="Filter/Solvers")
+        self.draw_menu(layout, path="Filter/Height & Surface")
+        self.draw_menu(layout, path="Filter/Adjacency")
         layout.separator()
         self.node_operator(layout, "CompositorNodeAntiAliasing")
         self.node_operator(layout, "CompositorNodeConvolve")
         self.node_operator(layout, "CompositorNodeDespeckle")
+        self.node_operator(layout, "CompositorNodeKuwahara")
         layout.separator()
         self.node_operator(layout, "CompositorNodeDilateErode")
         self.node_operator(layout, "CompositorNodeInpaint")
-        self.node_operator(layout, "ImageNodeIslandPadding")
         self.node_operator(layout, "CompositorNodeMaskToSDF")
         layout.separator()
         self.node_operator_with_searchable_enum_socket(
@@ -126,9 +158,16 @@ class NODE_MT_image_node_filter_base(node_add_menu.NodeMenu):
         )
         layout.separator()
         self.node_operator(layout, "ImageNodeHeightToNormal")
+        self.node_operator(layout, "ImageNodeNormalBlend")
+        self.node_operator(layout, "ImageNodeSegmentByConnectivity")
+        self.node_operator(layout, "ImageNodeStatisticsByID")
         self.node_operator(layout, "ImageNodeNormalToHeight")
         self.node_operator(layout, "ImageNodeGradient")
+        self.node_operator(layout, "ImageNodeCurl")
         self.node_operator(layout, "ImageNodeFFT")
+        self.node_operator(layout, "ImageNodeFilterFrequencies")
+        self.node_operator(layout, "ImageNodeTextureTiling")
+        self.node_operator(layout, "ImageNodeSetResolution")
         self.node_operator(layout, "ImageNodeIslandUV")
         self.node_operator(layout, "ImageNodeDivergence")
         self.node_operator(layout, "ImageNodePointStamp")
@@ -152,6 +191,52 @@ class NODE_MT_image_node_filter_blur_base(node_add_menu.NodeMenu):
         self.node_operator(layout, "CompositorNodeDefocus")
         self.node_operator(layout, "CompositorNodeDBlur")
         self.node_operator(layout, "CompositorNodeVecBlur")
+        self.node_operator(layout, "ImageNodeStreakBlur")
+        self.node_operator(layout, "ImageNodeStarGlow")
+        self.draw_assets_for_catalog(layout, self.menu_path)
+
+
+class NODE_MT_image_node_filter_solvers_base(node_add_menu.NodeMenu):
+    bl_label = "Solvers"
+    menu_path = "Filter/Solvers"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.node_operator(layout, "ImageNodeSolvePoisson")
+        self.node_operator(layout, "ImageNodeSmoothFill")
+        self.node_operator(layout, "ImageNodeExtrapolatePixels")
+        self.node_operator(layout, "ImageNodeFillConnected")
+        self.node_operator(layout, "ImageNodeEikonal")
+        layout.separator()
+        self.node_operator(layout, "ImageNodeDenoiseTVD")
+        self.node_operator(layout, "ImageNodePrefixSum")
+        self.draw_assets_for_catalog(layout, self.menu_path)
+
+
+class NODE_MT_image_node_filter_height_base(node_add_menu.NodeMenu):
+    bl_label = "Height & Surface"
+    menu_path = "Filter/Height & Surface"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.node_operator(layout, "ImageNodeCurvature")
+        self.node_operator(layout, "ImageNodeHeightToAO")
+        self.node_operator(layout, "ImageNodeHeightToShadow")
+        self.node_operator(layout, "ImageNodeHeightToCaustics")
+        self.draw_assets_for_catalog(layout, self.menu_path)
+
+
+class NODE_MT_image_node_filter_adjacency_base(node_add_menu.NodeMenu):
+    bl_label = "Adjacency"
+    menu_path = "Filter/Adjacency"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.node_operator(layout, "ImageNodeGeoToAdjacency")
+        self.node_operator(layout, "ImageNodeAttrSampleAdjacency")
+        self.node_operator(layout, "ImageNodeDistortAdjacency")
+        self.node_operator(layout, "ImageNodeExtrapolateAdjacency")
+        self.node_operator(layout, "ImageNodeSpaceTransformAdjacency")
         self.draw_assets_for_catalog(layout, self.menu_path)
 
 
@@ -173,109 +258,11 @@ class NODE_MT_image_node_texture_base(node_add_menu.NodeMenu):
         # Image Process only: ImageNode compositor path (not the Shader variants).
         self.node_operator(layout, "ImageNodeSDFShape")
         self.node_operator(layout, "ImageNodeGeoSDF")
+        self.node_operator(layout, "ImageNodeSphereSample")
         self.node_operator(layout, "ImageNodeFractalPrimitive")
         self.node_operator(layout, "ImageNodeShaderToy")
         self.node_operator(layout, "ImageNodeWrangle")
         self.draw_assets_for_catalog(layout, self.bl_label)
-
-
-class NODE_MT_image_node_terrain_base(node_add_menu.NodeMenu):
-    bl_label = "Terrain"
-
-    def draw(self, context):
-        layout = self.layout
-        self.draw_menu(layout, path="Terrain/Primitive")
-        self.draw_menu(layout, path="Terrain/Erosion")
-        self.draw_menu(layout, path="Terrain/Simulate")
-        self.draw_menu(layout, path="Terrain/Modify")
-        layout.separator()
-        self.draw_menu(layout, path="Terrain/Derive")
-        self.draw_menu(layout, path="Terrain/Color")
-        self.draw_menu(layout, path="Terrain/Combine")
-        self.draw_assets_for_catalog(layout, self.bl_label)
-
-
-class NODE_MT_image_node_terrain_primitive_base(node_add_menu.NodeMenu):
-    bl_label = "Primitive"
-    menu_path = "Terrain/Primitive"
-
-    def draw(self, context):
-        layout = self.layout
-        self.node_operator_with_searchable_enum(
-            context, layout, "ImageNodeTerrainPrimitive", "primitive_type")
-        self.draw_assets_for_catalog(layout, self.menu_path)
-
-
-class NODE_MT_image_node_terrain_erosion_base(node_add_menu.NodeMenu):
-    bl_label = "Erosion"
-    menu_path = "Terrain/Erosion"
-
-    def draw(self, context):
-        layout = self.layout
-        self.node_operator_with_searchable_enum(
-            context, layout, "ImageNodeTerrainErosion", "erosion_type")
-        layout.separator()
-        props = self.node_operator(layout, "ImageNodeTerrainErosion", label="HydroFix")
-        if props is not None:
-            item = props.settings.add()
-            item.name = "erosion_type"
-            item.value = repr("HYDROFIX")
-        self.draw_assets_for_catalog(layout, self.menu_path)
-
-
-class NODE_MT_image_node_terrain_simulate_base(node_add_menu.NodeMenu):
-    bl_label = "Simulate"
-    menu_path = "Terrain/Simulate"
-
-    def draw(self, context):
-        layout = self.layout
-        self.node_operator_with_searchable_enum(
-            context, layout, "ImageNodeTerrainSimulate", "simulate_type")
-        self.draw_assets_for_catalog(layout, self.menu_path)
-
-
-class NODE_MT_image_node_terrain_modify_base(node_add_menu.NodeMenu):
-    bl_label = "Modify"
-    menu_path = "Terrain/Modify"
-
-    def draw(self, context):
-        layout = self.layout
-        self.node_operator_with_searchable_enum(
-            context, layout, "ImageNodeTerrainModify", "modify_type")
-        self.draw_assets_for_catalog(layout, self.menu_path)
-
-
-class NODE_MT_image_node_terrain_derive_base(node_add_menu.NodeMenu):
-    bl_label = "Derive"
-    menu_path = "Terrain/Derive"
-
-    def draw(self, context):
-        layout = self.layout
-        self.node_operator_with_searchable_enum(
-            context, layout, "ImageNodeTerrainDerive", "derive_type")
-        self.draw_assets_for_catalog(layout, self.menu_path)
-
-
-class NODE_MT_image_node_terrain_color_base(node_add_menu.NodeMenu):
-    bl_label = "Color"
-    menu_path = "Terrain/Color"
-
-    def draw(self, context):
-        layout = self.layout
-        self.node_operator_with_searchable_enum(
-            context, layout, "ImageNodeTerrainColor", "color_type")
-        self.draw_assets_for_catalog(layout, self.menu_path)
-
-
-class NODE_MT_image_node_terrain_combine_base(node_add_menu.NodeMenu):
-    bl_label = "Combine"
-    menu_path = "Terrain/Combine"
-
-    def draw(self, context):
-        layout = self.layout
-        self.node_operator_with_searchable_enum(
-            context, layout, "ImageNodeTerrainCombine", "combine_type")
-        self.draw_assets_for_catalog(layout, self.menu_path)
 
 
 class NODE_MT_image_node_transform_base(node_add_menu.NodeMenu):
@@ -299,7 +286,74 @@ class NODE_MT_image_node_transform_base(node_add_menu.NodeMenu):
         layout.separator()
         self.node_operator(layout, "CompositorNodeLensdist")
         self.node_operator(layout, "CompositorNodeMovieDistortion")
+        layout.separator()
+        self.node_operator(layout, "ImageNodeBend")
+        self.node_operator(layout, "ImageNodeLatticeDeform")
+        self.node_operator(layout, "ImageNodeTransform3D")
+        self.node_operator(layout, "ImageNodeSwirl")
+        layout.separator()
+        self.node_operator(layout, "ImageNodePolarCoordinates")
         self.draw_assets_for_catalog(layout, self.bl_label)
+
+
+class NODE_MT_image_node_simulation_base(node_add_menu.NodeMenu):
+    bl_label = "Simulation"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.draw_menu(layout, path="Simulation/Pyro")
+        self.draw_menu(layout, path="Simulation/Ocean")
+        layout.separator()
+        props = layout.operator(self.zone_operator_id, text="Flow Simulation")
+        props.input_node_type = "ImageNodeFlowSimInput"
+        props.output_node_type = "ImageNodeFlowSimOutput"
+        props.add_default_link = True
+        props = layout.operator(self.zone_operator_id, text="Reaction-Diffusion")
+        props.input_node_type = "ImageNodeReactionDiffusionInput"
+        props.output_node_type = "ImageNodeReactionDiffusionOutput"
+        props.add_default_link = True
+        props = layout.operator(self.zone_operator_id, text="Ripple")
+        props.input_node_type = "ImageNodeRippleInput"
+        props.output_node_type = "ImageNodeRippleOutput"
+        props.add_default_link = True
+        layout.separator()
+        self.node_operator(layout, "ImageNodeFlowBlock")
+        self.node_operator(layout, "ImageNodeNonDivergent")
+        self.draw_assets_for_catalog(layout, self.bl_label)
+
+
+class NODE_MT_image_node_simulation_pyro_base(node_add_menu.NodeMenu):
+    bl_label = "Pyro"
+    menu_path = "Simulation/Pyro"
+
+    def draw(self, _context):
+        layout = self.layout
+        props = layout.operator(self.zone_operator_id, text="Pyro Simulation")
+        props.input_node_type = "ImageNodePyroSimInput"
+        props.output_node_type = "ImageNodePyroSimOutput"
+        props.add_default_link = True
+        layout.separator()
+        self.node_operator(layout, "ImageNodePyroEmit")
+        self.node_operator(layout, "ImageNodePyroAdvect")
+        self.node_operator(layout, "ImageNodePyroBuoyancy")
+        self.node_operator(layout, "ImageNodePyroDissipate")
+        self.node_operator(layout, "ImageNodePyroDisturbance")
+        self.node_operator(layout, "ImageNodePyroTurbulence")
+        self.node_operator(layout, "ImageNodePyroCombustion")
+        self.node_operator(layout, "ImageNodeNonDivergent")
+        self.node_operator(layout, "ImageNodePyroLight")
+        self.draw_assets_for_catalog(layout, self.menu_path)
+
+
+class NODE_MT_image_node_simulation_ocean_base(node_add_menu.NodeMenu):
+    bl_label = "Ocean"
+    menu_path = "Simulation/Ocean"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.node_operator(layout, "ImageNodeOceanSpectrum")
+        self.node_operator(layout, "ImageNodeOceanEvaluate")
+        self.draw_assets_for_catalog(layout, self.menu_path)
 
 
 class NODE_MT_image_node_utilities_base(node_add_menu.NodeMenu):
@@ -323,13 +377,6 @@ class NODE_MT_image_node_utilities_base(node_add_menu.NodeMenu):
         # Zones (color-only state items in Image Process).
         self.simulation_zone(layout, label="Simulation")
         self.repeat_zone(layout, label="Repeat")
-        # Black-box 2D Stable Fluids + Multigrid pressure.
-        props = layout.operator(self.zone_operator_id, text="Fluid Simulation")
-        props.input_node_type = "ImageNodeFluidSimInput"
-        props.output_node_type = "ImageNodeFluidSimOutput"
-        props.add_default_geometry_link = False
-        if hasattr(props, "use_transform"):
-            props.use_transform = self.use_transform
         layout.separator()
         self.node_operator(layout, "NodeImplicitConversion")
         self.node_operator(layout, "CompositorNodeLevels")
@@ -429,6 +476,7 @@ class NODE_MT_image_node_vector_base(node_add_menu.NodeMenu):
     def draw(self, context):
         layout = self.layout
         self.node_operator(layout, "ShaderNodeCombineXYZ")
+        self.node_operator(layout, "ShaderNodeMapping")
         props = self.node_operator(layout, "ShaderNodeMapRange")
         ops = props.settings.add()
         ops.name = "data_type"
@@ -520,31 +568,31 @@ class NODE_MT_image_node_all_base(node_add_menu.NodeMenu):
         self.draw_menu(layout, "Color")
         self.draw_menu(layout, "Filter")
         self.draw_menu(layout, "Texture")
-        self.draw_menu(layout, "Terrain")
         self.draw_menu(layout, "Transform")
+        self.draw_menu(layout, "Simulation")
         self.draw_menu(layout, "Utilities")
         layout.separator()
+        self.draw_menu(layout, "Group")
         self.draw_menu(layout, "Layout")
         self.draw_root_assets(layout)
 
 
 add_menus = {
     "NODE_MT_category_image_input": NODE_MT_image_node_input_base,
+    "NODE_MT_category_image_input_constant": NODE_MT_image_node_input_constant_base,
     "NODE_MT_category_image_output": NODE_MT_image_node_output_base,
     "NODE_MT_category_image_color": NODE_MT_image_node_color_base,
     "NODE_MT_category_image_color_adjust": NODE_MT_image_node_color_adjust_base,
     "NODE_MT_category_image_filter": NODE_MT_image_node_filter_base,
     "NODE_MT_category_image_filter_blur": NODE_MT_image_node_filter_blur_base,
+    "NODE_MT_category_image_filter_solvers": NODE_MT_image_node_filter_solvers_base,
+    "NODE_MT_category_image_filter_height": NODE_MT_image_node_filter_height_base,
+    "NODE_MT_category_image_filter_adjacency": NODE_MT_image_node_filter_adjacency_base,
     "NODE_MT_category_image_texture": NODE_MT_image_node_texture_base,
-    "NODE_MT_category_image_terrain": NODE_MT_image_node_terrain_base,
-    "NODE_MT_category_image_terrain_primitive": NODE_MT_image_node_terrain_primitive_base,
-    "NODE_MT_category_image_terrain_erosion": NODE_MT_image_node_terrain_erosion_base,
-    "NODE_MT_category_image_terrain_simulate": NODE_MT_image_node_terrain_simulate_base,
-    "NODE_MT_category_image_terrain_modify": NODE_MT_image_node_terrain_modify_base,
-    "NODE_MT_category_image_terrain_derive": NODE_MT_image_node_terrain_derive_base,
-    "NODE_MT_category_image_terrain_color": NODE_MT_image_node_terrain_color_base,
-    "NODE_MT_category_image_terrain_combine": NODE_MT_image_node_terrain_combine_base,
     "NODE_MT_category_image_transform": NODE_MT_image_node_transform_base,
+    "NODE_MT_category_image_simulation": NODE_MT_image_node_simulation_base,
+    "NODE_MT_category_image_simulation_pyro": NODE_MT_image_node_simulation_pyro_base,
+    "NODE_MT_category_image_simulation_ocean": NODE_MT_image_node_simulation_ocean_base,
     "NODE_MT_category_image_utilities": NODE_MT_image_node_utilities_base,
     "NODE_MT_category_image_math": NODE_MT_image_node_math_base,
     "NODE_MT_category_image_text": NODE_MT_image_node_text_base,
@@ -565,21 +613,20 @@ add_menus = node_add_menu.generate_menus(
 
 swap_menus = {
     "NODE_MT_image_node_input_swap": NODE_MT_image_node_input_base,
+    "NODE_MT_image_node_input_constant_swap": NODE_MT_image_node_input_constant_base,
     "NODE_MT_image_node_output_swap": NODE_MT_image_node_output_base,
     "NODE_MT_image_node_color_swap": NODE_MT_image_node_color_base,
     "NODE_MT_image_node_color_adjust_swap": NODE_MT_image_node_color_adjust_base,
     "NODE_MT_image_node_filter_swap": NODE_MT_image_node_filter_base,
     "NODE_MT_image_node_filter_blur_swap": NODE_MT_image_node_filter_blur_base,
+    "NODE_MT_image_node_filter_solvers_swap": NODE_MT_image_node_filter_solvers_base,
+    "NODE_MT_image_node_filter_height_swap": NODE_MT_image_node_filter_height_base,
+    "NODE_MT_image_node_filter_adjacency_swap": NODE_MT_image_node_filter_adjacency_base,
     "NODE_MT_image_node_texture_swap": NODE_MT_image_node_texture_base,
-    "NODE_MT_image_node_terrain_swap": NODE_MT_image_node_terrain_base,
-    "NODE_MT_image_node_terrain_primitive_swap": NODE_MT_image_node_terrain_primitive_base,
-    "NODE_MT_image_node_terrain_erosion_swap": NODE_MT_image_node_terrain_erosion_base,
-    "NODE_MT_image_node_terrain_simulate_swap": NODE_MT_image_node_terrain_simulate_base,
-    "NODE_MT_image_node_terrain_modify_swap": NODE_MT_image_node_terrain_modify_base,
-    "NODE_MT_image_node_terrain_derive_swap": NODE_MT_image_node_terrain_derive_base,
-    "NODE_MT_image_node_terrain_color_swap": NODE_MT_image_node_terrain_color_base,
-    "NODE_MT_image_node_terrain_combine_swap": NODE_MT_image_node_terrain_combine_base,
     "NODE_MT_image_node_transform_swap": NODE_MT_image_node_transform_base,
+    "NODE_MT_image_node_simulation_swap": NODE_MT_image_node_simulation_base,
+    "NODE_MT_image_node_simulation_pyro_swap": NODE_MT_image_node_simulation_pyro_base,
+    "NODE_MT_image_node_simulation_ocean_swap": NODE_MT_image_node_simulation_ocean_base,
     "NODE_MT_image_node_utilities_swap": NODE_MT_image_node_utilities_base,
     "NODE_MT_image_node_math_swap": NODE_MT_image_node_math_base,
     "NODE_MT_image_node_text_swap": NODE_MT_image_node_text_base,

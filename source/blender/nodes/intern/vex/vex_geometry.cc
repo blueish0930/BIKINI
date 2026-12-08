@@ -78,6 +78,8 @@
 #include "FN_field.hh"
 #include "FN_field_evaluation.hh"
 
+#include "BKE_armature_geometry.hh"
+
 #include "GEO_foreach_geometry.hh"
 
 #include "NOD_vex.hh"
@@ -100,6 +102,8 @@ bke::AttrDomain to_attr_domain(const Domain domain)
       return bke::AttrDomain::Instance;
     case Domain::Curve:
       return bke::AttrDomain::Curve;
+    case Domain::Bone:
+      return bke::AttrDomain::Bone;
     case Domain::Point:
       return bke::AttrDomain::Point;
   }
@@ -344,6 +348,9 @@ static void prewarm_element_samples(const Program &program, ElemUser &user)
       case 5:
         domain = bke::AttrDomain::Curve;
         break;
+      case 6:
+        domain = bke::AttrDomain::Bone;
+        break;
       default:
         break;
     }
@@ -372,6 +379,11 @@ static void prewarm_element_samples(const Program &program, ElemUser &user)
       if (!reader && domain == bke::AttrDomain::Instance) {
         if (const bke::Instances *instances = geo->get_instances()) {
           reader = instances->attributes().lookup(name, domain);
+        }
+      }
+      if (!reader && domain == bke::AttrDomain::Bone) {
+        if (const bke::ArmatureGeometry *arm = geo->get_armature()) {
+          reader = arm->attributes().lookup(name, domain);
         }
       }
       return reader;
@@ -766,6 +778,9 @@ Value load_elem_fn(void *user,
     case bke::AttrDomain::Curve:
       bind_domain = 5;
       break;
+    case bke::AttrDomain::Bone:
+      bind_domain = 6;
+      break;
     default:
       break;
   }
@@ -820,7 +835,10 @@ Value load_elem_fn(void *user,
         if (long_array.type != Type::Void) {
           return long_array;
         }
-        return value_from_varray(sample.values, index, nullptr);
+        if (sample.values) {
+          return value_from_varray(sample.values, index, nullptr);
+        }
+        return std::nullopt;
       }
     }
     return std::nullopt;
@@ -940,6 +958,9 @@ Value load_elem_fn(void *user,
     case 5:
       ad = bke::AttrDomain::Curve;
       break;
+    case 6:
+      ad = bke::AttrDomain::Bone;
+      break;
     default:
       ad = bke::AttrDomain::Point;
       break;
@@ -1015,6 +1036,23 @@ Value load_elem_fn(void *user,
       }
     }
   }
+  if (ad == bke::AttrDomain::Bone) {
+    if (const bke::ArmatureGeometry *arm = geo.get_armature()) {
+      if (index >= 0 && index < arm->bones_num()) {
+        if (lookup == "name") {
+          return intern_thread_string(arm->bone_name(index));
+        }
+        if (lookup == "position" || is_position_name(lookup)) {
+          return Value::from_vec(arm->world_transforms()[index].location());
+        }
+      }
+      Value v = read_named_attr(
+          arm->attributes(), lookup, bke::AttrDomain::Bone, index, nullptr);
+      if (v.type != Type::Void) {
+        return v;
+      }
+    }
+  }
   return Value::from_float(0.0f);
 }
 
@@ -1044,6 +1082,9 @@ Value load_sample_fn(void *user,
       break;
     case bke::AttrDomain::Curve:
       bind_domain = 5;
+      break;
+    case bke::AttrDomain::Bone:
+      bind_domain = 6;
       break;
     default:
       break;
@@ -1313,6 +1354,9 @@ Value load_parm_fn(void *user, const StringRef name, const int index, std::strin
     case bke::AttrDomain::Curve:
       vex_domain = 5;
       break;
+    case bke::AttrDomain::Bone:
+      vex_domain = 6;
+      break;
     default:
       break;
   }
@@ -1502,6 +1546,8 @@ bool bind_attrs(bke::MutableAttributeAccessor attributes,
   state.attributes.emplace(attributes);
   state.domain = domain;
   state.program = &program;
+  int bone_position = -1;
+  int bone_world = -1;
   for (const int i : program.attrs.index_range()) {
     const AttrInfo &info = program.attrs[i];
     AttrRT &a = state.rt[i];
@@ -1509,6 +1555,15 @@ bool bind_attrs(bke::MutableAttributeAccessor attributes,
     a.size = domain_size;
     if (domain_size == 0 || mask.is_empty()) {
       continue;
+    }
+    if (domain == bke::AttrDomain::Bone) {
+      if (info.type == Type::Vector && info.name == "position") {
+        bone_position = i;
+        continue;
+      }
+      if (info.type == Type::Matrix && info.name == "world_transform") {
+        bone_world = i;
+      }
     }
     if (type_is_array(info.type) && info.type != Type::StringArray) {
       /* The parts of arrays that are longer than one attribute value. */
@@ -1907,6 +1962,34 @@ bool bind_attrs(bke::MutableAttributeAccessor attributes,
           a.rf = buf.data();
           break;
         }
+      }
+    }
+  }
+  if (bone_position >= 0) {
+    AttrRT &pos = state.rt[bone_position];
+    AttrRT *world = bone_world >= 0 ? &state.rt[bone_world] : nullptr;
+    if (world && world->wm) {
+      pos.rm = world->wm;
+      if (program.attrs[bone_position].write) {
+        pos.wm = world->wm;
+      }
+    }
+    else if (program.attrs[bone_position].write) {
+      auto &writer = state.scope.construct<bke::GSpanAttributeWriter>(
+          attributes.lookup_or_add_for_write_span("world_transform", domain, bke::AttrType::Float4x4));
+      if (!writer) {
+        return false;
+      }
+      state.writers.append(&writer);
+      pos.wm = writer.span.typed<float4x4>().data();
+      if (world) {
+        world->rm = pos.wm;
+      }
+    }
+    else {
+      const auto reader = attributes.lookup<float4x4>("world_transform", domain);
+      if (reader) {
+        pos.rm = state.scope.construct<VArraySpan<float4x4>>(reader.varray).data();
       }
     }
   }
@@ -2354,6 +2437,7 @@ struct VexPointTree : NonMovable, NonCopyable {
 };
 
 struct TopoUser {
+  std::optional<bke::ArmatureGeometry> bone_snapshot;
   bke::GeometrySet *owner = nullptr;
   Span<const bke::GeometrySet *> geos;
   const Mesh *mesh = nullptr;
@@ -2706,6 +2790,12 @@ struct TopoUser {
         }
         return std::nullopt;
       }
+      if (domain == bke::AttrDomain::Bone) {
+        if (const bke::ArmatureGeometry *arm = g.get_armature()) {
+          return arm->attributes();
+        }
+        return std::nullopt;
+      }
       if (const Mesh *m = g.get_mesh(); m && domain != bke::AttrDomain::Curve) {
         return m->attributes();
       }
@@ -2726,6 +2816,12 @@ struct TopoUser {
     if (domain == bke::AttrDomain::Instance) {
       if (const bke::Instances *instances = g ? g->get_instances() : nullptr) {
         return instances->attributes();
+      }
+      return std::nullopt;
+    }
+    if (domain == bke::AttrDomain::Bone) {
+      if (const bke::ArmatureGeometry *arm = g ? g->get_armature() : nullptr) {
+        return arm->attributes();
       }
       return std::nullopt;
     }
@@ -3525,6 +3621,8 @@ int domain_from_attr(const bke::AttrDomain domain)
       return int(bke::AttrDomain::Curve);
     case bke::AttrDomain::Instance:
       return int(bke::AttrDomain::Instance);
+    case bke::AttrDomain::Bone:
+      return int(bke::AttrDomain::Bone);
     default:
       return int(bke::AttrDomain::Point);
   }
@@ -3553,6 +3651,9 @@ int parse_domain_arg(const Value &v, const VMEnv &env)
     }
     if (s == "instance" || s == "instances" || s == "INSTANCE") {
       return int(bke::AttrDomain::Instance);
+    }
+    if (s == "bone" || s == "bones" || s == "BONE" || s == "Bones") {
+      return int(bke::AttrDomain::Bone);
     }
   }
   return v.as_int();
@@ -5109,6 +5210,32 @@ Value geo_builtin_fn(void *user,
       vals.append(corner_edges[c]);
       return value_from_int_array(std::move(vals));
     }
+    case Builtin::FindBone:
+    case Builtin::BoneLocal:
+    case Builtin::BoneLength:
+    case Builtin::BoneParent: {
+      const int geo_index=args.size()>1?args[0].as_int():0;
+      const auto *geo=geo_at(u,geo_index);
+      const auto *arm=geo_index==0 && u->bone_snapshot?&*u->bone_snapshot:geo?geo->get_armature():nullptr;
+      const Value *arg=args.is_empty()?nullptr:&args.last();
+      if (id==Builtin::FindBone) {
+        return Value::from_int(arm && arg?arm->find_bone_index(value_string(*arg,env)):-1);
+      }
+      const int index=arg?arg->as_int():env.index;
+      const bool valid=arm && index>=0 && index<arm->bones_num();
+      if (id==Builtin::BoneLocal) {
+        bool invertible = false;
+        const auto rest_inverse = valid ?
+                                      math::invert(arm->compute_local_rest_transform(index), invertible) :
+                                      float4x4::identity();
+        return Value::from_matrix(invertible ? rest_inverse * arm->compute_local_transform(index) :
+                                               float4x4::identity());
+      }
+      if (id==Builtin::BoneLength) {
+        return Value::from_float(valid?bke::bone_length_from_transform(arm->world_transforms()[index]):0.0f);
+      }
+      return Value::from_int(valid?arm->parent_indices()[index]:-1);
+    }
     case Builtin::ElemNum:
       return Value::from_int(element_number(u, args.is_empty() ? 0 : args[0].as_int(), env.index));
     case Builtin::FaceOfCorner: {
@@ -6184,11 +6311,18 @@ Value geo_builtin_fn(void *user,
     case Builtin::Npoints:
     case Builtin::Nedges:
     case Builtin::Nfaces:
-    case Builtin::Ncorners: {
+    case Builtin::Ncorners:
+    case Builtin::Nbones: {
       const int gi = args.is_empty() ? 0 : args[0].as_int();
       const bke::GeometrySet *g = (gi >= 0 && gi < u->geos.size()) ? u->geos[gi] : u->owner;
       if (!g) {
         return Value::from_int(0);
+      }
+      if (id == Builtin::Nbones) {
+        const bke::ArmatureGeometry *arm = (gi == 0 && u->bone_snapshot) ?
+                                               &*u->bone_snapshot :
+                                               g->get_armature();
+        return Value::from_int(arm ? arm->bones_num() : 0);
       }
       if (const Mesh *mesh = g->get_mesh()) {
         if (id == Builtin::Npoints) {
@@ -8072,6 +8206,12 @@ ExecOutput run_on_accessor(const Program &program,
     /* Before the program's attributes are bound and written. */
     topo.snapshot_value_input(owner);
   }
+  if (owner.has_armature() &&
+      (program_uses_call(program,Builtin::FindBone) || program_uses_call(program,Builtin::BoneLocal) ||
+       program_uses_call(program,Builtin::BoneLength) || program_uses_call(program,Builtin::BoneParent)))
+  {
+    topo.bone_snapshot.emplace(*owner.get_armature());
+  }
   BindState state;
   if (!bind_attrs(attributes, bind_domain, domain_size, mask, program, state, normals)) {
     out.ok = false;
@@ -8143,6 +8283,9 @@ ExecOutput run_on_accessor(const Program &program,
   VMEnv env;
   env.cancel_data = elem_user.cancel_data;
   fill_counts(owner, env);
+  if (bind_domain == bke::AttrDomain::Bone) {
+    env.npoints=domain_size;
+  }
   env.attrs = state.rt.as_mutable_span();
   env.const_s = program.const_s.as_span();
   /* Geometry callbacks intern strings in the VM's per-thread temporary storage. */
@@ -8430,18 +8573,25 @@ ExecOutput run_on_accessor(const Program &program,
     case bke::AttrDomain::Curve:
       bind_domain_bit = 5;
       break;
+    case bke::AttrDomain::Bone:
+      bind_domain_bit = 6;
+      break;
     default:
       break;
   }
   /* A sample of another domain or another geometry input needs its data, with the type the
    * shader was written for. Without it the interpreter runs the program. */
-  bool gpu_samples_other_domain = false;
+  bool gpu_samples_other_domain = bind_domain == bke::AttrDomain::Bone;
   for (const Program::GpuSample &gs : program.gpu_samples) {
     if (gs.sample >= elem_user.element_samples.size()) {
       gpu_samples_other_domain = true;
       break;
     }
     const ElemUser::ElementSampleCache &cache = elem_user.element_samples[gs.sample];
+    if (cache.domain == 6) {
+      gpu_samples_other_domain = true;
+      break;
+    }
     if (cache.geo == 0 && cache.domain == bind_domain_bit) {
       continue;
     }
@@ -8656,6 +8806,102 @@ ExecOutput run_on_component(const Program &program,
                          ch_parms);
 }
 
+static ExecOutput run_on_bones(const Program &program,
+                               bke::GeometrySet &geo,
+                               const fn::Field<bool> &selection,
+                               ElemUser &user,
+                               const Span<ChField> ch_parms)
+{
+  using AttrDomain=bke::AttrDomain;
+  const auto writes=[&](const StringRef name) {
+    return std::any_of(program.attrs.begin(), program.attrs.end(),
+                       [&](const AttrInfo &info) { return info.name==name && info.write; });
+  };
+  const auto uses=[&](const StringRef name) {
+    return std::any_of(program.attrs.begin(), program.attrs.end(),
+                       [&](const AttrInfo &info) { return info.name==name; });
+  };
+
+  auto &component=geo.get_component_for_write<bke::ArmatureComponent>();
+  auto &rig=*component.get_for_write();
+  const int n=rig.bones_num();
+  auto attributes=rig.attributes_for_write();
+  const bool names=uses("name");
+  auto &storage = rig.attribute_storage();
+  const auto save_attribute = [&](const StringRef name) -> std::optional<bke::Attribute> {
+    if (const auto *attr = storage.lookup(name)) {
+      bke::Attribute saved = *attr;
+      storage.remove(name);
+      return saved;
+    }
+    return std::nullopt;
+  };
+  auto name_backup = names ? save_attribute("name") : std::nullopt;
+  /* The VM binds names as an ordinary temporary column, then copies back into the native names. */
+  if (names) {
+    auto writer=attributes.lookup_or_add_for_write_span<MStringProperty>("name",AttrDomain::Bone);
+    if (writer) {
+      for (const int i:IndexRange(n)) {
+        MStringProperty &value=writer.span[i];
+        const auto &name=rig.names()[i];
+        const size_t size=std::min(name.size(),sizeof(value.s)-1);
+        std::copy_n(name.data(),size,value.s);
+        value.s[size]='\0';
+        value.s_len=uint8_t(size);
+      }
+      writer.finish();
+    }
+  }
+  Vector<float3> ignored;
+  ExecOutput result=run_on_component(program,geo,component,AttrDomain::Bone,selection,user,ignored,ch_parms);
+  if (result.ok && names && writes("name")) {
+    const auto col=attributes.lookup<MStringProperty>("name",AttrDomain::Bone);
+    if (col) {
+      auto dst=rig.names_for_write();
+      for (const int i:IndexRange(n)) {
+        const auto value=col.varray[i];
+        const size_t size=uint8_t(value.s_len);
+        if (dst[i].size()<=sizeof(value.s)-1 || dst[i].compare(0,size,value.s,size)!=0) {
+          dst[i].assign(value.s,size);
+        }
+      }
+    }
+  }
+  if (names) {
+    attributes.remove("name");
+    if (name_backup) {
+      storage.add("name", name_backup->domain(), std::move(name_backup->data()));
+    }
+  }
+  if (result.ok && writes("parent_index")) {
+    auto parents=rig.parent_indices_for_write();
+    Array<uint8_t> visit(n,0);
+    for (const int i:parents.index_range()) {
+      if (parents[i]<-1 || parents[i]>=n || parents[i]==i) {
+        parents[i]=-1;
+      }
+    }
+    Vector<int, 16> path;
+    for (const int start:parents.index_range()) {
+      path.clear();
+      int i=start;
+      while (i>=0 && visit[i]==0) {
+        visit[i]=1;
+        path.append(i);
+        i=parents[i];
+      }
+      if (i>=0 && visit[i]==1) {
+        parents[i]=-1;
+      }
+      for (const int index : path) {
+        visit[index]=2;
+      }
+    }
+    rig.tag_topology_changed();
+  }
+  return result;
+}
+
 }  // namespace
 
 ExecOutput execute(const Program &program,
@@ -8716,7 +8962,10 @@ ExecOutput execute(const Program &program,
     local_user.self = &geo;
     const bke::AttrDomain ad = to_attr_domain(domain);
     Vector<float3> addpoints;
-    if (geo.has_mesh() && ELEM(ad,
+    if (ad==bke::AttrDomain::Bone && geo.has_armature()) {
+      out=run_on_bones(program,geo,selection,local_user,ch_parms);
+    }
+    else if (geo.has_mesh() && ELEM(ad,
                                bke::AttrDomain::Point,
                                bke::AttrDomain::Edge,
                                bke::AttrDomain::Face,

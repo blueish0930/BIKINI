@@ -2221,6 +2221,22 @@ bool WM_clipboard_image_set_byte_buffer(ImBuf *ibuf) ATTR_NONNULL(1);
 void WM_progress_set(wmWindow *win, float progress);
 void WM_progress_clear(wmWindow *win);
 
+/**
+ * Pump OS/GHOST events on the main thread and return true if ESC (`G.is_break`) was pressed.
+ * Safe in background mode (returns `G.is_break` without touching GHOST).
+ */
+bool WM_event_check_escape();
+
+/**
+ * Lightweight main-thread status-bar progress indicator (for synchronous multi-frame cooks
+ * such as GTE simulation catch-up). Displays a real progress bar in the bottom status bar
+ * and updates the OS taskbar progress bar.
+ */
+void WM_statusbar_progress_set(Main *bmain, const char *label, float progress);
+void WM_statusbar_progress_clear(Main *bmain);
+bool WM_statusbar_progress_get(float *r_progress, const char **r_label);
+void WM_statusbar_progress_flush_redraw(Main *bmain);
+
 /* Draw (for screenshot). */
 
 void *WM_draw_cb_activate(wmWindow *win,

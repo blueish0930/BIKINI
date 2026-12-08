@@ -1180,6 +1180,7 @@ class ValueNode : public ShaderNode {
  public:
   SHADER_NODE_CLASS(ValueNode)
 
+  void expand(ShaderGraph *graph) override;
   void constant_fold(const ConstantFolder &folder) override;
   bool is_linear_operation() override
   {
@@ -1187,12 +1188,14 @@ class ValueNode : public ShaderNode {
   }
 
   NODE_SOCKET_API(float, value)
+  NODE_SOCKET_API(float, input_value)
 };
 
 class ColorNode : public ShaderNode {
  public:
   SHADER_NODE_CLASS(ColorNode)
 
+  void expand(ShaderGraph *graph) override;
   void constant_fold(const ConstantFolder &folder) override;
   bool is_linear_operation() override
   {
@@ -1200,6 +1203,7 @@ class ColorNode : public ShaderNode {
   }
 
   NODE_SOCKET_API(float3, value)
+  NODE_SOCKET_API(float3, input_color)
 };
 
 class AddClosureNode : public ShaderNode {

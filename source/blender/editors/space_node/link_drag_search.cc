@@ -282,7 +282,18 @@ static void gather_socket_link_operations(const bContext &C,
                                           Vector<SocketLinkOperation> &search_link_ops)
 {
   const SpaceNode &snode = *CTX_wm_space_node(&C);
+  const bool task_settings = node_tree.type == NTREE_TASK &&
+                             STREQ(socket.idname, "NodeSocketTaskSettings");
   for (const bke::bNodeType *node_type : bke::node_types_get()) {
+    if (task_settings) {
+      const StringRef id = node_type->idname.ref();
+      if (socket.in_out == SOCK_IN) {
+        if (id != "TaskNodeSettings") continue;
+      }
+      else if (!ELEM(id, "TaskNodeModifyModifiers", "TaskNodeRunOperator",
+                     "TaskNodeImportAsset", "TaskNodeExportAsset", "TaskNodeRender",
+                     "TaskNodeBakeTexture", "TaskNodeModifyConstraints")) continue;
+    }
     const char *disabled_hint;
     if (node_type->poll && !node_type->poll(node_type, &node_tree, &disabled_hint)) {
       continue;
@@ -300,6 +311,7 @@ static void gather_socket_link_operations(const bContext &C,
     }
   }
 
+  if (task_settings) return;
   search_link_ops.append({IFACE_("Reroute"), add_reroute_node_fn});
 
   const bool is_node_group = !(node_tree.id.flag & ID_FLAG_EMBEDDED_DATA);

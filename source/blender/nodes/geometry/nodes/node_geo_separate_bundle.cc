@@ -8,7 +8,6 @@
 
 #include "NOD_geo_bundle.hh"
 #include "NOD_geometry_nodes_bundle.hh"
-#include "NOD_image_points.hh"
 #include "NOD_socket_items_blend.hh"
 #include "NOD_socket_items_ops.hh"
 #include "NOD_socket_items_ui.hh"
@@ -23,18 +22,12 @@
 
 #include "COM_bundle_item.hh"
 #include "COM_conversion_operation.hh"
-#include "COM_domain.hh"
 #include "COM_node_operation.hh"
 #include "COM_result.hh"
-#include "COM_utilities.hh"
-
-#include "GPU_shader.hh"
 
 #include "UI_interface_layout.hh"
 #include "shader/node_shader_util.hh"
 
-#include "BLI_math_vector_types.hh"
-#include "BLI_task.hh"
 
 #include <fmt/format.h>
 
@@ -291,7 +284,7 @@ class SeparateBundleOperation : public NodeOperation {
   }
 };
 
-static NodeOperation *get_compositor_bundle_operation(Context &context, const bNode &node)
+static NodeOperation *get_compositor_operation(Context &context, const bNode &node)
 {
   return new SeparateBundleOperation(context, node);
 }
@@ -335,213 +328,6 @@ static void node_blend_write(const bNodeTree & /*tree*/, const bNode &node, Blen
 static void node_blend_read(bNodeTree & /*tree*/, bNode &node, BlendDataReader &reader)
 {
   socket_items::blend_read_data<SeparateBundleItemsAccessor>(&reader, node);
-}
-
-using namespace blender::compositor;
-using namespace blender::nodes::image_points;
-
-/**
- * Image Process / Compositor: Bundle is a type marker (String). Pixel items come from the
- * linked origin node — Point Stamp publishes premultiplied maps into StampAttrMapsCache
- * (float4 storage); outputs use the Separate Bundle item socket types (Float / Vector / Color).
- */
-class SeparateBundleImageOperation : public NodeOperation {
- public:
-  using NodeOperation::NodeOperation;
-
-  void publish_from_gpu_color(const StampAttrGpuTexture &gpu_entry, Result &out)
-  {
-    if (!gpu_entry.texture) {
-      out.allocate_invalid();
-      return;
-    }
-    Result color = this->context().create_result(ResultType::Color);
-    color.share_data(gpu_entry.texture, gpu_entry.sharing_info);
-    const ResultType out_type = out.type();
-    if (out_type == ResultType::Color) {
-      out.share_data(color);
-      color.release();
-      return;
-    }
-    const char *info = nullptr;
-    switch (out_type) {
-      case ResultType::Float:
-        info = "compositor_convert_color_to_float";
-        break;
-      case ResultType::Float2:
-        info = "compositor_convert_color_to_float2";
-        break;
-      case ResultType::Float3:
-        info = "compositor_convert_color_to_float3";
-        break;
-      case ResultType::Float4:
-        info = "compositor_convert_color_to_float4";
-        break;
-      case ResultType::Int:
-        info = "compositor_convert_color_to_int";
-        break;
-      default:
-        out.share_data(color);
-        color.release();
-        return;
-    }
-    gpu::Shader *shader = this->context().get_shader(info);
-    if (!shader) {
-      out.share_data(color);
-      color.release();
-      return;
-    }
-    GPU_shader_bind(shader);
-    if (out_type == ResultType::Float) {
-      const float luma[3] = {1.0f, 0.0f, 0.0f};
-      GPU_shader_uniform_3fv(shader, "luminance_coefficients_u", luma);
-    }
-    color.bind_as_texture(shader, "input_tx");
-    out.allocate_texture(color.domain());
-    out.bind_as_image(shader, "output_img");
-    compute_dispatch_threads_at_least(shader, color.domain().data_size);
-    color.unbind_as_texture();
-    out.unbind_as_image();
-    GPU_shader_unbind();
-    color.release();
-  }
-
-  void execute() override
-  {
-    const NodeSeparateBundle &storage = node_storage(this->node());
-    const StampAttrMaps *stamp_maps = nullptr;
-    const StampAttrGpuMaps *stamp_gpu_maps = nullptr;
-    std::string bundle_key;
-
-    if (this->has_input("Bundle")) {
-      Result &bundle_in = this->get_input("Bundle");
-      if (bundle_in.type() == ResultType::String && bundle_in.is_allocated()) {
-        bundle_key = bundle_in.get_single_value_default<std::string>();
-        if (StampAttrGpuCache *gpu_cache = active_stamp_attr_gpu_cache()) {
-          stamp_gpu_maps = gpu_cache->lookup(bundle_key);
-        }
-        if (StampAttrMapsCache *cache = active_stamp_attr_cache()) {
-          stamp_maps = cache->lookup(bundle_key);
-        }
-      }
-    }
-
-    for (const int i : IndexRange(storage.items_num)) {
-      const NodeSeparateBundleItem &item = storage.items[i];
-      if (!item.name) {
-        continue;
-      }
-      const std::string item_name(item.name);
-      const std::string identifier = SeparateBundleItemsAccessor::socket_identifier_for_item(item);
-      Result &out = this->get_result(identifier);
-      if (!out.should_compute()) {
-        continue;
-      }
-
-      /* Result type already matches Separate Bundle socket (Float / Float2 / Float3 / Color). */
-      const ResultType out_type = out.type();
-
-      /* 0) GPU texture cache (Rasterize / fast path) — no GPU→CPU round-trip. */
-      if (stamp_gpu_maps) {
-        if (const StampAttrGpuTexture *gpu_tex = stamp_gpu_maps->maps.lookup_ptr(item_name)) {
-          if (this->context().use_gpu() && gpu_tex->texture) {
-            this->publish_from_gpu_color(*gpu_tex, out);
-            continue;
-          }
-        }
-      }
-
-      /* 1) Point Stamp attr cache (float4 storage → typed pixel result). */
-      if (stamp_maps) {
-        if (const Array<float4> *pixels = stamp_maps->maps.lookup_ptr(item_name)) {
-          const int2 size = math::max(stamp_maps->size, int2(1));
-          Result cpu = this->context().create_result(out_type);
-          cpu.allocate_texture(Domain(size), false, ResultStorageType::CPUImage);
-          parallel_for(size, [&](const int2 texel) {
-            const float4 v = (*pixels)[int64_t(texel.y) * size.x + texel.x];
-            /* Cache stores premultiplied RGBA; Color keeps that, scalars/vecs un-premultiply. */
-            const float inv_a = (v.w > 1e-8f) ? (1.0f / v.w) : 0.0f;
-            switch (out_type) {
-              case ResultType::Float:
-                cpu.store_pixel(texel, v.x * inv_a);
-                break;
-              case ResultType::Float2:
-                cpu.store_pixel(texel, float2(v.x, v.y) * inv_a);
-                break;
-              case ResultType::Float3:
-                cpu.store_pixel(texel, float3(v.x, v.y, v.z) * inv_a);
-                break;
-              case ResultType::Float4:
-                cpu.store_pixel(texel, float4(v.xyz() * inv_a, v.w));
-                break;
-              case ResultType::Int:
-                cpu.store_pixel(texel, int(v.x * inv_a));
-                break;
-              case ResultType::Color:
-              default:
-                cpu.store_pixel(texel, Color(v.x, v.y, v.z, v.w));
-                break;
-            }
-          });
-          if (this->context().use_gpu()) {
-            Result gpu = cpu.upload_to_gpu(true);
-            out.share_data(gpu);
-            gpu.release();
-          }
-          else {
-            out.share_data(cpu);
-          }
-          cpu.release();
-          continue;
-        }
-      }
-
-      /* Empty typed map (no stamp cache entry for this item). */
-      const int2 res = math::max(this->context().get_compositing_domain().data_size, int2(1));
-      Result cpu = this->context().create_result(out_type);
-      cpu.allocate_texture(Domain(res), false, ResultStorageType::CPUImage);
-      parallel_for(res, [&](const int2 texel) {
-        switch (out_type) {
-          case ResultType::Float:
-            cpu.store_pixel(texel, 0.0f);
-            break;
-          case ResultType::Float2:
-            cpu.store_pixel(texel, float2(0.0f));
-            break;
-          case ResultType::Float3:
-            cpu.store_pixel(texel, float3(0.0f));
-            break;
-          case ResultType::Float4:
-            cpu.store_pixel(texel, float4(0.0f));
-            break;
-          case ResultType::Int:
-            cpu.store_pixel(texel, 0);
-            break;
-          case ResultType::Color:
-          default:
-            cpu.store_pixel(texel, Color(0.0f, 0.0f, 0.0f, 0.0f));
-            break;
-        }
-      });
-      if (this->context().use_gpu()) {
-        Result gpu = cpu.upload_to_gpu(true);
-        out.share_data(gpu);
-        gpu.release();
-      }
-      else {
-        out.share_data(cpu);
-      }
-      cpu.release();
-    }
-  }
-};
-
-static NodeOperation *get_compositor_operation(Context &context, const bNode &node)
-{
-  if (node.owner_tree().type == NTREE_IMAGE) {
-    return new SeparateBundleImageOperation(context, node);
-  }
-  return get_compositor_bundle_operation(context, node);
 }
 
 static void node_register()

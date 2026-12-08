@@ -36,10 +36,22 @@ static destruct_ptr<nodes::eval_log::BundleValueLog> get_bundle_info_log(
     Context &context, LinearAllocator<> *allocator, const Result &result)
 {
   Vector<nodes::eval_log::BundleValueLog::Item> items;
-  for (const auto &item : result.get_single_value<nodes::BundlePtr>()->items()) {
-    Result bundle_result = BundleItem::get_result(context, item.value);
-    BLI_SCOPED_DEFER([&]() { bundle_result.release(); });
-    items.append({item.key.ustr(), {Result::type_name(bundle_result.type())}});
+  if (const nodes::BundlePtr &bundle = result.get_single_value<nodes::BundlePtr>()) {
+    for (const auto &item : bundle->items()) {
+      if (const auto *internal_value = std::get_if<nodes::BundleItemInternalValue>(
+              &item.value.value))
+      {
+        if (!item.value.as<BundleItemPtr>().has_value()) {
+          items.append(
+              {item.key.ustr(),
+               {internal_value->value ? internal_value->value->type_name() : "Bundle"}});
+          continue;
+        }
+      }
+      Result bundle_result = BundleItem::get_result(context, item.value);
+      BLI_SCOPED_DEFER([&]() { bundle_result.release(); });
+      items.append({item.key.ustr(), {Result::type_name(bundle_result.type())}});
+    }
   }
   return allocator->construct<nodes::eval_log::BundleValueLog>(std::move(items));
 }

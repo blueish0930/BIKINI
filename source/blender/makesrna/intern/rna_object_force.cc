@@ -1071,6 +1071,11 @@ static void rna_def_pointcache_common(StructRNA *srna)
   RNA_def_property_ui_text(prop, "File Path", "Cache file path");
   RNA_def_property_update(prop, NC_OBJECT, "rna_Cache_idname_change");
 
+  prop = RNA_def_property(srna, "use_custom_directory", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "flag", PTCACHE_CUSTOM_DIRECTORY);
+  RNA_def_property_ui_text(prop, "Custom Directory", "Use the configured directory for disk bakes");
+  RNA_def_property_update(prop, NC_OBJECT, nullptr);
+
   /* removed, see PTCACHE_QUICK_CACHE */
 #  if 0
   prop = RNA_def_property(srna, "use_quick_cache", PROP_BOOLEAN, PROP_NONE);

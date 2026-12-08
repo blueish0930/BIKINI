@@ -40,7 +40,7 @@
 #include "BKE_texture.h"
 
 #include "NOD_image.hh"
-#include "NOD_object.hh"
+#include "NOD_task.hh"
 
 #include "IMB_colormanagement.hh"
 
@@ -1738,8 +1738,8 @@ static wmOperatorStatus new_node_tree_exec(bContext *C, wmOperator *op)
       }
     }
   }
-  else if (ntree && STREQ(idname, "ObjectNodeTree")) {
-    node_tree_object_default_init(C, ntree);
+  else if (ntree && STREQ(idname, "TaskNodeTree")) {
+    node_tree_task_default_init(C, ntree);
   }
 
   WM_event_add_notifier(C, NC_NODE | NA_ADDED, nullptr);

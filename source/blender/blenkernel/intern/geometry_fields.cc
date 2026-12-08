@@ -10,6 +10,7 @@
 #include "BLI_generic_array.hh"
 #include "BLI_implicit_sharing_ptr.hh"
 
+#include "BKE_armature_geometry.hh"
 #include "BKE_attribute.hh"
 #include "BKE_curves.hh"
 #include "BKE_geometry_fields.hh"
@@ -91,7 +92,8 @@ GeometryFieldContext::GeometryFieldContext(const void *geometry,
                   GeometryComponent::Type::Curve,
                   GeometryComponent::Type::PointCloud,
                   GeometryComponent::Type::GreasePencil,
-                  GeometryComponent::Type::Instance));
+                  GeometryComponent::Type::Instance,
+                  GeometryComponent::Type::Armature));
 }
 
 GeometryFieldContext::GeometryFieldContext(const GeometryComponent &component,
@@ -129,6 +131,12 @@ GeometryFieldContext::GeometryFieldContext(const GeometryComponent &component,
       const InstancesComponent &instances_component = static_cast<const InstancesComponent &>(
           component);
       geometry_ = instances_component.get();
+      break;
+    }
+    case GeometryComponent::Type::Armature: {
+      const ArmatureComponent &armature_component = static_cast<const ArmatureComponent &>(
+          component);
+      geometry_ = armature_component.get();
       break;
     }
     case GeometryComponent::Type::Volume:
@@ -178,6 +186,12 @@ GeometryFieldContext::GeometryFieldContext(const Instances &instances)
       domain_(AttrDomain::Instance)
 {
 }
+GeometryFieldContext::GeometryFieldContext(const ArmatureGeometry &armature)
+    : geometry_(&armature),
+      type_(GeometryComponent::Type::Armature),
+      domain_(AttrDomain::Bone)
+{
+}
 
 std::optional<AttributeAccessor> GeometryFieldContext::attributes() const
 {
@@ -202,6 +216,9 @@ std::optional<AttributeAccessor> GeometryFieldContext::attributes() const
   }
   if (const Instances *instances = this->instances()) {
     return instances->attributes();
+  }
+  if (const ArmatureGeometry *armature = this->armature()) {
+    return armature->attributes();
   }
   return {};
 }
@@ -259,6 +276,12 @@ const Instances *GeometryFieldContext::instances() const
              static_cast<const Instances *>(geometry_) :
              nullptr;
 }
+const ArmatureGeometry *GeometryFieldContext::armature() const
+{
+  return this->type() == GeometryComponent::Type::Armature ?
+             static_cast<const ArmatureGeometry *>(geometry_) :
+             nullptr;
+}
 
 static std::optional<GeometryFieldContext> try_get_geometry_field_context(
     const fn::FieldContext &context)
@@ -299,6 +322,11 @@ static std::optional<GeometryFieldContext> try_get_geometry_field_context(
           &context))
   {
     return GeometryFieldContext(instances_context->instances());
+  }
+  if (const ArmatureFieldContext *armature_context = dynamic_cast<const ArmatureFieldContext *>(
+          &context))
+  {
+    return GeometryFieldContext(armature_context->armature());
   }
   return std::nullopt;
 }
@@ -417,6 +445,25 @@ GVArray InstancesFieldInput::get_varray_for_context(const fn::FieldContext &cont
   return {};
 }
 
+GVArray ArmatureFieldInput::get_varray_for_context(const fn::FieldContext &context,
+                                                   const IndexMask &mask,
+                                                   ResourceScope & /*scope*/) const
+{
+  if (const GeometryFieldContext *geometry_context = dynamic_cast<const GeometryFieldContext *>(
+          &context))
+  {
+    if (const ArmatureGeometry *armature = geometry_context->armature()) {
+      return this->get_varray_for_context(*armature, mask);
+    }
+  }
+  if (const ArmatureFieldContext *armature_context = dynamic_cast<const ArmatureFieldContext *>(
+          &context))
+  {
+    return this->get_varray_for_context(armature_context->armature(), mask);
+  }
+  return {};
+}
+
 GVArray AttributeFieldInput::get_varray_for_context(const GeometryFieldContext &context,
                                                     const IndexMask & /*mask*/) const
 {
@@ -447,6 +494,10 @@ GVArray AttributeFieldInput::get_varray_for_context(const GeometryFieldContext &
   else if (context.domain() == bke::AttrDomain::Instance && name_ == "position") {
     /* Special case for "position" which is no longer an attribute on instances. */
     return bke::instance_position_varray(*context.instances());
+  }
+  else if (context.domain() == bke::AttrDomain::Bone && name_ == "position") {
+    /* Virtual "position" attribute mapped to world_transform.location(). */
+    return bke::armature_position_varray(*context.armature());
   }
   else if (auto attributes = context.attributes()) {
     return *attributes->lookup(name_, domain, data_type);
@@ -694,7 +745,8 @@ const GeometryComponent *SampleIndexFunction::find_source_component(const Geomet
       GeometryComponent::Type::PointCloud,
       GeometryComponent::Type::Curve,
       GeometryComponent::Type::Instance,
-      GeometryComponent::Type::GreasePencil};
+      GeometryComponent::Type::GreasePencil,
+      GeometryComponent::Type::Armature};
   for (const GeometryComponent::Type src_type : supported_types) {
     if (component_is_available(geometry, src_type, domain)) {
       return geometry.get_component(src_type);
@@ -1263,6 +1315,9 @@ std::optional<AttrDomain> try_detect_field_domain(const GeometryComponent &compo
   }
   if (component_type == GeometryComponent::Type::Instance) {
     return AttrDomain::Instance;
+  }
+  if (component_type == GeometryComponent::Type::Armature) {
+    return AttrDomain::Bone;
   }
   const fn::FieldInputsPtr &field_inputs = field.field_inputs();
   if (!field_inputs) {

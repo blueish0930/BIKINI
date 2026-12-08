@@ -2,6 +2,22 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+/** \file
+ * \ingroup geo
+ *
+ * 100% Feature-Parity Houdini-aligned CUDA 12.8 (`sm_89`) FLIP/APIC Liquid Solver Backend.
+ *
+ * Implements VRAM-resident 8x8x8 sparse tile management, dynamic geometric DevicePool growth
+ * (no fixed particle cap), spatial-hash separation, Narrow-Band SDF + FIM Eikonal reinit,
+ * GPU BVH + VDB multi-collider rasterization & swept contact, Quadratic B-Spline / Trilinear
+ * MAC APIC & FLIP/PIC transfer, curvature surface tension, Stick/Slip, coupled full-tensor
+ * variational viscosity PCG, Batty cut-cell GFM pressure projection with 4-level Tile Galerkin
+ * MG-PCG, wavefront extrapolation, single-pass dynamic reseeding/sourcing/sinks, droplets,
+ * dual-velocity RK3 streamline advection, and MacCormack Narrow-Band Eulerian advection.
+ *
+ * Standalone `nvcc.exe` compatible: zero Blender (`BLI_*`/`BKE_*`/`DNA_*`) headers.
+ */
+
 #include <cooperative_groups.h>
 #include <cub/cub.cuh>
 #include <cuda_runtime.h>
@@ -10,49 +26,71 @@
 #include <chrono>
 #include <climits>
 #include <cmath>
-#include <cstdio>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
+#include <numeric>
+#include <string>
+#include <utility>
 #include <vector>
 
-#include "flip_solver_cuda_collision.hh"
+#include "flip_cuda.hh"
+#include "flip_solver_cuda_kernels.cuh"
+
+namespace blender::geometry::cuda {
+
+using namespace detail;
 
 namespace {
 
-struct Params {
-  int nx, ny, nz, particles;
-  float3 origin, domain_max, dx, inverse_dx, gravity;
-  float dt, density, flip_ratio, padding, classification_radius;
-  bool has_collider;
-  /* Resolve particle contacts on the device from the collider SDF (#solid_cell_phi). */
-  bool gpu_collision;
-  float collision_margin, collision_friction;
-  const float *solid_cell_phi;
-  /* Exact outward collider normals at cell centers, or null. */
-  const float3 *solid_cell_normal;
-  const unsigned char *blocked[3];
-  /* #face_blocked precomputed per face: blocked, or next to a solid cell. */
-  const unsigned char *face_solid[3];
-  const float *solid_velocity[3];
-  /* When set, grid kernels only visit these 8x8x8 tiles (linear tile indices). */
-  const int *tiles;
-  /* Number of active tiles, read on the device so the host never waits for it. */
-  const int *tile_count;
-  int3 tile_dims;
-};
+/* -------------------------------------------------------------------- */
+/** \name CUDA Error Checking, Timing & Dynamic Geometric DevicePool
+ * \{ */
 
-constexpr int tile_size = 8;
-constexpr int tile_cells = tile_size * tile_size * tile_size;
+static bool check_cuda(const cudaError_t err, const char *ctx, std::string &r_error)
+{
+  if (err == cudaSuccess) {
+    return true;
+  }
+  r_error = std::string("FLIP CUDA error in ") + ctx + ": " + cudaGetErrorString(err);
+  return false;
+}
 
-/* Keeps freed device allocations for reuse by the next solve (usually the next frame with the
- * same grid). Bounded, so a changed resolution does not keep stale sizes forever. */
+static uint32_t next_pow2_u32(uint32_t v)
+{
+  if (v <= 1u) {
+    return 1u;
+  }
+  --v;
+  v |= v >> 1;
+  v |= v >> 2;
+  v |= v >> 4;
+  v |= v >> 8;
+  v |= v >> 16;
+  return v + 1u;
+}
+
+static int grid_blocks(const int count, const int block_size = 256)
+{
+  return (count + block_size - 1) / block_size;
+}
+
+using Clock = std::chrono::steady_clock;
+
+static double elapsed_ms(const Clock::time_point t0)
+{
+  return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+}
+
+/** Thread-safe GPU memory pool reusing power-of-two allocations across substeps and frames. */
 class DevicePool {
   struct Entry {
-    void *data;
-    size_t bytes;
+    void *ptr = nullptr;
+    size_t bytes = 0;
   };
-  static constexpr size_t max_cached_bytes = size_t(1) << 30;
+  static constexpr size_t max_cached_bytes_ = size_t(2) << 30; /* 2 GiB cache limit. */
   std::mutex mutex_;
   std::vector<Entry> entries_;
   size_t cached_bytes_ = 0;
@@ -60,2537 +98,3916 @@ class DevicePool {
  public:
   static DevicePool &get()
   {
-    static DevicePool pool;
-    return pool;
+    /* Intentionally leaked so CUDA runtime teardown at process exit never races destructors. */
+    static DevicePool *instance = new DevicePool();
+    return *instance;
   }
+
   void *acquire(const size_t bytes)
   {
+    const size_t alloc_bytes = std::max<size_t>(bytes, 256);
     {
-      std::lock_guard lock(mutex_);
-      for (size_t i = 0; i < entries_.size(); i++) {
-        if (entries_[i].bytes == bytes) {
-          void *data = entries_[i].data;
-          cached_bytes_ -= bytes;
+      std::lock_guard<std::mutex> lock(mutex_);
+      for (size_t i = 0; i < entries_.size(); ++i) {
+        if (entries_[i].bytes == alloc_bytes) {
+          void *ptr = entries_[i].ptr;
+          cached_bytes_ -= alloc_bytes;
           entries_[i] = entries_.back();
           entries_.pop_back();
-          return data;
+          return ptr;
         }
       }
     }
-    void *data = nullptr;
-    if (cudaMalloc(&data, bytes) != cudaSuccess) {
-      /* Out of memory: drop the cache and retry once. */
+    void *ptr = nullptr;
+    if (cudaMalloc(&ptr, alloc_bytes) != cudaSuccess) {
       cudaGetLastError();
       this->clear();
-      if (cudaMalloc(&data, bytes) != cudaSuccess) return nullptr;
+      if (cudaMalloc(&ptr, alloc_bytes) != cudaSuccess) {
+        return nullptr;
+      }
     }
-    return data;
+    return ptr;
   }
-  void release(void *data, const size_t bytes)
+
+  void release(void *ptr, const size_t bytes)
   {
+    if (ptr == nullptr) {
+      return;
+    }
+    const size_t alloc_bytes = std::max<size_t>(bytes, 256);
     {
-      std::lock_guard lock(mutex_);
-      if (cached_bytes_ + bytes <= max_cached_bytes) {
-        entries_.push_back({data, bytes});
-        cached_bytes_ += bytes;
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (cached_bytes_ + alloc_bytes <= max_cached_bytes_) {
+        entries_.push_back({ptr, alloc_bytes});
+        cached_bytes_ += alloc_bytes;
         return;
       }
     }
-    cudaFree(data);
+    cudaFree(ptr);
   }
+
   void clear()
   {
-    std::lock_guard lock(mutex_);
-    for (const Entry &entry : entries_) cudaFree(entry.data);
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const Entry &e : entries_) {
+      cudaFree(e.ptr);
+    }
     entries_.clear();
     cached_bytes_ = 0;
   }
 };
 
-template<typename T> struct Buffer {
-  T *data = nullptr;
-  size_t bytes = 0;
-  ~Buffer() { this->reset(); }
+template<typename T> class GrowBuffer {
+  T *ptr_ = nullptr;
+  size_t cap_ = 0;
+  size_t bytes_ = 0;
+
+ public:
+  GrowBuffer() = default;
+  GrowBuffer(const GrowBuffer &) = delete;
+  GrowBuffer &operator=(const GrowBuffer &) = delete;
+  GrowBuffer(GrowBuffer &&o) noexcept : ptr_(o.ptr_), cap_(o.cap_), bytes_(o.bytes_)
+  {
+    o.ptr_ = nullptr;
+    o.cap_ = 0;
+    o.bytes_ = 0;
+  }
+  GrowBuffer &operator=(GrowBuffer &&o) noexcept
+  {
+    if (this != &o) {
+      this->reset();
+      ptr_ = o.ptr_;
+      cap_ = o.cap_;
+      bytes_ = o.bytes_;
+      o.ptr_ = nullptr;
+      o.cap_ = 0;
+      o.bytes_ = 0;
+    }
+    return *this;
+  }
+  ~GrowBuffer()
+  {
+    this->reset();
+  }
+
   void reset()
   {
-    if (data) DevicePool::get().release(data, bytes);
-    data = nullptr;
-    bytes = 0;
-  }
-  bool allocate(const size_t count)
-  {
-    bytes = std::max<size_t>(sizeof(T) * count, sizeof(T));
-    data = static_cast<T *>(DevicePool::get().acquire(bytes));
-    return data != nullptr;
-  }
-  Buffer(const Buffer &) = delete;
-  Buffer &operator=(const Buffer &) = delete;
-  Buffer() = default;
-};
-
-/* Time per solver step when BLENDER_FLIP_PROFILE is set. Events are recorded in stream order,
- * and each segment between two events is attributed to the step that ended it. Gaps where the
- * device waits for the host (callbacks, uploads, readbacks) are therefore included. */
-enum class Step : int {
-  Setup,
-  HostPrepare,
-  Classify,
-  GpuReseed,
-  Tiles,
-  P2GClear,
-  P2GScatter,
-  P2GNormalize,
-  Extrapolate,
-  Boundary,
-  Viscosity,
-  PressureSetup,
-  PressurePcg,
-  Project,
-  G2P,
-  HostAfter,
-  Finish,
-  Count,
-};
-
-struct StepTimer {
-  bool enabled = false;
-  std::vector<cudaEvent_t> events;
-  std::vector<int> steps;
-  double upload_ms = 0.0, download_ms = 0.0;
-  int upload_particles = 0, download_particles = 0;
-  void note_transfer(const double up, const double down, const int up_count, const int down_count)
-  {
-    upload_ms = up;
-    download_ms = down;
-    upload_particles = up_count;
-    download_particles = down_count;
-  }
-  long long active_tiles = 0, total_tiles = 0, active_cells = 0;
-  int tile_samples = 0;
-
-  void note_tiles(const int active, const int total, const int cells)
-  {
-    if (!enabled) return;
-    active_tiles += active;
-    total_tiles += total;
-    active_cells += cells;
-    tile_samples++;
-  }
-
-  StepTimer()
-  {
-    enabled = std::getenv("BLENDER_FLIP_PROFILE") != nullptr;
-    if (enabled) this->lap(Step::Setup);
-  }
-  ~StepTimer()
-  {
-    for (cudaEvent_t event : events) cudaEventDestroy(event);
-  }
-  void lap(const Step step)
-  {
-    if (!enabled) return;
-    cudaEvent_t event;
-    cudaEventCreate(&event);
-    cudaEventRecord(event);
-    events.push_back(event);
-    steps.push_back(int(step));
-  }
-  void print()
-  {
-    if (!enabled || events.size() < 2) return;
-    cudaEventSynchronize(events.back());
-    double ms[int(Step::Count)] = {};
-    for (size_t i = 1; i < events.size(); i++) {
-      float elapsed = 0.0f;
-      cudaEventElapsedTime(&elapsed, events[i - 1], events[i]);
-      ms[steps[i]] += elapsed;
-    }
-    std::fprintf(stderr,
-                 "FLIP_CUDA_STEPS setup=%.3f host_prepare=%.3f classify=%.3f gpu_reseed=%.3f "
-                 "tiles=%.3f p2g_clear=%.3f p2g_scatter=%.3f p2g_normalize=%.3f "
-                 "extrapolate=%.3f boundary=%.3f viscosity=%.3f pressure_setup=%.3f "
-                 "pressure_pcg=%.3f project=%.3f g2p=%.3f host_after=%.3f finish=%.3f\n",
-                 ms[0], ms[1], ms[2], ms[3], ms[4], ms[5], ms[6], ms[7], ms[8], ms[9], ms[10],
-                 ms[11], ms[12], ms[13], ms[14], ms[15], ms[16]);
-    std::fprintf(stderr, "FLIP_CUDA_TRANSFER upload_ms=%.3f (%d particles) download_ms=%.3f (%d particles)\n",
-                 upload_ms, upload_particles, download_ms, download_particles);
-    if (tile_samples > 0) {
-      std::fprintf(stderr,
-                   "FLIP_CUDA_TILES avg_active_tiles=%.1f total_tiles=%.1f "
-                   "avg_fluid_cells=%.1f\n",
-                   double(active_tiles) / tile_samples, double(total_tiles) / tile_samples,
-                   double(active_cells) / tile_samples);
+    if (ptr_ != nullptr) {
+      DevicePool::get().release(ptr_, bytes_);
+      ptr_ = nullptr;
+      cap_ = 0;
+      bytes_ = 0;
     }
   }
-};
 
-struct CapturedGraph {
-  cudaGraphExec_t executable = nullptr;
-  ~CapturedGraph() { if (executable) cudaGraphExecDestroy(executable); }
-};
-
-/* Device buffer whose size changes between substeps. Capacities are powers of two, so the pool
- * sees a few distinct sizes instead of one per substep. */
-template<typename T> struct GrowBuffer {
-  Buffer<T> buffer;
-  size_t capacity = 0;
   bool ensure(const size_t count)
   {
-    if (count <= capacity && buffer.data) return true;
-    size_t next = 1024;
-    while (next < count) next <<= 1;
-    buffer.reset();
-    capacity = next;
-    return buffer.allocate(next);
-  }
-  T *data() const { return buffer.data; }
-};
-
-/* One cached set of static collider fields, keyed by collider geometry and grid. Copied into
- * the runner's own buffers, so concurrent solves never share live device memory. */
-struct DeviceColliderCache {
-  uint64_t key = 0;
-  int cells = 0;
-  int counts[3] = {0, 0, 0};
-  bool has_normal = false;
-  float *cell_phi = nullptr;
-  float3 *cell_normal = nullptr;
-  unsigned char *blocked[3] = {nullptr, nullptr, nullptr};
-  float *velocity[3] = {nullptr, nullptr, nullptr};
-
-  static DeviceColliderCache &get()
-  {
-    /* Intentionally never destroyed: the CUDA context may be gone at static destruction. */
-    static DeviceColliderCache *cache = new DeviceColliderCache();
-    return *cache;
-  }
-  static std::mutex &mutex()
-  {
-    static std::mutex m;
-    return m;
-  }
-  void release()
-  {
-    cudaFree(cell_phi);
-    cudaFree(cell_normal);
-    for (int axis = 0; axis < 3; axis++) {
-      cudaFree(blocked[axis]);
-      cudaFree(velocity[axis]);
-      blocked[axis] = nullptr;
-      velocity[axis] = nullptr;
+    const size_t req = std::max<size_t>(count, 1);
+    if (req <= cap_ && ptr_ != nullptr) {
+      return true;
     }
-    cell_phi = nullptr;
-    cell_normal = nullptr;
-    key = 0;
-  }
-};
-
-struct Face {
-  Buffer<float> value, weight, alternate, old;
-  Buffer<unsigned char> valid, alternate_valid;
-  Buffer<int> active, active_count;
-  int count = 0;
-  bool allocate(const int n, const bool viscosity)
-  {
-    count = n;
-    return value.allocate(n) && weight.allocate(n) && alternate.allocate(n) && old.allocate(n) &&
-           valid.allocate(n) && alternate_valid.allocate(n) &&
-           (!viscosity || (active.allocate(n) && active_count.allocate(1)));
-  }
-};
-
-struct ColliderBuffers {
-  Buffer<float> cell_phi;
-  Buffer<float3> cell_normal;
-  Buffer<unsigned char> face_solid[3];
-  Buffer<unsigned char> blocked[3];
-  Buffer<float> velocity[3];
-
-  bool allocate(const int cells, const int counts[3])
-  {
-    if (!cell_phi.allocate(cells) || !cell_normal.allocate(cells)) return false;
-    for (int axis = 0; axis < 3; axis++) {
-      if (!blocked[axis].allocate(counts[axis]) || !velocity[axis].allocate(counts[axis]) ||
-          !face_solid[axis].allocate(counts[axis]))
-      {
-        return false;
-      }
+    size_t next_cap = std::max<size_t>(cap_, 1024);
+    while (next_cap < req) {
+      next_cap = next_cap + (next_cap >> 1) + 512; /* 1.5x geometric growth. */
     }
+    /* Round bytes to 4 KiB multiple for high DevicePool hit rate. */
+    const size_t raw_bytes = next_cap * sizeof(T);
+    const size_t aligned_bytes = (raw_bytes + 4095u) & ~size_t(4095u);
+    this->reset();
+    ptr_ = static_cast<T *>(DevicePool::get().acquire(aligned_bytes));
+    if (ptr_ == nullptr) {
+      return false;
+    }
+    bytes_ = aligned_bytes;
+    cap_ = aligned_bytes / sizeof(T);
     return true;
   }
-};
 
-__device__ int cell_index(const Params p, const int x, const int y, const int z)
-{
-  return (z * p.ny + y) * p.nx + x;
-}
-
-__device__ int3 face_size(const Params p, const int axis)
-{
-  return make_int3(p.nx + (axis == 0), p.ny + (axis == 1), p.nz + (axis == 2));
-}
-
-__device__ int face_index(const int3 size, const int x, const int y, const int z)
-{
-  return (z * size.y + y) * size.x + x;
-}
-
-__device__ int3 face_coord(const int3 size, const int index)
-{
-  const int z = index / (size.x * size.y);
-  const int left = index - z * size.x * size.y;
-  return make_int3(left % size.x, left / size.x, z);
-}
-
-/* Grid kernels loop over elements with a fixed launch size: either linearly over the whole grid,
- * or over the active tiles, whose count is only known on the device. */
-__device__ int grid_limit(const Params p, const int3 size)
-{
-  return p.tiles ? *p.tile_count * tile_cells : size.x * size.y * size.z;
-}
-
-__device__ bool grid_element(const Params p, const int3 size, const int t, int &index, int3 &c)
-{
-  if (p.tiles == nullptr) {
-    index = t;
-    c = face_coord(size, t);
-    return true;
-  }
-  const int tile = p.tiles[t / tile_cells];
-  const int tx = tile % p.tile_dims.x;
-  const int rest = tile / p.tile_dims.x;
-  const int ty = rest % p.tile_dims.y;
-  const int tz = rest / p.tile_dims.y;
-  const int local = t % tile_cells;
-  c = make_int3(tx * tile_size + local % tile_size,
-                ty * tile_size + (local / tile_size) % tile_size,
-                tz * tile_size + local / (tile_size * tile_size));
-  if (c.x >= size.x || c.y >= size.y || c.z >= size.z) return false;
-  index = face_index(size, c.x, c.y, c.z);
-  return true;
-}
-
-#define GRID_LOOP_BEGIN(p, size, index, c) \
-  { \
-    const int3 grid_size_ = (size); \
-    const int grid_limit_ = grid_limit((p), grid_size_); \
-    for (int grid_t_ = blockIdx.x * blockDim.x + threadIdx.x; grid_t_ < grid_limit_; \
-         grid_t_ += blockDim.x * gridDim.x) \
-    { \
-      int index; \
-      int3 c; \
-      if (!grid_element((p), grid_size_, grid_t_, index, c)) continue;
-/* Inside the loop body, `continue` skips to the next element. */
-#define GRID_LOOP_END \
-    } \
-  }
-
-__device__ float axis_value(const float3 value, const int axis)
-{
-  return axis == 0 ? value.x : axis == 1 ? value.y : value.z;
-}
-
-__device__ float3 grid_position(const Params p, const float3 position)
-{
-  return make_float3((position.x - p.origin.x) * p.inverse_dx.x,
-                     (position.y - p.origin.y) * p.inverse_dx.y,
-                     (position.z - p.origin.z) * p.inverse_dx.z);
-}
-
-__device__ int3 particle_cell(const Params p, const float3 position)
-{
-  const float3 g = grid_position(p, position);
-  return make_int3(max(0, min(p.nx - 1, int(floorf(g.x)))),
-                   max(0, min(p.ny - 1, int(floorf(g.y)))),
-                   max(0, min(p.nz - 1, int(floorf(g.z)))));
-}
-
-__global__ void mark_tiles(const Params p, const float3 *positions, int *flags)
-{
-  const int particle = blockIdx.x * blockDim.x + threadIdx.x;
-  if (particle >= p.particles) return;
-  const int3 cell = particle_cell(p, positions[particle]);
-  const int tile = ((cell.z / tile_size) * p.tile_dims.y + cell.y / tile_size) * p.tile_dims.x +
-                   cell.x / tile_size;
-  flags[tile] = 1;
-}
-
-/* Active tiles: tiles with particles, dilated by one tile. Every quantity the solver reads near
- * particles (classification, extrapolation layers, stencils) stays within one tile of them. */
-__global__ void collect_tiles(const Params p, const int *flags, int *tiles, int *count)
-{
-  const int tile = blockIdx.x * blockDim.x + threadIdx.x;
-  const int total = p.tile_dims.x * p.tile_dims.y * p.tile_dims.z;
-  if (tile >= total) return;
-  const int tx = tile % p.tile_dims.x;
-  const int rest = tile / p.tile_dims.x;
-  const int ty = rest % p.tile_dims.y;
-  const int tz = rest / p.tile_dims.y;
-  for (int z = max(0, tz - 1); z <= min(p.tile_dims.z - 1, tz + 1); z++) {
-    for (int y = max(0, ty - 1); y <= min(p.tile_dims.y - 1, ty + 1); y++) {
-      for (int x = max(0, tx - 1); x <= min(p.tile_dims.x - 1, tx + 1); x++) {
-        if (flags[(z * p.tile_dims.y + y) * p.tile_dims.x + x]) {
-          tiles[atomicAdd(count, 1)] = tile;
-          return;
-        }
-      }
-    }
-  }
-}
-
-__global__ void clear_faces(const Params p, const int axis, float *a, float *b)
-{
-  GRID_LOOP_BEGIN(p, face_size(p, axis), index, c)
-  a[index] = 0.0f;
-  b[index] = 0.0f;
-  GRID_LOOP_END
-}
-
-__global__ void copy_faces(const Params p, const int axis, const float *source, float *target)
-{
-  GRID_LOOP_BEGIN(p, face_size(p, axis), index, c)
-  target[index] = source[index];
-  GRID_LOOP_END
-}
-
-__device__ bool fluid_at(const Params p, const int *fluid, int x, int y, int z);
-
-__device__ bool solid_at(const Params p, const int x, const int y, const int z)
-{
-  if (x < 0 || y < 0 || z < 0 || x >= p.nx || y >= p.ny || z >= p.nz) return true;
-  return p.has_collider && p.solid_cell_phi[cell_index(p, x, y, z)] < 0.0f;
-}
-
-/* Whether a face is closed by the collider: sampled as blocked, or next to a solid cell. */
-__device__ bool face_blocked_from_fields(const Params p, const int axis, const int3 c)
-{
-  if (!p.has_collider) return false;
-  const int index = face_index(face_size(p, axis), c.x, c.y, c.z);
-  const int3 lower = make_int3(c.x - (axis == 0), c.y - (axis == 1), c.z - (axis == 2));
-  return p.blocked[axis][index] ||
-         (lower.x >= 0 && lower.y >= 0 && lower.z >= 0 &&
-          solid_at(p, lower.x, lower.y, lower.z)) ||
-         (c.x < p.nx && c.y < p.ny && c.z < p.nz && solid_at(p, c.x, c.y, c.z));
-}
-
-__device__ bool face_blocked(const Params p, const int axis, const int3 c)
-{
-  if (!p.has_collider) return false;
-  return p.face_solid[axis][face_index(face_size(p, axis), c.x, c.y, c.z)];
-}
-
-/* The collider is fixed during a substep, so #face_blocked is evaluated once per face. */
-__global__ void compute_face_solid(const Params p, const int axis, unsigned char *face_solid)
-{
-  const int3 size = face_size(p, axis);
-  const int count = size.x * size.y * size.z;
-  for (int index = blockIdx.x * blockDim.x + threadIdx.x; index < count;
-       index += blockDim.x * gridDim.x)
+  bool zero(const size_t count)
   {
-    face_solid[index] = face_blocked_from_fields(p, axis, face_coord(size, index));
-  }
-}
-
-__global__ void mask_solid_cells(const Params p, int *fluid)
-{
-  GRID_LOOP_BEGIN(p, make_int3(p.nx, p.ny, p.nz), index, c)
-  if (p.solid_cell_phi[index] < 0.0f) fluid[index] = 0;
-  GRID_LOOP_END
-}
-
-__device__ uint32_t cpu_hash_u32(uint32_t value)
-{
-  value ^= value >> 16;
-  value *= 0x7feb352dU;
-  value ^= value >> 15;
-  value *= 0x846ca68bU;
-  value ^= value >> 16;
-  return value;
-}
-
-__device__ float cpu_hash_unit(const uint32_t a, const uint32_t b)
-{
-  return float(cpu_hash_u32(a ^ cpu_hash_u32(b + 0x9e3779b9U)) & 0x00ffffffU) /
-         float(0x01000000U);
-}
-
-__device__ int3 cpu_cell(const Params p, const float3 position)
-{
-  const float qx = __fdiv_rn(__fsub_rn(position.x, p.origin.x), p.dx.x);
-  const float qy = __fdiv_rn(__fsub_rn(position.y, p.origin.y), p.dx.y);
-  const float qz = __fdiv_rn(__fsub_rn(position.z, p.origin.z), p.dx.z);
-  return make_int3(max(0, min(p.nx - 1, int(floorf(qx)))),
-                   max(0, min(p.ny - 1, int(floorf(qy)))),
-                   max(0, min(p.nz - 1, int(floorf(qz)))));
-}
-
-__device__ float3 cpu_cell_center(const Params p, const int x, const int y, const int z)
-{
-  return make_float3(__fadd_rn(p.origin.x, __fmul_rn(float(x) + 0.5f, p.dx.x)),
-                     __fadd_rn(p.origin.y, __fmul_rn(float(y) + 0.5f, p.dx.y)),
-                     __fadd_rn(p.origin.z, __fmul_rn(float(z) + 0.5f, p.dx.z)));
-}
-
-/* Same rule and float operations as #FlipSolverCore::classify_cells_particle_sdf: a cell is
- * fluid when it contains a particle or a particle is closer to its center than the radius. */
-__global__ void classify_particles(const Params p,
-                                   const float3 *positions,
-                                   int *fluid)
-{
-  const int particle = blockIdx.x * blockDim.x + threadIdx.x;
-  if (particle >= p.particles) return;
-  const float3 position = positions[particle];
-  const int3 cell = cpu_cell(p, position);
-  atomicExch(fluid + cell_index(p, cell.x, cell.y, cell.z), 1);
-  const float radius = p.classification_radius;
-  if (radius <= 0.0f) return;
-  for (int z = max(0, cell.z - 1); z <= min(p.nz - 1, cell.z + 1); z++) {
-    for (int y = max(0, cell.y - 1); y <= min(p.ny - 1, cell.y + 1); y++) {
-      for (int x = max(0, cell.x - 1); x <= min(p.nx - 1, cell.x + 1); x++) {
-        const float3 center = cpu_cell_center(p, x, y, z);
-        const float dx = __fsub_rn(center.x, position.x);
-        const float dy = __fsub_rn(center.y, position.y);
-        const float dz = __fsub_rn(center.z, position.z);
-        const float distance = __fsqrt_rn(
-            __fadd_rn(__fadd_rn(__fmul_rn(dx, dx), __fmul_rn(dy, dy)), __fmul_rn(dz, dz)));
-        if (distance < radius) {
-          atomicExch(fluid + cell_index(p, x, y, z), 1);
-        }
-      }
-    }
-  }
-}
-
-__global__ void scatter_faces(const Params p,
-                              const float3 *positions,
-                              const float3 *velocities,
-                              const int axis,
-                              float *values,
-                              float *weights)
-{
-  const int particle = blockIdx.x * blockDim.x + threadIdx.x;
-  if (particle >= p.particles) return;
-  float3 sample = grid_position(p, positions[particle]);
-  if (axis != 0) sample.x -= 0.5f;
-  if (axis != 1) sample.y -= 0.5f;
-  if (axis != 2) sample.z -= 0.5f;
-  const int3 size = face_size(p, axis);
-  const int x0 = int(floorf(sample.x));
-  const int y0 = int(floorf(sample.y));
-  const int z0 = int(floorf(sample.z));
-  for (int oz = 0; oz < 2; oz++) {
-    const int z = z0 + oz;
-    if (z < 0 || z >= size.z) continue;
-    const float wz = fmaxf(0.0f, 1.0f - fabsf(sample.z - z));
-    for (int oy = 0; oy < 2; oy++) {
-      const int y = y0 + oy;
-      if (y < 0 || y >= size.y) continue;
-      const float wy = fmaxf(0.0f, 1.0f - fabsf(sample.y - y));
-      for (int ox = 0; ox < 2; ox++) {
-        const int x = x0 + ox;
-        if (x < 0 || x >= size.x) continue;
-        const float wx = fmaxf(0.0f, 1.0f - fabsf(sample.x - x));
-        const float w = wx * wy * wz;
-        if (w <= 0.0f) continue;
-        const int index = face_index(size, x, y, z);
-        atomicAdd(values + index, axis_value(velocities[particle], axis) * w);
-        atomicAdd(weights + index, w);
-      }
-    }
-  }
-}
-
-__global__ void normalize_faces(const Params p,
-                                const int axis,
-                                float *values,
-                                const float *weights,
-                                unsigned char *valid)
-{
-  GRID_LOOP_BEGIN(p, face_size(p, axis), index, c)
-  const float w = weights[index];
-  if (w > 1.0e-12f) {
-    values[index] /= w;
-    valid[index] = 1;
-  }
-  else {
-    values[index] = 0.0f;
-    valid[index] = 0;
-  }
-  GRID_LOOP_END
-}
-
-__global__ void extrapolate_faces(const Params p,
-                                  const int axis,
-                                  const float *input,
-                                  const unsigned char *valid,
-                                  float *output,
-                                  unsigned char *output_valid)
-{
-  const int3 size = face_size(p, axis);
-  GRID_LOOP_BEGIN(p, face_size(p, axis), index, c)
-  output[index] = input[index];
-  output_valid[index] = valid[index];
-  if (valid[index] || face_blocked(p, axis, c)) continue;
-  if ((axis == 0 && (c.x == 0 || c.x == p.nx)) ||
-      (axis == 1 && (c.y == 0 || c.y == p.ny)) ||
-      (axis == 2 && (c.z == 0 || c.z == p.nz))) continue;
-  float sum = 0.0f;
-  int found = 0;
-  const int3 neighbors[6] = {make_int3(c.x - 1, c.y, c.z), make_int3(c.x + 1, c.y, c.z),
-                             make_int3(c.x, c.y - 1, c.z), make_int3(c.x, c.y + 1, c.z),
-                             make_int3(c.x, c.y, c.z - 1), make_int3(c.x, c.y, c.z + 1)};
-  for (int i = 0; i < 6; i++) {
-    const int3 n = neighbors[i];
-    if (n.x < 0 || n.y < 0 || n.z < 0 || n.x >= size.x || n.y >= size.y || n.z >= size.z) {
-      continue;
-    }
-    const int ni = face_index(size, n.x, n.y, n.z);
-    if (valid[ni] && !face_blocked(p, axis, n)) { sum += input[ni]; found++; }
-  }
-  if (found) { output[index] = sum / found; output_valid[index] = 1; }
-  GRID_LOOP_END
-}
-
-__device__ bool fluid_at(const Params p, const int *fluid, const int x, const int y,
-                         const int z)
-{
-  return x >= 0 && y >= 0 && z >= 0 && x < p.nx && y < p.ny && z < p.nz &&
-         fluid[cell_index(p, x, y, z)] != 0;
-}
-
-__device__ bool touches_fluid(const Params p, const int *fluid, const int axis,
-                              const int3 c)
-{
-  return axis == 0 ? fluid_at(p, fluid, c.x - 1, c.y, c.z) ||
-                         fluid_at(p, fluid, c.x, c.y, c.z) :
-         axis == 1 ? fluid_at(p, fluid, c.x, c.y - 1, c.z) ||
-                         fluid_at(p, fluid, c.x, c.y, c.z) :
-                     fluid_at(p, fluid, c.x, c.y, c.z - 1) ||
-                         fluid_at(p, fluid, c.x, c.y, c.z);
-}
-
-__global__ void force_and_boundary(const Params p, const int *fluid, const int axis,
-                                   const bool apply_force, float *values)
-{
-  GRID_LOOP_BEGIN(p, face_size(p, axis), index, c)
-  if (face_blocked(p, axis, c)) {
-    values[index] = p.solid_velocity[axis][index];
-  }
-  else if ((axis == 0 && (c.x == 0 || c.x == p.nx)) ||
-      (axis == 1 && (c.y == 0 || c.y == p.ny)) ||
-      (axis == 2 && (c.z == 0 || c.z == p.nz))) {
-    values[index] = 0.0f;
-  }
-  else if (apply_force && touches_fluid(p, fluid, axis, c)) {
-    values[index] += axis_value(p.gravity, axis) * p.dt;
-  }
-  GRID_LOOP_END
-}
-
-__device__ bool viscosity_face_active(const Params p, const int *fluid,
-                                      const int axis, const int3 c)
-{
-  if ((axis == 0 && (c.x == 0 || c.x == p.nx)) ||
-      (axis == 1 && (c.y == 0 || c.y == p.ny)) ||
-      (axis == 2 && (c.z == 0 || c.z == p.nz))) return false;
-  return touches_fluid(p, fluid, axis, c) && !face_blocked(p, axis, c);
-}
-
-__global__ void collect_viscosity_faces(const Params p, const int *fluid,
-                                        const int axis, int *active, int *count)
-{
-  GRID_LOOP_BEGIN(p, face_size(p, axis), index, c)
-  if (viscosity_face_active(p, fluid, axis, c)) {
-    active[atomicAdd(count, 1)] = index;
-  }
-  GRID_LOOP_END
-}
-
-__device__ void viscosity_row(const Params p, const int *fluid, const int axis,
-                              const int3 c, const float *input, const float viscosity,
-                              float &diagonal, float &sum, float &boundary_sum)
-{
-  const int3 size = face_size(p, axis);
-  const float coefficients[3] = {p.dt * viscosity * p.inverse_dx.x * p.inverse_dx.x,
-                                 p.dt * viscosity * p.inverse_dx.y * p.inverse_dx.y,
-                                 p.dt * viscosity * p.inverse_dx.z * p.inverse_dx.z};
-  diagonal = 1.0f;
-  sum = 0.0f;
-  boundary_sum = 0.0f;
-  for (int neighbor_axis = 0; neighbor_axis < 3; neighbor_axis++) {
-    for (int direction = -1; direction <= 1; direction += 2) {
-      int3 n = c;
-      if (neighbor_axis == 0) n.x += direction;
-      else if (neighbor_axis == 1) n.y += direction;
-      else n.z += direction;
-      if (n.x < 0 || n.y < 0 || n.z < 0 ||
-          n.x >= size.x || n.y >= size.y || n.z >= size.z) continue;
-      const float coefficient = coefficients[neighbor_axis];
-      if (viscosity_face_active(p, fluid, axis, n)) {
-        diagonal += coefficient;
-        sum += coefficient * input[face_index(size, n.x, n.y, n.z)];
-      }
-      else if (face_blocked(p, axis, n)) {
-        diagonal += coefficient;
-        boundary_sum += coefficient * p.solid_velocity[axis][face_index(size, n.x, n.y, n.z)];
-      }
-      else if (neighbor_axis == axis &&
-               ((axis == 0 && (n.x == 0 || n.x == p.nx)) ||
-                (axis == 1 && (n.y == 0 || n.y == p.ny)) ||
-                (axis == 2 && (n.z == 0 || n.z == p.nz)))) {
-        diagonal += coefficient;
-      }
-    }
-  }
-}
-
-__global__ void viscosity_jacobi(const Params p, const int *fluid, const int axis,
-                                 const int *active, const int count, const float viscosity,
-                                 const float *rhs, const float *input, float *output)
-{
-  const int slot = blockIdx.x * blockDim.x + threadIdx.x;
-  if (slot >= count) return;
-  const int index = active[slot];
-  const int3 c = face_coord(face_size(p, axis), index);
-  float diagonal, sum, boundary_sum;
-  viscosity_row(p, fluid, axis, c, input, viscosity, diagonal, sum, boundary_sum);
-  output[index] = (rhs[index] + sum + boundary_sum) / diagonal;
-}
-
-__global__ void measure_viscosity(const Params p, const int *fluid, const int axis,
-                                  const int *active, const int count, const float viscosity,
-                                  const float *rhs, const float *solution,
-                                  double *residual_squared, double *rhs_squared)
-{
-  const int slot = blockIdx.x * blockDim.x + threadIdx.x;
-  if (slot >= count) return;
-  const int index = active[slot];
-  const int3 c = face_coord(face_size(p, axis), index);
-  float diagonal, sum, boundary_sum;
-  viscosity_row(p, fluid, axis, c, solution, viscosity, diagonal, sum, boundary_sum);
-  const double effective_rhs = double(rhs[index]) + double(boundary_sum);
-  const double residual = effective_rhs - double(diagonal * solution[index] - sum);
-  atomicAdd(residual_squared, residual * residual);
-  atomicAdd(rhs_squared, effective_rhs * effective_rhs);
-}
-
-__global__ void pressure_rhs(const Params p, const int *fluid,
-                             const float *u, const float *v, const float *w,
-                             float *rhs, float *diagonal)
-{
-  GRID_LOOP_BEGIN(p, make_int3(p.nx, p.ny, p.nz), index, cell)
-  if (!fluid[index]) { rhs[index] = 0.0f; diagonal[index] = 1.0f; continue; }
-  const int x = cell.x, y = cell.y, z = cell.z;
-  const int3 us = face_size(p, 0), vs = face_size(p, 1), ws = face_size(p, 2);
-  const float div = (u[face_index(us, x + 1, y, z)] - u[face_index(us, x, y, z)]) *
-                        p.inverse_dx.x +
-                    (v[face_index(vs, x, y + 1, z)] - v[face_index(vs, x, y, z)]) *
-                        p.inverse_dx.y +
-                    (w[face_index(ws, x, y, z + 1)] - w[face_index(ws, x, y, z)]) *
-                        p.inverse_dx.z;
-  rhs[index] = -p.density / p.dt * div;
-  const float cx = p.inverse_dx.x * p.inverse_dx.x;
-  const float cy = p.inverse_dx.y * p.inverse_dx.y;
-  const float cz = p.inverse_dx.z * p.inverse_dx.z;
-  float d = 0.0f;
-  if (x > 0 && !face_blocked(p, 0, make_int3(x, y, z)) &&
-      !solid_at(p, x - 1, y, z)) d += cx;
-  if (x + 1 < p.nx && !face_blocked(p, 0, make_int3(x + 1, y, z)) &&
-      !solid_at(p, x + 1, y, z)) d += cx;
-  if (y > 0 && !face_blocked(p, 1, make_int3(x, y, z)) &&
-      !solid_at(p, x, y - 1, z)) d += cy;
-  if (y + 1 < p.ny && !face_blocked(p, 1, make_int3(x, y + 1, z)) &&
-      !solid_at(p, x, y + 1, z)) d += cy;
-  if (z > 0 && !face_blocked(p, 2, make_int3(x, y, z)) &&
-      !solid_at(p, x, y, z - 1)) d += cz;
-  if (z + 1 < p.nz && !face_blocked(p, 2, make_int3(x, y, z + 1)) &&
-      !solid_at(p, x, y, z + 1)) d += cz;
-  diagonal[index] = fmaxf(d, 1.0f);
-  GRID_LOOP_END
-}
-
-__device__ float pressure_matrix_row(const Params p, const int *fluid,
-                                     const float *diagonal, const float *x, const int index)
-{
-  const int z = index / (p.nx * p.ny);
-  const int left = index - z * p.nx * p.ny;
-  const int y = left / p.nx;
-  const int ix = left % p.nx;
-  const float cx = p.inverse_dx.x * p.inverse_dx.x;
-  const float cy = p.inverse_dx.y * p.inverse_dx.y;
-  const float cz = p.inverse_dx.z * p.inverse_dx.z;
-  float value = diagonal[index] * x[index];
-  if (fluid_at(p, fluid, ix - 1, y, z) &&
-      !face_blocked(p, 0, make_int3(ix, y, z))) value -= cx * x[index - 1];
-  if (fluid_at(p, fluid, ix + 1, y, z) &&
-      !face_blocked(p, 0, make_int3(ix + 1, y, z))) value -= cx * x[index + 1];
-  if (fluid_at(p, fluid, ix, y - 1, z) &&
-      !face_blocked(p, 1, make_int3(ix, y, z))) value -= cy * x[index - p.nx];
-  if (fluid_at(p, fluid, ix, y + 1, z) &&
-      !face_blocked(p, 1, make_int3(ix, y + 1, z))) value -= cy * x[index + p.nx];
-  if (fluid_at(p, fluid, ix, y, z - 1) &&
-      !face_blocked(p, 2, make_int3(ix, y, z))) value -= cz * x[index - p.nx * p.ny];
-  if (fluid_at(p, fluid, ix, y, z + 1) &&
-      !face_blocked(p, 2, make_int3(ix, y, z + 1))) value -= cz * x[index + p.nx * p.ny];
-  return value;
-}
-
-__global__ void pcg_initialize(const Params p, const int *fluid,
-                               const int *active, const int *active_count, const float *rhs,
-                               const float *diagonal, const float *pressure, float *r,
-                               float *direction, double *scalars)
-{
-  for (int slot = blockIdx.x * blockDim.x + threadIdx.x; slot < *active_count;
-       slot += blockDim.x * gridDim.x)
-  {
-    const int index = active[slot];
-    const float residual = rhs[index] - pressure_matrix_row(p, fluid, diagonal, pressure, index);
-    const float z = residual / diagonal[index];
-    r[index] = residual;
-    direction[index] = z;
-    atomicAdd(scalars + 0, double(residual) * double(z));
-    atomicAdd(scalars + 2, double(residual) * double(residual));
-    atomicAdd(scalars + 4, double(rhs[index]) * double(rhs[index]));
-  }
-}
-
-__global__ void pcg_matrix_dot(const Params p, const int *fluid,
-                               const int *active, const int *active_count,
-                               const float *diagonal, const float *direction, float *q,
-                               double *denominator)
-{
-  for (int slot = blockIdx.x * blockDim.x + threadIdx.x; slot < *active_count;
-       slot += blockDim.x * gridDim.x)
-  {
-    const int index = active[slot];
-    const float value = pressure_matrix_row(p, fluid, diagonal, direction, index);
-    q[index] = value;
-    atomicAdd(denominator, double(direction[index]) * double(value));
-  }
-}
-
-__global__ void pcg_update(const Params p, const int *active, const int *active_count,
-                           const float *diagonal, float *pressure, float *r,
-                           const float *direction, const float *q, const double *rz,
-                           const double *denominator, double *next_rz, double *next_residual)
-{
-  const double den = *denominator;
-  if (!isfinite(den) || fabs(den) < 1.0e-30) return;
-  const float alpha = float(*rz / den);
-  for (int slot = blockIdx.x * blockDim.x + threadIdx.x; slot < *active_count;
-       slot += blockDim.x * gridDim.x)
-  {
-    const int index = active[slot];
-    pressure[index] += alpha * direction[index];
-    const float residual = r[index] - alpha * q[index];
-    r[index] = residual;
-    const float z = residual / diagonal[index];
-    atomicAdd(next_rz, double(residual) * double(z));
-    atomicAdd(next_residual, double(residual) * double(residual));
-  }
-}
-
-__global__ void pcg_direction_update(const Params p, const int *active, const int *active_count,
-                                     const float *diagonal, const float *r,
-                                     float *direction, const double *rz,
-                                     const double *next_rz)
-{
-  const double current = *rz;
-  const bool valid = isfinite(current) && fabs(current) >= 1.0e-30;
-  const float beta = valid ? float(*next_rz / current) : 0.0f;
-  for (int slot = blockIdx.x * blockDim.x + threadIdx.x; slot < *active_count;
-       slot += blockDim.x * gridDim.x)
-  {
-    const int index = active[slot];
-    direction[index] = valid ? r[index] / diagonal[index] + beta * direction[index] : 0.0f;
-  }
-}
-
-/* Sum of a value over the block, valid in thread 0. */
-__device__ double block_sum(double value)
-{
-  __shared__ double warp_sums[32];
-  for (int offset = 16; offset > 0; offset >>= 1) {
-    value += __shfl_down_sync(0xffffffff, value, offset);
-  }
-  const int lane = threadIdx.x & 31;
-  const int warp = threadIdx.x >> 5;
-  if (lane == 0) warp_sums[warp] = value;
-  __syncthreads();
-  value = 0.0;
-  if (warp == 0) {
-    value = lane < (blockDim.x + 31) / 32 ? warp_sums[lane] : 0.0;
-    for (int offset = 16; offset > 0; offset >>= 1) {
-      value += __shfl_down_sync(0xffffffff, value, offset);
-    }
-  }
-  __syncthreads();
-  return value;
-}
-
-/* Per-solve accumulators of the persistent solver. Reductions are double-buffered by iteration
- * parity so that resetting one never races with adding to the other. Cleared before each solve. */
-struct PersistentPcgState {
-  double initial[4];
-  double reduction[2][3];
-  int separated;
-};
-
-/* Totals over all solves of one frame, read back once at the end. */
-struct PersistentPcgTotals {
-  int iterations;
-  int nonfinite;
-};
-
-/* Turns cells in tension that touch a wall into air; returns whether any cell was released.
- * Cells are marked first (-1 still reads as liquid) and released after a sync, so the result does
- * not depend on thread order. Called by all threads of the cooperative grid. */
-__device__ bool release_wall_tension(const Params p, int *fluid, const int *active,
-                                     const int count, const int first, const int stride,
-                                     float *pressure, PersistentPcgState *state,
-                                     cooperative_groups::grid_group &grid)
-{
-  /* Mark wall cells in tension (-1 still reads as liquid for the neighbors), then release
-   * them after a sync, so the result does not depend on thread order. */
-  int separated = 0;
-  for (int slot = first; slot < count; slot += stride) {
-    const int index = active[slot];
-    if (!fluid[index] || !(pressure[index] < 0.0f)) continue;
-    const int z = index / (p.nx * p.ny);
-    const int rest = index - z * p.nx * p.ny;
-    const int y = rest / p.nx;
-    const int x = rest % p.nx;
-    const bool touches_wall =
-        solid_at(p, x - 1, y, z) || solid_at(p, x + 1, y, z) || solid_at(p, x, y - 1, z) ||
-        solid_at(p, x, y + 1, z) || solid_at(p, x, y, z - 1) || solid_at(p, x, y, z + 1) ||
-        face_blocked(p, 0, make_int3(x, y, z)) || face_blocked(p, 0, make_int3(x + 1, y, z)) ||
-        face_blocked(p, 1, make_int3(x, y, z)) || face_blocked(p, 1, make_int3(x, y + 1, z)) ||
-        face_blocked(p, 2, make_int3(x, y, z)) || face_blocked(p, 2, make_int3(x, y, z + 1));
-    if (touches_wall) {
-      fluid[index] = -1;
-      separated++;
-    }
-  }
-  separated = int(block_sum(double(separated)));
-  if (threadIdx.x == 0 && separated > 0) atomicAdd(&state->separated, separated);
-  grid.sync();
-  if (state->separated == 0) return false;
-  for (int slot = first; slot < count; slot += stride) {
-    const int index = active[slot];
-    if (fluid[index] == -1) {
-      fluid[index] = 0;
-      pressure[index] = 0.0f;
-    }
-  }
-  return true;
-}
-
-/* Bits of the six neighbors (-x, +x, -y, +y, -z, +z) that are liquid and connected through an
- * open face, i.e. the off-diagonal entries of #pressure_matrix_row. */
-__device__ unsigned char pressure_neighbor_mask(const Params p, const int *fluid, const int index)
-{
-  const int z = index / (p.nx * p.ny);
-  const int rest = index - z * p.nx * p.ny;
-  const int y = rest / p.nx;
-  const int x = rest % p.nx;
-  unsigned char mask = 0;
-  if (fluid_at(p, fluid, x - 1, y, z) && !face_blocked(p, 0, make_int3(x, y, z))) mask |= 1;
-  if (fluid_at(p, fluid, x + 1, y, z) && !face_blocked(p, 0, make_int3(x + 1, y, z))) mask |= 2;
-  if (fluid_at(p, fluid, x, y - 1, z) && !face_blocked(p, 1, make_int3(x, y, z))) mask |= 4;
-  if (fluid_at(p, fluid, x, y + 1, z) && !face_blocked(p, 1, make_int3(x, y + 1, z))) mask |= 8;
-  if (fluid_at(p, fluid, x, y, z - 1) && !face_blocked(p, 2, make_int3(x, y, z))) mask |= 16;
-  if (fluid_at(p, fluid, x, y, z + 1) && !face_blocked(p, 2, make_int3(x, y, z + 1))) mask |= 32;
-  return mask;
-}
-
-/* Same value and summation order as #pressure_matrix_row, from a precomputed neighbor mask. */
-__device__ float pressure_matrix_row_masked(const Params p, const float *diagonal, const float *x,
-                                            const int index, const unsigned char mask)
-{
-  const float cx = p.inverse_dx.x * p.inverse_dx.x;
-  const float cy = p.inverse_dx.y * p.inverse_dx.y;
-  const float cz = p.inverse_dx.z * p.inverse_dx.z;
-  const int sy = p.nx, sz = p.nx * p.ny;
-  float value = diagonal[index] * x[index];
-  if (mask & 1) value -= cx * x[index - 1];
-  if (mask & 2) value -= cx * x[index + 1];
-  if (mask & 4) value -= cy * x[index - sy];
-  if (mask & 8) value -= cy * x[index + sy];
-  if (mask & 16) value -= cz * x[index - sz];
-  if (mask & 32) value -= cz * x[index + sz];
-  return value;
-}
-
-/* Jacobi-preconditioned CG in one cooperative launch: the residual of the warm start, the
- * convergence threshold, the iterations and the convergence test all run on the device, so the
- * host never waits for the solver. Neighbor connectivity is computed once per pass.
- * (A single-reduction variant with two instead of three grid syncs per iteration was measured
- * slower: the iteration cost is dominated by memory latency, not by the synchronizations.)
- *
- * Liquid can leave solid walls: the no-penetration condition at a wall only holds as an
- * inequality, so a wall cannot pull liquid back with tension. After a solve, cells with negative
- * pressure (tension) that touch a solid, a closed collider face or the domain boundary become
- * air (p = 0) and the system is solved again, at most `max_passes` times. Interfaces with air
- * need nothing extra, their pressure is already zero. */
-__global__ void pcg_persistent(const Params p, int *fluid, const int *active,
-                               const int *active_count, const float *rhs, const float *diagonal,
-                               float *pressure, float *r, unsigned char *masks, float *direction,
-                               float *q, PersistentPcgState *state, PersistentPcgTotals *totals,
-                               const double tolerance, const int max_iterations,
-                               const int max_passes)
-{
-  namespace cg = cooperative_groups;
-  cg::grid_group grid = cg::this_grid();
-  const int count = *active_count;
-  const int stride = blockDim.x * gridDim.x;
-  const int first = blockIdx.x * blockDim.x + threadIdx.x;
-  const bool leader = blockIdx.x == 0 && threadIdx.x == 0;
-  for (int pass = 0; pass < max_passes; pass++) {
-    if (leader) {
-      for (int k = 0; k < 4; k++) state->initial[k] = 0.0;
-      for (int k = 0; k < 3; k++) state->reduction[0][k] = state->reduction[1][k] = 0.0;
-    }
-    grid.sync();
-    {
-      double rz = 0.0, rr = 0.0, bb = 0.0;
-      for (int slot = first; slot < count; slot += stride) {
-        const int index = active[slot];
-        if (!fluid[index]) continue;
-        /* Each slot stays with the same thread in every loop, so no sync is needed. */
-        const unsigned char mask = pressure_neighbor_mask(p, fluid, index);
-        masks[slot] = mask;
-        const float residual = rhs[index] -
-                               pressure_matrix_row_masked(p, diagonal, pressure, index, mask);
-        const float z = residual / diagonal[index];
-        r[index] = residual;
-        direction[index] = z;
-        rz += double(residual) * double(z);
-        rr += double(residual) * double(residual);
-        bb += double(rhs[index]) * double(rhs[index]);
-      }
-      rz = block_sum(rz);
-      rr = block_sum(rr);
-      bb = block_sum(bb);
-      if (threadIdx.x == 0) {
-        atomicAdd(&state->initial[0], rz);
-        atomicAdd(&state->initial[2], rr);
-        atomicAdd(&state->initial[3], bb);
-      }
-    }
-    grid.sync();
-    double rz = state->initial[0];
-    double residual = state->initial[2];
-    const double target_squared = tolerance * tolerance * fmax(state->initial[3], 1.0e-40);
-    int iteration = 0;
-    if (state->initial[3] <= 1.0e-30) {
-      for (int slot = first; slot < count; slot += stride) {
-        const int index = active[slot];
-        if (fluid[index]) pressure[index] = 0.0f;
-      }
-      residual = 0.0;
-    }
-    while (iteration < max_iterations && residual > target_squared) {
-      const int parity = iteration & 1;
-      if (leader) {
-        state->reduction[parity][1] = 0.0;
-        state->reduction[parity][2] = 0.0;
-      }
-      double partial = 0.0;
-      for (int slot = first; slot < count; slot += stride) {
-        const int index = active[slot];
-        if (!fluid[index]) continue;
-        const float value = pressure_matrix_row_masked(p, diagonal, direction, index,
-                                                       masks[slot]);
-        q[index] = value;
-        partial += double(direction[index]) * double(value);
-      }
-      partial = block_sum(partial);
-      if (threadIdx.x == 0) atomicAdd(&state->reduction[parity][0], partial);
-      grid.sync();
-      const double denominator = state->reduction[parity][0];
-      if (!isfinite(denominator) || fabs(denominator) < 1.0e-30) break;
-      if (leader) state->reduction[1 - parity][0] = 0.0;
-      const float alpha = float(rz / denominator);
-      double partial_rz = 0.0, partial_residual = 0.0;
-      for (int slot = first; slot < count; slot += stride) {
-        const int index = active[slot];
-        if (!fluid[index]) continue;
-        pressure[index] += alpha * direction[index];
-        const float value = r[index] - alpha * q[index];
-        r[index] = value;
-        const float z = value / diagonal[index];
-        partial_rz += double(value) * double(z);
-        partial_residual += double(value) * double(value);
-      }
-      partial_rz = block_sum(partial_rz);
-      partial_residual = block_sum(partial_residual);
-      if (threadIdx.x == 0) {
-        atomicAdd(&state->reduction[parity][1], partial_rz);
-        atomicAdd(&state->reduction[parity][2], partial_residual);
-      }
-      grid.sync();
-      const double next_rz = state->reduction[parity][1];
-      residual = state->reduction[parity][2];
-      const bool valid = isfinite(rz) && fabs(rz) >= 1.0e-30;
-      const float beta = valid ? float(next_rz / rz) : 0.0f;
-      for (int slot = first; slot < count; slot += stride) {
-        const int index = active[slot];
-        if (!fluid[index]) continue;
-        direction[index] = valid ? r[index] / diagonal[index] + beta * direction[index] : 0.0f;
-      }
-      rz = next_rz;
-      iteration++;
-      grid.sync();
-    }
-    if (leader) {
-      totals->iterations += iteration;
-      if (!isfinite(residual) || !isfinite(state->initial[3])) totals->nonfinite = 1;
-      state->separated = 0;
-    }
-    if (pass + 1 == max_passes) break;
-    grid.sync();
-    if (!release_wall_tension(p, fluid, active, count, first, stride, pressure, state, grid)) {
-      break;
-    }
-  }
-}
-
-__global__ void measure_pressure(const Params p, const int *fluid,
-                                 const float *rhs, const float *diagonal,
-                                 const float *pressure, double *residual_squared,
-                                 double *rhs_squared, int *fluid_cells)
-{
-  const int index = blockIdx.x * blockDim.x + threadIdx.x;
-  if (index >= p.nx * p.ny * p.nz || !fluid[index]) return;
-  const int z = index / (p.nx * p.ny);
-  const int left = index - z * p.nx * p.ny;
-  const int y = left / p.nx;
-  const int x = left % p.nx;
-  const float cx = p.inverse_dx.x * p.inverse_dx.x;
-  const float cy = p.inverse_dx.y * p.inverse_dx.y;
-  const float cz = p.inverse_dx.z * p.inverse_dx.z;
-  float ap = diagonal[index] * pressure[index];
-  if (fluid_at(p, fluid, x - 1, y, z) &&
-      !face_blocked(p, 0, make_int3(x, y, z))) ap -= cx * pressure[index - 1];
-  if (fluid_at(p, fluid, x + 1, y, z) &&
-      !face_blocked(p, 0, make_int3(x + 1, y, z))) ap -= cx * pressure[index + 1];
-  if (fluid_at(p, fluid, x, y - 1, z) &&
-      !face_blocked(p, 1, make_int3(x, y, z))) ap -= cy * pressure[index - p.nx];
-  if (fluid_at(p, fluid, x, y + 1, z) &&
-      !face_blocked(p, 1, make_int3(x, y + 1, z))) ap -= cy * pressure[index + p.nx];
-  if (fluid_at(p, fluid, x, y, z - 1) &&
-      !face_blocked(p, 2, make_int3(x, y, z))) ap -= cz * pressure[index - p.nx * p.ny];
-  if (fluid_at(p, fluid, x, y, z + 1) &&
-      !face_blocked(p, 2, make_int3(x, y, z + 1))) ap -= cz * pressure[index + p.nx * p.ny];
-  const double r = double(rhs[index]) - double(ap);
-  atomicAdd(residual_squared, r * r);
-  atomicAdd(rhs_squared, double(rhs[index]) * double(rhs[index]));
-  atomicAdd(fluid_cells, 1);
-}
-
-__global__ void project_faces(const Params p, const int *fluid,
-                              const float *pressure, const int axis, float *values)
-{
-  GRID_LOOP_BEGIN(p, face_size(p, axis), index, c)
-  if (face_blocked(p, axis, c)) continue;
-  if ((axis == 0 && (c.x == 0 || c.x == p.nx)) ||
-      (axis == 1 && (c.y == 0 || c.y == p.ny)) ||
-      (axis == 2 && (c.z == 0 || c.z == p.nz))) {
-    values[index] = 0.0f;
-    continue;
-  }
-  if (!touches_fluid(p, fluid, axis, c)) continue;
-  const int3 lower = make_int3(c.x - (axis == 0), c.y - (axis == 1), c.z - (axis == 2));
-  const float hi = fluid_at(p, fluid, c.x, c.y, c.z) ?
-                   pressure[cell_index(p, c.x, c.y, c.z)] : 0.0f;
-  const float lo = fluid_at(p, fluid, lower.x, lower.y, lower.z) ?
-                   pressure[cell_index(p, lower.x, lower.y, lower.z)] : 0.0f;
-  values[index] -= p.dt / p.density * axis_value(p.inverse_dx, axis) * (hi - lo);
-  GRID_LOOP_END
-}
-
-__device__ float sample_face(const Params p, const float *values, const float3 grid,
-                             const int axis)
-{
-  const int3 size = face_size(p, axis);
-  const float sx = fminf(size.x - 1.0f, fmaxf(0.0f, grid.x - (axis != 0 ? 0.5f : 0.0f)));
-  const float sy = fminf(size.y - 1.0f, fmaxf(0.0f, grid.y - (axis != 1 ? 0.5f : 0.0f)));
-  const float sz = fminf(size.z - 1.0f, fmaxf(0.0f, grid.z - (axis != 2 ? 0.5f : 0.0f)));
-  const int x0 = int(floorf(sx)), y0 = int(floorf(sy)), z0 = int(floorf(sz));
-  const int x1 = min(x0 + 1, size.x - 1), y1 = min(y0 + 1, size.y - 1);
-  const int z1 = min(z0 + 1, size.z - 1);
-  const float fx = sx - x0, fy = sy - y0, fz = sz - z0;
-  float sum = 0.0f;
-  for (int oz = 0; oz < 2; oz++) {
-    const int z = oz ? z1 : z0;
-    const float wz = oz ? fz : 1.0f - fz;
-    for (int oy = 0; oy < 2; oy++) {
-      const int y = oy ? y1 : y0;
-      const float wy = oy ? fy : 1.0f - fy;
-      for (int ox = 0; ox < 2; ox++) {
-        const int x = ox ? x1 : x0;
-        const float wx = ox ? fx : 1.0f - fx;
-        sum += values[face_index(size, x, y, z)] * wx * wy * wz;
-      }
-    }
-  }
-  return sum;
-}
-
-__device__ float3 sample_grid(const Params p, const float3 grid, const float *u,
-                              const float *v, const float *w)
-{
-  return make_float3(sample_face(p, u, grid, 0), sample_face(p, v, grid, 1),
-                     sample_face(p, w, grid, 2));
-}
-
-/* Trilinear collider signed distance from the cell-center samples. The CPU only fills a narrow
- * band around the collider; outside of it the samples are infinite, which reads as "far". */
-__device__ float solid_phi_at(const Params p, const float3 position)
-{
-  const float3 g = grid_position(p, position);
-  const float sx = fminf(p.nx - 1.0f, fmaxf(0.0f, g.x - 0.5f));
-  const float sy = fminf(p.ny - 1.0f, fmaxf(0.0f, g.y - 0.5f));
-  const float sz = fminf(p.nz - 1.0f, fmaxf(0.0f, g.z - 0.5f));
-  const int x0 = int(floorf(sx)), y0 = int(floorf(sy)), z0 = int(floorf(sz));
-  const int x1 = min(x0 + 1, p.nx - 1), y1 = min(y0 + 1, p.ny - 1), z1 = min(z0 + 1, p.nz - 1);
-  const float fx = sx - x0, fy = sy - y0, fz = sz - z0;
-  float sum = 0.0f;
-  for (int oz = 0; oz < 2; oz++) {
-    const float wz = oz ? fz : 1.0f - fz;
-    const int z = oz ? z1 : z0;
-    for (int oy = 0; oy < 2; oy++) {
-      const float wy = oy ? fy : 1.0f - fy;
-      const int y = oy ? y1 : y0;
-      for (int ox = 0; ox < 2; ox++) {
-        const int x = ox ? x1 : x0;
-        const int index = cell_index(p, x, y, z);
-        float phi = p.solid_cell_phi[index];
-        if (!isfinite(phi)) return __int_as_float(0x7f800000); /* +inf: far from the collider. */
-        if (p.solid_cell_normal) {
-          /* Distance to the tangent plane at the sample's closest point. Exact for flat parts of
-           * the collider, and much closer than plain interpolation where it curves. */
-          const float3 n = p.solid_cell_normal[index];
-          phi += n.x * (position.x - (p.origin.x + (x + 0.5f) * p.dx.x)) +
-                 n.y * (position.y - (p.origin.y + (y + 0.5f) * p.dx.y)) +
-                 n.z * (position.z - (p.origin.z + (z + 0.5f) * p.dx.z));
-        }
-        sum += phi * (ox ? fx : 1.0f - fx) * wy * wz;
-      }
-    }
-  }
-  return sum;
-}
-
-/* Interpolated exact normal, when available. Returns false where it is degenerate. */
-__device__ bool solid_sample_normal(const Params p, const float3 position, float3 &r_normal)
-{
-  if (!p.solid_cell_normal) return false;
-  const float3 g = grid_position(p, position);
-  const float sx = fminf(p.nx - 1.0f, fmaxf(0.0f, g.x - 0.5f));
-  const float sy = fminf(p.ny - 1.0f, fmaxf(0.0f, g.y - 0.5f));
-  const float sz = fminf(p.nz - 1.0f, fmaxf(0.0f, g.z - 0.5f));
-  const int x0 = int(floorf(sx)), y0 = int(floorf(sy)), z0 = int(floorf(sz));
-  const int x1 = min(x0 + 1, p.nx - 1), y1 = min(y0 + 1, p.ny - 1), z1 = min(z0 + 1, p.nz - 1);
-  const float fx = sx - x0, fy = sy - y0, fz = sz - z0;
-  float3 sum = make_float3(0.0f, 0.0f, 0.0f);
-  for (int oz = 0; oz < 2; oz++) {
-    const float wz = oz ? fz : 1.0f - fz;
-    for (int oy = 0; oy < 2; oy++) {
-      const float wy = oy ? fy : 1.0f - fy;
-      for (int ox = 0; ox < 2; ox++) {
-        const float w = (ox ? fx : 1.0f - fx) * wy * wz;
-        const float3 n = p.solid_cell_normal[cell_index(p, ox ? x1 : x0, oy ? y1 : y0,
-                                                        oz ? z1 : z0)];
-        sum = make_float3(sum.x + w * n.x, sum.y + w * n.y, sum.z + w * n.z);
-      }
-    }
-  }
-  const float length = sqrtf(sum.x * sum.x + sum.y * sum.y + sum.z * sum.z);
-  if (length < 0.5f) return false;
-  r_normal = make_float3(sum.x / length, sum.y / length, sum.z / length);
-  return true;
-}
-
-__device__ float solid_phi_derivative(const Params p, const float3 position, const float center,
-                                      const float3 offset, const float h)
-{
-  const float plus = solid_phi_at(
-      p, make_float3(position.x + offset.x, position.y + offset.y, position.z + offset.z));
-  const float minus = solid_phi_at(
-      p, make_float3(position.x - offset.x, position.y - offset.y, position.z - offset.z));
-  if (isfinite(plus) && isfinite(minus)) return (plus - minus) / (2.0f * h);
-  if (isfinite(plus)) return (plus - center) / h;
-  if (isfinite(minus)) return (center - minus) / h;
-  return 0.0f;
-}
-
-__device__ float3 solid_normal_at(const Params p, const float3 position)
-{
-  float3 exact;
-  if (solid_sample_normal(p, position, exact)) return exact;
-  const float hx = 0.5f * p.dx.x, hy = 0.5f * p.dx.y, hz = 0.5f * p.dx.z;
-  const float center = solid_phi_at(p, position);
-  const float3 n = make_float3(
-      solid_phi_derivative(p, position, center, make_float3(hx, 0.0f, 0.0f), hx),
-      solid_phi_derivative(p, position, center, make_float3(0.0f, hy, 0.0f), hy),
-      solid_phi_derivative(p, position, center, make_float3(0.0f, 0.0f, hz), hz));
-  const float length = sqrtf(n.x * n.x + n.y * n.y + n.z * n.z);
-  if (length < 1.0e-12f) return make_float3(0.0f, 0.0f, 1.0f);
-  return make_float3(n.x / length, n.y / length, n.z / length);
-}
-
-__device__ float3 lerp_position(const float3 a, const float3 b, const float t)
-{
-  return make_float3(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t);
-}
-
-/* Mirrors #resolve_flip_particle_collision on the CPU, with the exact mesh query replaced by the
- * collider SDF: find the first contact along the substep segment, push the particle out to the
- * margin, remove the inward relative velocity and apply friction to the tangential part. */
-__device__ void collide_particle(const Params p, const float3 old_position, float3 &position,
-                                 float3 &velocity)
-{
-  const float margin = p.collision_margin;
-  float phi = solid_phi_at(p, position);
-  if (!(phi < margin)) {
-    /* Catch thin walls crossed within one substep. */
-    const float3 middle = lerp_position(old_position, position, 0.5f);
-    if (!(solid_phi_at(p, middle) < margin)) return;
-    position = middle;
-    phi = solid_phi_at(p, position);
-  }
-  if (solid_phi_at(p, old_position) > margin) {
-    const float3 end = position;
-    float low = 0.0f, high = 1.0f;
-    for (int iteration = 0; iteration < 8; iteration++) {
-      const float middle = 0.5f * (low + high);
-      if (solid_phi_at(p, lerp_position(old_position, end, middle)) < margin) high = middle;
-      else low = middle;
-    }
-    position = lerp_position(old_position, end, high);
-    phi = solid_phi_at(p, position);
-  }
-  if (!(phi < margin)) return;
-  const float3 n = solid_normal_at(p, position);
-  const float push = margin - phi + fmaxf(1.0e-6f, margin * 0.01f);
-  position = make_float3(position.x + push * n.x, position.y + push * n.y,
-                         position.z + push * n.z);
-  const float3 g = grid_position(p, position);
-  const float3 solid = make_float3(sample_face(p, p.solid_velocity[0], g, 0),
-                                   sample_face(p, p.solid_velocity[1], g, 1),
-                                   sample_face(p, p.solid_velocity[2], g, 2));
-  float3 relative = make_float3(velocity.x - solid.x, velocity.y - solid.y,
-                                velocity.z - solid.z);
-  const float inward = relative.x * n.x + relative.y * n.y + relative.z * n.z;
-  if (inward < 0.0f) {
-    relative = make_float3(relative.x - inward * n.x, relative.y - inward * n.y,
-                           relative.z - inward * n.z);
-  }
-  const float normal_speed = fmaxf(relative.x * n.x + relative.y * n.y + relative.z * n.z, 0.0f);
-  const float keep = 1.0f - p.collision_friction;
-  velocity = make_float3(solid.x + normal_speed * n.x + (relative.x - normal_speed * n.x) * keep,
-                         solid.y + normal_speed * n.y + (relative.y - normal_speed * n.y) * keep,
-                         solid.z + normal_speed * n.z + (relative.z - normal_speed * n.z) * keep);
-}
-
-/* -------------------------------------------------------------------------------------------
- * Reseeding with the rules of the CPU solver (#FlipSolverCore::reseed_and_cull_particles):
- * cull crowded cells by hash order, seed sparse interior fluid cells from the nearest particle,
- * then keep the particle budget by removing hash-ordered particles from cells above the minimum.
- * Arithmetic that decides cells and positions uses round-to-nearest intrinsics to avoid FMA
- * contraction, so it follows the CPU's float operations. */
-
-
-/* Order by (hash, id, index). IDs can repeat (e.g. emitted particles), so like the CPU the
- * particle index breaks remaining ties. */
-__device__ bool hash_order_less(const long long a,
-                                const int index_a,
-                                const long long b,
-                                const int index_b,
-                                const uint32_t salt)
-{
-  const uint32_t ha = cpu_hash_u32(uint32_t(a) ^ salt);
-  const uint32_t hb = cpu_hash_u32(uint32_t(b) ^ salt);
-  if (ha != hb) return ha < hb;
-  if (a != b) return a < b;
-  return index_a < index_b;
-}
-
-__global__ void reseed_sanitize(const Params p, const int n, float3 *positions, float3 *velocities)
-{
-  const int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (i >= n) return;
-  float3 position = positions[i];
-  float3 velocity = velocities[i];
-  const float3 center = make_float3(__fmul_rn(__fadd_rn(p.origin.x, p.domain_max.x), 0.5f),
-                                    __fmul_rn(__fadd_rn(p.origin.y, p.domain_max.y), 0.5f),
-                                    __fmul_rn(__fadd_rn(p.origin.z, p.domain_max.z), 0.5f));
-  if (!isfinite(position.x) || !isfinite(position.y) || !isfinite(position.z)) position = center;
-  if (!isfinite(velocity.x) || !isfinite(velocity.y) || !isfinite(velocity.z)) {
-    velocity = make_float3(0.0f, 0.0f, 0.0f);
-  }
-  const float lower[3] = {__fadd_rn(p.origin.x, p.padding), __fadd_rn(p.origin.y, p.padding),
-                          __fadd_rn(p.origin.z, p.padding)};
-  const float upper[3] = {__fsub_rn(p.domain_max.x, p.padding),
-                          __fsub_rn(p.domain_max.y, p.padding),
-                          __fsub_rn(p.domain_max.z, p.padding)};
-  float *pc[3] = {&position.x, &position.y, &position.z};
-  float *vc[3] = {&velocity.x, &velocity.y, &velocity.z};
-  for (int axis = 0; axis < 3; axis++) {
-    if (*pc[axis] < lower[axis]) {
-      *pc[axis] = lower[axis];
-      if (*vc[axis] < 0.0f) *vc[axis] = 0.0f;
-    }
-    else if (*pc[axis] > upper[axis]) {
-      *pc[axis] = upper[axis];
-      if (*vc[axis] > 0.0f) *vc[axis] = 0.0f;
-    }
-  }
-  positions[i] = position;
-  velocities[i] = velocity;
-}
-
-__global__ void reseed_bin(const Params p, const int n, const float3 *positions, int *keys,
-                           int *index, int *counts, const long long *ids,
-                           unsigned long long *max_id)
-{
-  const int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (i >= n) return;
-  const int3 c = cpu_cell(p, positions[i]);
-  const int cell = cell_index(p, c.x, c.y, c.z);
-  keys[i] = cell;
-  index[i] = i;
-  atomicAdd(counts + cell, 1);
-  atomicMax(max_id, static_cast<unsigned long long>(max(ids[i], 0LL)));
-}
-
-__global__ void reseed_cull(const int n, const int *keys, const long long *ids,
-                            const int *counts, const int *offsets, const int *sorted,
-                            const int max_count, const int target, unsigned char *keep,
-                            int *kept_in_cell, int *culled)
-{
-  const int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (i >= n) return;
-  const int cell = keys[i];
-  bool kept = true;
-  if (counts[cell] > max_count) {
-    int rank = 0;
-    for (int o = offsets[cell]; o < offsets[cell + 1]; o++) {
-      const int j = sorted[o];
-      if (j != i && hash_order_less(ids[j], j, ids[i], i, uint32_t(cell))) rank++;
-    }
-    kept = rank < target;
-  }
-  keep[i] = kept;
-  if (kept) atomicAdd(kept_in_cell + cell, 1);
-  else atomicAdd(culled, 1);
-}
-
-__global__ void reseed_candidates(const Params p, const int *fluid, const int *counts,
-                                  const int *offsets, const int *sorted,
-                                  const float3 *positions, const float3 *velocities,
-                                  const int min_count, const int target, int *candidate_count,
-                                  int *parent, float3 *average_velocity)
-{
-  GRID_LOOP_BEGIN(p, make_int3(p.nx, p.ny, p.nz), cell, c)
-  candidate_count[cell] = 0;
-  parent[cell] = -1;
-  const int count = counts[cell];
-  if (!fluid[cell] || count >= min_count) continue;
-  if (count == 0) {
-    /* Empty cells at the liquid surface are not refilled. */
-    if (!fluid_at(p, fluid, c.x - 1, c.y, c.z) || !fluid_at(p, fluid, c.x + 1, c.y, c.z) ||
-        !fluid_at(p, fluid, c.x, c.y - 1, c.z) || !fluid_at(p, fluid, c.x, c.y + 1, c.z) ||
-        !fluid_at(p, fluid, c.x, c.y, c.z - 1) || !fluid_at(p, fluid, c.x, c.y, c.z + 1))
-    {
-      continue;
-    }
-  }
-  /* #nearest_source_particle: growing cubes, first strictly closer particle wins. */
-  const float3 center = cpu_cell_center(p, c.x, c.y, c.z);
-  int best = -1;
-  float best_distance = __int_as_float(0x7f800000);
-  for (int radius = 0; radius <= 2 && best < 0; radius++) {
-    for (int k = max(0, c.z - radius); k <= min(p.nz - 1, c.z + radius); k++) {
-      for (int j = max(0, c.y - radius); j <= min(p.ny - 1, c.y + radius); j++) {
-        for (int ii = max(0, c.x - radius); ii <= min(p.nx - 1, c.x + radius); ii++) {
-          const int neighbor = cell_index(p, ii, j, k);
-          for (int o = offsets[neighbor]; o < offsets[neighbor + 1]; o++) {
-            const int particle = sorted[o];
-            const float3 q = positions[particle];
-            const float dx = __fsub_rn(q.x, center.x);
-            const float dy = __fsub_rn(q.y, center.y);
-            const float dz = __fsub_rn(q.z, center.z);
-            const float d = __fadd_rn(__fadd_rn(__fmul_rn(dx, dx), __fmul_rn(dy, dy)),
-                                      __fmul_rn(dz, dz));
-            if (d < best_distance) {
-              best_distance = d;
-              best = particle;
-            }
-          }
-        }
-      }
-    }
-  }
-  if (best < 0) continue;
-  parent[cell] = best;
-  candidate_count[cell] = max(0, target - count);
-  float3 sum = make_float3(0.0f, 0.0f, 0.0f);
-  int samples = 0;
-  for (int o = offsets[cell]; o < offsets[cell + 1]; o++) {
-    const float3 v = velocities[sorted[o]];
-    sum = make_float3(__fadd_rn(sum.x, v.x), __fadd_rn(sum.y, v.y), __fadd_rn(sum.z, v.z));
-    samples++;
-  }
-  average_velocity[cell] = samples > 0 ?
-                               make_float3(__fdiv_rn(sum.x, float(samples)),
-                                           __fdiv_rn(sum.y, float(samples)),
-                                           __fdiv_rn(sum.z, float(samples))) :
-                               velocities[best];
-  GRID_LOOP_END
-}
-
-__global__ void reseed_fill_candidates(const Params p, const int *candidate_count,
-                                       const int *candidate_offsets, const int *counts,
-                                       int *candidate_cell, int *candidate_slot)
-{
-  GRID_LOOP_BEGIN(p, make_int3(p.nx, p.ny, p.nz), cell, c)
-  const int start = candidate_offsets[cell];
-  for (int i = 0; i < candidate_count[cell]; i++) {
-    candidate_cell[start + i] = cell;
-    candidate_slot[start + i] = counts[cell] + i;
-  }
-  GRID_LOOP_END
-}
-
-/* Removal order that keeps the particle budget, equal to the CPU's staged selection:
- * stage 0: removable particles (a cell can give up its count above the minimum, candidates
- *          before retained particles, each in cell hash order),
- * stage 1: the remaining candidates, stage 2: the remaining retained particles.
- * Within a stage particles are ordered by (hash(id), id); the particle index breaks ties because
- * the list is first sorted by index. Removing the first `excess` entries of this order removes
- * the same particles as the CPU. */
-__device__ unsigned long long budget_order_key(const int stage, const long long id)
-{
-  const uint32_t h = cpu_hash_u32(uint32_t(id));
-  return (static_cast<unsigned long long>(stage) << 62) |
-         (static_cast<unsigned long long>(h) << 30) |
-         (static_cast<unsigned long long>(uint32_t(id)) & 0x3fffffffULL);
-}
-
-__global__ void reseed_order(const int n, const int candidate_total, const int *keys,
-                             const unsigned char *keep, const long long *ids,
-                             const int *kept_in_cell, const int *candidate_count,
-                             const int *offsets, const int *sorted, const int *candidate_cell,
-                             const int *candidate_offsets, const unsigned long long *max_id,
-                             const int min_count, const bool keep_budget,
-                             unsigned long long *list_keys, int *list_values, int *flags)
-{
-  const int t = blockIdx.x * blockDim.x + threadIdx.x;
-  if (t > n + candidate_total) return;
-  if (t == n + candidate_total) {
-    flags[t] = 0;
-    return;
-  }
-  if (t < n) {
-    const int i = t;
-    flags[t] = keep[i];
-    if (!keep_budget) return;
-    list_values[t] = t;
-    if (!keep[i]) {
-      list_keys[t] = ~0ULL;
-      return;
-    }
-    const int cell = keys[i];
-    const int removable = max(0, kept_in_cell[cell] + candidate_count[cell] - min_count);
-    const int retained_slots = removable - candidate_count[cell];
-    int stage = 2;
-    if (retained_slots > 0) {
-      int rank = 0;
-      for (int o = offsets[cell]; o < offsets[cell + 1]; o++) {
-        const int j = sorted[o];
-        if (j != i && keep[j] && hash_order_less(ids[j], j, ids[i], i, uint32_t(cell))) rank++;
-      }
-      if (rank < retained_slots) stage = 0;
-    }
-    list_keys[t] = budget_order_key(stage, ids[i]);
-    return;
-  }
-  const int g = t - n;
-  flags[t] = 1;
-  if (!keep_budget) return;
-  list_values[t] = t;
-  const int cell = candidate_cell[g];
-  const int removable = max(0, kept_in_cell[cell] + candidate_count[cell] - min_count);
-  const long long next_id = static_cast<long long>(*max_id) + 1;
-  const long long id = next_id + g;
-  int stage = 1;
-  if (removable > 0) {
-    int rank = 0;
-    const int start = candidate_offsets[cell];
-    for (int other = start; other < start + candidate_count[cell]; other++) {
-      if (other != g && hash_order_less(next_id + other, other, id, g, uint32_t(cell))) rank++;
-    }
-    if (rank < removable) stage = 0;
-  }
-  list_keys[t] = budget_order_key(stage, id);
-}
-
-__global__ void reseed_unflag(const int count, const int *values, int *flags)
-{
-  const int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (i < count) flags[values[i]] = 0;
-}
-
-/* Writes survivors: retained particles in their order, then candidates in their order. One
- * exclusive scan over both parts gives the output index directly. */
-__global__ void reseed_write(const Params p, const int n, const int candidate_total,
-                             const int *flags, const int *scan, const float3 *positions,
-                             const float3 *velocities, const long long *ids, const int *sources,
-                             const int *candidate_cell, const int *candidate_slot,
-                             const int *parent, const float3 *average_velocity,
-                             const unsigned long long *max_id, const int retained,
-                             const int *culled, int *totals, float3 *out_positions,
-                             float3 *out_velocities, long long *out_ids, int *out_sources)
-{
-  const int t = blockIdx.x * blockDim.x + threadIdx.x;
-  if (t == 0) {
-    /* Statistics stay on the device until the end of the frame. */
-    const int retained_total = scan[n];
-    totals[0] += scan[n + candidate_total] - retained_total;
-    totals[1] += *culled + (retained - retained_total);
-  }
-  if (t >= n + candidate_total || !flags[t]) return;
-  const int o = scan[t];
-  if (t < n) {
-    out_positions[o] = positions[t];
-    out_velocities[o] = velocities[t];
-    out_ids[o] = ids[t];
-    out_sources[o] = sources[t];
-    return;
-  }
-  const int g = t - n;
-  const int cell = candidate_cell[g];
-  const int slot = candidate_slot[g];
-  const int z = cell / (p.nx * p.ny);
-  const int rest = cell - z * p.nx * p.ny;
-  const int y = rest / p.nx;
-  const int x = rest % p.nx;
-  const float3 cell_min = make_float3(__fadd_rn(p.origin.x, __fmul_rn(float(x), p.dx.x)),
-                                      __fadd_rn(p.origin.y, __fmul_rn(float(y), p.dx.y)),
-                                      __fadd_rn(p.origin.z, __fmul_rn(float(z), p.dx.z)));
-  const float margin = 0.01f * fminf(p.dx.x, fminf(p.dx.y, p.dx.z));
-  const int attempts = p.has_collider ? 8 : 1;
-  float3 spawn = cpu_cell_center(p, x, y, z);
-  for (int attempt = 0; attempt < attempts; attempt++) {
-    const uint32_t seed = uint32_t(slot * 24 + attempt * 3);
-    const float lx = __fadd_rn(0.1f, __fmul_rn(0.8f, cpu_hash_unit(uint32_t(cell), seed)));
-    const float ly = __fadd_rn(0.1f, __fmul_rn(0.8f, cpu_hash_unit(uint32_t(cell), seed + 1)));
-    const float lz = __fadd_rn(0.1f, __fmul_rn(0.8f, cpu_hash_unit(uint32_t(cell), seed + 2)));
-    const float3 candidate = make_float3(__fadd_rn(cell_min.x, __fmul_rn(lx, p.dx.x)),
-                                         __fadd_rn(cell_min.y, __fmul_rn(ly, p.dx.y)),
-                                         __fadd_rn(cell_min.z, __fmul_rn(lz, p.dx.z)));
-    if (!p.has_collider || solid_phi_at(p, candidate) > margin) {
-      spawn = candidate;
-      break;
-    }
-  }
-  out_positions[o] = spawn;
-  out_velocities[o] = average_velocity[cell];
-  out_ids[o] = static_cast<long long>(*max_id) + 1 + g;
-  out_sources[o] = sources[parent[cell]];
-}
-
-
-
-
-
-
-/* Pushes particles that start inside the collider back to its surface. */
-__global__ void resolve_inside_collider(const Params p, const int n, float3 *positions,
-                                        float3 *velocities)
-{
-  const int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (i >= n) return;
-  float3 position = positions[i];
-  float3 velocity = velocities[i];
-  collide_particle(p, position, position, velocity);
-  positions[i] = position;
-  velocities[i] = velocity;
-}
-
-__global__ void grid_to_particles(const Params p, float3 *positions, float3 *velocities,
-                                  const float *u, const float *v, const float *w,
-                                  const float *u_old, const float *v_old, const float *w_old)
-{
-  const int particle = blockIdx.x * blockDim.x + threadIdx.x;
-  if (particle >= p.particles) return;
-  float3 position = positions[particle];
-  const float3 g = grid_position(p, position);
-  const float3 pic = sample_grid(p, g, u, v, w);
-  const float3 old = sample_grid(p, g, u_old, v_old, w_old);
-  const float3 v0 = velocities[particle];
-  float3 velocity = make_float3((1.0f - p.flip_ratio) * pic.x +
-                                   p.flip_ratio * (v0.x + pic.x - old.x),
-                               (1.0f - p.flip_ratio) * pic.y +
-                                   p.flip_ratio * (v0.y + pic.y - old.y),
-                               (1.0f - p.flip_ratio) * pic.z +
-                                   p.flip_ratio * (v0.z + pic.z - old.z));
-  const float3 midpoint = make_float3(position.x + 0.5f * p.dt * pic.x,
-                                      position.y + 0.5f * p.dt * pic.y,
-                                      position.z + 0.5f * p.dt * pic.z);
-  const float3 advect = sample_grid(p, grid_position(p, midpoint), u, v, w);
-  position.x += p.dt * advect.x;
-  position.y += p.dt * advect.y;
-  position.z += p.dt * advect.z;
-  if (p.gpu_collision) {
-    collide_particle(p, positions[particle], position, velocity);
-  }
-  const float3 lo = make_float3(p.origin.x + p.padding, p.origin.y + p.padding,
-                                p.origin.z + p.padding);
-  const float3 hi = make_float3(p.origin.x + p.nx * p.dx.x - p.padding,
-                                p.origin.y + p.ny * p.dx.y - p.padding,
-                                p.origin.z + p.nz * p.dx.z - p.padding);
-  if (position.x < lo.x) { position.x = lo.x; velocity.x = fmaxf(velocity.x, 0.0f); }
-  if (position.y < lo.y) { position.y = lo.y; velocity.y = fmaxf(velocity.y, 0.0f); }
-  if (position.z < lo.z) { position.z = lo.z; velocity.z = fmaxf(velocity.z, 0.0f); }
-  if (position.x > hi.x) { position.x = hi.x; velocity.x = fminf(velocity.x, 0.0f); }
-  if (position.y > hi.y) { position.y = hi.y; velocity.y = fminf(velocity.y, 0.0f); }
-  if (position.z > hi.z) { position.z = hi.z; velocity.z = fminf(velocity.z, 0.0f); }
-  positions[particle] = position;
-  velocities[particle] = velocity;
-}
-
-void set_error(char *error, const size_t error_size, const char *stage, const cudaError_t code)
-{
-  if (error && error_size) std::snprintf(error, error_size, "%s: %s", stage, cudaGetErrorString(code));
-}
-
-}  // namespace
-
-extern "C" bool flip_solver_cuda_run(const float *input_positions,
-                                     const float *input_velocities,
-                                     const int64_t *input_ids,
-                                     const int *input_sources,
-                                     const int particle_count,
-                                     const int nx,
-                                     const int ny,
-                                     const int nz,
-                                     const float *domain_min,
-                                     const float *domain_max,
-                                     const float *gravity,
-                                     const float density,
-                                     const float flip_ratio,
-                                     const float padding,
-                                     const float classification_radius_scale,
-                                     const int extrapolation_layers,
-                                     const int pressure_iterations,
-                                     const float pressure_tolerance,
-                                     const float viscosity,
-                                     const int viscosity_iterations,
-                                     const float viscosity_tolerance,
-                                     const bool reseeding,
-                                     const int target_particles_per_cell,
-                                     const int min_particles_per_cell,
-                                     const int max_particles_per_cell,
-                                     const float substep_dt,
-                                     const int substeps,
-                                     const bool has_collider,
-                                     const bool gpu_particle_collision,
-                                     const float collider_friction,
-                                     const bool host_callback_every_step,
-                                     const uint64_t static_collider_key,
-                                     bool (*host_step_callback)(void *, int, bool,
-                                                                FlipCudaColliderFields *),
-                                     void *host_step_context,
-                                     float *output_positions,
-                                     float *output_velocities,
-                                     int64_t *output_ids,
-                                     int *output_sources,
-                                     double *output_relative_residual,
-                                     int *output_fluid_cells,
-                                     int *output_pressure_iterations,
-                                     int *output_viscosity_iterations,
-                                     double *output_viscosity_residual,
-                                     int *output_reseeded,
-                                     int *output_culled,
-                                     int *output_particle_count,
-                                     char *error,
-                                     const size_t error_size)
-{
-  cudaError_t status = cudaSetDevice(0);
-  if (status != cudaSuccess) { set_error(error, error_size, "CUDA device", status); return false; }
-  StepTimer timer;
-  Params p{};
-  p.nx = nx; p.ny = ny; p.nz = nz; p.particles = particle_count;
-  p.origin = make_float3(domain_min[0], domain_min[1], domain_min[2]);
-  p.domain_max = make_float3(domain_max[0], domain_max[1], domain_max[2]);
-  p.dx = make_float3((domain_max[0] - domain_min[0]) / nx,
-                     (domain_max[1] - domain_min[1]) / ny,
-                     (domain_max[2] - domain_min[2]) / nz);
-  p.inverse_dx = make_float3(1.0f / p.dx.x, 1.0f / p.dx.y, 1.0f / p.dx.z);
-  p.gravity = make_float3(gravity[0], gravity[1], gravity[2]);
-  p.dt = substep_dt; p.density = density; p.flip_ratio = flip_ratio;
-  p.padding = fminf(padding, 0.49f * fminf(p.dx.x, fminf(p.dx.y, p.dx.z)));
-  p.classification_radius = fminf(fmaxf(classification_radius_scale, 0.0f), 1.0f) *
-                            fminf(p.dx.x, fminf(p.dx.y, p.dx.z));
-  p.has_collider = has_collider;
-  p.gpu_collision = has_collider && gpu_particle_collision;
-  /* Larger than the CPU margin (1% of a cell) to absorb the remaining SDF interpolation error.
-   * With tangent-plane distances, 5% of a cell keeps penetration at the CPU level. */
-  p.collision_margin = 0.05f * fminf(p.dx.x, fminf(p.dx.y, p.dx.z));
-  p.collision_friction = fminf(fmaxf(collider_friction, 0.0f), 1.0f);
-  const int cells = nx * ny * nz;
-  Buffer<float3> positions, velocities;
-  Buffer<long long> ids;
-  Buffer<int> sources;
-  /* Reseeding: particles are rebuilt into the second set of arrays, then swapped. */
-  Buffer<float3> positions2, velocities2;
-  Buffer<long long> ids2;
-  Buffer<int> sources2;
-  Buffer<int> bin_keys, bin_keys_sorted, bin_index, bin_sorted;
-  Buffer<int> cell_counts, cell_offsets, kept_in_cell, candidate_count, candidate_offsets;
-  Buffer<int> candidate_parent;
-  Buffer<float3> candidate_velocity;
-  Buffer<unsigned char> keep;
-  Buffer<int> reseed_counters;
-  Buffer<int> reseed_totals;
-  Buffer<unsigned long long> max_id;
-  GrowBuffer<int> candidate_cell, candidate_slot, survive_flags, survive_scan;
-  GrowBuffer<unsigned long long> list_keys, list_keys_sorted;
-  GrowBuffer<int> list_values, list_values_sorted;
-  GrowBuffer<unsigned char> cub_storage;
-  Buffer<int> fluid;
-  Buffer<float> pressure, rhs, diagonal;
-  Buffer<int> pressure_active, pressure_active_count;
-  Buffer<float> pcg_r, pcg_direction, pcg_q;
-  Buffer<unsigned char> pcg_masks;
-  Buffer<double> pcg_scalars;
-  Buffer<PersistentPcgState> pcg_state;
-  Buffer<PersistentPcgTotals> pcg_totals;
-  Buffer<double> residual_squared, rhs_squared;
-  Buffer<int> fluid_count;
-  Buffer<int> tile_flags, tile_list, tile_count_buffer;
-  Face faces[3];
-  ColliderBuffers collider_buffers;
-  const int counts[3] = {(nx + 1) * ny * nz, nx * (ny + 1) * nz, nx * ny * (nz + 1)};
-  /* Tiles also cover the faces at index n on each axis. */
-  p.tile_dims = make_int3(nx / tile_size + 1, ny / tile_size + 1, nz / tile_size + 1);
-  const int total_tiles = p.tile_dims.x * p.tile_dims.y * p.tile_dims.z;
-  p.tiles = nullptr;
-  p.tile_count = nullptr;
-  int grid_blocks = 160;
-  {
-    int device = 0, sm_count = 0;
-    cudaGetDevice(&device);
-    cudaDeviceGetAttribute(&sm_count, cudaDevAttrMultiProcessorCount, device);
-    if (sm_count > 0) grid_blocks = sm_count * 8;
-  }
-  if (!positions.allocate(particle_count) || !velocities.allocate(particle_count) ||
-      (reseeding &&
-       (!ids.allocate(particle_count) || !sources.allocate(particle_count) ||
-        !positions2.allocate(particle_count) || !velocities2.allocate(particle_count) ||
-        !ids2.allocate(particle_count) || !sources2.allocate(particle_count) ||
-        !bin_keys.allocate(particle_count) || !bin_keys_sorted.allocate(particle_count) ||
-        !bin_index.allocate(particle_count) || !bin_sorted.allocate(particle_count) ||
-        !cell_counts.allocate(cells + 1) || !cell_offsets.allocate(cells + 1) ||
-        !kept_in_cell.allocate(cells) || !candidate_count.allocate(cells + 1) ||
-        !candidate_offsets.allocate(cells + 1) || !candidate_parent.allocate(cells) ||
-        !candidate_velocity.allocate(cells) || !keep.allocate(particle_count) ||
-        !reseed_counters.allocate(4) || !reseed_totals.allocate(2) ||
-        !max_id.allocate(1))) ||
-      !fluid.allocate(cells) || !pressure.allocate(cells) ||
-      !pressure_active.allocate(cells) || !pressure_active_count.allocate(1) ||
-      !rhs.allocate(cells) ||
-      !diagonal.allocate(cells) || !residual_squared.allocate(1) ||
-      !rhs_squared.allocate(1) || !fluid_count.allocate(1) ||
-      !tile_flags.allocate(total_tiles) || !tile_list.allocate(total_tiles) ||
-      !tile_count_buffer.allocate(1) ||
-      !pcg_r.allocate(cells) || !pcg_direction.allocate(cells) ||
-      !pcg_q.allocate(cells) || !pcg_masks.allocate(cells) || !pcg_scalars.allocate(6) || !pcg_state.allocate(1) || !pcg_totals.allocate(1) ||
-      !faces[0].allocate(counts[0], viscosity > 1.0e-12f) ||
-      !faces[1].allocate(counts[1], viscosity > 1.0e-12f) ||
-      !faces[2].allocate(counts[2], viscosity > 1.0e-12f) ||
-      (has_collider && !collider_buffers.allocate(cells, counts)))
-  {
-    set_error(error, error_size, "CUDA allocation", cudaGetLastError());
-    return false;
-  }
-  cudaDeviceSynchronize();
-  const auto upload_start = std::chrono::steady_clock::now();
-  status = cudaMemcpy(positions.data, input_positions, particle_count * sizeof(float3),
-                      cudaMemcpyHostToDevice);
-  if (status == cudaSuccess) {
-    status = cudaMemcpy(velocities.data, input_velocities, particle_count * sizeof(float3),
-                        cudaMemcpyHostToDevice);
-  }
-  if (reseeding && status == cudaSuccess) {
-    status = cudaMemcpy(ids.data, input_ids, particle_count * sizeof(int64_t),
-                        cudaMemcpyHostToDevice);
-  }
-  if (reseeding && status == cudaSuccess) {
-    status = cudaMemcpy(sources.data, input_sources, particle_count * sizeof(int),
-                        cudaMemcpyHostToDevice);
-  }
-  if (status != cudaSuccess) { set_error(error, error_size, "CUDA upload", status); return false; }
-  const double upload_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - upload_start).count();
-  if (has_collider) {
-    p.solid_cell_phi = collider_buffers.cell_phi.data;
-    for (int axis = 0; axis < 3; axis++) {
-      p.blocked[axis] = collider_buffers.blocked[axis].data;
-      p.face_solid[axis] = collider_buffers.face_solid[axis].data;
-      cudaMemset(collider_buffers.face_solid[axis].data, 0, counts[axis]);
-      p.solid_velocity[axis] = collider_buffers.velocity[axis].data;
-    }
-  }
-  cudaMemset(pressure.data, 0, cells * sizeof(float));
-  cudaMemset(pcg_totals.data, 0, sizeof(PersistentPcgTotals));
-  if (reseeding) cudaMemset(reseed_totals.data, 0, 2 * sizeof(int));
-  /* Reseeding can lower the particle count (never raise it), so the arrays keep their size. */
-  int n = particle_count;
-  int particle_groups = (n + 255) / 256;
-  int total_seeded = 0;
-  int total_culled = 0;
-  int cell_bits = 1;
-  while ((1 << cell_bits) < cells) cell_bits++;
-  /* Runs a CUB algorithm with a shared, growing temporary storage. */
-  const auto run_cub = [&](auto &&algorithm) -> bool {
-    size_t bytes = 0;
-    if (algorithm(nullptr, bytes) != cudaSuccess) return false;
-    if (!cub_storage.ensure(bytes)) return false;
-    return algorithm(cub_storage.data(), bytes) == cudaSuccess;
-  };
-  /* Sorts the first #count entries of the removal list by key and marks the first #take. */
-  /* One reseeding pass with the CPU rules over the active tiles #pt. One host wait. */
-  const auto reseed_particles = [&](const Params &pt) -> bool {
-    const int target = target_particles_per_cell;
-    const int max_count = max_particles_per_cell;
-    const int min_count = min_particles_per_cell;
-    cudaMemsetAsync(cell_counts.data, 0, (cells + 1) * sizeof(int));
-    cudaMemsetAsync(kept_in_cell.data, 0, cells * sizeof(int));
-    cudaMemsetAsync(candidate_count.data, 0, (cells + 1) * sizeof(int));
-    cudaMemsetAsync(reseed_counters.data, 0, 4 * sizeof(int));
-    cudaMemsetAsync(max_id.data, 0, sizeof(unsigned long long));
-    reseed_bin<<<particle_groups, 256>>>(p, n, positions.data, bin_keys.data, bin_index.data,
-                                         cell_counts.data, ids.data, max_id.data);
-    /* Stable sort: particles of a cell stay in ascending index order, like the CPU bins. */
-    if (!run_cub([&](void *storage, size_t &bytes) {
-          return cub::DeviceRadixSort::SortPairs(storage, bytes, bin_keys.data,
-                                                 bin_keys_sorted.data, bin_index.data,
-                                                 bin_sorted.data, n, 0, cell_bits);
-        }) ||
-        !run_cub([&](void *storage, size_t &bytes) {
-          return cub::DeviceScan::ExclusiveSum(storage, bytes, cell_counts.data,
-                                               cell_offsets.data, cells + 1);
-        }))
-    {
+    if (!this->ensure(count)) {
       return false;
     }
-    reseed_cull<<<particle_groups, 256>>>(n, bin_keys.data, ids.data, cell_counts.data,
-                                          cell_offsets.data, bin_sorted.data, max_count, target,
-                                          keep.data, kept_in_cell.data, reseed_counters.data);
-    /* Fluid cells lie in the active tiles; candidate counts elsewhere stay zero. */
-    reseed_candidates<<<grid_blocks, 256>>>(pt, fluid.data, cell_counts.data, cell_offsets.data,
-                                            bin_sorted.data, positions.data, velocities.data,
-                                            min_count, target, candidate_count.data,
-                                            candidate_parent.data, candidate_velocity.data);
-    if (!run_cub([&](void *storage, size_t &bytes) {
-          return cub::DeviceScan::ExclusiveSum(storage, bytes, candidate_count.data,
-                                               candidate_offsets.data, cells + 1);
-        }))
-    {
+    return cudaMemset(ptr_, 0, count * sizeof(T)) == cudaSuccess;
+  }
+
+  bool upload(const T *src, const size_t count)
+  {
+    if (!this->ensure(count)) {
       return false;
     }
-    /* The only wait of a reseeding pass: candidate and cull counts size the next steps. */
-    cudaMemcpyAsync(reseed_counters.data + 2, candidate_offsets.data + cells, sizeof(int),
-                    cudaMemcpyDeviceToDevice);
-    int counters[3] = {};
-    cudaMemcpy(counters, reseed_counters.data, 3 * sizeof(int), cudaMemcpyDeviceToHost);
-    const int culled = counters[0];
-    const int candidates = counters[2];
-    const int retained = n - culled;
-    const int virtual_count = retained + candidates;
-    const int entries = n + candidates;
-    const bool keep_budget = virtual_count > n;
-    if (!candidate_cell.ensure(candidates) || !candidate_slot.ensure(candidates) ||
-        !survive_flags.ensure(entries + 1) || !survive_scan.ensure(entries + 1) ||
-        (keep_budget && (!list_keys.ensure(entries) || !list_values.ensure(entries) ||
-                         !list_keys_sorted.ensure(entries) ||
-                         !list_values_sorted.ensure(entries))))
+    if (count == 0) {
+      return true;
+    }
+    return cudaMemcpy(ptr_, src, count * sizeof(T), cudaMemcpyHostToDevice) == cudaSuccess;
+  }
+
+  bool download(T *dst, const size_t count) const
+  {
+    if (count == 0) {
+      return true;
+    }
+    return cudaMemcpy(dst, ptr_, count * sizeof(T), cudaMemcpyDeviceToHost) == cudaSuccess;
+  }
+
+  void swap(GrowBuffer<T> &other) noexcept
+  {
+    std::swap(ptr_, other.ptr_);
+    std::swap(cap_, other.cap_);
+    std::swap(bytes_, other.bytes_);
+  }
+
+  T *data() const
+  {
+    return ptr_;
+  }
+  size_t capacity() const
+  {
+    return cap_;
+  }
+};
+
+/** \} */
+
+/* -------------------------------------------------------------------- */
+/** \name Host BVH Builder & GPU Collider Upload / Substep Refit
+ * \{ */
+
+struct GpuMeshColliderState {
+  bool enabled = false;
+  bool animated = false;
+  int num_verts = 0;
+  int num_tris = 0;
+  int num_nodes = 0;
+  float default_thickness = 0.0f;
+  float default_friction = 0.0f;
+  float default_bounce = 0.0f;
+  float default_stick = 0.0f;
+  bool default_kill = false;
+  float3 bounds_min = {0.0f, 0.0f, 0.0f};
+  float3 bounds_max = {0.0f, 0.0f, 0.0f};
+
+  GrowBuffer<float3> prev_verts;
+  GrowBuffer<float3> curr_verts;
+  GrowBuffer<float3> interp_verts;
+  GrowBuffer<float3> vert_vels;
+  GrowBuffer<int3> tris;
+  GrowBuffer<GpuBvhNode> nodes;
+  GrowBuffer<int32_t> refit_flags;
+
+  GrowBuffer<float> tri_friction;
+  GrowBuffer<float> tri_bounce;
+  GrowBuffer<float> tri_stick;
+  GrowBuffer<float> tri_thickness;
+  GrowBuffer<uint8_t> tri_kill;
+
+  bool has_tri_friction = false;
+  bool has_tri_bounce = false;
+  bool has_tri_stick = false;
+  bool has_tri_thickness = false;
+  bool has_tri_kill = false;
+
+  bool build_and_upload(const FlipCudaMeshColliderIO *io, std::string &r_error)
+  {
+    enabled = false;
+    if (io == nullptr || !io->enabled || io->triangles.empty() || io->current_positions.empty()) {
+      return true;
+    }
+    num_verts = int(io->current_positions.size());
+    num_tris = int(io->triangles.size());
+    animated = io->animated && (io->previous_positions.size() == io->current_positions.size());
+    default_thickness = io->default_thickness;
+    default_friction = io->default_friction;
+    default_bounce = io->default_bounce;
+    default_stick = io->default_stick;
+    default_kill = io->default_kill;
+    bounds_min = to_f3(io->bounds_min);
+    bounds_max = to_f3(io->bounds_max);
+
+    /* Build balanced top-down median-split binary BVH on host once per frame. */
+    std::vector<float3> ref_verts(num_verts);
+    for (int i = 0; i < num_verts; ++i) {
+      const float3 c = to_f3(io->current_positions[i]);
+      if (animated) {
+        const float3 p = to_f3(io->previous_positions[i]);
+        ref_verts[i] = vmul(vadd(p, c), 0.5f);
+      }
+      else {
+        ref_verts[i] = c;
+      }
+    }
+
+    std::vector<float3> tri_bmin(num_tris), tri_bmax(num_tris), tri_cent(num_tris);
+    for (int t = 0; t < num_tris; ++t) {
+      const FlipCudaInt3 tri = io->triangles[t];
+      const float3 a = ref_verts[tri.x];
+      const float3 b = ref_verts[tri.y];
+      const float3 c = ref_verts[tri.z];
+      tri_bmin[t] = make_float3(fminf(fminf(a.x, b.x), c.x),
+                                fminf(fminf(a.y, b.y), c.y),
+                                fminf(fminf(a.z, b.z), c.z));
+      tri_bmax[t] = make_float3(fmaxf(fmaxf(a.x, b.x), c.x),
+                                fmaxf(fmaxf(a.y, b.y), c.y),
+                                fmaxf(fmaxf(a.z, b.z), c.z));
+      tri_cent[t] = vmul(vadd(tri_bmin[t], tri_bmax[t]), 0.5f);
+    }
+
+    std::vector<int> order(num_tris);
+    std::iota(order.begin(), order.end(), 0);
+
+    std::vector<GpuBvhNode> host_nodes;
+    host_nodes.reserve(2 * num_tris);
+
+    struct BuildFrame {
+      int start;
+      int end;
+      int parent;
+      int is_right;
+    };
+    std::vector<BuildFrame> stack;
+    stack.push_back({0, num_tris, -1, 0});
+
+    while (!stack.empty()) {
+      const BuildFrame f = stack.back();
+      stack.pop_back();
+
+      const int node_idx = int(host_nodes.size());
+      GpuBvhNode node;
+      node.bmin = make_float3(1e30f, 1e30f, 1e30f);
+      node.bmax = make_float3(-1e30f, -1e30f, -1e30f);
+      node.left = -1;
+      node.right = -1;
+      node.parent = f.parent;
+      node.tri_idx = -1;
+
+      for (int i = f.start; i < f.end; ++i) {
+        const int ti = order[i];
+        node.bmin.x = fminf(node.bmin.x, tri_bmin[ti].x);
+        node.bmin.y = fminf(node.bmin.y, tri_bmin[ti].y);
+        node.bmin.z = fminf(node.bmin.z, tri_bmin[ti].z);
+        node.bmax.x = fmaxf(node.bmax.x, tri_bmax[ti].x);
+        node.bmax.y = fmaxf(node.bmax.y, tri_bmax[ti].y);
+        node.bmax.z = fmaxf(node.bmax.z, tri_bmax[ti].z);
+      }
+
+      if (f.parent >= 0) {
+        if (f.is_right) {
+          host_nodes[f.parent].right = node_idx;
+        }
+        else {
+          host_nodes[f.parent].left = node_idx;
+        }
+      }
+
+      const int count = f.end - f.start;
+      if (count == 1) {
+        node.tri_idx = order[f.start];
+        host_nodes.push_back(node);
+        continue;
+      }
+
+      const float3 ext = vsub(node.bmax, node.bmin);
+      int axis = 0;
+      if (ext.y > ext.x && ext.y >= ext.z) {
+        axis = 1;
+      }
+      else if (ext.z > ext.x && ext.z > ext.y) {
+        axis = 2;
+      }
+      const int mid = f.start + count / 2;
+      std::nth_element(order.begin() + f.start,
+                       order.begin() + mid,
+                       order.begin() + f.end,
+                       [&](const int a, const int b) {
+                         return vcomp(tri_cent[a], axis) < vcomp(tri_cent[b], axis);
+                       });
+
+      host_nodes.push_back(node);
+      stack.push_back({mid, f.end, node_idx, 1});
+      stack.push_back({f.start, mid, node_idx, 0});
+    }
+
+    num_nodes = int(host_nodes.size());
+    if (!nodes.upload(host_nodes.data(), host_nodes.size()) ||
+        !curr_verts.upload(reinterpret_cast<const float3 *>(io->current_positions.data()),
+                           num_verts) ||
+        !interp_verts.upload(reinterpret_cast<const float3 *>(io->current_positions.data()),
+                             num_verts) ||
+        !tris.upload(reinterpret_cast<const int3 *>(io->triangles.data()), num_tris) ||
+        !refit_flags.ensure(num_nodes))
     {
+      r_error = "FLIP CUDA: failed allocating collider BVH buffers";
       return false;
     }
-    if (candidates > 0) {
-      reseed_fill_candidates<<<grid_blocks, 256>>>(pt, candidate_count.data,
-                                                   candidate_offsets.data, cell_counts.data,
-                                                   candidate_cell.data(), candidate_slot.data());
-    }
-    reseed_order<<<(entries + 1 + 255) / 256, 256>>>(
-        n, candidates, bin_keys.data, keep.data, ids.data, kept_in_cell.data,
-        candidate_count.data, cell_offsets.data, bin_sorted.data, candidate_cell.data(),
-        candidate_offsets.data, max_id.data, min_count, keep_budget, list_keys.data(),
-        list_values.data(), survive_flags.data());
-    if (keep_budget) {
-      /* Keep the particle budget: drop the first `excess` entries of the removal order. The
-       * list is in index order, so a stable key sort resolves ties by index like the CPU. */
-      if (!run_cub([&](void *storage, size_t &bytes) {
-            return cub::DeviceRadixSort::SortPairs(storage, bytes, list_keys.data(),
-                                                   list_keys_sorted.data(), list_values.data(),
-                                                   list_values_sorted.data(), entries);
-          }))
+
+    if (animated) {
+      if (!prev_verts.upload(reinterpret_cast<const float3 *>(io->previous_positions.data()),
+                             num_verts))
       {
-        return false;
-      }
-      const int excess = virtual_count - n;
-      reseed_unflag<<<(excess + 255) / 256, 256>>>(excess, list_values_sorted.data(),
-                                                    survive_flags.data());
-    }
-    if (!run_cub([&](void *storage, size_t &bytes) {
-          return cub::DeviceScan::ExclusiveSum(storage, bytes, survive_flags.data(),
-                                               survive_scan.data(), entries + 1);
-        }))
-    {
-      return false;
-    }
-    reseed_write<<<std::max(1, (entries + 255) / 256), 256>>>(
-        p, n, candidates, survive_flags.data(), survive_scan.data(), positions.data,
-        velocities.data, ids.data, sources.data, candidate_cell.data(), candidate_slot.data(),
-        candidate_parent.data, candidate_velocity.data, max_id.data, retained,
-        reseed_counters.data, reseed_totals.data, positions2.data, velocities2.data,
-        ids2.data, sources2.data);
-    std::swap(positions.data, positions2.data);
-    std::swap(velocities.data, velocities2.data);
-    std::swap(ids.data, ids2.data);
-    std::swap(sources.data, sources2.data);
-    /* With the budget kept the count is unchanged, otherwise every particle survives. */
-    n = std::min(n, virtual_count);
-    p.particles = n;
-    particle_groups = std::max(1, (n + 255) / 256);
-    return cudaGetLastError() == cudaSuccess;
-  };
-  const int cell_groups = (cells + 255) / 256;
-  constexpr int pcg_groups = 256;
-  cudaStream_t pcg_stream = nullptr;
-  const auto pcg_iteration = [&](const int iteration) {
-    const int current = iteration & 1;
-    const int next = 1 - current;
-    cudaMemsetAsync(pcg_scalars.data + 5, 0, sizeof(double), pcg_stream);
-    pcg_matrix_dot<<<pcg_groups, 256, 0, pcg_stream>>>(p, fluid.data,
-                                          pressure_active.data, pressure_active_count.data,
-                                          diagonal.data,
-                                          pcg_direction.data, pcg_q.data,
-                                          pcg_scalars.data + 5);
-    cudaMemsetAsync(pcg_scalars.data + next, 0, sizeof(double), pcg_stream);
-    cudaMemsetAsync(pcg_scalars.data + 2 + next, 0, sizeof(double), pcg_stream);
-    pcg_update<<<pcg_groups, 256, 0, pcg_stream>>>(p, pressure_active.data,
-                                     pressure_active_count.data, diagonal.data, pressure.data,
-                                     pcg_r.data, pcg_direction.data, pcg_q.data,
-                                     pcg_scalars.data + current,
-                                     pcg_scalars.data + 5,
-                                     pcg_scalars.data + next,
-                                     pcg_scalars.data + 2 + next);
-    pcg_direction_update<<<pcg_groups, 256, 0, pcg_stream>>>(p, pressure_active.data,
-                                               pressure_active_count.data, diagonal.data,
-                                               pcg_r.data, pcg_direction.data,
-                                               pcg_scalars.data + current,
-                                               pcg_scalars.data + next);
-  };
-  /* Cooperative launches need every block resident at once: size the grid by occupancy. */
-  int persistent_blocks = 0;
-  {
-    int device = 0, cooperative = 0, sm_count = 0, blocks_per_sm = 0;
-    cudaGetDevice(&device);
-    cudaDeviceGetAttribute(&cooperative, cudaDevAttrCooperativeLaunch, device);
-    cudaDeviceGetAttribute(&sm_count, cudaDevAttrMultiProcessorCount, device);
-    if (cooperative &&
-        cudaOccupancyMaxActiveBlocksPerMultiprocessor(&blocks_per_sm, pcg_persistent, 256, 0) ==
-            cudaSuccess)
-    {
-      persistent_blocks = blocks_per_sm * sm_count;
-    }
-    cudaGetLastError();
-  }
-  /* Without cooperative launches, a graph batches the launches of 16 PCG iterations. When
-   * capturing fails, keep solving on the GPU with regular launches. */
-  CapturedGraph pcg_graph;
-  if (persistent_blocks == 0 && pressure_iterations >= 16) {
-    /* Load the kernels before capturing: lazy module loading inside a capture invalidates it. */
-    cudaFuncAttributes attributes;
-    cudaFuncGetAttributes(&attributes, pcg_matrix_dot);
-    cudaFuncGetAttributes(&attributes, pcg_update);
-    cudaFuncGetAttributes(&attributes, pcg_direction_update);
-    cudaDeviceSynchronize();
-    cudaGetLastError();
-    cudaGraph_t graph = nullptr;
-    bool captured = cudaStreamCreateWithFlags(&pcg_stream, cudaStreamNonBlocking) ==
-                    cudaSuccess;
-    if (captured) {
-      /* Thread-local mode: CUDA calls made by other threads must not invalidate the capture. */
-      captured = cudaStreamBeginCapture(pcg_stream, cudaStreamCaptureModeThreadLocal) ==
-                 cudaSuccess;
-      if (captured) {
-        for (int iteration = 0; iteration < 16; iteration++) pcg_iteration(iteration);
-        captured = cudaStreamEndCapture(pcg_stream, &graph) == cudaSuccess && graph != nullptr;
-      }
-      cudaStreamDestroy(pcg_stream);
-      pcg_stream = nullptr;
-    }
-    if (captured) {
-      captured = cudaGraphInstantiate(&pcg_graph.executable, graph, nullptr, nullptr, 0) ==
-                 cudaSuccess;
-    }
-    if (graph) {
-      cudaGraphDestroy(graph);
-    }
-    if (!captured) {
-      pcg_graph.executable = nullptr;
-      /* Clear the non-sticky capture error so later status checks are not affected. */
-      cudaGetLastError();
-      if (std::getenv("BLENDER_FLIP_PROFILE")) {
-        std::fprintf(stderr, "FLIP_CUDA pressure graph capture failed, using plain launches\n");
-      }
-    }
-  }
-  const auto update_face_solid = [&]() {
-    for (int axis = 0; axis < 3; axis++) {
-      compute_face_solid<<<grid_blocks, 256>>>(p, axis, collider_buffers.face_solid[axis].data);
-    }
-  };
-  /* Static collider fields from an earlier frame. */
-  bool collider_cached = false;
-  if (has_collider && static_collider_key != 0) {
-    std::lock_guard lock(DeviceColliderCache::mutex());
-    DeviceColliderCache &cache = DeviceColliderCache::get();
-    if (cache.key == static_collider_key && cache.cells == cells && cache.counts[0] == counts[0] &&
-        cache.counts[1] == counts[1] && cache.counts[2] == counts[2])
-    {
-      cudaMemcpy(collider_buffers.cell_phi.data, cache.cell_phi, cells * sizeof(float),
-                 cudaMemcpyDeviceToDevice);
-      if (cache.has_normal) {
-        cudaMemcpy(collider_buffers.cell_normal.data, cache.cell_normal, cells * sizeof(float3),
-                   cudaMemcpyDeviceToDevice);
-      }
-      for (int axis = 0; axis < 3; axis++) {
-        cudaMemcpy(collider_buffers.blocked[axis].data, cache.blocked[axis], counts[axis],
-                   cudaMemcpyDeviceToDevice);
-        cudaMemcpy(collider_buffers.velocity[axis].data, cache.velocity[axis],
-                   counts[axis] * sizeof(float), cudaMemcpyDeviceToDevice);
-      }
-      p.solid_cell_normal = cache.has_normal ? collider_buffers.cell_normal.data : nullptr;
-      update_face_solid();
-      collider_cached = cudaGetLastError() == cudaSuccess;
-    }
-  }
-  timer.lap(Step::Setup);
-  int total_pressure_iterations = 0;
-  int total_viscosity_iterations = 0;
-  double maximum_viscosity_residual = 0.0;
-  /* Without CPU reseeding or CPU collision, the host only prepares the first substep (collider
-   * fields, particles that start inside the collider); later substeps stay on the device. */
-  const bool host_every_step = host_step_callback != nullptr && host_callback_every_step;
-  for (int step = 0; step < substeps; step++) {
-    if (host_step_callback != nullptr && (host_every_step || (step == 0 && !collider_cached))) {
-      FlipCudaColliderFields fields;
-      if (!host_step_callback(host_step_context, step, false, &fields)) {
-        if (error && error_size) {
-          std::snprintf(error, error_size, "FLIP GPU substep preparation failed");
-        }
-        return false;
-      }
-      if (has_collider && fields.dirty) {
-        status = cudaMemcpy(collider_buffers.cell_phi.data, fields.cell_phi,
-                            cells * sizeof(float), cudaMemcpyHostToDevice);
-        if (status == cudaSuccess && fields.cell_normal) {
-          status = cudaMemcpy(collider_buffers.cell_normal.data, fields.cell_normal,
-                              cells * sizeof(float3), cudaMemcpyHostToDevice);
-        }
-        p.solid_cell_normal = fields.cell_normal ? collider_buffers.cell_normal.data : nullptr;
-        for (int axis = 0; axis < 3 && status == cudaSuccess; axis++) {
-          status = cudaMemcpy(collider_buffers.blocked[axis].data, fields.blocked[axis],
-                              counts[axis] * sizeof(unsigned char), cudaMemcpyHostToDevice);
-          if (status == cudaSuccess) {
-            status = cudaMemcpy(collider_buffers.velocity[axis].data, fields.velocity[axis],
-                                counts[axis] * sizeof(float), cudaMemcpyHostToDevice);
-          }
-        }
-        if (status != cudaSuccess) {
-          set_error(error, error_size, "CUDA collider upload", status);
-          return false;
-        }
-        update_face_solid();
-        if (static_collider_key != 0 && fields.complete) {
-          std::lock_guard lock(DeviceColliderCache::mutex());
-          DeviceColliderCache &cache = DeviceColliderCache::get();
-          if (cache.cells != cells || cache.counts[0] != counts[0] ||
-              cache.counts[1] != counts[1] || cache.counts[2] != counts[2] ||
-              cache.cell_phi == nullptr)
-          {
-            cache.release();
-            bool ok = cudaMalloc(&cache.cell_phi, cells * sizeof(float)) == cudaSuccess &&
-                      cudaMalloc(&cache.cell_normal, cells * sizeof(float3)) == cudaSuccess;
-            for (int axis = 0; axis < 3 && ok; axis++) {
-              ok = cudaMalloc(&cache.blocked[axis], counts[axis]) == cudaSuccess &&
-                   cudaMalloc(&cache.velocity[axis], counts[axis] * sizeof(float)) ==
-                       cudaSuccess;
-            }
-            if (!ok) {
-              cache.release();
-              cudaGetLastError();
-            }
-            cache.cells = ok ? cells : 0;
-            for (int axis = 0; axis < 3; axis++) cache.counts[axis] = ok ? counts[axis] : 0;
-          }
-          if (cache.cell_phi) {
-            cudaMemcpy(cache.cell_phi, collider_buffers.cell_phi.data, cells * sizeof(float),
-                       cudaMemcpyDeviceToDevice);
-            cache.has_normal = fields.cell_normal != nullptr;
-            if (cache.has_normal) {
-              cudaMemcpy(cache.cell_normal, collider_buffers.cell_normal.data,
-                         cells * sizeof(float3), cudaMemcpyDeviceToDevice);
-            }
-            for (int axis = 0; axis < 3; axis++) {
-              cudaMemcpy(cache.blocked[axis], collider_buffers.blocked[axis].data, counts[axis],
-                         cudaMemcpyDeviceToDevice);
-              cudaMemcpy(cache.velocity[axis], collider_buffers.velocity[axis].data,
-                         counts[axis] * sizeof(float), cudaMemcpyDeviceToDevice);
-            }
-            cache.key = static_collider_key;
-          }
-        }
-      }
-      status = cudaMemcpy(positions.data, output_positions, n * sizeof(float3),
-                          cudaMemcpyHostToDevice);
-      if (status == cudaSuccess) {
-        status = cudaMemcpy(velocities.data, output_velocities, n * sizeof(float3),
-                            cudaMemcpyHostToDevice);
-      }
-      if (status != cudaSuccess) {
-        set_error(error, error_size, "CUDA reseed upload", status);
+        r_error = "FLIP CUDA: failed uploading previous collider vertices";
         return false;
       }
     }
-    timer.lap(Step::HostPrepare);
-    /* Like the CPU substep: replace non-finite values and clamp into the domain first. */
-    reseed_sanitize<<<particle_groups, 256>>>(p, n, positions.data, velocities.data);
-    if (step == 0 && collider_cached && p.gpu_collision) {
-      resolve_inside_collider<<<particle_groups, 256>>>(p, n, positions.data, velocities.data);
-    }
-    /* Active tiles: particles plus one tile of margin. Reseeding only adds particles to
-     * existing fluid cells, so the tiles stay valid after it. */
-    Params pt = p;
-    if (extrapolation_layers + 2 <= tile_size) {
-      cudaMemsetAsync(tile_flags.data, 0, total_tiles * sizeof(int));
-      cudaMemsetAsync(tile_count_buffer.data, 0, sizeof(int));
-      mark_tiles<<<particle_groups, 256>>>(p, positions.data, tile_flags.data);
-      collect_tiles<<<(total_tiles + 255) / 256, 256>>>(p, tile_flags.data, tile_list.data,
-                                                         tile_count_buffer.data);
-      pt.tiles = tile_list.data;
-      pt.tile_count = tile_count_buffer.data;
-    }
-    timer.lap(Step::Tiles);
-    const auto classify = [&]() {
-      cudaMemsetAsync(fluid.data, 0, cells * sizeof(int));
-      classify_particles<<<particle_groups, 256>>>(p, positions.data, fluid.data);
-      if (has_collider) {
-        mask_solid_cells<<<grid_blocks, 256>>>(pt, fluid.data);
-      }
-    };
-    classify();
-    timer.lap(Step::Classify);
-    if (reseeding && n >= target_particles_per_cell) {
-      if (!reseed_particles(pt)) {
-        set_error(error, error_size, "CUDA reseeding", cudaGetLastError());
-        return false;
-      }
-      classify();
-    }
-    timer.lap(Step::GpuReseed);
-    /* Grid kernels loop over their elements, so a fixed launch fills the device. */
-    const auto face_groups = [&](const int /*count*/) { return grid_blocks; };
-    const int grid_cell_groups = grid_blocks;
-    const auto extrapolate = [&](Face &f, const int axis, const Params &params) {
-      for (int layer = 0; layer < extrapolation_layers; layer++) {
-        extrapolate_faces<<<grid_blocks, 256>>>(params, axis, f.value.data, f.valid.data,
-                                                f.alternate.data, f.alternate_valid.data);
-        std::swap(f.value.data, f.alternate.data);
-        std::swap(f.valid.data, f.alternate_valid.data);
-      }
-    };
-    for (int axis = 0; axis < 3; axis++) {
-      Face &f = faces[axis];
-      if (pt.tiles) {
-        clear_faces<<<face_groups(f.count), 256>>>(pt, axis, f.value.data, f.weight.data);
-      }
-      else {
-        cudaMemset(f.value.data, 0, f.count * sizeof(float));
-        cudaMemset(f.weight.data, 0, f.count * sizeof(float));
-      }
-      timer.lap(Step::P2GClear);
-      scatter_faces<<<particle_groups, 256>>>(p, positions.data, velocities.data, axis,
-                                               f.value.data, f.weight.data);
-      timer.lap(Step::P2GScatter);
-      normalize_faces<<<face_groups(f.count), 256>>>(pt, axis, f.value.data, f.weight.data,
-                                                      f.valid.data);
-      timer.lap(Step::P2GNormalize);
-      extrapolate(f, axis, pt);
-      timer.lap(Step::Extrapolate);
-      force_and_boundary<<<face_groups(f.count), 256>>>(pt, fluid.data, axis,
-                                                         false, f.value.data);
-      if (pt.tiles) {
-        copy_faces<<<face_groups(f.count), 256>>>(pt, axis, f.value.data, f.old.data);
-      }
-      else {
-        cudaMemcpy(f.old.data, f.value.data, f.count * sizeof(float),
-                   cudaMemcpyDeviceToDevice);
-      }
-      force_and_boundary<<<face_groups(f.count), 256>>>(pt, fluid.data, axis,
-                                                         true, f.value.data);
-      timer.lap(Step::Boundary);
-    }
-    if (viscosity > 1.0e-12f) {
-      for (int axis = 0; axis < 3; axis++) {
-        Face &f = faces[axis];
-        cudaMemset(f.active_count.data, 0, sizeof(int));
-        collect_viscosity_faces<<<face_groups(f.count), 256>>>(
-            pt, fluid.data, axis, f.active.data, f.active_count.data);
-        int active_count = 0;
-        status = cudaMemcpy(&active_count, f.active_count.data, sizeof(int),
-                            cudaMemcpyDeviceToHost);
-        if (status != cudaSuccess) {
-          set_error(error, error_size, "CUDA viscosity face collection", status);
-          return false;
-        }
-        if (active_count == 0) continue;
-        cudaMemcpy(f.weight.data, f.value.data, f.count * sizeof(float),
-                   cudaMemcpyDeviceToDevice);
-        cudaMemcpy(f.alternate.data, f.value.data, f.count * sizeof(float),
-                   cudaMemcpyDeviceToDevice);
-        double relative_residual = 1.0;
-        int iteration = 0;
-        while (iteration < viscosity_iterations && relative_residual > viscosity_tolerance) {
-          const int batch_end = std::min(iteration + 8, viscosity_iterations);
-          for (; iteration < batch_end; iteration++) {
-            viscosity_jacobi<<<(active_count + 255) / 256, 256>>>(
-                p, fluid.data, axis, f.active.data, active_count, viscosity,
-                f.weight.data, f.value.data, f.alternate.data);
-            std::swap(f.value.data, f.alternate.data);
-          }
-          cudaMemset(residual_squared.data, 0, sizeof(double));
-          cudaMemset(rhs_squared.data, 0, sizeof(double));
-          measure_viscosity<<<(active_count + 255) / 256, 256>>>(
-              p, fluid.data, axis, f.active.data, active_count, viscosity,
-              f.weight.data, f.value.data, residual_squared.data, rhs_squared.data);
-          double squared[2];
-          status = cudaMemcpy(&squared[0], residual_squared.data, sizeof(double),
-                              cudaMemcpyDeviceToHost);
-          if (status == cudaSuccess) {
-            status = cudaMemcpy(&squared[1], rhs_squared.data, sizeof(double),
-                                cudaMemcpyDeviceToHost);
-          }
-          if (status != cudaSuccess || !std::isfinite(squared[0]) ||
-              !std::isfinite(squared[1])) {
-            if (status != cudaSuccess) set_error(error, error_size, "CUDA viscosity measurement", status);
-            else if (error && error_size) std::snprintf(error, error_size, "CUDA viscosity residual is nonfinite");
-            return false;
-          }
-          relative_residual = std::sqrt(squared[0] / std::max(squared[1], 1.0e-40));
-        }
-        total_viscosity_iterations += iteration;
-        maximum_viscosity_residual = std::max(maximum_viscosity_residual, relative_residual);
-        force_and_boundary<<<face_groups(f.count), 256>>>(pt, fluid.data, axis,
-                                                             false, f.value.data);
-      }
-    }
-    timer.lap(Step::Viscosity);
-    pressure_rhs<<<grid_cell_groups, 256>>>(pt, fluid.data, faces[0].value.data,
-        faces[1].value.data, faces[2].value.data, rhs.data, diagonal.data);
-    /* Liquid cells in index order: neighboring rows stay close in memory during the solve. */
-    if (!run_cub([&](void *storage, size_t &bytes) {
-          return cub::DeviceSelect::Flagged(storage, bytes, cub::CountingInputIterator<int>(0),
-                                            fluid.data, pressure_active.data,
-                                            pressure_active_count.data, cells);
-        }))
-    {
-      set_error(error, error_size, "CUDA liquid cell list", cudaGetLastError());
-      return false;
-    }
-    int iteration = 0;
-    if (persistent_blocks > 0) {
-      /* Enqueue only: the solve checks convergence itself and the host does not wait. */
-      timer.lap(Step::PressureSetup);
-      cudaMemsetAsync(pcg_state.data, 0, sizeof(PersistentPcgState));
-      Params kernel_params = p;
-      int *fluid_arg = fluid.data;
-      const int *active_arg = pressure_active.data;
-      const int *active_count_arg = pressure_active_count.data;
-      const float *rhs_arg = rhs.data;
-      const float *diagonal_arg = diagonal.data;
-      float *pressure_arg = pressure.data;
-      float *r_arg = pcg_r.data;
-      unsigned char *masks_arg = pcg_masks.data;
-      float *direction_arg = pcg_direction.data;
-      float *q_arg = pcg_q.data;
-      PersistentPcgState *state_arg = pcg_state.data;
-      PersistentPcgTotals *totals_arg = pcg_totals.data;
-      double tolerance_arg = pressure_tolerance;
-      int max_arg = pressure_iterations;
-      /* The first solve plus up to two passes that release cells in tension. */
-      int passes_arg = 3;
-      void *args[] = {&kernel_params, &fluid_arg, &active_arg, &active_count_arg, &rhs_arg,
-                      &diagonal_arg, &pressure_arg, &r_arg, &masks_arg, &direction_arg,
-                      &q_arg, &state_arg, &totals_arg, &tolerance_arg, &max_arg, &passes_arg};
-      status = cudaLaunchCooperativeKernel((const void *)pcg_persistent, dim3(persistent_blocks),
-                                           dim3(256), args, 0, nullptr);
-      if (status != cudaSuccess) {
-        set_error(error, error_size, "CUDA persistent pressure solve", status);
+    if (io->vertex_velocities.size() == io->current_positions.size()) {
+      if (!vert_vels.upload(reinterpret_cast<const float3 *>(io->vertex_velocities.data()),
+                            num_verts))
+      {
+        r_error = "FLIP CUDA: failed uploading collider vertex velocities";
         return false;
       }
     }
     else {
-      cudaMemset(pcg_scalars.data, 0, 6 * sizeof(double));
-      pcg_initialize<<<pcg_groups, 256>>>(p, fluid.data, pressure_active.data,
-                                            pressure_active_count.data, rhs.data, diagonal.data,
-                                            pressure.data, pcg_r.data,
-                                            pcg_direction.data, pcg_scalars.data);
-      double initial_norms[3] = {};
-      cudaMemcpy(initial_norms, pcg_scalars.data + 2, 3 * sizeof(double),
-                 cudaMemcpyDeviceToHost);
-      double residual_squared_host = initial_norms[0];
-      const double rhs_squared_host = initial_norms[2];
-      if (!std::isfinite(residual_squared_host) || !std::isfinite(rhs_squared_host)) {
-        if (error && error_size) std::snprintf(error, error_size, "CUDA pressure initialized with nonfinite residual");
+      if (!vert_vels.zero(num_verts)) {
+        r_error = "FLIP CUDA: failed zeroing collider vertex velocities";
         return false;
       }
-      const double target_squared = double(pressure_tolerance) * pressure_tolerance *
-                                    fmax(rhs_squared_host, 1.0e-40);
-      timer.lap(Step::PressureSetup);
-      while (iteration < pressure_iterations && residual_squared_host > target_squared)
-      {
-        const int batch_end = std::min(iteration + 16, pressure_iterations);
-        if (pcg_graph.executable && batch_end - iteration == 16) {
-          status = cudaGraphLaunch(pcg_graph.executable, nullptr);
-          if (status != cudaSuccess) {
-            set_error(error, error_size, "CUDA pressure graph launch", status);
-            return false;
-          }
-          iteration = batch_end;
-        }
-        else {
-          for (; iteration < batch_end; iteration++) pcg_iteration(iteration);
-        }
-        cudaMemcpy(&residual_squared_host, pcg_scalars.data + 2 + (iteration & 1),
-                   sizeof(double), cudaMemcpyDeviceToHost);
-        if (!std::isfinite(residual_squared_host)) {
-          if (error && error_size) std::snprintf(error, error_size, "CUDA pressure produced nonfinite residual");
+    }
+
+    has_tri_friction = (int(io->tri_friction.size()) == num_tris);
+    has_tri_bounce = (int(io->tri_bounce.size()) == num_tris);
+    has_tri_stick = (int(io->tri_stick.size()) == num_tris);
+    has_tri_thickness = (int(io->tri_thickness.size()) == num_tris);
+    has_tri_kill = (int(io->tri_kill.size()) == num_tris);
+
+    if (has_tri_friction && !tri_friction.upload(io->tri_friction.data(), num_tris)) return false;
+    if (has_tri_bounce && !tri_bounce.upload(io->tri_bounce.data(), num_tris)) return false;
+    if (has_tri_stick && !tri_stick.upload(io->tri_stick.data(), num_tris)) return false;
+    if (has_tri_thickness && !tri_thickness.upload(io->tri_thickness.data(), num_tris))
+      return false;
+    if (has_tri_kill && !tri_kill.upload(io->tri_kill.data(), num_tris)) return false;
+
+    /* Ensure tight root AABB matches initial vertices. */
+    if (num_nodes > 0) {
+      k_bvh_refit_leaves<<<grid_blocks(num_nodes), 256>>>(
+          nodes.data(), interp_verts.data(), tris.data(), num_nodes, refit_flags.data());
+      k_bvh_refit_bottom_up<<<grid_blocks(num_nodes), 256>>>(
+          nodes.data(), num_nodes, refit_flags.data());
+    }
+    enabled = true;
+    return check_cuda(cudaGetLastError(), "collider BVH upload", r_error);
+  }
+
+  bool update_substep(const float alpha, std::string &r_error)
+  {
+    if (!enabled || !animated) {
+      return true;
+    }
+    const float a = fclamp(alpha, 0.0f, 1.0f);
+    k_interp_collider_verts<<<grid_blocks(num_verts), 256>>>(
+        prev_verts.data(), curr_verts.data(), interp_verts.data(), num_verts, a);
+    k_bvh_refit_leaves<<<grid_blocks(num_nodes), 256>>>(
+        nodes.data(), interp_verts.data(), tris.data(), num_nodes, refit_flags.data());
+    k_bvh_refit_bottom_up<<<grid_blocks(num_nodes), 256>>>(
+        nodes.data(), num_nodes, refit_flags.data());
+
+    /* Update root bounds from node 0 for conservative tile culling. */
+    GpuBvhNode root;
+    if (cudaMemcpy(&root, nodes.data(), sizeof(GpuBvhNode), cudaMemcpyDeviceToHost) == cudaSuccess) {
+      const float pad = default_thickness + 1.0e-3f;
+      bounds_min = vsub(root.bmin, make_float3(pad, pad, pad));
+      bounds_max = vadd(root.bmax, make_float3(pad, pad, pad));
+    }
+    return check_cuda(cudaGetLastError(), "collider BVH refit", r_error);
+  }
+
+  GpuMeshColliderView view() const
+  {
+    GpuMeshColliderView v;
+    v.enabled = enabled;
+    v.num_nodes = num_nodes;
+    v.num_tris = num_tris;
+    v.num_verts = num_verts;
+    v.default_thickness = default_thickness;
+    v.default_friction = default_friction;
+    v.default_bounce = default_bounce;
+    v.default_stick = default_stick;
+    v.default_kill = default_kill;
+    v.bounds_min = bounds_min;
+    v.bounds_max = bounds_max;
+    v.nodes = nodes.data();
+    v.verts = interp_verts.data();
+    v.vert_vels = vert_vels.data();
+    v.tris = tris.data();
+    v.tri_friction = has_tri_friction ? tri_friction.data() : nullptr;
+    v.tri_bounce = has_tri_bounce ? tri_bounce.data() : nullptr;
+    v.tri_stick = has_tri_stick ? tri_stick.data() : nullptr;
+    v.tri_thickness = has_tri_thickness ? tri_thickness.data() : nullptr;
+    v.tri_kill = has_tri_kill ? tri_kill.data() : nullptr;
+    return v;
+  }
+};
+
+/** \} */
+
+/* -------------------------------------------------------------------- */
+/** \name GPU Static Input VDB Grid, Dynamic Particle SoA & Sparse MAC Tile Grid
+ * \{ */
+
+struct GpuPairedFloatGrid {
+  std::string name;
+  GrowBuffer<float> data;
+  GrowBuffer<float> temp;
+  GrowBuffer<float> weight;
+  GrowBuffer<float> prev_data;
+};
+
+struct GpuPairedVec3Grid {
+  std::string name;
+  GrowBuffer<float3> data;
+  GrowBuffer<float3> temp;
+  GrowBuffer<float> num_x, num_y, num_z, weight;
+  GrowBuffer<float3> prev_data;
+};
+
+/** Immutable input VDB tile table uploaded once per frame for O(1) VRAM tile lookups. */
+struct GpuInputVdbGrid {
+  DeviceGridTopo topo;
+  GrowBuffer<int3> tile_coords;
+  GrowBuffer<uint64_t> hash_keys;
+  GrowBuffer<int32_t> hash_ids;
+
+  GrowBuffer<float> phi_surface;
+  GrowBuffer<float> vel_u, vel_v, vel_w;
+  GrowBuffer<float> pressure;
+
+  GrowBuffer<float> phi_domain;
+  GrowBuffer<float> phi_solid_vdb;
+  GrowBuffer<float3> solid_vel_vdb;
+  GrowBuffer<float> phi_source;
+  GrowBuffer<float> phi_sink;
+  GrowBuffer<float> phi_velsurface;
+  GrowBuffer<float> phi_guidingsurface;
+  GrowBuffer<float> phi_pressuresurface;
+  GrowBuffer<float3> boundary_vel;
+  GrowBuffer<float> boundary_pressure;
+  GrowBuffer<float3> force_vec;
+
+  std::vector<GrowBuffer<float>> paired_scalar_in;
+  std::vector<GrowBuffer<float3>> paired_vec3_in;
+
+  bool has_surface = false;
+  bool has_vel = false;
+  bool has_pressure = false;
+  bool has_domain = false;
+  bool has_solid_vdb = false;
+  bool has_solid_vel_vdb = false;
+  bool has_source = false;
+  bool has_sink = false;
+  bool has_velsurface = false;
+  bool has_guidingsurface = false;
+  bool has_pressuresurface = false;
+  bool has_boundary_vel = false;
+  bool has_boundary_pressure = false;
+  bool has_force = false;
+
+  bool upload(const FlipCudaSparseTilesIO *in,
+              const FlipCudaSolverConfig &cfg,
+              const float sdf_bg,
+              std::string &r_error)
+  {
+    topo.num_tiles = 0;
+    topo.hash_mask = 0;
+    topo.dx = cfg.dx;
+    topo.inv_dx = 1.0f / cfg.dx;
+    topo.origin = to_f3(cfg.origin);
+    topo.sdf_background = sdf_bg;
+    if (in == nullptr || in->tile_coords.empty()) {
+      return true;
+    }
+
+    const int nt = int(in->tile_coords.size());
+    const size_t nvox = size_t(nt) * TILE_VOXELS;
+    const uint32_t hcap = next_pow2_u32(std::max<uint32_t>(16u, uint32_t(nt) * 4u));
+
+    std::vector<uint64_t> hkeys(hcap, EMPTY_TILE_KEY);
+    std::vector<int32_t> hids(hcap, -1);
+    for (int tid = 0; tid < nt; ++tid) {
+      const FlipCudaInt3 tc = in->tile_coords[tid];
+      const uint64_t key = pack_tile_key(tc.x, tc.y, tc.z);
+      uint32_t slot = uint32_t(hash_tile_key(key)) & (hcap - 1u);
+      while (hkeys[slot] != EMPTY_TILE_KEY && hkeys[slot] != key) {
+        slot = (slot + 1u) & (hcap - 1u);
+      }
+      hkeys[slot] = key;
+      hids[slot] = tid;
+    }
+
+    if (!tile_coords.upload(reinterpret_cast<const int3 *>(in->tile_coords.data()), nt) ||
+        !hash_keys.upload(hkeys.data(), hcap) || !hash_ids.upload(hids.data(), hcap))
+    {
+      r_error = "FLIP CUDA: failed uploading input VDB tile hash table";
+      return false;
+    }
+
+    topo.num_tiles = nt;
+    topo.hash_mask = hcap - 1u;
+    topo.tile_coords = tile_coords.data();
+    topo.hash_keys = hash_keys.data();
+    topo.hash_tile_ids = hash_ids.data();
+
+    auto up_f = [&](const std::vector<float> &src, GrowBuffer<float> &dst, bool &flag) -> bool {
+      flag = (src.size() == nvox);
+      return !flag || dst.upload(src.data(), nvox);
+    };
+    auto up_v3 = [&](const std::vector<FlipCudaVec3> &src,
+                     GrowBuffer<float3> &dst,
+                     bool &flag) -> bool {
+      flag = (src.size() == nvox);
+      return !flag || dst.upload(reinterpret_cast<const float3 *>(src.data()), nvox);
+    };
+
+    if (!up_f(in->phi_surface, phi_surface, has_surface) ||
+        !up_f(in->vel_u, vel_u, has_vel) ||
+        (has_vel && (!vel_v.upload(in->vel_v.data(), nvox) ||
+                     !vel_w.upload(in->vel_w.data(), nvox))) ||
+        !up_f(in->pressure, pressure, has_pressure) ||
+        !up_f(in->phi_domain, phi_domain, has_domain) ||
+        !up_f(in->phi_solid_vdb, phi_solid_vdb, has_solid_vdb) ||
+        !up_v3(in->solid_vel_vdb, solid_vel_vdb, has_solid_vel_vdb) ||
+        !up_f(in->phi_source, phi_source, has_source) ||
+        !up_f(in->phi_sink, phi_sink, has_sink) ||
+        !up_f(in->phi_velsurface, phi_velsurface, has_velsurface) ||
+        !up_f(in->phi_guidingsurface, phi_guidingsurface, has_guidingsurface) ||
+        !up_f(in->phi_pressuresurface, phi_pressuresurface, has_pressuresurface) ||
+        !up_v3(in->boundary_vel, boundary_vel, has_boundary_vel) ||
+        !up_f(in->boundary_pressure, boundary_pressure, has_boundary_pressure) ||
+        !up_v3(in->force_vec, force_vec, has_force))
+    {
+      r_error = "FLIP CUDA: failed uploading input VDB tile payloads";
+      return false;
+    }
+
+    paired_scalar_in.resize(in->paired_scalar_tiles.size());
+    for (size_t i = 0; i < in->paired_scalar_tiles.size(); ++i) {
+      if (in->paired_scalar_tiles[i].values.size() == nvox) {
+        if (!paired_scalar_in[i].upload(in->paired_scalar_tiles[i].values.data(), nvox)) {
+          r_error = "FLIP CUDA: failed uploading paired scalar VDB tile";
           return false;
         }
       }
     }
-    total_pressure_iterations += iteration;
-    if (timer.enabled) {
-      int active_tiles_host = 0, fluid_cells_host = 0;
-      cudaMemcpy(&active_tiles_host, tile_count_buffer.data, sizeof(int), cudaMemcpyDeviceToHost);
-      cudaMemcpy(&fluid_cells_host, pressure_active_count.data, sizeof(int),
-                 cudaMemcpyDeviceToHost);
-      timer.note_tiles(active_tiles_host, total_tiles, fluid_cells_host);
-    }
-    timer.lap(Step::PressurePcg);
-    for (int axis = 0; axis < 3; axis++) {
-      Face &f = faces[axis];
-      project_faces<<<face_groups(f.count), 256>>>(pt, fluid.data, pressure.data,
-                                                     axis, f.value.data);
-      extrapolate(f, axis, pt);
-      force_and_boundary<<<face_groups(f.count), 256>>>(pt, fluid.data, axis,
-                                                         false, f.value.data);
-    }
-    timer.lap(Step::Project);
-    grid_to_particles<<<particle_groups, 256>>>(p, positions.data, velocities.data,
-       faces[0].value.data, faces[1].value.data, faces[2].value.data,
-       faces[0].old.data, faces[1].old.data, faces[2].old.data);
-    timer.lap(Step::G2P);
-    if (host_every_step) {
-      status = cudaMemcpy(output_positions, positions.data, n * sizeof(float3),
-                          cudaMemcpyDeviceToHost);
-      if (status == cudaSuccess) {
-        status = cudaMemcpy(output_velocities, velocities.data, n * sizeof(float3),
-                            cudaMemcpyDeviceToHost);
+    paired_vec3_in.resize(in->paired_vec3_tiles.size());
+    for (size_t i = 0; i < in->paired_vec3_tiles.size(); ++i) {
+      if (in->paired_vec3_tiles[i].values.size() == nvox) {
+        if (!paired_vec3_in[i].upload(
+                reinterpret_cast<const float3 *>(in->paired_vec3_tiles[i].values.data()), nvox))
+        {
+          r_error = "FLIP CUDA: failed uploading paired vec3 VDB tile";
+          return false;
+        }
       }
-      if (status != cudaSuccess) {
-        set_error(error, error_size, "CUDA substep download", status);
-        return false;
-      }
-      if (!host_step_callback(host_step_context, step, true, nullptr)) {
-        if (error && error_size) std::snprintf(error, error_size, "FLIP GPU particle collision failed");
-        return false;
-      }
-      timer.lap(Step::HostAfter);
     }
+    return true;
   }
-  cudaMemset(residual_squared.data, 0, sizeof(double));
-  cudaMemset(rhs_squared.data, 0, sizeof(double));
-  cudaMemset(fluid_count.data, 0, sizeof(int));
-  measure_pressure<<<cell_groups, 256>>>(p, fluid.data, rhs.data, diagonal.data,
-                                         pressure.data, residual_squared.data,
-                                         rhs_squared.data, fluid_count.data);
-  status = cudaDeviceSynchronize();
-  if (status != cudaSuccess) { set_error(error, error_size, "CUDA solve", status); return false; }
-  double residual_sum = 0.0, rhs_sum = 0.0;
-  int final_fluid_cells = 0;
-  cudaMemcpy(&residual_sum, residual_squared.data, sizeof(double), cudaMemcpyDeviceToHost);
-  cudaMemcpy(&rhs_sum, rhs_squared.data, sizeof(double), cudaMemcpyDeviceToHost);
-  cudaMemcpy(&final_fluid_cells, fluid_count.data, sizeof(int), cudaMemcpyDeviceToHost);
-  if (!std::isfinite(residual_sum) || !std::isfinite(rhs_sum)) {
-    if (error && error_size) std::snprintf(error, error_size, "CUDA pressure measurement is nonfinite");
+};
+
+struct GpuParticleBuffers {
+  int count = 0;
+  GrowBuffer<float3> pos;
+  GrowBuffer<float3> vel;
+  GrowBuffer<float3> vel_ballistic;
+  GrowBuffer<int64_t> id;
+  GrowBuffer<int32_t> source_index;
+
+  GrowBuffer<float3> apic_cx;
+  GrowBuffer<float3> apic_cy;
+  GrowBuffer<float3> apic_cz;
+
+  GrowBuffer<float> radius;
+  GrowBuffer<float> age;
+  GrowBuffer<float> life;
+  GrowBuffer<float> vorticity;
+  GrowBuffer<float> viscosity;
+  GrowBuffer<float> density;
+  GrowBuffer<float> divergence;
+  GrowBuffer<float> droplet;
+  GrowBuffer<float> underresolved;
+  GrowBuffer<float> ballistic;
+  GrowBuffer<float3> rest;
+  GrowBuffer<float3> rest2;
+
+  GrowBuffer<uint8_t> sourced;
+  GrowBuffer<uint8_t> alive;
+
+  std::vector<GrowBuffer<float>> paired_floats;
+  std::vector<GrowBuffer<float3>> paired_vec3s;
+
+  bool use_apic = false;
+  bool use_age = false;
+  bool use_vorticity = false;
+  bool use_viscosity = false;
+  bool use_density = false;
+  bool use_divergence = false;
+  bool use_droplet = false;
+  bool use_ballistic = false;
+  bool use_rest = false;
+  bool use_dual_rest = false;
+
+  bool ensure_all(const size_t cap, const size_t num_pf, const size_t num_pv3)
+  {
+    bool ok = pos.ensure(cap) && vel.ensure(cap) && vel_ballistic.ensure(cap) && id.ensure(cap) &&
+              source_index.ensure(cap) && radius.ensure(cap) && underresolved.ensure(cap) &&
+              sourced.ensure(cap) && alive.ensure(cap);
+    if (use_apic) ok = ok && apic_cx.ensure(cap) && apic_cy.ensure(cap) && apic_cz.ensure(cap);
+    if (use_age) ok = ok && age.ensure(cap) && life.ensure(cap);
+    if (use_vorticity) ok = ok && vorticity.ensure(cap);
+    if (use_viscosity) ok = ok && viscosity.ensure(cap);
+    if (use_density) ok = ok && density.ensure(cap);
+    if (use_divergence) ok = ok && divergence.ensure(cap);
+    if (use_droplet) ok = ok && droplet.ensure(cap);
+    if (use_ballistic) ok = ok && ballistic.ensure(cap);
+    if (use_rest) ok = ok && rest.ensure(cap);
+    if (use_rest && use_dual_rest) ok = ok && rest2.ensure(cap);
+
+    paired_floats.resize(num_pf);
+    for (size_t i = 0; i < num_pf; ++i) {
+      ok = ok && paired_floats[i].ensure(cap);
+    }
+    paired_vec3s.resize(num_pv3);
+    for (size_t i = 0; i < num_pv3; ++i) {
+      ok = ok && paired_vec3s[i].ensure(cap);
+    }
+    return ok;
+  }
+
+  void swap_all(GpuParticleBuffers &o)
+  {
+    std::swap(count, o.count);
+    pos.swap(o.pos);
+    vel.swap(o.vel);
+    vel_ballistic.swap(o.vel_ballistic);
+    id.swap(o.id);
+    source_index.swap(o.source_index);
+    apic_cx.swap(o.apic_cx);
+    apic_cy.swap(o.apic_cy);
+    apic_cz.swap(o.apic_cz);
+    radius.swap(o.radius);
+    age.swap(o.age);
+    life.swap(o.life);
+    vorticity.swap(o.vorticity);
+    viscosity.swap(o.viscosity);
+    density.swap(o.density);
+    divergence.swap(o.divergence);
+    droplet.swap(o.droplet);
+    underresolved.swap(o.underresolved);
+    ballistic.swap(o.ballistic);
+    rest.swap(o.rest);
+    rest2.swap(o.rest2);
+    sourced.swap(o.sourced);
+    alive.swap(o.alive);
+    paired_floats.swap(o.paired_floats);
+    paired_vec3s.swap(o.paired_vec3s);
+  }
+
+  DeviceParticlesView view() const
+  {
+    DeviceParticlesView v;
+    v.count = count;
+    v.pos = pos.data();
+    v.vel = vel.data();
+    v.vel_ballistic = vel_ballistic.data();
+    v.id = id.data();
+    v.source_index = source_index.data();
+    v.apic_cx = use_apic ? apic_cx.data() : nullptr;
+    v.apic_cy = use_apic ? apic_cy.data() : nullptr;
+    v.apic_cz = use_apic ? apic_cz.data() : nullptr;
+    v.radius = radius.data();
+    v.age = use_age ? age.data() : nullptr;
+    v.life = use_age ? life.data() : nullptr;
+    v.vorticity = use_vorticity ? vorticity.data() : nullptr;
+    v.viscosity = use_viscosity ? viscosity.data() : nullptr;
+    v.density = use_density ? density.data() : nullptr;
+    v.divergence = use_divergence ? divergence.data() : nullptr;
+    v.droplet = use_droplet ? droplet.data() : nullptr;
+    v.underresolved = underresolved.data();
+    v.ballistic = use_ballistic ? ballistic.data() : nullptr;
+    v.rest = use_rest ? rest.data() : nullptr;
+    v.rest2 = (use_rest && use_dual_rest) ? rest2.data() : nullptr;
+    v.sourced = sourced.data();
+    v.alive = alive.data();
+    return v;
+  }
+};
+
+struct GpuMgLevel {
+  GrowBuffer<float> diag;
+  GrowBuffer<float> dir_excess;
+  GrowBuffer<float> px, py, pz;
+  GrowBuffer<float> inv_diag;
+  GrowBuffer<float> rhs;
+  GrowBuffer<float> x;
+  GrowBuffer<float> x_alt;
+
+  bool ensure(const size_t n)
+  {
+    return diag.ensure(n) && dir_excess.ensure(n) && px.ensure(n) && py.ensure(n) &&
+           pz.ensure(n) && inv_diag.ensure(n) && rhs.ensure(n) && x.ensure(n) && x_alt.ensure(n);
+  }
+};
+
+struct GpuSparseGrid {
+  DeviceGridTopo topo;
+  DeviceGridTopo prev_topo;
+
+  /* Active & previous topology buffers. */
+  GrowBuffer<int3> tile_coords, prev_tile_coords;
+  GrowBuffer<uint64_t> hash_keys, prev_hash_keys;
+  GrowBuffer<int32_t> hash_ids, prev_hash_ids;
+  GrowBuffer<int32_t> tile_neighbors;
+
+  /* Tile-activation scratch. */
+  GrowBuffer<uint64_t> build_keys_a, build_keys_b, compact_keys, sorted_keys;
+  GrowBuffer<uint8_t> valid_flags;
+  GrowBuffer<int32_t> d_num_selected;
+  GrowBuffer<uint8_t> cub_temp;
+
+  /* MAC face fields (`num_tiles * 512`). */
+  GrowBuffer<float> vel_u, vel_v, vel_w;
+  GrowBuffer<float> prev_vel_u, prev_vel_v, prev_vel_w;
+  GrowBuffer<float> old_u, old_v, old_w;
+  GrowBuffer<float> temp_u, temp_v, temp_w;
+  GrowBuffer<float> w_u, w_v, w_w;
+  GrowBuffer<float> open_u, open_v, open_w;
+  GrowBuffer<float> surf_u, surf_v, surf_w;
+  GrowBuffer<float> solid_u, solid_v, solid_w;
+  GrowBuffer<float> slip_u, slip_v, slip_w;
+  GrowBuffer<uint8_t> valid_u, valid_v, valid_w;
+  GrowBuffer<uint8_t> valid_alt_u, valid_alt_v, valid_alt_w;
+  GrowBuffer<uint8_t> valid_init_u, valid_init_v, valid_init_w;
+  GrowBuffer<float> dlt_u, dlt_v, dlt_w;
+  GrowBuffer<float> dlt_alt_u, dlt_alt_v, dlt_alt_w;
+
+  /* Cell-centered SDF, collider, boundary & physical fields. */
+  GrowBuffer<float> phi_surface, prev_phi_surface, phi_particles, phi_scratch, phi_proj;
+  GrowBuffer<uint8_t> fim_anchor;
+  GrowBuffer<float> phi_solid, phi_domain;
+  GrowBuffer<float3> solid_vel_cell;
+  GrowBuffer<float> phi_source, phi_sink, phi_velsurface, phi_guidingsurface, phi_pressuresurface;
+  GrowBuffer<float3> boundary_vel;
+  GrowBuffer<float> boundary_pressure;
+  GrowBuffer<float3> force_cell;
+
+  GrowBuffer<float> pressure, prev_pressure, visc_pressure, surface_pressure;
+  GrowBuffer<float> density_cell, viscosity_cell, goal_div, scalar_weight;
+  GrowBuffer<uint8_t> scalar_valid, scalar_valid_alt;
+  GrowBuffer<float3> vec3_scratch;
+  GrowBuffer<float> scalar_scratch_a, scalar_scratch_b;
+
+  /* Particle cell CSR binning. */
+  GrowBuffer<int32_t> cell_start, cell_end;
+  GrowBuffer<int32_t> p_keys_in, p_keys_out, p_idx_in, p_idx_out;
+
+  /* Separation spatial hash. */
+  GrowBuffer<uint32_t> sep_keys_in, sep_keys_out;
+  GrowBuffer<int32_t> sep_idx_in, sep_idx_out, sep_start, sep_end;
+  GrowBuffer<float3> sep_pos_alt;
+
+  /* Reseeding scratch. */
+  GrowBuffer<int32_t> spawn_counts, spawn_offsets, alive_flags, alive_offsets;
+  GrowBuffer<uint8_t> spawn_is_source;
+
+  /* Pressure & 4-level MG-PCG buffers. */
+  GpuMgLevel mg0, mg1, mg2, mg3;
+  GrowBuffer<float> pcg_r, pcg_z, pcg_p, pcg_ap;
+  GrowBuffer<uint8_t> is_dof, touches_wall, wall_detached;
+
+  /* Coupled Viscosity PCG buffers. */
+  GrowBuffer<float> visc_vol_c, visc_mu_c, visc_mv_xy, visc_mv_xz, visc_mv_yz;
+  GrowBuffer<uint8_t> visc_act_u, visc_act_v, visc_act_w;
+  GrowBuffer<float> visc_mass_u, visc_mass_v, visc_mass_w;
+  GrowBuffer<float> visc_invd_u, visc_invd_v, visc_invd_w;
+  GrowBuffer<float> visc_rhs_u, visc_rhs_v, visc_rhs_w;
+  GrowBuffer<float> visc_bc_u, visc_bc_v, visc_bc_w;
+  GrowBuffer<float> visc_x_u, visc_x_v, visc_x_w;
+  GrowBuffer<float> visc_r_u, visc_r_v, visc_r_w;
+  GrowBuffer<float> visc_z_u, visc_z_v, visc_z_w;
+  GrowBuffer<float> visc_p_u, visc_p_v, visc_p_w;
+  GrowBuffer<float> visc_ap_u, visc_ap_v, visc_ap_w;
+
+  /* Paired NB attribute grids. */
+  std::vector<GpuPairedFloatGrid> paired_scalars;
+  std::vector<GpuPairedVec3Grid> paired_vec3s;
+
+  /* Small scalar device reduction slots. */
+  GrowBuffer<double> d_double_slots; /* [0..7] */
+  GrowBuffer<float> d_float_slots;   /* [0..7] */
+  GrowBuffer<int32_t> d_int_slots;   /* [0..15] */
+
+  bool ensure_voxels(const int num_tiles,
+                     const bool alloc_boundaries,
+                     const bool alloc_force,
+                     const bool alloc_viscosity,
+                     const bool alloc_mg)
+  {
+    const size_t nvox = size_t(std::max(num_tiles, 1)) * TILE_VOXELS;
+    bool ok = vel_u.ensure(nvox) && vel_v.ensure(nvox) && vel_w.ensure(nvox) &&
+              old_u.ensure(nvox) && old_v.ensure(nvox) && old_w.ensure(nvox) &&
+              temp_u.ensure(nvox) && temp_v.ensure(nvox) && temp_w.ensure(nvox) &&
+              w_u.ensure(nvox) && w_v.ensure(nvox) && w_w.ensure(nvox) &&
+              open_u.ensure(nvox) && open_v.ensure(nvox) && open_w.ensure(nvox) &&
+              surf_u.ensure(nvox) && surf_v.ensure(nvox) && surf_w.ensure(nvox) &&
+              solid_u.ensure(nvox) && solid_v.ensure(nvox) && solid_w.ensure(nvox) &&
+              valid_u.ensure(nvox) && valid_v.ensure(nvox) && valid_w.ensure(nvox) &&
+              valid_alt_u.ensure(nvox) && valid_alt_v.ensure(nvox) && valid_alt_w.ensure(nvox) &&
+              valid_init_u.ensure(nvox) && valid_init_v.ensure(nvox) && valid_init_w.ensure(nvox) &&
+              dlt_u.ensure(nvox) && dlt_v.ensure(nvox) && dlt_w.ensure(nvox) &&
+              dlt_alt_u.ensure(nvox) && dlt_alt_v.ensure(nvox) && dlt_alt_w.ensure(nvox) &&
+              phi_surface.ensure(nvox) && phi_particles.ensure(nvox) && phi_scratch.ensure(nvox) &&
+              phi_proj.ensure(nvox) && fim_anchor.ensure(nvox) && phi_solid.ensure(nvox) &&
+              phi_domain.ensure(nvox) && solid_vel_cell.ensure(nvox) && pressure.ensure(nvox) &&
+              visc_pressure.ensure(nvox) && surface_pressure.ensure(nvox) &&
+              density_cell.ensure(nvox) && viscosity_cell.ensure(nvox) && goal_div.ensure(nvox) &&
+              scalar_weight.ensure(nvox) && scalar_valid.ensure(nvox) &&
+              scalar_valid_alt.ensure(nvox) && vec3_scratch.ensure(nvox) &&
+              scalar_scratch_a.ensure(nvox) && scalar_scratch_b.ensure(nvox) &&
+              cell_start.ensure(nvox) && cell_end.ensure(nvox) && spawn_counts.ensure(nvox) &&
+              spawn_offsets.ensure(nvox) && spawn_is_source.ensure(nvox) && mg0.ensure(nvox) &&
+              pcg_r.ensure(nvox) && pcg_z.ensure(nvox) && pcg_p.ensure(nvox) &&
+              pcg_ap.ensure(nvox) && is_dof.ensure(nvox) && touches_wall.ensure(nvox) &&
+              wall_detached.ensure(nvox) && d_double_slots.ensure(8) && d_float_slots.ensure(8) &&
+              d_int_slots.ensure(16);
+
+    if (alloc_boundaries) {
+      ok = ok && phi_source.ensure(nvox) && phi_sink.ensure(nvox) &&
+           phi_velsurface.ensure(nvox) && phi_guidingsurface.ensure(nvox) &&
+           phi_pressuresurface.ensure(nvox) && boundary_vel.ensure(nvox) &&
+           boundary_pressure.ensure(nvox);
+    }
+    if (alloc_force) {
+      ok = ok && force_cell.ensure(nvox);
+    }
+    if (alloc_mg) {
+      ok = ok && mg1.ensure(size_t(std::max(num_tiles, 1)) * 64) &&
+           mg2.ensure(size_t(std::max(num_tiles, 1)) * 8) &&
+           mg3.ensure(size_t(std::max(num_tiles, 1)));
+    }
+    if (alloc_viscosity) {
+      ok = ok && slip_u.ensure(nvox) && slip_v.ensure(nvox) && slip_w.ensure(nvox) &&
+           visc_vol_c.ensure(nvox) && visc_mu_c.ensure(nvox) && visc_mv_xy.ensure(nvox) &&
+           visc_mv_xz.ensure(nvox) && visc_mv_yz.ensure(nvox) && visc_act_u.ensure(nvox) &&
+           visc_act_v.ensure(nvox) && visc_act_w.ensure(nvox) && visc_mass_u.ensure(nvox) &&
+           visc_mass_v.ensure(nvox) && visc_mass_w.ensure(nvox) && visc_invd_u.ensure(nvox) &&
+           visc_invd_v.ensure(nvox) && visc_invd_w.ensure(nvox) && visc_rhs_u.ensure(nvox) &&
+           visc_rhs_v.ensure(nvox) && visc_rhs_w.ensure(nvox) && visc_bc_u.ensure(nvox) &&
+           visc_bc_v.ensure(nvox) && visc_bc_w.ensure(nvox) && visc_x_u.ensure(nvox) &&
+           visc_x_v.ensure(nvox) && visc_x_w.ensure(nvox) && visc_r_u.ensure(nvox) &&
+           visc_r_v.ensure(nvox) && visc_r_w.ensure(nvox) && visc_z_u.ensure(nvox) &&
+           visc_z_v.ensure(nvox) && visc_z_w.ensure(nvox) && visc_p_u.ensure(nvox) &&
+           visc_p_v.ensure(nvox) && visc_p_w.ensure(nvox) && visc_ap_u.ensure(nvox) &&
+           visc_ap_v.ensure(nvox) && visc_ap_w.ensure(nvox);
+    }
+    for (auto &ps : paired_scalars) {
+      ok = ok && ps.data.ensure(nvox) && ps.temp.ensure(nvox) && ps.weight.ensure(nvox);
+    }
+    for (auto &pv : paired_vec3s) {
+      ok = ok && pv.data.ensure(nvox) && pv.temp.ensure(nvox) && pv.num_x.ensure(nvox) &&
+           pv.num_y.ensure(nvox) && pv.num_z.ensure(nvox) && pv.weight.ensure(nvox);
+    }
+    return ok;
+  }
+};
+
+/** \} */
+
+/* -------------------------------------------------------------------- */
+/** \name GPU Helper Drivers (Binning, FIM, Extrapolation, Pressure MG-PCG, Viscosity PCG)
+ * \{ */
+
+static bool ensure_cub_temp(GrowBuffer<uint8_t> &buf, const size_t bytes)
+{
+  return buf.ensure(std::max<size_t>(bytes, 256));
+}
+
+static bool gpu_bin_particles(GpuSparseGrid &g,
+                              const GpuParticleBuffers &pt,
+                              std::string &r_error)
+{
+  const int nvox = g.topo.num_tiles * TILE_VOXELS;
+  if (nvox <= 0) {
+    return true;
+  }
+  k_fill_int32<<<grid_blocks(nvox), 256>>>(g.cell_start.data(), nvox, -1);
+  k_fill_int32<<<grid_blocks(nvox), 256>>>(g.cell_end.data(), nvox, 0);
+  if (pt.count <= 0) {
+    return check_cuda(cudaGetLastError(), "bin_particles empty", r_error);
+  }
+  if (!g.p_keys_in.ensure(pt.count) || !g.p_keys_out.ensure(pt.count) ||
+      !g.p_idx_in.ensure(pt.count) || !g.p_idx_out.ensure(pt.count))
+  {
+    r_error = "FLIP CUDA: failed allocating particle binning buffers";
     return false;
   }
-  if (output_relative_residual) {
-    *output_relative_residual = sqrt(residual_sum / fmax(rhs_sum, 1.0e-40));
+  k_compute_particle_cell_keys<<<grid_blocks(pt.count), 256>>>(
+      g.topo, pt.pos.data(), pt.count, g.p_keys_in.data(), g.p_idx_in.data(), nullptr);
+
+  size_t temp_bytes = 0;
+  cub::DeviceRadixSort::SortPairs(nullptr,
+                                  temp_bytes,
+                                  g.p_keys_in.data(),
+                                  g.p_keys_out.data(),
+                                  g.p_idx_in.data(),
+                                  g.p_idx_out.data(),
+                                  pt.count);
+  if (!ensure_cub_temp(g.cub_temp, temp_bytes)) {
+    r_error = "FLIP CUDA: OOM cub temp in particle binning";
+    return false;
   }
-  if (output_fluid_cells) *output_fluid_cells = final_fluid_cells;
-  if (persistent_blocks > 0) {
-    PersistentPcgTotals totals{};
-    cudaMemcpy(&totals, pcg_totals.data, sizeof(totals), cudaMemcpyDeviceToHost);
-    if (totals.nonfinite) {
-      if (error && error_size) std::snprintf(error, error_size, "CUDA pressure produced nonfinite residual");
+  cub::DeviceRadixSort::SortPairs(g.cub_temp.data(),
+                                  temp_bytes,
+                                  g.p_keys_in.data(),
+                                  g.p_keys_out.data(),
+                                  g.p_idx_in.data(),
+                                  g.p_idx_out.data(),
+                                  pt.count);
+  k_build_cell_ranges<<<grid_blocks(pt.count), 256>>>(
+      g.p_keys_out.data(), pt.count, nvox, g.cell_start.data(), g.cell_end.data());
+  return check_cuda(cudaGetLastError(), "bin_particles", r_error);
+}
+
+static bool gpu_fim_reinitialize_sdf(GpuSparseGrid &g,
+                                     GrowBuffer<float> &phi,
+                                     const float bandwidth_cells,
+                                     const int sweeps,
+                                     std::string &r_error)
+{
+  const int nt = g.topo.num_tiles;
+  if (nt <= 0) {
+    return true;
+  }
+  const float band_dist = fmaxf(bandwidth_cells, 2.0f) * g.topo.dx;
+  k_fim_init_interface<<<nt, TILE_VOXELS>>>(
+      g.topo, phi.data(), g.phi_scratch.data(), g.fim_anchor.data(), band_dist);
+  phi.swap(g.phi_scratch);
+  for (int s = 0; s < sweeps; ++s) {
+    k_fim_eikonal_sweep<<<nt, TILE_VOXELS>>>(
+        g.topo, phi.data(), g.fim_anchor.data(), g.phi_scratch.data(), band_dist);
+    phi.swap(g.phi_scratch);
+  }
+  return check_cuda(cudaGetLastError(), "fim_reinitialize", r_error);
+}
+
+static bool gpu_extrapolate_mac(GpuSparseGrid &g,
+                                const int layers,
+                                const bool into_solids_first,
+                                const bool preserve_apic_p2g_gradient,
+                                const bool has_boundaries,
+                                std::string &r_error)
+{
+  const int nt = g.topo.num_tiles;
+  if (nt <= 0) {
+    return true;
+  }
+  const int nvox = nt * TILE_VOXELS;
+  if (preserve_apic_p2g_gradient) {
+    k_init_apic_delta<<<grid_blocks(nvox), 256>>>(nvox,
+                                                  g.vel_u.data(),
+                                                  g.vel_v.data(),
+                                                  g.vel_w.data(),
+                                                  g.old_u.data(),
+                                                  g.old_v.data(),
+                                                  g.old_w.data(),
+                                                  g.valid_u.data(),
+                                                  g.valid_v.data(),
+                                                  g.valid_w.data(),
+                                                  g.dlt_u.data(),
+                                                  g.dlt_v.data(),
+                                                  g.dlt_w.data(),
+                                                  g.valid_init_u.data(),
+                                                  g.valid_init_v.data(),
+                                                  g.valid_init_w.data());
+  }
+  auto run_layer = [&](const bool solids_only) {
+    k_extrapolate_mac_layer<<<nt, TILE_VOXELS>>>(
+        g.topo,
+        solids_only ? g.phi_solid.data() : nullptr,
+        g.vel_u.data(),
+        g.vel_v.data(),
+        g.vel_w.data(),
+        preserve_apic_p2g_gradient ? g.dlt_u.data() : nullptr,
+        preserve_apic_p2g_gradient ? g.dlt_v.data() : nullptr,
+        preserve_apic_p2g_gradient ? g.dlt_w.data() : nullptr,
+        g.valid_u.data(),
+        g.valid_v.data(),
+        g.valid_w.data(),
+        g.temp_u.data(),
+        g.temp_v.data(),
+        g.temp_w.data(),
+        preserve_apic_p2g_gradient ? g.dlt_alt_u.data() : nullptr,
+        preserve_apic_p2g_gradient ? g.dlt_alt_v.data() : nullptr,
+        preserve_apic_p2g_gradient ? g.dlt_alt_w.data() : nullptr,
+        g.valid_alt_u.data(),
+        g.valid_alt_v.data(),
+        g.valid_alt_w.data(),
+        solids_only);
+    g.vel_u.swap(g.temp_u);
+    g.vel_v.swap(g.temp_v);
+    g.vel_w.swap(g.temp_w);
+    if (preserve_apic_p2g_gradient) {
+      g.dlt_u.swap(g.dlt_alt_u);
+      g.dlt_v.swap(g.dlt_alt_v);
+      g.dlt_w.swap(g.dlt_alt_w);
+    }
+    g.valid_u.swap(g.valid_alt_u);
+    g.valid_v.swap(g.valid_alt_v);
+    g.valid_w.swap(g.valid_alt_w);
+  };
+  if (into_solids_first) {
+    for (int l = 0; l < 2; ++l) {
+      run_layer(true);
+    }
+  }
+  for (int l = 0; l < layers; ++l) {
+    run_layer(false);
+  }
+  if (preserve_apic_p2g_gradient) {
+    k_apply_apic_delta_extrap<<<nt, TILE_VOXELS>>>(
+        g.topo,
+        g.valid_init_u.data(),
+        g.valid_init_v.data(),
+        g.valid_init_w.data(),
+        g.valid_u.data(),
+        g.valid_v.data(),
+        g.valid_w.data(),
+        g.w_u.data(),
+        g.w_v.data(),
+        g.w_w.data(),
+        g.open_u.data(),
+        g.open_v.data(),
+        g.open_w.data(),
+        has_boundaries ? g.phi_pressuresurface.data() : nullptr,
+        g.old_u.data(),
+        g.old_v.data(),
+        g.old_w.data(),
+        g.dlt_u.data(),
+        g.dlt_v.data(),
+        g.dlt_w.data(),
+        g.vel_u.data(),
+        g.vel_v.data(),
+        g.vel_w.data());
+  }
+  return check_cuda(cudaGetLastError(), "extrapolate_mac", r_error);
+}
+
+static double gpu_dot_pair(GpuSparseGrid &g, const int n, const float *a, const float *b)
+{
+  cudaMemset(g.d_double_slots.data(), 0, sizeof(double));
+  const int blocks = std::min(grid_blocks(n), 1024);
+  if (blocks > 0) {
+    k_pcg_dot_pair<<<blocks, 256>>>(n, a, b, g.d_double_slots.data());
+  }
+  double val = 0.0;
+  cudaMemcpy(&val, g.d_double_slots.data(), sizeof(double), cudaMemcpyDeviceToHost);
+  return val;
+}
+
+static double gpu_dot_triple(GpuSparseGrid &g,
+                             const int n,
+                             const float *a0,
+                             const float *b0,
+                             const float *a1,
+                             const float *b1,
+                             const float *a2,
+                             const float *b2)
+{
+  cudaMemset(g.d_double_slots.data(), 0, sizeof(double));
+  const int blocks = std::min(grid_blocks(n), 1024);
+  if (blocks > 0) {
+    k_pcg_dot_triple<<<blocks, 256>>>(n, a0, b0, a1, b1, a2, b2, g.d_double_slots.data());
+  }
+  double val = 0.0;
+  cudaMemcpy(&val, g.d_double_slots.data(), sizeof(double), cudaMemcpyDeviceToHost);
+  return val;
+}
+
+/** 4-level Tile-Aligned Galerkin Multigrid V-Cycle (`z = M^-1 r`), strictly SPD. */
+static void gpu_mg_vcycle(GpuSparseGrid &g, const float *r_in, float *z_out)
+{
+  const int nt = g.topo.num_tiles;
+  const int n0 = nt * 512;
+  const int n1 = nt * 64;
+  const int n2 = nt * 8;
+  const int n3 = nt;
+  constexpr float omega = 2.0f / 3.0f;
+
+  /* Level 0 pre-smooth (2 symmetric damped-Jacobi sweeps from 0). */
+  k_mg_smooth_from_zero<<<grid_blocks(n0), 256>>>(
+      n0, g.mg0.inv_diag.data(), r_in, g.mg0.x_alt.data(), omega);
+  k_mg_smooth_jacobi<3><<<grid_blocks(n0), 256>>>(g.topo,
+                                                  g.mg0.diag.data(),
+                                                  g.mg0.inv_diag.data(),
+                                                  g.mg0.px.data(),
+                                                  g.mg0.py.data(),
+                                                  g.mg0.pz.data(),
+                                                  r_in,
+                                                  g.mg0.x_alt.data(),
+                                                  z_out,
+                                                  omega);
+
+  /* Restrict 0 -> 1. */
+  k_mg_restrict_residual<3><<<grid_blocks(n1), 256>>>(g.topo,
+                                                      g.mg0.diag.data(),
+                                                      g.mg0.px.data(),
+                                                      g.mg0.py.data(),
+                                                      g.mg0.pz.data(),
+                                                      r_in,
+                                                      z_out,
+                                                      g.mg1.rhs.data());
+
+  /* Level 1 pre-smooth x2. */
+  k_mg_smooth_from_zero<<<grid_blocks(n1), 256>>>(
+      n1, g.mg1.inv_diag.data(), g.mg1.rhs.data(), g.mg1.x_alt.data(), omega);
+  k_mg_smooth_jacobi<2><<<grid_blocks(n1), 256>>>(g.topo,
+                                                  g.mg1.diag.data(),
+                                                  g.mg1.inv_diag.data(),
+                                                  g.mg1.px.data(),
+                                                  g.mg1.py.data(),
+                                                  g.mg1.pz.data(),
+                                                  g.mg1.rhs.data(),
+                                                  g.mg1.x_alt.data(),
+                                                  g.mg1.x.data(),
+                                                  omega);
+
+  /* Restrict 1 -> 2. */
+  k_mg_restrict_residual<2><<<grid_blocks(n2), 256>>>(g.topo,
+                                                      g.mg1.diag.data(),
+                                                      g.mg1.px.data(),
+                                                      g.mg1.py.data(),
+                                                      g.mg1.pz.data(),
+                                                      g.mg1.rhs.data(),
+                                                      g.mg1.x.data(),
+                                                      g.mg2.rhs.data());
+
+  /* Level 2 pre-smooth x2. */
+  k_mg_smooth_from_zero<<<grid_blocks(n2), 256>>>(
+      n2, g.mg2.inv_diag.data(), g.mg2.rhs.data(), g.mg2.x_alt.data(), omega);
+  k_mg_smooth_jacobi<1><<<grid_blocks(n2), 256>>>(g.topo,
+                                                  g.mg2.diag.data(),
+                                                  g.mg2.inv_diag.data(),
+                                                  g.mg2.px.data(),
+                                                  g.mg2.py.data(),
+                                                  g.mg2.pz.data(),
+                                                  g.mg2.rhs.data(),
+                                                  g.mg2.x_alt.data(),
+                                                  g.mg2.x.data(),
+                                                  omega);
+
+  /* Restrict 2 -> 3. */
+  k_mg_restrict_residual<1><<<grid_blocks(n3), 256>>>(g.topo,
+                                                      g.mg2.diag.data(),
+                                                      g.mg2.px.data(),
+                                                      g.mg2.py.data(),
+                                                      g.mg2.pz.data(),
+                                                      g.mg2.rhs.data(),
+                                                      g.mg2.x.data(),
+                                                      g.mg3.rhs.data());
+
+  /* Level 3 coarse solve (24 damped-Jacobi sweeps; shared-memory fast path for <= 2048 tiles). */
+  constexpr int coarse_sweeps = 24;
+  if (n3 <= 2048) {
+    const int threads = std::min(256, std::max(32, n3));
+    const size_t smem_bytes = size_t(n3) * 2 * sizeof(float);
+    k_mg_solve_level3_shared<<<1, threads, smem_bytes>>>(g.topo,
+                                                         g.mg3.diag.data(),
+                                                         g.mg3.inv_diag.data(),
+                                                         g.mg3.px.data(),
+                                                         g.mg3.py.data(),
+                                                         g.mg3.pz.data(),
+                                                         g.mg3.rhs.data(),
+                                                         g.mg3.x.data(),
+                                                         coarse_sweeps,
+                                                         omega);
+  }
+  else {
+    k_mg_smooth_from_zero<<<grid_blocks(n3), 256>>>(
+        n3, g.mg3.inv_diag.data(), g.mg3.rhs.data(), g.mg3.x.data(), omega);
+    for (int s = 1; s < coarse_sweeps; ++s) {
+      k_mg_smooth_jacobi<0><<<grid_blocks(n3), 256>>>(g.topo,
+                                                      g.mg3.diag.data(),
+                                                      g.mg3.inv_diag.data(),
+                                                      g.mg3.px.data(),
+                                                      g.mg3.py.data(),
+                                                      g.mg3.pz.data(),
+                                                      g.mg3.rhs.data(),
+                                                      g.mg3.x.data(),
+                                                      g.mg3.x_alt.data(),
+                                                      omega);
+      g.mg3.x.swap(g.mg3.x_alt);
+    }
+  }
+
+  /* Prolongate 3 -> 2 & post-smooth x2. */
+  k_mg_prolongate_add<0><<<grid_blocks(n2), 256>>>(
+      g.topo, g.mg2.diag.data(), g.mg3.x.data(), g.mg2.x.data());
+  k_mg_smooth_jacobi<1><<<grid_blocks(n2), 256>>>(g.topo,
+                                                  g.mg2.diag.data(),
+                                                  g.mg2.inv_diag.data(),
+                                                  g.mg2.px.data(),
+                                                  g.mg2.py.data(),
+                                                  g.mg2.pz.data(),
+                                                  g.mg2.rhs.data(),
+                                                  g.mg2.x.data(),
+                                                  g.mg2.x_alt.data(),
+                                                  omega);
+  k_mg_smooth_jacobi<1><<<grid_blocks(n2), 256>>>(g.topo,
+                                                  g.mg2.diag.data(),
+                                                  g.mg2.inv_diag.data(),
+                                                  g.mg2.px.data(),
+                                                  g.mg2.py.data(),
+                                                  g.mg2.pz.data(),
+                                                  g.mg2.rhs.data(),
+                                                  g.mg2.x_alt.data(),
+                                                  g.mg2.x.data(),
+                                                  omega);
+
+  /* Prolongate 2 -> 1 & post-smooth x2. */
+  k_mg_prolongate_add<1><<<grid_blocks(n1), 256>>>(
+      g.topo, g.mg1.diag.data(), g.mg2.x.data(), g.mg1.x.data());
+  k_mg_smooth_jacobi<2><<<grid_blocks(n1), 256>>>(g.topo,
+                                                  g.mg1.diag.data(),
+                                                  g.mg1.inv_diag.data(),
+                                                  g.mg1.px.data(),
+                                                  g.mg1.py.data(),
+                                                  g.mg1.pz.data(),
+                                                  g.mg1.rhs.data(),
+                                                  g.mg1.x.data(),
+                                                  g.mg1.x_alt.data(),
+                                                  omega);
+  k_mg_smooth_jacobi<2><<<grid_blocks(n1), 256>>>(g.topo,
+                                                  g.mg1.diag.data(),
+                                                  g.mg1.inv_diag.data(),
+                                                  g.mg1.px.data(),
+                                                  g.mg1.py.data(),
+                                                  g.mg1.pz.data(),
+                                                  g.mg1.rhs.data(),
+                                                  g.mg1.x_alt.data(),
+                                                  g.mg1.x.data(),
+                                                  omega);
+
+  /* Prolongate 1 -> 0 & post-smooth x2. */
+  k_mg_prolongate_add<2><<<grid_blocks(n0), 256>>>(
+      g.topo, g.mg0.diag.data(), g.mg1.x.data(), z_out);
+  k_mg_smooth_jacobi<3><<<grid_blocks(n0), 256>>>(g.topo,
+                                                  g.mg0.diag.data(),
+                                                  g.mg0.inv_diag.data(),
+                                                  g.mg0.px.data(),
+                                                  g.mg0.py.data(),
+                                                  g.mg0.pz.data(),
+                                                  r_in,
+                                                  z_out,
+                                                  g.mg0.x_alt.data(),
+                                                  omega);
+  k_mg_smooth_jacobi<3><<<grid_blocks(n0), 256>>>(g.topo,
+                                                  g.mg0.diag.data(),
+                                                  g.mg0.inv_diag.data(),
+                                                  g.mg0.px.data(),
+                                                  g.mg0.py.data(),
+                                                  g.mg0.pz.data(),
+                                                  r_in,
+                                                  g.mg0.x_alt.data(),
+                                                  z_out,
+                                                  omega);
+}
+
+static bool gpu_solve_variational_pressure(GpuSparseGrid &g,
+                                           const FlipCudaSolverConfig &cfg,
+                                           const bool has_boundaries,
+                                           const float dt_sub,
+                                           const bool write_to_visc,
+                                           const bool allow_warm_start,
+                                           FlipCudaStepStats *stats,
+                                           std::string &r_error)
+{
+  const int nt = g.topo.num_tiles;
+  if (nt <= 0 || dt_sub <= 1.0e-12f) {
+    return true;
+  }
+  const int nvox = nt * TILE_VOXELS;
+  const float rho0 = fmaxf(cfg.density, 1.0e-3f);
+  const float p_scale = dt_sub / (rho0 * cfg.dx);
+  const float inv_p_scale = (rho0 * cfg.dx) / dt_sub;
+
+  cudaMemset(g.wall_detached.data(), 0, nvox * sizeof(uint8_t));
+
+  const int max_wall_passes = (!write_to_visc && cfg.wall_separation) ? 3 : 1;
+  bool warm = allow_warm_start && cfg.warm_start_pressure && !write_to_visc;
+  int total_iters = 0;
+  double final_rel_res = 0.0;
+  bool converged = true;
+  bool breakdown = false;
+  int fluid_cells = 0;
+  double mean_div_before = 0.0;
+  double max_div_before = 0.0;
+
+  for (int wpass = 0; wpass < max_wall_passes; ++wpass) {
+    const auto t_build0 = Clock::now();
+    k_pressure_build_proj_sdf<<<nt, TILE_VOXELS>>>(
+        g.topo,
+        g.phi_surface.data(),
+        g.phi_solid.data(),
+        cfg.implicit_box_domain ? nullptr : g.phi_domain.data(),
+        has_boundaries ? g.phi_pressuresurface.data() : nullptr,
+        (wpass > 0) ? g.wall_detached.data() : nullptr,
+        cfg.surface_extrapolation,
+        g.phi_proj.data());
+
+    /* Reset pre-projection divergence counters. */
+    cudaMemset(g.d_int_slots.data(), 0, 4 * sizeof(int32_t));
+    cudaMemset(g.d_double_slots.data(), 0, 2 * sizeof(double));
+    cudaMemset(g.d_float_slots.data(), 0, 2 * sizeof(float));
+
+    k_pressure_assemble_variational<<<nt, TILE_VOXELS>>>(
+        g.topo,
+        g.phi_proj.data(),
+        has_boundaries ? g.phi_pressuresurface.data() : nullptr,
+        has_boundaries ? g.boundary_pressure.data() : nullptr,
+        (cfg.surface_tension > 0.0f) ? g.surface_pressure.data() : nullptr,
+        g.open_u.data(),
+        g.open_v.data(),
+        g.open_w.data(),
+        g.vel_u.data(),
+        g.vel_v.data(),
+        g.vel_w.data(),
+        g.solid_u.data(),
+        g.solid_v.data(),
+        g.solid_w.data(),
+        g.density_cell.data(),
+        g.goal_div.data(),
+        rho0,
+        cfg.varying_density,
+        p_scale,
+        g.mg0.diag.data(),
+        g.mg0.dir_excess.data(),
+        g.mg0.px.data(),
+        g.mg0.py.data(),
+        g.mg0.pz.data(),
+        g.mg0.inv_diag.data(),
+        g.mg0.rhs.data(),
+        g.is_dof.data(),
+        g.touches_wall.data(),
+        &g.d_int_slots.data()[0],
+        &g.d_double_slots.data()[0],
+        &g.d_float_slots.data()[0]);
+
+    int32_t fc_host = 0;
+    double div_sum_host = 0.0;
+    float div_max_host = 0.0f;
+    cudaMemcpy(&fc_host, &g.d_int_slots.data()[0], sizeof(int32_t), cudaMemcpyDeviceToHost);
+    if (wpass == 0) {
+      cudaMemcpy(&div_sum_host, &g.d_double_slots.data()[0], sizeof(double), cudaMemcpyDeviceToHost);
+      cudaMemcpy(&div_max_host, &g.d_float_slots.data()[0], sizeof(float), cudaMemcpyDeviceToHost);
+      fluid_cells = fc_host;
+      mean_div_before = (fc_host > 0) ? (div_sum_host / double(fc_host)) : 0.0;
+      max_div_before = double(div_max_host);
+    }
+
+    if (fc_host <= 0) {
+      cudaMemset(g.mg0.x.data(), 0, nvox * sizeof(float));
+      break;
+    }
+
+    /* Gauge fixing for completely sealed fluid domains. */
+    const int32_t init_first_dof = INT_MAX;
+    const int32_t init_has_dir = 0;
+    cudaMemcpy(&g.d_int_slots.data()[1], &init_first_dof, sizeof(int32_t), cudaMemcpyHostToDevice);
+    cudaMemcpy(&g.d_int_slots.data()[2], &init_has_dir, sizeof(int32_t), cudaMemcpyHostToDevice);
+    k_pressure_pin_sealed_check<<<grid_blocks(nvox), 256>>>(nvox,
+                                                            g.is_dof.data(),
+                                                            g.mg0.dir_excess.data(),
+                                                            &g.d_int_slots.data()[1],
+                                                            &g.d_int_slots.data()[2]);
+    k_pressure_apply_pin<<<1, 1>>>(&g.d_int_slots.data()[1],
+                                   &g.d_int_slots.data()[2],
+                                   g.mg0.diag.data(),
+                                   g.mg0.dir_excess.data(),
+                                   g.mg0.inv_diag.data());
+
+    /* Build 4-level Galerkin MG hierarchy if enabled. */
+    if (cfg.use_multigrid_preconditioner) {
+      const int n1 = nt * 64;
+      const int n2 = nt * 8;
+      const int n3 = nt;
+      k_mg_build_coarse_offdiag<3><<<grid_blocks(n1), 256>>>(g.topo,
+                                                             g.mg0.dir_excess.data(),
+                                                             g.mg0.px.data(),
+                                                             g.mg0.py.data(),
+                                                             g.mg0.pz.data(),
+                                                             g.mg1.dir_excess.data(),
+                                                             g.mg1.px.data(),
+                                                             g.mg1.py.data(),
+                                                             g.mg1.pz.data());
+      k_mg_finalize_coarse_diag<2><<<grid_blocks(n1), 256>>>(g.topo,
+                                                             g.mg1.dir_excess.data(),
+                                                             g.mg1.px.data(),
+                                                             g.mg1.py.data(),
+                                                             g.mg1.pz.data(),
+                                                             g.mg1.diag.data(),
+                                                             g.mg1.inv_diag.data());
+
+      k_mg_build_coarse_offdiag<2><<<grid_blocks(n2), 256>>>(g.topo,
+                                                             g.mg1.dir_excess.data(),
+                                                             g.mg1.px.data(),
+                                                             g.mg1.py.data(),
+                                                             g.mg1.pz.data(),
+                                                             g.mg2.dir_excess.data(),
+                                                             g.mg2.px.data(),
+                                                             g.mg2.py.data(),
+                                                             g.mg2.pz.data());
+      k_mg_finalize_coarse_diag<1><<<grid_blocks(n2), 256>>>(g.topo,
+                                                             g.mg2.dir_excess.data(),
+                                                             g.mg2.px.data(),
+                                                             g.mg2.py.data(),
+                                                             g.mg2.pz.data(),
+                                                             g.mg2.diag.data(),
+                                                             g.mg2.inv_diag.data());
+
+      k_mg_build_coarse_offdiag<1><<<grid_blocks(n3), 256>>>(g.topo,
+                                                             g.mg2.dir_excess.data(),
+                                                             g.mg2.px.data(),
+                                                             g.mg2.py.data(),
+                                                             g.mg2.pz.data(),
+                                                             g.mg3.dir_excess.data(),
+                                                             g.mg3.px.data(),
+                                                             g.mg3.py.data(),
+                                                             g.mg3.pz.data());
+      k_mg_finalize_coarse_diag<0><<<grid_blocks(n3), 256>>>(g.topo,
+                                                             g.mg3.dir_excess.data(),
+                                                             g.mg3.px.data(),
+                                                             g.mg3.py.data(),
+                                                             g.mg3.pz.data(),
+                                                             g.mg3.diag.data(),
+                                                             g.mg3.inv_diag.data());
+    }
+    if (!write_to_visc && stats != nullptr) {
+      stats->pressure_build_ms += elapsed_ms(t_build0);
+    }
+
+    const auto t_solve0 = Clock::now();
+    /* Initialize solution vector x. */
+    if (wpass == 0) {
+      if (warm) {
+        k_scale_float<<<grid_blocks(nvox), 256>>>(
+            g.pressure.data(), g.mg0.x.data(), nvox, p_scale);
+      }
+      else {
+        cudaMemset(g.mg0.x.data(), 0, nvox * sizeof(float));
+      }
+    }
+
+    /* Mask initial x to active DOFs by computing r = b - A*x (inactive entries in A are 0). */
+    const double rhs_norm = std::sqrt(
+        gpu_dot_pair(g, nvox, g.mg0.rhs.data(), g.mg0.rhs.data()));
+    if (rhs_norm <= 1.0e-15) {
+      cudaMemset(g.mg0.x.data(), 0, nvox * sizeof(float));
+      final_rel_res = 0.0;
+      converged = true;
+      break;
+    }
+
+    if (warm || wpass > 0) {
+      k_spmv_level<3><<<grid_blocks(nvox), 256>>>(g.topo,
+                                                  g.mg0.diag.data(),
+                                                  g.mg0.px.data(),
+                                                  g.mg0.py.data(),
+                                                  g.mg0.pz.data(),
+                                                  g.mg0.x.data(),
+                                                  g.pcg_ap.data());
+      k_pcg_init_residual<<<grid_blocks(nvox), 256>>>(
+          nvox, g.mg0.rhs.data(), g.pcg_ap.data(), g.pcg_r.data());
+      const double warm_res = std::sqrt(gpu_dot_pair(g, nvox, g.pcg_r.data(), g.pcg_r.data()));
+      if (!std::isfinite(warm_res) || warm_res > rhs_norm * 1.5) {
+        cudaMemset(g.mg0.x.data(), 0, nvox * sizeof(float));
+        cudaMemcpy(g.pcg_r.data(), g.mg0.rhs.data(), nvox * sizeof(float), cudaMemcpyDeviceToDevice);
+      }
+    }
+    else {
+      cudaMemcpy(g.pcg_r.data(), g.mg0.rhs.data(), nvox * sizeof(float), cudaMemcpyDeviceToDevice);
+    }
+
+    const double tol = std::max(double(cfg.pressure_tolerance), 1.0e-9);
+    const double abs_tol = std::max(tol * rhs_norm, 1.0e-12);
+    double r_norm = std::sqrt(gpu_dot_pair(g, nvox, g.pcg_r.data(), g.pcg_r.data()));
+    final_rel_res = r_norm / rhs_norm;
+    converged = (r_norm <= abs_tol);
+
+    if (!converged) {
+      if (cfg.use_multigrid_preconditioner) {
+        gpu_mg_vcycle(g, g.pcg_r.data(), g.pcg_z.data());
+      }
+      else {
+        k_pcg_jacobi_apply<<<grid_blocks(nvox), 256>>>(
+            nvox, g.mg0.inv_diag.data(), g.pcg_r.data(), g.pcg_z.data());
+      }
+      cudaMemcpy(g.pcg_p.data(), g.pcg_z.data(), nvox * sizeof(float), cudaMemcpyDeviceToDevice);
+      double rz = gpu_dot_pair(g, nvox, g.pcg_r.data(), g.pcg_z.data());
+
+      const int max_it = std::max(1, cfg.pressure_max_iterations);
+      for (int it = 0; it < max_it; ++it) {
+        if (!std::isfinite(rz) || rz <= 1.0e-30) {
+          if (r_norm > abs_tol) {
+            breakdown = true;
+          }
+          break;
+        }
+        k_spmv_level<3><<<grid_blocks(nvox), 256>>>(g.topo,
+                                                    g.mg0.diag.data(),
+                                                    g.mg0.px.data(),
+                                                    g.mg0.py.data(),
+                                                    g.mg0.pz.data(),
+                                                    g.pcg_p.data(),
+                                                    g.pcg_ap.data());
+        const double pAp = gpu_dot_pair(g, nvox, g.pcg_p.data(), g.pcg_ap.data());
+        if (!std::isfinite(pAp) || pAp <= 1.0e-30) {
+          breakdown = true;
+          break;
+        }
+        const float alpha = float(rz / pAp);
+        k_pcg_update_xr<<<grid_blocks(nvox), 256>>>(
+            nvox, alpha, g.pcg_p.data(), g.pcg_ap.data(), g.mg0.x.data(), g.pcg_r.data());
+        total_iters++;
+
+        r_norm = std::sqrt(gpu_dot_pair(g, nvox, g.pcg_r.data(), g.pcg_r.data()));
+        final_rel_res = r_norm / rhs_norm;
+        if (r_norm <= abs_tol) {
+          converged = true;
+          break;
+        }
+
+        if (cfg.use_multigrid_preconditioner) {
+          gpu_mg_vcycle(g, g.pcg_r.data(), g.pcg_z.data());
+        }
+        else {
+          k_pcg_jacobi_apply<<<grid_blocks(nvox), 256>>>(
+              nvox, g.mg0.inv_diag.data(), g.pcg_r.data(), g.pcg_z.data());
+        }
+        const double rz_new = gpu_dot_pair(g, nvox, g.pcg_r.data(), g.pcg_z.data());
+        if (!std::isfinite(rz_new) || rz_new <= 0.0) {
+          breakdown = true;
+          break;
+        }
+        const float beta = float(rz_new / rz);
+        k_pcg_update_p<<<grid_blocks(nvox), 256>>>(nvox, beta, g.pcg_z.data(), g.pcg_p.data());
+        rz = rz_new;
+      }
+    }
+    if (!write_to_visc && stats != nullptr) {
+      stats->pressure_solve_ms += elapsed_ms(t_solve0);
+    }
+
+    /* Check negative-pressure wall detachment. */
+    if (wpass + 1 < max_wall_passes && converged) {
+      cudaMemset(&g.d_int_slots.data()[3], 0, sizeof(int32_t));
+      const float neg_thresh = 1.0e-2f * rho0 * cfg.dx * p_scale;
+      k_pressure_wall_separation<<<grid_blocks(nvox), 256>>>(nvox,
+                                                             g.is_dof.data(),
+                                                             g.touches_wall.data(),
+                                                             g.mg0.x.data(),
+                                                             neg_thresh,
+                                                             g.wall_detached.data(),
+                                                             &g.d_int_slots.data()[3]);
+      int32_t detached_now = 0;
+      cudaMemcpy(&detached_now, &g.d_int_slots.data()[3], sizeof(int32_t), cudaMemcpyDeviceToHost);
+      if (detached_now <= 0) {
+        break;
+      }
+      warm = true;
+    }
+    else {
+      break;
+    }
+  }
+
+  /* Project MAC velocity and measure post-projection divergence. */
+  const auto t_proj0 = Clock::now();
+  k_pressure_project_velocity<<<nt, TILE_VOXELS>>>(
+      g.topo,
+      g.phi_proj.data(),
+      g.is_dof.data(),
+      has_boundaries ? g.phi_pressuresurface.data() : nullptr,
+      has_boundaries ? g.boundary_pressure.data() : nullptr,
+      (cfg.surface_tension > 0.0f) ? g.surface_pressure.data() : nullptr,
+      g.open_u.data(),
+      g.open_v.data(),
+      g.open_w.data(),
+      g.solid_u.data(),
+      g.solid_v.data(),
+      g.solid_w.data(),
+      g.density_cell.data(),
+      rho0,
+      cfg.varying_density,
+      p_scale,
+      inv_p_scale,
+      g.mg0.x.data(),
+      write_to_visc,
+      g.pressure.data(),
+      g.visc_pressure.data(),
+      g.vel_u.data(),
+      g.vel_v.data(),
+      g.vel_w.data(),
+      g.valid_u.data(),
+      g.valid_v.data(),
+      g.valid_w.data());
+
+  if (!write_to_visc && stats != nullptr) {
+    cudaMemset(g.d_double_slots.data(), 0, sizeof(double));
+    cudaMemset(g.d_float_slots.data(), 0, sizeof(float));
+    k_pressure_measure_post_div<<<nt, TILE_VOXELS>>>(g.topo,
+                                                     g.is_dof.data(),
+                                                     g.open_u.data(),
+                                                     g.open_v.data(),
+                                                     g.open_w.data(),
+                                                     g.vel_u.data(),
+                                                     g.vel_v.data(),
+                                                     g.vel_w.data(),
+                                                     g.solid_u.data(),
+                                                     g.solid_v.data(),
+                                                     g.solid_w.data(),
+                                                     &g.d_double_slots.data()[0],
+                                                     &g.d_float_slots.data()[0]);
+    double div_after_sum = 0.0;
+    float div_after_max = 0.0f;
+    cudaMemcpy(&div_after_sum, &g.d_double_slots.data()[0], sizeof(double), cudaMemcpyDeviceToHost);
+    cudaMemcpy(&div_after_max, &g.d_float_slots.data()[0], sizeof(float), cudaMemcpyDeviceToHost);
+
+    stats->pressure_project_ms += elapsed_ms(t_proj0);
+    stats->fluid_cells = fluid_cells;
+    stats->pressure_iterations += total_iters;
+    stats->pressure_relative_residual = final_rel_res;
+    stats->mean_div_before = mean_div_before;
+    stats->max_div_before = max_div_before;
+    stats->mean_div_after = (fluid_cells > 0) ? (div_after_sum / double(fluid_cells)) : 0.0;
+    stats->max_div_after = double(div_after_max);
+    stats->pressure_converged = stats->pressure_converged && converged;
+    stats->pressure_breakdown = stats->pressure_breakdown || breakdown;
+  }
+
+  return check_cuda(cudaGetLastError(), "solve_variational_pressure", r_error);
+}
+
+static bool gpu_solve_variational_viscosity(GpuSparseGrid &g,
+                                            const FlipCudaSolverConfig &cfg,
+                                            const bool has_boundaries,
+                                            const float dt_sub,
+                                            FlipCudaStepStats *stats,
+                                            std::string &r_error)
+{
+  const int nt = g.topo.num_tiles;
+  if (nt <= 0 || dt_sub <= 1.0e-12f) {
+    return true;
+  }
+  const int nvox = nt * TILE_VOXELS;
+  float max_mu = cfg.viscosity;
+  if (cfg.varying_viscosity) {
+    cudaMemset(g.d_float_slots.data(), 0, sizeof(float));
+    k_reduce_max_float<<<std::min(grid_blocks(nvox), 1024), 256>>>(
+        nvox, g.viscosity_cell.data(), g.d_float_slots.data());
+    cudaMemcpy(&max_mu, g.d_float_slots.data(), sizeof(float), cudaMemcpyDeviceToHost);
+  }
+  if (max_mu <= 1.0e-5f) {
+    cudaMemset(g.visc_pressure.data(), 0, nvox * sizeof(float));
+    return true;
+  }
+
+  const auto t0 = Clock::now();
+  /* Optional pre-viscosity divergence projection into `visc_pressure` + 2-layer halo extrap. */
+  if (cfg.pre_project_viscosity) {
+    if (!gpu_solve_variational_pressure(
+            g, cfg, has_boundaries, dt_sub, true, false, nullptr, r_error))
+    {
       return false;
     }
-    total_pressure_iterations += totals.iterations;
-  }
-  if (output_pressure_iterations) *output_pressure_iterations = total_pressure_iterations;
-  if (output_viscosity_iterations) *output_viscosity_iterations = total_viscosity_iterations;
-  if (output_viscosity_residual) *output_viscosity_residual = maximum_viscosity_residual;
-  if (reseeding) {
-    int totals[2] = {};
-    cudaMemcpy(totals, reseed_totals.data, sizeof(totals), cudaMemcpyDeviceToHost);
-    total_seeded = totals[0];
-    total_culled = totals[1];
-  }
-  if (output_reseeded) *output_reseeded = total_seeded;
-  if (output_culled) *output_culled = total_culled;
-  if (output_particle_count) *output_particle_count = n;
-  cudaDeviceSynchronize();
-  const auto download_start = std::chrono::steady_clock::now();
-  if (!host_every_step) {
-    status = cudaMemcpy(output_positions, positions.data, n * sizeof(float3),
-                        cudaMemcpyDeviceToHost);
-    if (status == cudaSuccess) {
-      status = cudaMemcpy(output_velocities, velocities.data, n * sizeof(float3),
-                          cudaMemcpyDeviceToHost);
+    if (!gpu_extrapolate_mac(g, 2, false, (cfg.velocity_transfer == 1), has_boundaries, r_error)) {
+      return false;
     }
   }
-  if (reseeding && status == cudaSuccess) {
-    status = cudaMemcpy(output_ids, ids.data, n * sizeof(int64_t),
-                        cudaMemcpyDeviceToHost);
+  else {
+    cudaMemset(g.visc_pressure.data(), 0, nvox * sizeof(float));
   }
-  if (reseeding && status == cudaSuccess) {
-    status = cudaMemcpy(output_sources, sources.data, n * sizeof(int),
-                        cudaMemcpyDeviceToHost);
+
+  /* Optional tangential wall slip velocity (`gasSlipOnCollision`). */
+  const float *s_u = g.solid_u.data();
+  const float *s_v = g.solid_v.data();
+  const float *s_w = g.solid_w.data();
+  if (cfg.enable_slip && cfg.slip_scale > 0.0f) {
+    cudaMemcpy(g.slip_u.data(), g.solid_u.data(), nvox * sizeof(float), cudaMemcpyDeviceToDevice);
+    cudaMemcpy(g.slip_v.data(), g.solid_v.data(), nvox * sizeof(float), cudaMemcpyDeviceToDevice);
+    cudaMemcpy(g.slip_w.data(), g.solid_w.data(), nvox * sizeof(float), cudaMemcpyDeviceToDevice);
+    k_stick_or_slip_collision<<<nt, TILE_VOXELS>>>(g.topo,
+                                                   g.phi_solid.data(),
+                                                   g.solid_vel_cell.data(),
+                                                   g.vel_u.data(),
+                                                   g.vel_v.data(),
+                                                   g.vel_w.data(),
+                                                   g.slip_u.data(),
+                                                   g.slip_v.data(),
+                                                   g.slip_w.data(),
+                                                   cfg.slip_scale,
+                                                   fmaxf(cfg.stick_cells, 1.0f),
+                                                   0.9f,
+                                                   true);
+    s_u = g.slip_u.data();
+    s_v = g.slip_v.data();
+    s_w = g.slip_w.data();
   }
-  if (status != cudaSuccess) { set_error(error, error_size, "CUDA download", status); return false; }
-  const double download_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - download_start).count();
-  timer.note_transfer(upload_ms, download_ms, particle_count, n);
-  timer.lap(Step::Finish);
-  timer.print();
+
+  const float dt_inv_dx2 = dt_sub / (cfg.dx * cfg.dx);
+  k_viscosity_prepare_stencils<<<nt, TILE_VOXELS>>>(g.topo,
+                                                    g.phi_surface.data(),
+                                                    g.phi_solid.data(),
+                                                    g.viscosity_cell.data(),
+                                                    cfg.viscosity,
+                                                    cfg.varying_viscosity,
+                                                    g.visc_vol_c.data(),
+                                                    g.visc_mu_c.data(),
+                                                    g.visc_mv_xy.data(),
+                                                    g.visc_mv_xz.data(),
+                                                    g.visc_mv_yz.data());
+  k_viscosity_fill_dirichlet_bc<<<grid_blocks(nvox), 256>>>(nvox,
+                                                            g.open_u.data(),
+                                                            g.open_v.data(),
+                                                            g.open_w.data(),
+                                                            s_u,
+                                                            s_v,
+                                                            s_w,
+                                                            g.visc_bc_u.data(),
+                                                            g.visc_bc_v.data(),
+                                                            g.visc_bc_w.data());
+  k_viscosity_build_system<<<nt, TILE_VOXELS>>>(g.topo,
+                                                g.open_u.data(),
+                                                g.open_v.data(),
+                                                g.open_w.data(),
+                                                g.surf_u.data(),
+                                                g.surf_v.data(),
+                                                g.surf_w.data(),
+                                                g.density_cell.data(),
+                                                cfg.density,
+                                                cfg.varying_density,
+                                                g.visc_vol_c.data(),
+                                                g.visc_mu_c.data(),
+                                                g.visc_mv_xy.data(),
+                                                g.visc_mv_xz.data(),
+                                                g.visc_mv_yz.data(),
+                                                g.vel_u.data(),
+                                                g.vel_v.data(),
+                                                g.vel_w.data(),
+                                                g.visc_bc_u.data(),
+                                                g.visc_bc_v.data(),
+                                                g.visc_bc_w.data(),
+                                                dt_inv_dx2,
+                                                g.visc_act_u.data(),
+                                                g.visc_act_v.data(),
+                                                g.visc_act_w.data(),
+                                                g.visc_mass_u.data(),
+                                                g.visc_mass_v.data(),
+                                                g.visc_mass_w.data(),
+                                                g.visc_invd_u.data(),
+                                                g.visc_invd_v.data(),
+                                                g.visc_invd_w.data(),
+                                                g.visc_rhs_u.data(),
+                                                g.visc_rhs_v.data(),
+                                                g.visc_rhs_w.data(),
+                                                g.visc_x_u.data(),
+                                                g.visc_x_v.data(),
+                                                g.visc_x_w.data());
+
+  const double rhs_norm = std::sqrt(gpu_dot_triple(g,
+                                                   nvox,
+                                                   g.visc_rhs_u.data(),
+                                                   g.visc_rhs_u.data(),
+                                                   g.visc_rhs_v.data(),
+                                                   g.visc_rhs_v.data(),
+                                                   g.visc_rhs_w.data(),
+                                                   g.visc_rhs_w.data()));
+  int iters = 0;
+  double rel_res = 0.0;
+  bool converged = true;
+  bool breakdown = false;
+
+  if (rhs_norm > 1.0e-15) {
+    /* Initial residual r = b - A*x0 (warm-started from u*). */
+    k_viscosity_spmv<<<nt, TILE_VOXELS>>>(g.topo,
+                                          g.visc_act_u.data(),
+                                          g.visc_act_v.data(),
+                                          g.visc_act_w.data(),
+                                          g.visc_mass_u.data(),
+                                          g.visc_mass_v.data(),
+                                          g.visc_mass_w.data(),
+                                          g.visc_vol_c.data(),
+                                          g.visc_mu_c.data(),
+                                          g.visc_mv_xy.data(),
+                                          g.visc_mv_xz.data(),
+                                          g.visc_mv_yz.data(),
+                                          g.visc_x_u.data(),
+                                          g.visc_x_v.data(),
+                                          g.visc_x_w.data(),
+                                          dt_inv_dx2,
+                                          g.visc_ap_u.data(),
+                                          g.visc_ap_v.data(),
+                                          g.visc_ap_w.data());
+    k_pcg_init_residual<<<grid_blocks(nvox), 256>>>(
+        nvox, g.visc_rhs_u.data(), g.visc_ap_u.data(), g.visc_r_u.data());
+    k_pcg_init_residual<<<grid_blocks(nvox), 256>>>(
+        nvox, g.visc_rhs_v.data(), g.visc_ap_v.data(), g.visc_r_v.data());
+    k_pcg_init_residual<<<grid_blocks(nvox), 256>>>(
+        nvox, g.visc_rhs_w.data(), g.visc_ap_w.data(), g.visc_r_w.data());
+
+    const double tol = std::max(double(cfg.viscosity_tolerance), 1.0e-9);
+    const double abs_tol = std::max(tol * rhs_norm, 1.0e-12);
+    double r_norm = std::sqrt(gpu_dot_triple(g,
+                                             nvox,
+                                             g.visc_r_u.data(),
+                                             g.visc_r_u.data(),
+                                             g.visc_r_v.data(),
+                                             g.visc_r_v.data(),
+                                             g.visc_r_w.data(),
+                                             g.visc_r_w.data()));
+    rel_res = r_norm / rhs_norm;
+    converged = (r_norm <= abs_tol);
+
+    if (!converged) {
+      k_pcg_jacobi_apply<<<grid_blocks(nvox), 256>>>(
+          nvox, g.visc_invd_u.data(), g.visc_r_u.data(), g.visc_z_u.data());
+      k_pcg_jacobi_apply<<<grid_blocks(nvox), 256>>>(
+          nvox, g.visc_invd_v.data(), g.visc_r_v.data(), g.visc_z_v.data());
+      k_pcg_jacobi_apply<<<grid_blocks(nvox), 256>>>(
+          nvox, g.visc_invd_w.data(), g.visc_r_w.data(), g.visc_z_w.data());
+      cudaMemcpy(g.visc_p_u.data(), g.visc_z_u.data(), nvox * sizeof(float), cudaMemcpyDeviceToDevice);
+      cudaMemcpy(g.visc_p_v.data(), g.visc_z_v.data(), nvox * sizeof(float), cudaMemcpyDeviceToDevice);
+      cudaMemcpy(g.visc_p_w.data(), g.visc_z_w.data(), nvox * sizeof(float), cudaMemcpyDeviceToDevice);
+
+      double rz = gpu_dot_triple(g,
+                                 nvox,
+                                 g.visc_r_u.data(),
+                                 g.visc_z_u.data(),
+                                 g.visc_r_v.data(),
+                                 g.visc_z_v.data(),
+                                 g.visc_r_w.data(),
+                                 g.visc_z_w.data());
+      const int max_it = std::max(1, cfg.viscosity_max_iterations);
+      for (int it = 0; it < max_it; ++it) {
+        if (!std::isfinite(rz) || rz <= 1.0e-30) {
+          if (r_norm > abs_tol) {
+            breakdown = true;
+          }
+          break;
+        }
+        k_viscosity_spmv<<<nt, TILE_VOXELS>>>(g.topo,
+                                              g.visc_act_u.data(),
+                                              g.visc_act_v.data(),
+                                              g.visc_act_w.data(),
+                                              g.visc_mass_u.data(),
+                                              g.visc_mass_v.data(),
+                                              g.visc_mass_w.data(),
+                                              g.visc_vol_c.data(),
+                                              g.visc_mu_c.data(),
+                                              g.visc_mv_xy.data(),
+                                              g.visc_mv_xz.data(),
+                                              g.visc_mv_yz.data(),
+                                              g.visc_p_u.data(),
+                                              g.visc_p_v.data(),
+                                              g.visc_p_w.data(),
+                                              dt_inv_dx2,
+                                              g.visc_ap_u.data(),
+                                              g.visc_ap_v.data(),
+                                              g.visc_ap_w.data());
+        const double pAp = gpu_dot_triple(g,
+                                          nvox,
+                                          g.visc_p_u.data(),
+                                          g.visc_ap_u.data(),
+                                          g.visc_p_v.data(),
+                                          g.visc_ap_v.data(),
+                                          g.visc_p_w.data(),
+                                          g.visc_ap_w.data());
+        if (!std::isfinite(pAp) || pAp <= 1.0e-30) {
+          breakdown = true;
+          break;
+        }
+        const float alpha = float(rz / pAp);
+        k_pcg_update_xr<<<grid_blocks(nvox), 256>>>(
+            nvox, alpha, g.visc_p_u.data(), g.visc_ap_u.data(), g.visc_x_u.data(), g.visc_r_u.data());
+        k_pcg_update_xr<<<grid_blocks(nvox), 256>>>(
+            nvox, alpha, g.visc_p_v.data(), g.visc_ap_v.data(), g.visc_x_v.data(), g.visc_r_v.data());
+        k_pcg_update_xr<<<grid_blocks(nvox), 256>>>(
+            nvox, alpha, g.visc_p_w.data(), g.visc_ap_w.data(), g.visc_x_w.data(), g.visc_r_w.data());
+        iters++;
+
+        r_norm = std::sqrt(gpu_dot_triple(g,
+                                          nvox,
+                                          g.visc_r_u.data(),
+                                          g.visc_r_u.data(),
+                                          g.visc_r_v.data(),
+                                          g.visc_r_v.data(),
+                                          g.visc_r_w.data(),
+                                          g.visc_r_w.data()));
+        rel_res = r_norm / rhs_norm;
+        if (r_norm <= abs_tol) {
+          converged = true;
+          break;
+        }
+        k_pcg_jacobi_apply<<<grid_blocks(nvox), 256>>>(
+            nvox, g.visc_invd_u.data(), g.visc_r_u.data(), g.visc_z_u.data());
+        k_pcg_jacobi_apply<<<grid_blocks(nvox), 256>>>(
+            nvox, g.visc_invd_v.data(), g.visc_r_v.data(), g.visc_z_v.data());
+        k_pcg_jacobi_apply<<<grid_blocks(nvox), 256>>>(
+            nvox, g.visc_invd_w.data(), g.visc_r_w.data(), g.visc_z_w.data());
+        const double rz_new = gpu_dot_triple(g,
+                                             nvox,
+                                             g.visc_r_u.data(),
+                                             g.visc_z_u.data(),
+                                             g.visc_r_v.data(),
+                                             g.visc_z_v.data(),
+                                             g.visc_r_w.data(),
+                                             g.visc_z_w.data());
+        if (!std::isfinite(rz_new) || rz_new <= 0.0) {
+          breakdown = true;
+          break;
+        }
+        const float beta = float(rz_new / rz);
+        k_pcg_update_p<<<grid_blocks(nvox), 256>>>(nvox, beta, g.visc_z_u.data(), g.visc_p_u.data());
+        k_pcg_update_p<<<grid_blocks(nvox), 256>>>(nvox, beta, g.visc_z_v.data(), g.visc_p_v.data());
+        k_pcg_update_p<<<grid_blocks(nvox), 256>>>(nvox, beta, g.visc_z_w.data(), g.visc_p_w.data());
+        rz = rz_new;
+      }
+    }
+
+    k_viscosity_commit<<<grid_blocks(nvox), 256>>>(nvox,
+                                                   g.visc_act_u.data(),
+                                                   g.visc_act_v.data(),
+                                                   g.visc_act_w.data(),
+                                                   g.visc_x_u.data(),
+                                                   g.visc_x_v.data(),
+                                                   g.visc_x_w.data(),
+                                                   g.vel_u.data(),
+                                                   g.vel_v.data(),
+                                                   g.vel_w.data());
+  }
+
+  if (stats != nullptr) {
+    stats->viscosity_ms += elapsed_ms(t0);
+    stats->viscosity_iterations += iters;
+    stats->viscosity_relative_residual = rel_res;
+    stats->viscosity_converged = stats->viscosity_converged && converged;
+    stats->viscosity_breakdown = stats->viscosity_breakdown || breakdown;
+  }
+  return check_cuda(cudaGetLastError(), "solve_variational_viscosity", r_error);
+}
+
+/** Rebuild sparse 8x8x8 active tile topology in VRAM, preserving dynamic state & input VDBs. */
+static bool gpu_activate_sparse_tiles(GpuSparseGrid &g,
+                                      const GpuInputVdbGrid &in_vdb,
+                                      const GpuParticleBuffers &pt,
+                                      const FlipCudaSolverConfig &cfg,
+                                      const bool has_boundaries,
+                                      const bool has_force,
+                                      const bool has_viscosity,
+                                      const float dt_sub,
+                                      const float sdf_bg,
+                                      const bool is_first_substep,
+                                      std::string &r_error)
+{
+  const int3 min_tile = make_int3(floor_div8(cfg.domain_min_cell.x) - 1,
+                                  floor_div8(cfg.domain_min_cell.y) - 1,
+                                  floor_div8(cfg.domain_min_cell.z) - 1);
+  const int3 max_tile = make_int3(floor_div8(cfg.domain_max_cell.x - 1) + 1,
+                                  floor_div8(cfg.domain_max_cell.y - 1) + 1,
+                                  floor_div8(cfg.domain_max_cell.z - 1) + 1);
+  const int box_tiles_x = std::max(1, max_tile.x - min_tile.x + 1);
+  const int box_tiles_y = std::max(1, max_tile.y - min_tile.y + 1);
+  const int box_tiles_z = std::max(1, max_tile.z - min_tile.z + 1);
+  const int64_t box_total_tiles = int64_t(box_tiles_x) * box_tiles_y * box_tiles_z;
+
+  const int est_tiles = std::max<int>(
+      1024,
+      std::max<int>(g.topo.num_tiles * 2,
+                    std::max<int>(in_vdb.topo.num_tiles * 2,
+                                  int(std::min<int64_t>(box_total_tiles, 262144)))));
+  const uint32_t build_cap = next_pow2_u32(std::min<uint32_t>(uint32_t(est_tiles) * 8u, 1u << 22));
+  const uint32_t build_mask = build_cap - 1u;
+
+  if (!g.build_keys_a.ensure(build_cap) || !g.build_keys_b.ensure(build_cap) ||
+      !g.valid_flags.ensure(build_cap) || !g.compact_keys.ensure(build_cap) ||
+      !g.sorted_keys.ensure(build_cap) || !g.d_num_selected.ensure(1))
+  {
+    r_error = "FLIP CUDA: failed allocating tile activation hash buffers";
+    return false;
+  }
+
+  /* Clear seed hash table to EMPTY_TILE_KEY (~0ULL). */
+  cudaMemset(g.build_keys_a.data(), 0xFF, build_cap * sizeof(uint64_t));
+
+  const bool clamp_box = cfg.implicit_box_domain;
+  if (!cfg.dynamic_resize && cfg.implicit_box_domain && box_total_tiles <= 262144) {
+    k_insert_box_tiles<<<grid_blocks(int(box_total_tiles)), 256>>>(
+        min_tile, max_tile, g.build_keys_a.data(), build_mask);
+  }
+  else {
+    if (pt.count > 0) {
+      k_insert_particle_tiles<<<grid_blocks(pt.count), 256>>>(pt.pos.data(),
+                                                              pt.vel.data(),
+                                                              pt.count,
+                                                              to_f3(cfg.origin),
+                                                              1.0f / cfg.dx,
+                                                              dt_sub,
+                                                              clamp_box,
+                                                              min_tile,
+                                                              max_tile,
+                                                              g.build_keys_a.data(),
+                                                              build_mask);
+    }
+    if (in_vdb.topo.num_tiles > 0) {
+      k_insert_tile_coords<<<grid_blocks(in_vdb.topo.num_tiles), 256>>>(
+          in_vdb.tile_coords.data(),
+          in_vdb.topo.num_tiles,
+          clamp_box,
+          min_tile,
+          max_tile,
+          g.build_keys_a.data(),
+          build_mask);
+    }
+    if (g.topo.num_tiles > 0) {
+      const float keep_thresh = cfg.enable_narrow_band ?
+                                    ((cfg.narrow_band_width + 2.0f) * cfg.dx) :
+                                    (2.0f * cfg.dx);
+      k_insert_active_fluid_tiles<<<g.topo.num_tiles, TILE_VOXELS>>>(
+          g.tile_coords.data(),
+          g.phi_surface.data(),
+          g.topo.num_tiles,
+          keep_thresh,
+          cfg.implicit_box_domain,
+          to_i3(cfg.domain_min_cell),
+          to_i3(cfg.domain_max_cell),
+          g.build_keys_a.data(),
+          build_mask);
+    }
+    if (cfg.enable_waterline && cfg.implicit_box_domain && box_total_tiles <= 262144) {
+      k_insert_box_tiles<<<grid_blocks(int(box_total_tiles)), 256>>>(
+          min_tile, max_tile, g.build_keys_a.data(), build_mask);
+    }
+  }
+
+  /* Dilate active tiles by >= 1 halo tile (so upper MAC faces & extrapolation stencil always exist). */
+  const int extrap_cells = std::max(cfg.extrapolation_layers,
+                                    cfg.auto_extrapolate_cfl ?
+                                        int(std::ceil(1.25f * cfg.cfl_number)) + 2 :
+                                        0);
+  const int dilation_tiles = std::min(
+      2,
+      std::max(1,
+               (std::max(extrap_cells,
+                         cfg.enable_narrow_band ? int(std::ceil(cfg.narrow_band_width)) : 2) +
+                2 + 7) /
+                   8));
+
+  cudaMemset(g.build_keys_b.data(), 0xFF, build_cap * sizeof(uint64_t));
+  k_dilate_hash_tiles<<<grid_blocks(build_cap), 256>>>(g.build_keys_a.data(),
+                                                       build_cap,
+                                                       dilation_tiles,
+                                                       clamp_box,
+                                                       min_tile,
+                                                       max_tile,
+                                                       g.build_keys_b.data(),
+                                                       build_mask);
+
+  k_mark_valid_hash_slots<<<grid_blocks(build_cap), 256>>>(
+      g.build_keys_b.data(), g.valid_flags.data(), build_cap);
+
+  size_t temp_bytes = 0;
+  cub::DeviceSelect::Flagged(nullptr,
+                             temp_bytes,
+                             g.build_keys_b.data(),
+                             g.valid_flags.data(),
+                             g.compact_keys.data(),
+                             g.d_num_selected.data(),
+                             int(build_cap));
+  if (!ensure_cub_temp(g.cub_temp, temp_bytes)) {
+    r_error = "FLIP CUDA: OOM cub temp in tile compaction";
+    return false;
+  }
+  cub::DeviceSelect::Flagged(g.cub_temp.data(),
+                             temp_bytes,
+                             g.build_keys_b.data(),
+                             g.valid_flags.data(),
+                             g.compact_keys.data(),
+                             g.d_num_selected.data(),
+                             int(build_cap));
+
+  int32_t new_num_tiles = 0;
+  cudaMemcpy(&new_num_tiles, g.d_num_selected.data(), sizeof(int32_t), cudaMemcpyDeviceToHost);
+
+  if (new_num_tiles <= 0) {
+    g.topo.num_tiles = 0;
+    return true;
+  }
+
+  /* Sort tile keys deterministically. */
+  temp_bytes = 0;
+  cub::DeviceRadixSort::SortKeys(
+      nullptr, temp_bytes, g.compact_keys.data(), g.sorted_keys.data(), new_num_tiles);
+  if (!ensure_cub_temp(g.cub_temp, temp_bytes)) {
+    r_error = "FLIP CUDA: OOM cub temp in tile sort";
+    return false;
+  }
+  cub::DeviceRadixSort::SortKeys(
+      g.cub_temp.data(), temp_bytes, g.compact_keys.data(), g.sorted_keys.data(), new_num_tiles);
+
+  /* Preserve previous topology & state buffers before replacing g.topo. */
+  const bool had_prev = (g.topo.num_tiles > 0);
+  if (had_prev) {
+    g.prev_topo = g.topo;
+    g.prev_tile_coords.swap(g.tile_coords);
+    g.prev_hash_keys.swap(g.hash_keys);
+    g.prev_hash_ids.swap(g.hash_ids);
+    g.prev_topo.tile_coords = g.prev_tile_coords.data();
+    g.prev_topo.hash_keys = g.prev_hash_keys.data();
+    g.prev_topo.hash_tile_ids = g.prev_hash_ids.data();
+
+    g.prev_phi_surface.swap(g.phi_surface);
+    g.prev_vel_u.swap(g.vel_u);
+    g.prev_vel_v.swap(g.vel_v);
+    g.prev_vel_w.swap(g.vel_w);
+    g.prev_pressure.swap(g.pressure);
+    for (auto &ps : g.paired_scalars) {
+      ps.prev_data.swap(ps.data);
+    }
+    for (auto &pv : g.paired_vec3s) {
+      pv.prev_data.swap(pv.data);
+    }
+  }
+
+  const uint32_t new_hcap = next_pow2_u32(std::max<uint32_t>(16u, uint32_t(new_num_tiles) * 4u));
+  if (!g.tile_coords.ensure(new_num_tiles) || !g.hash_keys.ensure(new_hcap) ||
+      !g.hash_ids.ensure(new_hcap) || !g.tile_neighbors.ensure(size_t(new_num_tiles) * NBR_COUNT))
+  {
+    r_error = "FLIP CUDA: failed allocating new tile topology buffers";
+    return false;
+  }
+  k_fill_empty_hash<<<grid_blocks(new_hcap), 256>>>(
+      g.hash_keys.data(), g.hash_ids.data(), new_hcap);
+  k_populate_tile_table<<<grid_blocks(new_num_tiles), 256>>>(g.sorted_keys.data(),
+                                                             new_num_tiles,
+                                                             g.tile_coords.data(),
+                                                             g.hash_keys.data(),
+                                                             g.hash_ids.data(),
+                                                             new_hcap - 1u);
+
+  g.topo.dx = cfg.dx;
+  g.topo.inv_dx = 1.0f / cfg.dx;
+  g.topo.origin = to_f3(cfg.origin);
+  g.topo.domain_min = to_f3(cfg.domain_min);
+  g.topo.domain_max = to_f3(cfg.domain_max);
+  g.topo.domain_min_cell = to_i3(cfg.domain_min_cell);
+  g.topo.domain_max_cell = to_i3(cfg.domain_max_cell);
+  g.topo.closed_bounds_mask = cfg.closed_bounds_mask;
+  g.topo.implicit_box_domain = cfg.implicit_box_domain;
+  g.topo.sdf_background = sdf_bg;
+  g.topo.num_tiles = new_num_tiles;
+  g.topo.hash_mask = new_hcap - 1u;
+  g.topo.tile_coords = g.tile_coords.data();
+  g.topo.hash_keys = g.hash_keys.data();
+  g.topo.hash_tile_ids = g.hash_ids.data();
+  g.topo.tile_neighbors = g.tile_neighbors.data();
+
+  k_build_tile_neighbors27<<<grid_blocks(new_num_tiles), 256>>>(g.topo, g.tile_neighbors.data());
+
+  if (!g.ensure_voxels(new_num_tiles,
+                       has_boundaries,
+                       has_force,
+                       has_viscosity,
+                       cfg.use_multigrid_preconditioner))
+  {
+    r_error = "FLIP CUDA: failed allocating sparse voxel buffers";
+    return false;
+  }
+
+  const int nt = new_num_tiles;
+  const int nvox = nt * TILE_VOXELS;
+
+  /* Transfer state fields from previous substep (or input VDBs on substep 0). */
+  if (had_prev) {
+    k_transfer_float_tiles<<<nt, TILE_VOXELS>>>(
+        g.topo, g.prev_topo, g.prev_phi_surface.data(), g.phi_surface.data(), sdf_bg);
+    k_transfer_float_tiles<<<nt, TILE_VOXELS>>>(
+        g.topo, g.prev_topo, g.prev_vel_u.data(), g.vel_u.data(), 0.0f);
+    k_transfer_float_tiles<<<nt, TILE_VOXELS>>>(
+        g.topo, g.prev_topo, g.prev_vel_v.data(), g.vel_v.data(), 0.0f);
+    k_transfer_float_tiles<<<nt, TILE_VOXELS>>>(
+        g.topo, g.prev_topo, g.prev_vel_w.data(), g.vel_w.data(), 0.0f);
+    k_transfer_float_tiles<<<nt, TILE_VOXELS>>>(
+        g.topo, g.prev_topo, g.prev_pressure.data(), g.pressure.data(), 0.0f);
+    for (auto &ps : g.paired_scalars) {
+      k_transfer_float_tiles<<<nt, TILE_VOXELS>>>(
+          g.topo, g.prev_topo, ps.prev_data.data(), ps.data.data(), 0.0f);
+    }
+    for (auto &pv : g.paired_vec3s) {
+      k_transfer_vec3_tiles<<<nt, TILE_VOXELS>>>(
+          g.topo, g.prev_topo, pv.prev_data.data(), pv.data.data(), make_float3(0, 0, 0));
+    }
+  }
+  else {
+    k_transfer_float_tiles<<<nt, TILE_VOXELS>>>(
+        g.topo, in_vdb.topo, in_vdb.has_surface ? in_vdb.phi_surface.data() : nullptr, g.phi_surface.data(), sdf_bg);
+    k_transfer_float_tiles<<<nt, TILE_VOXELS>>>(
+        g.topo, in_vdb.topo, in_vdb.has_vel ? in_vdb.vel_u.data() : nullptr, g.vel_u.data(), 0.0f);
+    k_transfer_float_tiles<<<nt, TILE_VOXELS>>>(
+        g.topo, in_vdb.topo, in_vdb.has_vel ? in_vdb.vel_v.data() : nullptr, g.vel_v.data(), 0.0f);
+    k_transfer_float_tiles<<<nt, TILE_VOXELS>>>(
+        g.topo, in_vdb.topo, in_vdb.has_vel ? in_vdb.vel_w.data() : nullptr, g.vel_w.data(), 0.0f);
+    k_transfer_float_tiles<<<nt, TILE_VOXELS>>>(
+        g.topo, in_vdb.topo, in_vdb.has_pressure ? in_vdb.pressure.data() : nullptr, g.pressure.data(), 0.0f);
+    for (size_t i = 0; i < g.paired_scalars.size(); ++i) {
+      const float *src = (i < in_vdb.paired_scalar_in.size()) ? in_vdb.paired_scalar_in[i].data() :
+                                                                nullptr;
+      k_transfer_float_tiles<<<nt, TILE_VOXELS>>>(
+          g.topo, in_vdb.topo, src, g.paired_scalars[i].data.data(), 0.0f);
+    }
+    for (size_t i = 0; i < g.paired_vec3s.size(); ++i) {
+      const float3 *src = (i < in_vdb.paired_vec3_in.size()) ? in_vdb.paired_vec3_in[i].data() :
+                                                               nullptr;
+      k_transfer_vec3_tiles<<<nt, TILE_VOXELS>>>(
+          g.topo, in_vdb.topo, src, g.paired_vec3s[i].data.data(), make_float3(0, 0, 0));
+    }
+  }
+
+  /* Populate static domain / boundary / force channels from input VDB hash table. */
+  if (!cfg.implicit_box_domain) {
+    k_transfer_float_tiles<<<nt, TILE_VOXELS>>>(
+        g.topo, in_vdb.topo, in_vdb.has_domain ? in_vdb.phi_domain.data() : nullptr, g.phi_domain.data(), sdf_bg);
+  }
+  if (has_boundaries) {
+    k_transfer_float_tiles<<<nt, TILE_VOXELS>>>(
+        g.topo, in_vdb.topo, in_vdb.has_source ? in_vdb.phi_source.data() : nullptr, g.phi_source.data(), sdf_bg);
+    k_transfer_float_tiles<<<nt, TILE_VOXELS>>>(
+        g.topo, in_vdb.topo, in_vdb.has_sink ? in_vdb.phi_sink.data() : nullptr, g.phi_sink.data(), sdf_bg);
+    k_transfer_float_tiles<<<nt, TILE_VOXELS>>>(
+        g.topo, in_vdb.topo, in_vdb.has_velsurface ? in_vdb.phi_velsurface.data() : nullptr, g.phi_velsurface.data(), sdf_bg);
+    k_transfer_float_tiles<<<nt, TILE_VOXELS>>>(
+        g.topo, in_vdb.topo, in_vdb.has_guidingsurface ? in_vdb.phi_guidingsurface.data() : nullptr, g.phi_guidingsurface.data(), sdf_bg);
+    k_transfer_float_tiles<<<nt, TILE_VOXELS>>>(
+        g.topo, in_vdb.topo, in_vdb.has_pressuresurface ? in_vdb.phi_pressuresurface.data() : nullptr, g.phi_pressuresurface.data(), sdf_bg);
+    k_transfer_vec3_tiles<<<nt, TILE_VOXELS>>>(
+        g.topo, in_vdb.topo, in_vdb.has_boundary_vel ? in_vdb.boundary_vel.data() : nullptr, g.boundary_vel.data(), make_float3(0, 0, 0));
+    k_transfer_float_tiles<<<nt, TILE_VOXELS>>>(
+        g.topo, in_vdb.topo, in_vdb.has_boundary_pressure ? in_vdb.boundary_pressure.data() : nullptr, g.boundary_pressure.data(), 0.0f);
+
+    if (cfg.enable_waterline) {
+      k_init_waterline_boundary<<<nt, TILE_VOXELS>>>(
+          g.topo,
+          cfg.implicit_box_domain ? nullptr : g.phi_domain.data(),
+          to_f3(cfg.gravity),
+          cfg.density,
+          cfg.waterline_height,
+          to_f3(cfg.waterline_origin),
+          cfg.waterline_mode,
+          cfg.waterline_band,
+          g.phi_source.data(),
+          g.phi_velsurface.data(),
+          g.phi_guidingsurface.data(),
+          g.phi_pressuresurface.data(),
+          g.boundary_pressure.data());
+    }
+  }
+  if (has_force) {
+    k_transfer_vec3_tiles<<<nt, TILE_VOXELS>>>(
+        g.topo, in_vdb.topo, in_vdb.has_force ? in_vdb.force_vec.data() : nullptr, g.force_cell.data(), make_float3(0, 0, 0));
+  }
+
+  /* Initialize default density / viscosity / divergence fields. */
+  k_fill_float<<<grid_blocks(nvox), 256>>>(g.density_cell.data(), nvox, cfg.density);
+  k_fill_float<<<grid_blocks(nvox), 256>>>(g.viscosity_cell.data(), nvox, cfg.viscosity);
+  cudaMemset(g.goal_div.data(), 0, nvox * sizeof(float));
+  (void)is_first_substep;
+
+  return check_cuda(cudaGetLastError(), "activate_sparse_tiles", r_error);
+}
+
+static bool gpu_compact_alive_particles(GpuSparseGrid &g,
+                                        GpuParticleBuffers &pt,
+                                        GpuParticleBuffers &pt_alt,
+                                        std::string &r_error)
+{
+  if (pt.count <= 0) {
+    return true;
+  }
+  const int n = pt.count;
+  if (!g.alive_flags.ensure(n) || !g.alive_offsets.ensure(n)) {
+    r_error = "FLIP CUDA: OOM in particle compaction";
+    return false;
+  }
+  k_extract_alive_flags<<<grid_blocks(n), 256>>>(pt.alive.data(), g.alive_flags.data(), n);
+
+  size_t temp_bytes = 0;
+  cub::DeviceScan::ExclusiveSum(
+      nullptr, temp_bytes, g.alive_flags.data(), g.alive_offsets.data(), n);
+  if (!ensure_cub_temp(g.cub_temp, temp_bytes)) {
+    r_error = "FLIP CUDA: OOM cub temp in compaction scan";
+    return false;
+  }
+  cub::DeviceScan::ExclusiveSum(
+      g.cub_temp.data(), temp_bytes, g.alive_flags.data(), g.alive_offsets.data(), n);
+
+  int32_t last_off = 0;
+  int32_t last_flag = 0;
+  cudaMemcpy(&last_off, &g.alive_offsets.data()[n - 1], sizeof(int32_t), cudaMemcpyDeviceToHost);
+  cudaMemcpy(&last_flag, &g.alive_flags.data()[n - 1], sizeof(int32_t), cudaMemcpyDeviceToHost);
+  const int surviving = last_off + last_flag;
+  if (surviving == n) {
+    return true;
+  }
+  if (surviving <= 0) {
+    pt.count = 0;
+    return true;
+  }
+
+  if (!pt_alt.ensure_all(surviving, pt.paired_floats.size(), pt.paired_vec3s.size())) {
+    r_error = "FLIP CUDA: OOM allocating compacted particle buffers";
+    return false;
+  }
+  pt_alt.count = surviving;
+  k_compact_particles<<<grid_blocks(n), 256>>>(pt.view(), pt_alt.view(), g.alive_offsets.data());
+  for (size_t i = 0; i < pt.paired_floats.size(); ++i) {
+    k_compact_float_array<<<grid_blocks(n), 256>>>(pt.paired_floats[i].data(),
+                                                   pt.alive.data(),
+                                                   g.alive_offsets.data(),
+                                                   n,
+                                                   pt_alt.paired_floats[i].data());
+  }
+  for (size_t i = 0; i < pt.paired_vec3s.size(); ++i) {
+    k_compact_vec3_array<<<grid_blocks(n), 256>>>(pt.paired_vec3s[i].data(),
+                                                  pt.alive.data(),
+                                                  g.alive_offsets.data(),
+                                                  n,
+                                                  pt_alt.paired_vec3s[i].data());
+  }
+  pt.swap_all(pt_alt);
+  return check_cuda(cudaGetLastError(), "compact_alive_particles", r_error);
+}
+
+/** \} */
+
+}  // namespace
+
+/* -------------------------------------------------------------------- */
+/** \name Public Entry Points (`flip_solver_cuda_is_available` & `flip_solver_cuda_step`)
+ * \{ */
+
+bool flip_solver_cuda_is_available()
+{
+  static std::mutex init_mutex;
+  static bool checked = false;
+  static bool available = false;
+  std::lock_guard<std::mutex> lock(init_mutex);
+  if (checked) {
+    return available;
+  }
+  checked = true;
+  int device_count = 0;
+  if (cudaGetDeviceCount(&device_count) != cudaSuccess || device_count <= 0) {
+    cudaGetLastError();
+    available = false;
+    return false;
+  }
+  for (int d = 0; d < device_count; ++d) {
+    cudaDeviceProp prop;
+    if (cudaGetDeviceProperties(&prop, d) == cudaSuccess && prop.major >= 7) {
+      available = true;
+      return true;
+    }
+  }
+  available = false;
+  return false;
+}
+
+bool flip_solver_cuda_step(const FlipCudaSolverConfig &config,
+                           const float frame_dt,
+                           FlipCudaParticlesIO &io_particles,
+                           const FlipCudaSparseTilesIO *input_tiles,
+                           const FlipCudaMeshColliderIO *mesh_collider,
+                           FlipCudaSparseTilesIO *r_output_tiles,
+                           FlipCudaStepStats *r_stats,
+                           std::string &r_error)
+{
+  if (!flip_solver_cuda_is_available()) {
+    r_error = "No supported CUDA device (>= sm_70) available";
+    return false;
+  }
+  if (r_stats != nullptr) {
+    *r_stats = FlipCudaStepStats();
+  }
+  const auto t_total0 = Clock::now();
+
+  const float total_dt = frame_dt * config.time_scale;
+  if (total_dt <= 0.0f || config.dx <= 1.0e-7f) {
+    return true;
+  }
+
+  const float dp = (config.particle_spacing > 1.0e-7f) ?
+                       config.particle_spacing :
+                       (config.dx / fmaxf(config.grid_scale, 1.0f));
+  const float default_radius = 0.5f * dp * fmaxf(config.particle_radius_scale, 0.25f);
+  const float min_sdf_radius = 0.5f * 1.7320508f * config.dx *
+                               fmaxf(config.classification_radius_scale, 0.25f);
+  const float sdf_bg = (config.enable_narrow_band ? (config.narrow_band_width + 4.0f) : 4.0f) *
+                       config.dx;
+
+  const bool use_apic = (config.velocity_transfer == 1);
+  const bool use_bspline = (config.transfer_kernel == 0);
+  const bool has_viscosity = (config.viscosity > 1.0e-5f) || config.varying_viscosity;
+
+  /* 1. Upload immutable input VDBs and collider BVH once per frame. */
+  GpuInputVdbGrid in_vdb;
+  if (!in_vdb.upload(input_tiles, config, sdf_bg, r_error)) {
+    return false;
+  }
+  const bool has_boundaries = in_vdb.has_source || in_vdb.has_sink || in_vdb.has_velsurface ||
+                              in_vdb.has_guidingsurface || in_vdb.has_pressuresurface ||
+                              in_vdb.has_boundary_vel || in_vdb.has_boundary_pressure ||
+                              config.enable_waterline;
+  const bool has_force = in_vdb.has_force;
+
+  const int init_n = int(io_particles.positions.size());
+  const bool need_apic_bootstrap = use_apic && (init_n > 0) && io_particles.apic_cx.empty();
+  if (init_n == 0 && !in_vdb.has_source && !in_vdb.has_surface && !config.enable_waterline) {
+    return true;
+  }
+
+  GpuMeshColliderState mesh_col;
+  if (!mesh_col.build_and_upload(mesh_collider, r_error)) {
+    return false;
+  }
+
+  /* 2. Prepare and upload particle SoA channels once per frame. */
+  GpuParticleBuffers pt, pt_alt;
+  auto configure_pt_flags = [&](GpuParticleBuffers &b) {
+    b.use_apic = use_apic;
+    b.use_age = config.enable_age || config.reap_expired_particles || !io_particles.ages.empty();
+    b.use_vorticity = config.enable_vorticity || !io_particles.vorticities.empty();
+    b.use_viscosity = config.varying_viscosity || !io_particles.viscosities.empty();
+    b.use_density = config.varying_density || !io_particles.densities.empty();
+    b.use_divergence = !io_particles.divergences.empty();
+    b.use_droplet = config.detect_droplets || !io_particles.droplets.empty();
+    b.use_ballistic = !io_particles.ballistics.empty();
+    b.use_rest = config.enable_rest || !io_particles.rest.empty();
+    b.use_dual_rest = config.dual_rest;
+  };
+  configure_pt_flags(pt);
+  configure_pt_flags(pt_alt);
+
+  const size_t num_pf = io_particles.paired_floats.size();
+  const size_t num_pv3 = io_particles.paired_vec3s.size();
+  const size_t init_cap = std::max<size_t>(size_t(init_n) + 1024, 1024);
+  if (!pt.ensure_all(init_cap, num_pf, num_pv3) || !pt_alt.ensure_all(init_cap, num_pf, num_pv3)) {
+    r_error = "FLIP CUDA: failed allocating initial particle SoA buffers";
+    return false;
+  }
+  pt.count = init_n;
+
+  if (init_n > 0) {
+    std::vector<FlipCudaVec3> vels = io_particles.velocities;
+    if (int(vels.size()) != init_n) {
+      vels.assign(init_n, {0.0f, 0.0f, 0.0f});
+    }
+    std::vector<int64_t> ids = io_particles.ids;
+    if (int(ids.size()) != init_n) {
+      ids.resize(init_n);
+      for (int i = 0; i < init_n; ++i) {
+        ids[i] = io_particles.next_id++;
+      }
+    }
+    else {
+      for (int64_t id_val : ids) {
+        if (id_val >= io_particles.next_id) {
+          io_particles.next_id = id_val + 1;
+        }
+      }
+    }
+    std::vector<int32_t> src_idx = io_particles.source_indices;
+    if (int(src_idx.size()) != init_n) {
+      src_idx.resize(init_n);
+      std::iota(src_idx.begin(), src_idx.end(), 0);
+    }
+    std::vector<float> rads = io_particles.radii;
+    if (int(rads.size()) != init_n) {
+      rads.assign(init_n, default_radius);
+    }
+
+    bool ok = pt.pos.upload(reinterpret_cast<const float3 *>(io_particles.positions.data()), init_n) &&
+              pt.vel.upload(reinterpret_cast<const float3 *>(vels.data()), init_n) &&
+              pt.vel_ballistic.upload(reinterpret_cast<const float3 *>(vels.data()), init_n) &&
+              pt.id.upload(ids.data(), init_n) &&
+              pt.source_index.upload(src_idx.data(), init_n) &&
+              pt.radius.upload(rads.data(), init_n) &&
+              pt.underresolved.zero(init_n) &&
+              pt.sourced.zero(init_n);
+    std::vector<uint8_t> all_alive(init_n, 1u);
+    ok = ok && pt.alive.upload(all_alive.data(), init_n);
+
+    if (pt.use_apic) {
+      if (int(io_particles.apic_cx.size()) == init_n &&
+          int(io_particles.apic_cy.size()) == init_n &&
+          int(io_particles.apic_cz.size()) == init_n)
+      {
+        ok = ok &&
+             pt.apic_cx.upload(reinterpret_cast<const float3 *>(io_particles.apic_cx.data()), init_n) &&
+             pt.apic_cy.upload(reinterpret_cast<const float3 *>(io_particles.apic_cy.data()), init_n) &&
+             pt.apic_cz.upload(reinterpret_cast<const float3 *>(io_particles.apic_cz.data()), init_n);
+      }
+      else {
+        ok = ok && pt.apic_cx.zero(init_n) && pt.apic_cy.zero(init_n) && pt.apic_cz.zero(init_n);
+      }
+    }
+    if (pt.use_age) {
+      std::vector<float> ages = io_particles.ages;
+      if (int(ages.size()) != init_n) ages.assign(init_n, 0.0f);
+      std::vector<float> lives = io_particles.lives;
+      if (int(lives.size()) != init_n) lives.assign(init_n, 100.0f);
+      ok = ok && pt.age.upload(ages.data(), init_n) && pt.life.upload(lives.data(), init_n);
+    }
+    if (pt.use_vorticity) {
+      std::vector<float> vorts = io_particles.vorticities;
+      if (int(vorts.size()) != init_n) vorts.assign(init_n, 0.0f);
+      ok = ok && pt.vorticity.upload(vorts.data(), init_n);
+    }
+    if (pt.use_viscosity) {
+      std::vector<float> viscs = io_particles.viscosities;
+      if (int(viscs.size()) != init_n) viscs.assign(init_n, config.viscosity);
+      ok = ok && pt.viscosity.upload(viscs.data(), init_n);
+    }
+    if (pt.use_density) {
+      std::vector<float> dens = io_particles.densities;
+      if (int(dens.size()) != init_n) dens.assign(init_n, config.density);
+      ok = ok && pt.density.upload(dens.data(), init_n);
+    }
+    if (pt.use_divergence) {
+      std::vector<float> divs = io_particles.divergences;
+      if (int(divs.size()) != init_n) divs.assign(init_n, 0.0f);
+      ok = ok && pt.divergence.upload(divs.data(), init_n);
+    }
+    if (pt.use_droplet) {
+      std::vector<float> drops = io_particles.droplets;
+      if (int(drops.size()) != init_n) drops.assign(init_n, 0.0f);
+      ok = ok && pt.droplet.upload(drops.data(), init_n);
+    }
+    if (pt.use_ballistic) {
+      std::vector<float> bals = io_particles.ballistics;
+      if (int(bals.size()) != init_n) bals.assign(init_n, 0.0f);
+      ok = ok && pt.ballistic.upload(bals.data(), init_n);
+    }
+    if (pt.use_rest) {
+      if (int(io_particles.rest.size()) == init_n) {
+        ok = ok && pt.rest.upload(reinterpret_cast<const float3 *>(io_particles.rest.data()), init_n);
+      }
+      else {
+        ok = ok && pt.rest.upload(reinterpret_cast<const float3 *>(io_particles.positions.data()), init_n);
+      }
+      if (pt.use_dual_rest) {
+        if (int(io_particles.rest2.size()) == init_n) {
+          ok = ok && pt.rest2.upload(reinterpret_cast<const float3 *>(io_particles.rest2.data()), init_n);
+        }
+        else {
+          ok = ok && pt.rest2.upload(reinterpret_cast<const float3 *>(io_particles.positions.data()), init_n);
+        }
+      }
+    }
+    for (size_t i = 0; i < num_pf; ++i) {
+      std::vector<float> vals = io_particles.paired_floats[i].values;
+      if (int(vals.size()) != init_n) vals.assign(init_n, 0.0f);
+      ok = ok && pt.paired_floats[i].upload(vals.data(), init_n);
+    }
+    for (size_t i = 0; i < num_pv3; ++i) {
+      std::vector<FlipCudaVec3> vals = io_particles.paired_vec3s[i].values;
+      if (int(vals.size()) != init_n) vals.assign(init_n, {0.0f, 0.0f, 0.0f});
+      ok = ok && pt.paired_vec3s[i].upload(reinterpret_cast<const float3 *>(vals.data()), init_n);
+    }
+    if (!ok) {
+      r_error = "FLIP CUDA: failed uploading particle channels";
+      return false;
+    }
+  }
+
+  /* 3. Prepare GPU sparse grid container & paired NB grid channels. */
+  GpuSparseGrid g;
+  g.paired_scalars.resize(num_pf);
+  for (size_t i = 0; i < num_pf; ++i) {
+    g.paired_scalars[i].name = io_particles.paired_floats[i].name;
+  }
+  g.paired_vec3s.resize(num_pv3);
+  for (size_t i = 0; i < num_pv3; ++i) {
+    g.paired_vec3s[i].name = io_particles.paired_vec3s[i].name;
+  }
+  if (!g.d_float_slots.ensure(8) || !g.d_double_slots.ensure(8) || !g.d_int_slots.ensure(16)) {
+    r_error = "FLIP CUDA: failed allocating scalar reduction slots";
+    return false;
+  }
+
+  /* 4. Adaptive CFL Substep Loop (100% VRAM-resident!). */
+  const int min_sub = std::max(1, config.min_substeps);
+  const int max_sub = std::max(min_sub, config.max_substeps);
+  const float max_dt_sub = total_dt / float(min_sub);
+  const float min_dt_sub = total_dt / float(max_sub);
+  const float collider_max_speed = (mesh_collider != nullptr && mesh_collider->enabled) ?
+                                       mesh_collider->max_speed :
+                                       0.0f;
+
+  bool has_prev_nb_surface = in_vdb.has_surface;
+  bool has_prev_nb_vel = in_vdb.has_vel;
+  float t_accum = 0.0f;
+  int substep = 0;
+
+  while (t_accum < total_dt - 1.0e-7f && substep < max_sub) {
+    /* Evaluate adaptive CFL dt_sub on GPU. */
+    float dt_sub = max_dt_sub;
+    const float remaining = total_dt - t_accum;
+    if (config.adaptive_substeps) {
+      float max_speed = collider_max_speed;
+      if (pt.count > 0) {
+        cudaMemset(g.d_float_slots.data(), 0, sizeof(float));
+        k_reduce_max_particle_speed<<<std::min(grid_blocks(pt.count), 1024), 256>>>(
+            pt.vel.data(), pt.count, g.d_float_slots.data());
+        float p_spd = 0.0f;
+        cudaMemcpy(&p_spd, g.d_float_slots.data(), sizeof(float), cudaMemcpyDeviceToHost);
+        max_speed = fmaxf(max_speed, p_spd);
+      }
+      if (config.enable_narrow_band && has_prev_nb_vel && g.topo.num_tiles > 0) {
+        const int nvox = g.topo.num_tiles * TILE_VOXELS;
+        cudaMemset(g.d_float_slots.data(), 0, sizeof(float));
+        k_reduce_max_grid_speed<<<std::min(grid_blocks(nvox), 1024), 256>>>(
+            nvox, g.vel_u.data(), g.vel_v.data(), g.vel_w.data(), g.d_float_slots.data());
+        float g_spd = 0.0f;
+        cudaMemcpy(&g_spd, g.d_float_slots.data(), sizeof(float), cudaMemcpyDeviceToHost);
+        max_speed = fmaxf(max_speed, g_spd);
+      }
+      if (max_speed > 1.0e-5f) {
+        const float cfl_dt = (fmaxf(config.cfl_number, 0.05f) * config.dx) / max_speed;
+        if (cfl_dt < min_dt_sub && r_stats != nullptr) {
+          r_stats->cfl_clamped = true;
+          if (collider_max_speed >= max_speed * 0.99f && collider_max_speed > 0.0f) {
+            r_stats->collider_cfl_clamped = true;
+          }
+        }
+        dt_sub = fclamp(cfl_dt, min_dt_sub, max_dt_sub);
+      }
+    }
+    if (substep == max_sub - 1 || dt_sub >= remaining - 1.0e-6f) {
+      dt_sub = remaining;
+    }
+    const float alpha_end = fclamp((t_accum + dt_sub) / total_dt, 0.0f, 1.0f);
+    const uint32_t step_seed = config.random_seed ^ uint32_t(io_particles.sim_frame * 1315423911u) ^
+                               uint32_t(substep * 2654435761u);
+
+    /* ---- [Stage 00: Dual Rest Coordinates] ---- */
+    if (substep == 0 && pt.use_rest) {
+      const float delay = fmaxf(config.rest_frame_delay, 1.0f);
+      const int frame_i = io_particles.sim_frame;
+      const int half_delay = std::max(1, int(std::round(0.5f * delay)));
+      const int full_delay = std::max(1, int(std::round(delay)));
+      const bool reset1 = (!io_particles.initialized) || ((frame_i % full_delay) == 0);
+      const bool reset2 = (!io_particles.initialized) ||
+                          (((frame_i + half_delay) % full_delay) == 0);
+      if (pt.count > 0 && (reset1 || reset2)) {
+        k_update_rest_attributes<<<grid_blocks(pt.count), 256>>>(
+            pt.rest.data(), pt.rest2.data(), pt.pos.data(), pt.count, reset1, reset2, pt.use_dual_rest);
+      }
+      const float phase1 = std::fmod(float(frame_i), delay) / delay;
+      const float phase2 = std::fmod(float(frame_i) + 0.5f * delay, delay) / delay;
+      io_particles.rest_ratio = 1.0f - std::fabs(2.0f * phase1 - 1.0f);
+      io_particles.rest2_ratio = 1.0f - std::fabs(2.0f * phase2 - 1.0f);
+    }
+
+    /* ---- [Stage 01a: Spatial-Hash Jacobi Particle Separation] ---- */
+    if (config.enable_particle_separation && pt.count > 1 && config.separation_iterations > 0) {
+      const auto t_sep0 = Clock::now();
+      const float d_min = fmaxf(config.separation_scale, 0.25f) * dp;
+      const float inv_h = 1.0f / d_min;
+      const uint32_t tbl_cap = next_pow2_u32(std::max<uint32_t>(1024u, uint32_t(pt.count) * 2u));
+      const uint32_t tbl_mask = tbl_cap - 1u;
+      if (!g.sep_keys_in.ensure(pt.count) || !g.sep_keys_out.ensure(pt.count) ||
+          !g.sep_idx_in.ensure(pt.count) || !g.sep_idx_out.ensure(pt.count) ||
+          !g.sep_start.ensure(tbl_cap) || !g.sep_end.ensure(tbl_cap) ||
+          !g.sep_pos_alt.ensure(pt.count))
+      {
+        r_error = "FLIP CUDA: OOM allocating particle separation hash buffers";
+        return false;
+      }
+      for (int sit = 0; sit < config.separation_iterations; ++sit) {
+        k_fill_int32<<<grid_blocks(int(tbl_cap)), 256>>>(g.sep_start.data(), int(tbl_cap), -1);
+        k_fill_int32<<<grid_blocks(int(tbl_cap)), 256>>>(g.sep_end.data(), int(tbl_cap), 0);
+        k_compute_sep_hash_keys<<<grid_blocks(pt.count), 256>>>(
+            pt.pos.data(), pt.count, inv_h, tbl_mask, g.sep_keys_in.data(), g.sep_idx_in.data());
+        size_t temp_bytes = 0;
+        cub::DeviceRadixSort::SortPairs(nullptr,
+                                        temp_bytes,
+                                        g.sep_keys_in.data(),
+                                        g.sep_keys_out.data(),
+                                        g.sep_idx_in.data(),
+                                        g.sep_idx_out.data(),
+                                        pt.count);
+        if (!ensure_cub_temp(g.cub_temp, temp_bytes)) {
+          r_error = "FLIP CUDA: OOM cub temp in particle separation";
+          return false;
+        }
+        cub::DeviceRadixSort::SortPairs(g.cub_temp.data(),
+                                        temp_bytes,
+                                        g.sep_keys_in.data(),
+                                        g.sep_keys_out.data(),
+                                        g.sep_idx_in.data(),
+                                        g.sep_idx_out.data(),
+                                        pt.count);
+        k_build_sep_bucket_ranges<<<grid_blocks(pt.count), 256>>>(
+            g.sep_keys_out.data(), pt.count, g.sep_start.data(), g.sep_end.data());
+        k_separate_particles_jacobi<<<grid_blocks(pt.count), 256>>>(
+            pt.pos.data(),
+            g.sep_pos_alt.data(),
+            pt.count,
+            g.sep_idx_out.data(),
+            g.sep_start.data(),
+            g.sep_end.data(),
+            tbl_mask,
+            d_min,
+            inv_h,
+            config.separation_amount,
+            0.25f * dp,
+            g.topo,
+            (g.topo.num_tiles > 0) ? g.phi_solid.data() : nullptr,
+            (g.topo.num_tiles > 0 && !config.implicit_box_domain) ? g.phi_domain.data() : nullptr,
+            config.boundary_padding);
+        pt.pos.swap(g.sep_pos_alt);
+      }
+      if (r_stats != nullptr) {
+        r_stats->separation_ms += elapsed_ms(t_sep0);
+      }
+    }
+
+    /* ---- [Stage 02b: Dynamic Sparse Tile Activation & State Preservation] ---- */
+    if (!gpu_activate_sparse_tiles(g,
+                                   in_vdb,
+                                   pt,
+                                   config,
+                                   has_boundaries,
+                                   has_force,
+                                   has_viscosity,
+                                   dt_sub,
+                                   sdf_bg,
+                                   substep == 0,
+                                   r_error))
+    {
+      return false;
+    }
+    const int nt = g.topo.num_tiles;
+    if (nt <= 0) {
+      t_accum += dt_sub;
+      substep++;
+      continue;
+    }
+    const int nvox = nt * TILE_VOXELS;
+    if (r_stats != nullptr) {
+      r_stats->active_tiles = nt;
+    }
+
+    /* ---- [Stage 01b & 01d: Particle Aging/Reaping & External Forces] ---- */
+    {
+      const auto t_grav0 = Clock::now();
+      if (pt.count > 0) {
+        k_apply_particle_forces_and_aging<<<grid_blocks(pt.count), 256>>>(
+            pt.view(),
+            g.topo,
+            has_force ? g.force_cell.data() : nullptr,
+            to_f3(config.gravity),
+            config.drag,
+            config.density,
+            config.varying_density,
+            pt.use_age,
+            config.reap_expired_particles,
+            dt_sub);
+        if (config.reap_expired_particles && pt.use_age) {
+          if (!gpu_compact_alive_particles(g, pt, pt_alt, r_error)) {
+            return false;
+          }
+        }
+      }
+      /* ---- [Stage 02a: Narrow-Band Interior Volume Forces] ---- */
+      if (config.enable_narrow_band && has_prev_nb_vel) {
+        k_apply_narrowband_volume_forces<<<nt, TILE_VOXELS>>>(
+            g.topo,
+            g.phi_surface.data(),
+            has_force ? g.force_cell.data() : nullptr,
+            g.density_cell.data(),
+            g.vel_u.data(),
+            g.vel_v.data(),
+            g.vel_w.data(),
+            to_f3(config.gravity),
+            config.drag,
+            config.density,
+            config.varying_density,
+            dt_sub);
+      }
+      if (r_stats != nullptr) {
+        r_stats->gravity_ms += elapsed_ms(t_grav0);
+      }
+    }
+
+    /* ---- [Stage 02c: Particle Binning, Particle-to-SDF, NB Blend & FIM Reinit] ---- */
+    {
+      const auto t_bin0 = Clock::now();
+      if (!gpu_bin_particles(g, pt, r_error)) {
+        return false;
+      }
+      if (r_stats != nullptr) {
+        r_stats->particle_binning_ms += elapsed_ms(t_bin0);
+      }
+
+      const auto t_nb0 = Clock::now();
+      k_particles_to_sdf<<<nt, TILE_VOXELS>>>(g.topo,
+                                              pt.pos.data(),
+                                              pt.radius.data(),
+                                              g.p_idx_out.data(),
+                                              g.cell_start.data(),
+                                              g.cell_end.data(),
+                                              default_radius,
+                                              min_sdf_radius,
+                                              g.phi_particles.data());
+      k_nb_blend_surface<<<nt, TILE_VOXELS>>>(g.topo,
+                                              g.phi_particles.data(),
+                                              has_boundaries ? g.phi_sink.data() : nullptr,
+                                              config.enable_narrow_band,
+                                              has_prev_nb_surface,
+                                              g.phi_surface.data());
+      if (config.enable_narrow_band && config.implicit_box_domain) {
+        k_mirror_closed_wall_phi<<<nt, TILE_VOXELS>>>(
+            g.topo, g.phi_surface.data(), g.phi_scratch.data());
+        g.phi_surface.swap(g.phi_scratch);
+      }
+      const float fim_band = config.enable_narrow_band ? (config.narrow_band_width + 3.0f) : 4.0f;
+      if (!gpu_fim_reinitialize_sdf(g, g.phi_surface, fim_band, 6, r_error)) {
+        return false;
+      }
+      /* Post-FIM morphological closing erosion: recovers exact physical water level while
+       * keeping interior particle-grid pinholes sealed (`T02` < 1% hydrostatic pressure error). */
+      const float delta_erode = std::max(0.0f, min_sdf_radius - default_radius);
+      if (pt.count > 0 && delta_erode > 0.0f) {
+        k_erode_surface_sdf<<<grid_blocks(nvox), 256>>>(
+            nvox,
+            delta_erode,
+            fim_band * config.dx,
+            has_boundaries ? g.phi_sink.data() : nullptr,
+            g.phi_surface.data());
+      }
+      if (config.enable_narrow_band) {
+        has_prev_nb_surface = true;
+      }
+      if (r_stats != nullptr) {
+        r_stats->narrow_band_ms += elapsed_ms(t_nb0);
+      }
+
+      /* Step-1 APIC C_p bootstrap (2 passes: P2G scatter+normalize -> G2P affine-only, leaving
+       * particle velocities and any previous NB Eulerian velocities untouched). */
+      if (substep == 0 && need_apic_bootstrap && pt.count > 0) {
+        if (config.enable_narrow_band && has_prev_nb_vel) {
+          cudaMemcpy(g.temp_u.data(), g.vel_u.data(), nvox * sizeof(float), cudaMemcpyDeviceToDevice);
+          cudaMemcpy(g.temp_v.data(), g.vel_v.data(), nvox * sizeof(float), cudaMemcpyDeviceToDevice);
+          cudaMemcpy(g.temp_w.data(), g.vel_w.data(), nvox * sizeof(float), cudaMemcpyDeviceToDevice);
+        }
+        for (int bpass = 0; bpass < 2; ++bpass) {
+          cudaMemset(g.vel_u.data(), 0, nvox * sizeof(float));
+          cudaMemset(g.vel_v.data(), 0, nvox * sizeof(float));
+          cudaMemset(g.vel_w.data(), 0, nvox * sizeof(float));
+          cudaMemset(g.w_u.data(), 0, nvox * sizeof(float));
+          cudaMemset(g.w_v.data(), 0, nvox * sizeof(float));
+          cudaMemset(g.w_w.data(), 0, nvox * sizeof(float));
+          k_p2g_scatter_mac<<<grid_blocks(pt.count), 256>>>(g.topo,
+                                                            pt.view(),
+                                                            true,
+                                                            use_bspline,
+                                                            config.varying_density,
+                                                            false,
+                                                            false,
+                                                            config.density,
+                                                            config.viscosity,
+                                                            g.vel_u.data(),
+                                                            g.vel_v.data(),
+                                                            g.vel_w.data(),
+                                                            g.w_u.data(),
+                                                            g.w_v.data(),
+                                                            g.w_w.data(),
+                                                            nullptr,
+                                                            nullptr,
+                                                            nullptr,
+                                                            nullptr);
+          k_p2g_normalize_mac<<<nt, TILE_VOXELS>>>(g.topo,
+                                                   g.vel_u.data(),
+                                                   g.vel_v.data(),
+                                                   g.vel_w.data(),
+                                                   g.w_u.data(),
+                                                   g.w_v.data(),
+                                                   g.w_w.data(),
+                                                   g.valid_u.data(),
+                                                   g.valid_v.data(),
+                                                   g.valid_w.data());
+          k_g2p_apic_affines_only<<<grid_blocks(pt.count), 256>>>(
+              g.topo, pt.view(), g.vel_u.data(), g.vel_v.data(), g.vel_w.data(), use_bspline);
+        }
+        if (config.enable_narrow_band && has_prev_nb_vel) {
+          cudaMemcpy(g.vel_u.data(), g.temp_u.data(), nvox * sizeof(float), cudaMemcpyDeviceToDevice);
+          cudaMemcpy(g.vel_v.data(), g.temp_v.data(), nvox * sizeof(float), cudaMemcpyDeviceToDevice);
+          cudaMemcpy(g.vel_w.data(), g.temp_w.data(), nvox * sizeof(float), cudaMemcpyDeviceToDevice);
+        }
+      }
+    }
+
+    /* ---- [Stage 02d: Multi-Collider BVH Refit & Sparse Tile Rasterization] ---- */
+    {
+      const auto t_col0 = Clock::now();
+      if (!mesh_col.update_substep(alpha_end, r_error)) {
+        return false;
+      }
+      /* When an animated mesh collider is present, skip static frame-end VDB SDF (prevents phantom
+       * alpha=1 wall on intermediate substeps); when a static VDB SDF is present, skip redundant
+       * per-voxel BVH rasterization while keeping BVH active for Stage 05 swept particle contact. */
+      const bool use_vdb_col = in_vdb.has_solid_vdb && !(mesh_col.enabled && mesh_col.animated);
+      const bool use_mesh_raster = mesh_col.enabled && (!use_vdb_col);
+      if (use_vdb_col) {
+        k_transfer_float_tiles<<<nt, TILE_VOXELS>>>(
+            g.topo, in_vdb.topo, in_vdb.phi_solid_vdb.data(), g.phi_scratch.data(), sdf_bg);
+      }
+      if (use_vdb_col && in_vdb.has_solid_vel_vdb) {
+        k_transfer_vec3_tiles<<<nt, TILE_VOXELS>>>(g.topo,
+                                                   in_vdb.topo,
+                                                   in_vdb.solid_vel_vdb.data(),
+                                                   g.vec3_scratch.data(),
+                                                   make_float3(0, 0, 0));
+      }
+      const float col_pad = float(std::max(4, int(std::ceil(config.stick_cells)) + 2)) * config.dx +
+                            mesh_col.default_thickness;
+      GpuMeshColliderView raster_mesh_view = mesh_col.view();
+      raster_mesh_view.enabled = use_mesh_raster;
+      k_rasterize_colliders_tiles<<<nt, TILE_VOXELS>>>(
+          g.topo,
+          raster_mesh_view,
+          use_vdb_col ? g.phi_scratch.data() : nullptr,
+          (use_vdb_col && in_vdb.has_solid_vel_vdb) ? g.vec3_scratch.data() : nullptr,
+          col_pad,
+          g.phi_solid.data(),
+          g.solid_vel_cell.data());
+      k_compute_solid_face_vels<<<nt, TILE_VOXELS>>>(
+          g.topo, g.solid_vel_cell.data(), g.solid_u.data(), g.solid_v.data(), g.solid_w.data());
+      if (r_stats != nullptr) {
+        r_stats->collider_ms += elapsed_ms(t_col0);
+      }
+    }
+
+    /* ---- [Stage 02e: P2G MAC APIC / FLIP / PIC Transfer & Narrow-Band Blend] ---- */
+    {
+      const auto t_p2g0 = Clock::now();
+      if (config.enable_narrow_band && has_prev_nb_vel) {
+        cudaMemcpy(g.temp_u.data(), g.vel_u.data(), nvox * sizeof(float), cudaMemcpyDeviceToDevice);
+        cudaMemcpy(g.temp_v.data(), g.vel_v.data(), nvox * sizeof(float), cudaMemcpyDeviceToDevice);
+        cudaMemcpy(g.temp_w.data(), g.vel_w.data(), nvox * sizeof(float), cudaMemcpyDeviceToDevice);
+      }
+      cudaMemset(g.vel_u.data(), 0, nvox * sizeof(float));
+      cudaMemset(g.vel_v.data(), 0, nvox * sizeof(float));
+      cudaMemset(g.vel_w.data(), 0, nvox * sizeof(float));
+      cudaMemset(g.w_u.data(), 0, nvox * sizeof(float));
+      cudaMemset(g.w_v.data(), 0, nvox * sizeof(float));
+      cudaMemset(g.w_w.data(), 0, nvox * sizeof(float));
+
+      const bool need_scalar_p2g = config.varying_density || config.varying_viscosity ||
+                                   pt.use_divergence;
+      if (need_scalar_p2g) {
+        cudaMemset(g.scalar_weight.data(), 0, nvox * sizeof(float));
+        if (config.varying_density) cudaMemset(g.density_cell.data(), 0, nvox * sizeof(float));
+        if (config.varying_viscosity) cudaMemset(g.viscosity_cell.data(), 0, nvox * sizeof(float));
+        if (pt.use_divergence) cudaMemset(g.goal_div.data(), 0, nvox * sizeof(float));
+      }
+
+      if (pt.count > 0) {
+        k_p2g_scatter_mac<<<grid_blocks(pt.count), 256>>>(
+            g.topo,
+            pt.view(),
+            use_apic,
+            use_bspline,
+            config.varying_density,
+            config.varying_viscosity,
+            pt.use_divergence,
+            config.density,
+            config.viscosity,
+            g.vel_u.data(),
+            g.vel_v.data(),
+            g.vel_w.data(),
+            g.w_u.data(),
+            g.w_v.data(),
+            g.w_w.data(),
+            g.density_cell.data(),
+            g.viscosity_cell.data(),
+            g.goal_div.data(),
+            g.scalar_weight.data());
+      }
+
+      k_p2g_normalize_mac<<<nt, TILE_VOXELS>>>(g.topo,
+                                               g.vel_u.data(),
+                                               g.vel_v.data(),
+                                               g.vel_w.data(),
+                                               g.w_u.data(),
+                                               g.w_v.data(),
+                                               g.w_w.data(),
+                                               g.valid_u.data(),
+                                               g.valid_v.data(),
+                                               g.valid_w.data());
+
+      /* Stash temp_u/v/w safely in old_u/v/w while running 2-layer P2G gap extrapolation! */
+      if (config.enable_narrow_band && has_prev_nb_vel) {
+        cudaMemcpy(g.old_u.data(), g.temp_u.data(), nvox * sizeof(float), cudaMemcpyDeviceToDevice);
+        cudaMemcpy(g.old_v.data(), g.temp_v.data(), nvox * sizeof(float), cudaMemcpyDeviceToDevice);
+        cudaMemcpy(g.old_w.data(), g.temp_w.data(), nvox * sizeof(float), cudaMemcpyDeviceToDevice);
+      }
+      if (!gpu_extrapolate_mac(g, 2, false, false, has_boundaries, r_error)) {
+        return false;
+      }
+      if (config.enable_narrow_band && has_prev_nb_vel) {
+        k_p2g_nb_blend_mac<<<nt, TILE_VOXELS>>>(g.topo,
+                                                g.phi_surface.data(),
+                                                config.narrow_band_width,
+                                                g.old_u.data(),
+                                                g.old_v.data(),
+                                                g.old_w.data(),
+                                                g.vel_u.data(),
+                                                g.vel_v.data(),
+                                                g.vel_w.data(),
+                                                g.valid_u.data(),
+                                                g.valid_v.data(),
+                                                g.valid_w.data());
+      }
+      if (config.enable_narrow_band) {
+        has_prev_nb_vel = true;
+      }
+
+      if (need_scalar_p2g) {
+        k_p2g_normalize_scalars<<<nt, TILE_VOXELS>>>(g.topo,
+                                                     g.scalar_weight.data(),
+                                                     g.phi_surface.data(),
+                                                     config.enable_narrow_band,
+                                                     config.narrow_band_width,
+                                                     config.varying_density,
+                                                     config.varying_viscosity,
+                                                     pt.use_divergence,
+                                                     config.density,
+                                                     config.viscosity,
+                                                     g.density_cell.data(),
+                                                     g.viscosity_cell.data(),
+                                                     g.goal_div.data(),
+                                                     g.scalar_valid.data());
+        for (int l = 0; l < 2; ++l) {
+          if (config.varying_density) {
+            k_extrapolate_scalar_layer<<<nt, TILE_VOXELS>>>(g.topo,
+                                                            g.density_cell.data(),
+                                                            g.scalar_valid.data(),
+                                                            g.scalar_scratch_a.data(),
+                                                            g.scalar_valid_alt.data());
+            g.density_cell.swap(g.scalar_scratch_a);
+          }
+          if (config.varying_viscosity) {
+            k_extrapolate_scalar_layer<<<nt, TILE_VOXELS>>>(g.topo,
+                                                            g.viscosity_cell.data(),
+                                                            g.scalar_valid.data(),
+                                                            g.scalar_scratch_a.data(),
+                                                            g.scalar_valid_alt.data());
+            g.viscosity_cell.swap(g.scalar_scratch_a);
+          }
+          g.scalar_valid.swap(g.scalar_valid_alt);
+        }
+      }
+
+      /* Transfer paired Narrow-Band particle channels to grids. */
+      if (pt.count > 0) {
+        for (size_t i = 0; i < g.paired_scalars.size(); ++i) {
+          auto &ps = g.paired_scalars[i];
+          cudaMemset(ps.temp.data(), 0, nvox * sizeof(float));
+          cudaMemset(ps.weight.data(), 0, nvox * sizeof(float));
+          k_p2g_scatter_paired_float<<<grid_blocks(pt.count), 256>>>(g.topo,
+                                                                     pt.pos.data(),
+                                                                     pt.paired_floats[i].data(),
+                                                                     pt.count,
+                                                                     ps.temp.data(),
+                                                                     ps.weight.data());
+          k_p2g_normalize_paired_float<<<nt, TILE_VOXELS>>>(g.topo,
+                                                            g.phi_surface.data(),
+                                                            config.enable_narrow_band,
+                                                            config.narrow_band_width,
+                                                            ps.temp.data(),
+                                                            ps.weight.data(),
+                                                            ps.data.data());
+        }
+        for (size_t i = 0; i < g.paired_vec3s.size(); ++i) {
+          auto &pv = g.paired_vec3s[i];
+          cudaMemset(pv.num_x.data(), 0, nvox * sizeof(float));
+          cudaMemset(pv.num_y.data(), 0, nvox * sizeof(float));
+          cudaMemset(pv.num_z.data(), 0, nvox * sizeof(float));
+          cudaMemset(pv.weight.data(), 0, nvox * sizeof(float));
+          k_p2g_scatter_paired_vec3<<<grid_blocks(pt.count), 256>>>(g.topo,
+                                                                    pt.pos.data(),
+                                                                    pt.paired_vec3s[i].data(),
+                                                                    pt.count,
+                                                                    pv.num_x.data(),
+                                                                    pv.num_y.data(),
+                                                                    pv.num_z.data(),
+                                                                    pv.weight.data());
+          k_p2g_normalize_paired_vec3<<<nt, TILE_VOXELS>>>(g.topo,
+                                                           g.phi_surface.data(),
+                                                           config.enable_narrow_band,
+                                                           config.narrow_band_width,
+                                                           pv.num_x.data(),
+                                                           pv.num_y.data(),
+                                                           pv.num_z.data(),
+                                                           pv.weight.data(),
+                                                           pv.data.data());
+        }
+      }
+
+      /* Always stash pre-solve P2G velocity (`vel -> old`) for both FLIP delta and APIC delta-extrap. */
+      cudaMemcpy(g.old_u.data(), g.vel_u.data(), nvox * sizeof(float), cudaMemcpyDeviceToDevice);
+      cudaMemcpy(g.old_v.data(), g.vel_v.data(), nvox * sizeof(float), cudaMemcpyDeviceToDevice);
+      cudaMemcpy(g.old_w.data(), g.vel_w.data(), nvox * sizeof(float), cudaMemcpyDeviceToDevice);
+
+      /* Optional Vorticity Confinement. */
+      if (config.vorticity_confinement > 0.0f) {
+        k_vorticity_compute_curl<<<nt, TILE_VOXELS>>>(g.topo,
+                                                      g.vel_u.data(),
+                                                      g.vel_v.data(),
+                                                      g.vel_w.data(),
+                                                      g.vec3_scratch.data(),
+                                                      g.scalar_scratch_a.data());
+        k_vorticity_confinement_apply<<<nt, TILE_VOXELS>>>(g.topo,
+                                                           g.phi_surface.data(),
+                                                           g.vec3_scratch.data(),
+                                                           g.scalar_scratch_a.data(),
+                                                           config.vorticity_confinement,
+                                                           dt_sub,
+                                                           g.vel_u.data(),
+                                                           g.vel_v.data(),
+                                                           g.vel_w.data());
+      }
+      if (r_stats != nullptr) {
+        r_stats->p2g_ms += elapsed_ms(t_p2g0);
+      }
+    }
+
+    /* ---- [Stage 03a: Cut-Cell Face Fractions & Surface Weights] ---- */
+    k_compute_cutcell_and_surface_weights<<<nt, TILE_VOXELS>>>(
+        g.topo,
+        g.phi_solid.data(),
+        g.phi_surface.data(),
+        config.implicit_box_domain ? nullptr : g.phi_domain.data(),
+        config.surface_extrapolation,
+        g.open_u.data(),
+        g.open_v.data(),
+        g.open_w.data(),
+        g.surf_u.data(),
+        g.surf_v.data(),
+        g.surf_w.data());
+
+    /* ---- [Stage 03b: Curvature Surface Tension Pressure] ---- */
+    if (config.surface_tension > 0.0f) {
+      const auto t_st0 = Clock::now();
+      k_compute_sdf_normals<<<nt, TILE_VOXELS>>>(
+          g.topo, g.phi_surface.data(), g.vec3_scratch.data());
+      k_compute_mean_curvature<<<nt, TILE_VOXELS>>>(
+          g.topo, g.phi_surface.data(), g.vec3_scratch.data(), g.scalar_scratch_a.data());
+      if (config.curvature_blur && config.curvature_blur_radius > 0.0f) {
+        const int brad = std::max(1, int(std::round(config.curvature_blur_radius)));
+        for (int axis = 0; axis < 3; ++axis) {
+          k_box_blur_axis<<<nt, TILE_VOXELS>>>(g.topo,
+                                               g.phi_surface.data(),
+                                               g.scalar_scratch_a.data(),
+                                               g.scalar_scratch_b.data(),
+                                               axis,
+                                               brad);
+          g.scalar_scratch_a.swap(g.scalar_scratch_b);
+        }
+      }
+      k_scale_surface_pressure<<<grid_blocks(nvox), 256>>>(
+          nvox, config.surface_tension, g.scalar_scratch_a.data(), g.surface_pressure.data());
+      if (r_stats != nullptr) {
+        r_stats->surface_tension_ms += elapsed_ms(t_st0);
+      }
+    }
+
+    /* ---- [Stage 03c: Stick on Collision] ---- */
+    if (config.enable_stick && config.stick_scale > 0.0f) {
+      cudaMemcpy(g.temp_u.data(), g.vel_u.data(), nvox * sizeof(float), cudaMemcpyDeviceToDevice);
+      cudaMemcpy(g.temp_v.data(), g.vel_v.data(), nvox * sizeof(float), cudaMemcpyDeviceToDevice);
+      cudaMemcpy(g.temp_w.data(), g.vel_w.data(), nvox * sizeof(float), cudaMemcpyDeviceToDevice);
+      k_stick_or_slip_collision<<<nt, TILE_VOXELS>>>(g.topo,
+                                                     g.phi_solid.data(),
+                                                     g.solid_vel_cell.data(),
+                                                     g.temp_u.data(),
+                                                     g.temp_v.data(),
+                                                     g.temp_w.data(),
+                                                     g.vel_u.data(),
+                                                     g.vel_v.data(),
+                                                     g.vel_w.data(),
+                                                     config.stick_scale,
+                                                     config.stick_cells,
+                                                     config.stick_bias,
+                                                     false);
+    }
+
+    /* Pre-solve domain & solid boundary enforcement. */
+    k_enforce_domain_and_guiding<<<nt, TILE_VOXELS>>>(
+        g.topo,
+        g.open_u.data(),
+        g.open_v.data(),
+        g.open_w.data(),
+        g.solid_u.data(),
+        g.solid_v.data(),
+        g.solid_w.data(),
+        has_boundaries ? g.phi_velsurface.data() : nullptr,
+        has_boundaries ? g.phi_guidingsurface.data() : nullptr,
+        has_boundaries ? g.phi_pressuresurface.data() : nullptr,
+        has_boundaries ? g.boundary_vel.data() : nullptr,
+        has_boundaries,
+        true,
+        g.vel_u.data(),
+        g.vel_v.data(),
+        g.vel_w.data(),
+        g.valid_u.data(),
+        g.valid_v.data(),
+        g.valid_w.data());
+
+    /* ---- [Stage 03d: Variational Coupled Full-Tensor Implicit Viscosity] ---- */
+    if (has_viscosity) {
+      if (!gpu_solve_variational_viscosity(g, config, has_boundaries, dt_sub, r_stats, r_error)) {
+        return false;
+      }
+    }
+    else {
+      cudaMemset(g.visc_pressure.data(), 0, nvox * sizeof(float));
+    }
+
+    /* ---- [Stage 03e: Variational Cut-Cell GFM Pressure Projection (4-Level MG-PCG)] ---- */
+    if (!gpu_solve_variational_pressure(
+            g, config, has_boundaries, dt_sub, false, true, r_stats, r_error))
+    {
+      return false;
+    }
+
+    /* ---- [Stage 03f: Wavefront MAC Velocity Extrapolation & Boundary Enforcement] ---- */
+    {
+      const auto t_ext0 = Clock::now();
+      const int extrap_layers = std::max(
+          config.extrapolation_layers,
+          config.auto_extrapolate_cfl ? (int(std::ceil(1.25f * config.cfl_number)) + 2) : 0);
+      if (!gpu_extrapolate_mac(g, extrap_layers, true, use_apic, has_boundaries, r_error)) {
+        return false;
+      }
+      /* Post-extrapolation boundary enforcement: keep solid-halo extrapolated velocities intact
+       * (`enforce_variational_solid = false`) so B-spline G2P near sloped ramps (`T05`) is not
+       * dragged toward zero. */
+      k_enforce_domain_and_guiding<<<nt, TILE_VOXELS>>>(
+          g.topo,
+          g.open_u.data(),
+          g.open_v.data(),
+          g.open_w.data(),
+          g.solid_u.data(),
+          g.solid_v.data(),
+          g.solid_w.data(),
+          has_boundaries ? g.phi_velsurface.data() : nullptr,
+          has_boundaries ? g.phi_guidingsurface.data() : nullptr,
+          has_boundaries ? g.phi_pressuresurface.data() : nullptr,
+          has_boundaries ? g.boundary_vel.data() : nullptr,
+          has_boundaries,
+          false,
+          g.vel_u.data(),
+          g.vel_v.data(),
+          g.vel_w.data(),
+          g.valid_u.data(),
+          g.valid_v.data(),
+          g.valid_w.data());
+      if (r_stats != nullptr) {
+        r_stats->extrapolation_ms += elapsed_ms(t_ext0);
+      }
+    }
+
+    /* ---- [Stage 04a: Single-Pass Dynamic Reseeding, Culling & Boundary Emission] ---- */
+    {
+      const auto t_rs0 = Clock::now();
+      cudaMemset(g.d_int_slots.data(), 0, 8 * sizeof(int32_t));
+      if (pt.count > 0) {
+        k_reseed_mark_sinks_and_nb_cull<<<grid_blocks(pt.count), 256>>>(
+            g.topo,
+            pt.view(),
+            g.phi_surface.data(),
+            has_boundaries ? g.phi_sink.data() : nullptr,
+            config.implicit_box_domain ? nullptr : g.phi_domain.data(),
+            config.enable_narrow_band,
+            config.narrow_band_width,
+            config.kill_outside_domain,
+            &g.d_int_slots.data()[0], /* killed_sink */
+            &g.d_int_slots.data()[1], /* killed_domain */
+            &g.d_int_slots.data()[2]  /* culled */);
+      }
+
+      k_reseed_cell_cull_and_count<<<nt, TILE_VOXELS>>>(
+          g.topo,
+          pt.view(),
+          g.p_idx_out.data(),
+          g.cell_start.data(),
+          g.cell_end.data(),
+          g.phi_surface.data(),
+          g.phi_particles.data(),
+          g.phi_solid.data(),
+          config.implicit_box_domain ? nullptr : g.phi_domain.data(),
+          has_boundaries ? g.phi_source.data() : nullptr,
+          has_boundaries ? g.phi_sink.data() : nullptr,
+          has_boundaries ? g.phi_velsurface.data() : nullptr,
+          has_boundaries ? g.phi_guidingsurface.data() : nullptr,
+          has_boundaries ? g.phi_pressuresurface.data() : nullptr,
+          g.is_dof.data(),
+          g.pressure.data(),
+          has_boundaries ? g.boundary_pressure.data() : nullptr,
+          config.reseeding,
+          config.enable_narrow_band,
+          config.narrow_band_width,
+          config.target_particles_per_cell,
+          config.min_particles_per_cell,
+          config.max_particles_per_cell,
+          config.surface_oversampling,
+          config.oversampling_band,
+          step_seed,
+          g.spawn_counts.data(),
+          g.spawn_is_source.data(),
+          &g.d_int_slots.data()[2],
+          &g.d_int_slots.data()[4]);
+
+      /* Prefix-sum spawn counts across active voxels. */
+      size_t temp_bytes = 0;
+      cub::DeviceScan::ExclusiveSum(
+          nullptr, temp_bytes, g.spawn_counts.data(), g.spawn_offsets.data(), nvox);
+      if (!ensure_cub_temp(g.cub_temp, temp_bytes)) {
+        r_error = "FLIP CUDA: OOM cub temp in reseeding scan";
+        return false;
+      }
+      cub::DeviceScan::ExclusiveSum(
+          g.cub_temp.data(), temp_bytes, g.spawn_counts.data(), g.spawn_offsets.data(), nvox);
+
+      int32_t last_sp_off = 0, last_sp_cnt = 0;
+      cudaMemcpy(&last_sp_off, &g.spawn_offsets.data()[nvox - 1], sizeof(int32_t), cudaMemcpyDeviceToHost);
+      cudaMemcpy(&last_sp_cnt, &g.spawn_counts.data()[nvox - 1], sizeof(int32_t), cudaMemcpyDeviceToHost);
+      const int total_spawn = last_sp_off + last_sp_cnt;
+
+      /* Compact surviving particles and grow capacity dynamically if needed. */
+      int surviving = 0;
+      if (pt.count > 0) {
+        if (!g.alive_flags.ensure(pt.count) || !g.alive_offsets.ensure(pt.count)) {
+          r_error = "FLIP CUDA: OOM in reseeding compaction";
+          return false;
+        }
+        k_extract_alive_flags<<<grid_blocks(pt.count), 256>>>(
+            pt.alive.data(), g.alive_flags.data(), pt.count);
+        temp_bytes = 0;
+        cub::DeviceScan::ExclusiveSum(
+            nullptr, temp_bytes, g.alive_flags.data(), g.alive_offsets.data(), pt.count);
+        if (!ensure_cub_temp(g.cub_temp, temp_bytes)) {
+          r_error = "FLIP CUDA: OOM cub temp in alive scan";
+          return false;
+        }
+        cub::DeviceScan::ExclusiveSum(
+            g.cub_temp.data(), temp_bytes, g.alive_flags.data(), g.alive_offsets.data(), pt.count);
+        int32_t lo = 0, lf = 0;
+        cudaMemcpy(&lo, &g.alive_offsets.data()[pt.count - 1], sizeof(int32_t), cudaMemcpyDeviceToHost);
+        cudaMemcpy(&lf, &g.alive_flags.data()[pt.count - 1], sizeof(int32_t), cudaMemcpyDeviceToHost);
+        surviving = lo + lf;
+      }
+
+      const int cap_limit = std::max(1, config.max_particles_cap);
+      const int new_total = std::min(cap_limit, surviving + total_spawn);
+      const int actual_spawn = std::max(0, new_total - surviving);
+
+      if (surviving != pt.count || actual_spawn > 0) {
+        if (!pt_alt.ensure_all(std::max(1, new_total), num_pf, num_pv3)) {
+          r_error = "FLIP CUDA: OOM growing particle buffers dynamically";
+          return false;
+        }
+        pt_alt.count = new_total;
+        if (pt.count > 0 && surviving > 0) {
+          k_compact_particles<<<grid_blocks(pt.count), 256>>>(
+              pt.view(), pt_alt.view(), g.alive_offsets.data());
+          for (size_t i = 0; i < num_pf; ++i) {
+            k_compact_float_array<<<grid_blocks(pt.count), 256>>>(pt.paired_floats[i].data(),
+                                                                  pt.alive.data(),
+                                                                  g.alive_offsets.data(),
+                                                                  pt.count,
+                                                                  pt_alt.paired_floats[i].data());
+          }
+          for (size_t i = 0; i < num_pv3; ++i) {
+            k_compact_vec3_array<<<grid_blocks(pt.count), 256>>>(pt.paired_vec3s[i].data(),
+                                                                 pt.alive.data(),
+                                                                 g.alive_offsets.data(),
+                                                                 pt.count,
+                                                                 pt_alt.paired_vec3s[i].data());
+          }
+        }
+        if (actual_spawn > 0) {
+          k_reseed_emit_particles<<<nt, TILE_VOXELS>>>(
+              g.topo,
+              pt.view(),
+              pt_alt.view(),
+              surviving,
+              new_total,
+              io_particles.next_id,
+              g.spawn_counts.data(),
+              g.spawn_offsets.data(),
+              g.spawn_is_source.data(),
+              g.p_idx_out.data(),
+              g.cell_start.data(),
+              g.cell_end.data(),
+              g.phi_surface.data(),
+              has_boundaries ? g.phi_source.data() : nullptr,
+              g.phi_solid.data(),
+              config.implicit_box_domain ? nullptr : g.phi_domain.data(),
+              g.vel_u.data(),
+              g.vel_v.data(),
+              g.vel_w.data(),
+              has_boundaries ? g.boundary_vel.data() : nullptr,
+              g.density_cell.data(),
+              g.viscosity_cell.data(),
+              default_radius,
+              config.density,
+              config.viscosity,
+              dp,
+              step_seed,
+              &g.d_int_slots.data()[3]);
+          io_particles.next_id += int64_t(actual_spawn);
+          for (size_t i = 0; i < num_pf; ++i) {
+            k_init_emitted_paired_float<<<grid_blocks(actual_spawn), 256>>>(
+                g.topo,
+                pt_alt.pos.data(),
+                surviving,
+                new_total,
+                g.paired_scalars[i].data.data(),
+                pt_alt.paired_floats[i].data());
+          }
+          for (size_t i = 0; i < num_pv3; ++i) {
+            k_init_emitted_paired_vec3<<<grid_blocks(actual_spawn), 256>>>(
+                g.topo,
+                pt_alt.pos.data(),
+                surviving,
+                new_total,
+                g.paired_vec3s[i].data.data(),
+                pt_alt.paired_vec3s[i].data());
+          }
+        }
+        pt.swap_all(pt_alt);
+        if (actual_spawn > 0) {
+          /* Compact out any rare spawn candidates rejected by solid interiors. */
+          if (!gpu_compact_alive_particles(g, pt, pt_alt, r_error)) {
+            return false;
+          }
+        }
+      }
+
+      if (r_stats != nullptr) {
+        int32_t rs_counts[5] = {};
+        cudaMemcpy(rs_counts, g.d_int_slots.data(), 5 * sizeof(int32_t), cudaMemcpyDeviceToHost);
+        r_stats->particles_killed_sink += rs_counts[0];
+        r_stats->particles_killed_domain += rs_counts[1];
+        r_stats->particles_culled += rs_counts[2];
+        r_stats->particles_seeded += rs_counts[3];
+        r_stats->narrow_band_cells = rs_counts[4];
+        r_stats->reseeding_ms += elapsed_ms(t_rs0);
+      }
+    }
+
+    /* ---- [Stage 04b-04d: Droplets, Underresolved, G2P (FLIP/PIC & MAC APIC) & Vorticity] ---- */
+    {
+      const auto t_g2p0 = Clock::now();
+      if (pt.count > 0) {
+        if (config.detect_droplets) {
+          if (!gpu_bin_particles(g, pt, r_error)) {
+            return false;
+          }
+          const float norm_ppc = float(std::max(1, config.target_particles_per_cell)) *
+                                 fmaxf(config.surface_oversampling, 1.0f);
+          k_count_non_droplet_cells<<<nt, TILE_VOXELS>>>(g.topo,
+                                                         pt.view(),
+                                                         g.p_idx_out.data(),
+                                                         g.cell_start.data(),
+                                                         g.cell_end.data(),
+                                                         norm_ppc,
+                                                         g.scalar_scratch_b.data());
+        }
+        if (pt.use_vorticity) {
+          k_vorticity_compute_curl<<<nt, TILE_VOXELS>>>(g.topo,
+                                                        g.vel_u.data(),
+                                                        g.vel_v.data(),
+                                                        g.vel_w.data(),
+                                                        g.vec3_scratch.data(),
+                                                        g.scalar_scratch_a.data());
+        }
+
+        const float alpha_pic = config.use_houdini_smoothing ?
+                                    fclamp(config.velocity_smoothing * dt_sub * 24.0f, 0.0f, 1.0f) :
+                                    fclamp(1.0f - config.flip_ratio, 0.0f, 1.0f);
+        cudaMemset(g.d_int_slots.data(), 0, 4 * sizeof(int32_t));
+        k_g2p_and_attributes<<<grid_blocks(pt.count), 256>>>(
+            g.topo,
+            pt.view(),
+            g.vel_u.data(),
+            g.vel_v.data(),
+            g.vel_w.data(),
+            use_apic ? nullptr : g.old_u.data(),
+            use_apic ? nullptr : g.old_v.data(),
+            use_apic ? nullptr : g.old_w.data(),
+            g.valid_u.data(),
+            g.valid_v.data(),
+            g.valid_w.data(),
+            config.detect_droplets ? g.scalar_scratch_b.data() : nullptr,
+            pt.use_vorticity ? g.scalar_scratch_a.data() : nullptr,
+            has_boundaries ? g.phi_velsurface.data() : nullptr,
+            has_boundaries ? g.phi_guidingsurface.data() : nullptr,
+            has_boundaries ? g.boundary_vel.data() : nullptr,
+            use_apic,
+            use_bspline,
+            alpha_pic,
+            config.detect_droplets,
+            config.droplet_min_density,
+            config.droplet_max_density,
+            config.droplet_behavior,
+            pt.use_vorticity,
+            dt_sub,
+            &g.d_int_slots.data()[0],
+            &g.d_int_slots.data()[1]);
+        if (r_stats != nullptr) {
+          int32_t d_counts[2] = {};
+          cudaMemcpy(d_counts, g.d_int_slots.data(), 2 * sizeof(int32_t), cudaMemcpyDeviceToHost);
+          r_stats->droplet_count = d_counts[0];
+          r_stats->particles_killed_droplet += d_counts[1];
+        }
+      }
+      if (r_stats != nullptr) {
+        r_stats->g2p_ms += elapsed_ms(t_g2p0);
+      }
+    }
+
+    /* ---- [Stage 05: Dual-Velocity RK3 Advection & Swept BVH + SDF Collision] ---- */
+    {
+      const auto t_adv0 = Clock::now();
+      if (pt.count > 0) {
+        cudaMemset(g.d_int_slots.data(), 0, 4 * sizeof(int32_t));
+        k_advect_particles_rk3_collide<<<grid_blocks(pt.count), 256>>>(
+            g.topo,
+            pt.view(),
+            g.vel_u.data(),
+            g.vel_v.data(),
+            g.vel_w.data(),
+            g.phi_solid.data(),
+            g.solid_vel_cell.data(),
+            config.implicit_box_domain ? nullptr : g.phi_domain.data(),
+            has_boundaries ? g.phi_sink.data() : nullptr,
+            mesh_col.view(),
+            config.particle_cfl,
+            config.particle_collision_mode,
+            mesh_col.default_friction,
+            mesh_col.default_bounce,
+            mesh_col.default_stick,
+            mesh_col.default_kill,
+            config.boundary_padding,
+            config.kill_outside_domain,
+            dt_sub,
+            &g.d_int_slots.data()[0],
+            &g.d_int_slots.data()[1],
+            &g.d_int_slots.data()[2]);
+
+        int32_t adv_counts[3] = {};
+        cudaMemcpy(adv_counts, g.d_int_slots.data(), 3 * sizeof(int32_t), cudaMemcpyDeviceToHost);
+        if (r_stats != nullptr) {
+          r_stats->collider_particles_projected += adv_counts[0];
+          r_stats->particles_killed_domain += adv_counts[1];
+          r_stats->particles_killed_sink += adv_counts[2];
+        }
+        if (!gpu_compact_alive_particles(g, pt, pt_alt, r_error)) {
+          return false;
+        }
+      }
+      if (r_stats != nullptr) {
+        r_stats->advection_ms += elapsed_ms(t_adv0);
+      }
+    }
+
+    /* ---- [Stage 06: Post-Source Narrow-Band & Pressure Eulerian Advection] ---- */
+    {
+      const auto t_gadv0 = Clock::now();
+      if (config.warm_start_pressure) {
+        k_advect_cell_scalar_sl<<<nt, TILE_VOXELS>>>(g.topo,
+                                                     g.vel_u.data(),
+                                                     g.vel_v.data(),
+                                                     g.vel_w.data(),
+                                                     g.pressure.data(),
+                                                     g.scalar_scratch_a.data(),
+                                                     0.0f,
+                                                     dt_sub);
+        g.pressure.swap(g.scalar_scratch_a);
+      }
+      if (config.enable_narrow_band) {
+        /* 1. Monotone Semi-Lagrangian advection of `phi_surface` + clip/union + FIM reinit. */
+        k_advect_cell_scalar_sl<<<nt, TILE_VOXELS>>>(g.topo,
+                                                     g.vel_u.data(),
+                                                     g.vel_v.data(),
+                                                     g.vel_w.data(),
+                                                     g.phi_surface.data(),
+                                                     g.phi_scratch.data(),
+                                                     sdf_bg,
+                                                     dt_sub);
+        g.phi_surface.swap(g.phi_scratch);
+        k_clip_and_union_nb_surface<<<grid_blocks(nvox), 256>>>(
+            nvox,
+            g.phi_solid.data(),
+            has_boundaries ? g.phi_source.data() : nullptr,
+            has_boundaries ? g.phi_sink.data() : nullptr,
+            g.phi_surface.data());
+        if (config.implicit_box_domain) {
+          k_mirror_closed_wall_phi<<<nt, TILE_VOXELS>>>(
+              g.topo, g.phi_surface.data(), g.phi_scratch.data());
+          g.phi_surface.swap(g.phi_scratch);
+        }
+        if (!gpu_fim_reinitialize_sdf(
+                g, g.phi_surface, config.narrow_band_width + 3.0f, 6, r_error))
+        {
+          return false;
+        }
+
+        /* 2. Clamped Modified MacCormack advection of MAC `vel`. */
+        k_advect_mac_vel_sl<<<nt, TILE_VOXELS>>>(g.topo,
+                                                 g.vel_u.data(),
+                                                 g.vel_v.data(),
+                                                 g.vel_w.data(),
+                                                 g.temp_u.data(),
+                                                 g.temp_v.data(),
+                                                 g.temp_w.data(),
+                                                 dt_sub);
+        k_advect_mac_vel_mc_limit<<<nt, TILE_VOXELS>>>(g.topo,
+                                                       g.vel_u.data(),
+                                                       g.vel_v.data(),
+                                                       g.vel_w.data(),
+                                                       g.temp_u.data(),
+                                                       g.temp_v.data(),
+                                                       g.temp_w.data(),
+                                                       g.old_u.data(),
+                                                       g.old_v.data(),
+                                                       g.old_w.data(),
+                                                       dt_sub);
+        g.vel_u.swap(g.old_u);
+        g.vel_v.swap(g.old_v);
+        g.vel_w.swap(g.old_w);
+
+        /* 3. Clamped MacCormack advection of paired Narrow-Band grids. */
+        for (auto &ps : g.paired_scalars) {
+          k_advect_cell_scalar_sl<<<nt, TILE_VOXELS>>>(g.topo,
+                                                       g.vel_u.data(),
+                                                       g.vel_v.data(),
+                                                       g.vel_w.data(),
+                                                       ps.data.data(),
+                                                       ps.temp.data(),
+                                                       0.0f,
+                                                       dt_sub);
+          k_advect_cell_scalar_mc_bwd_limit<<<nt, TILE_VOXELS>>>(g.topo,
+                                                                 g.vel_u.data(),
+                                                                 g.vel_v.data(),
+                                                                 g.vel_w.data(),
+                                                                 ps.data.data(),
+                                                                 ps.temp.data(),
+                                                                 g.scalar_scratch_a.data(),
+                                                                 0.0f,
+                                                                 dt_sub);
+          ps.data.swap(g.scalar_scratch_a);
+        }
+        for (auto &pv : g.paired_vec3s) {
+          k_advect_cell_vec3_sl<<<nt, TILE_VOXELS>>>(g.topo,
+                                                     g.vel_u.data(),
+                                                     g.vel_v.data(),
+                                                     g.vel_w.data(),
+                                                     pv.data.data(),
+                                                     pv.temp.data(),
+                                                     dt_sub);
+          pv.data.swap(pv.temp);
+        }
+      }
+      if (r_stats != nullptr) {
+        r_stats->grid_advection_ms += elapsed_ms(t_gadv0);
+      }
+    }
+
+    t_accum += dt_sub;
+    substep++;
+  }
+
+  /* 5. Synchronize and download final particles once per frame. */
+  if (!check_cuda(cudaDeviceSynchronize(), "frame synchronize", r_error)) {
+    return false;
+  }
+
+  const int out_n = pt.count;
+  io_particles.positions.resize(out_n);
+  io_particles.velocities.resize(out_n);
+  io_particles.ids.resize(out_n);
+  io_particles.source_indices.resize(out_n);
+  io_particles.radii.resize(out_n);
+  io_particles.underresolved.resize(out_n);
+
+  if (out_n > 0) {
+    bool ok = pt.pos.download(reinterpret_cast<float3 *>(io_particles.positions.data()), out_n) &&
+              pt.vel.download(reinterpret_cast<float3 *>(io_particles.velocities.data()), out_n) &&
+              pt.id.download(io_particles.ids.data(), out_n) &&
+              pt.source_index.download(io_particles.source_indices.data(), out_n) &&
+              pt.radius.download(io_particles.radii.data(), out_n) &&
+              pt.underresolved.download(io_particles.underresolved.data(), out_n);
+
+    if (pt.use_apic) {
+      io_particles.apic_cx.resize(out_n);
+      io_particles.apic_cy.resize(out_n);
+      io_particles.apic_cz.resize(out_n);
+      ok = ok &&
+           pt.apic_cx.download(reinterpret_cast<float3 *>(io_particles.apic_cx.data()), out_n) &&
+           pt.apic_cy.download(reinterpret_cast<float3 *>(io_particles.apic_cy.data()), out_n) &&
+           pt.apic_cz.download(reinterpret_cast<float3 *>(io_particles.apic_cz.data()), out_n);
+    }
+    if (pt.use_age) {
+      io_particles.ages.resize(out_n);
+      io_particles.lives.resize(out_n);
+      ok = ok && pt.age.download(io_particles.ages.data(), out_n) &&
+           pt.life.download(io_particles.lives.data(), out_n);
+    }
+    if (pt.use_vorticity) {
+      io_particles.vorticities.resize(out_n);
+      ok = ok && pt.vorticity.download(io_particles.vorticities.data(), out_n);
+    }
+    if (pt.use_viscosity) {
+      io_particles.viscosities.resize(out_n);
+      ok = ok && pt.viscosity.download(io_particles.viscosities.data(), out_n);
+    }
+    if (pt.use_density) {
+      io_particles.densities.resize(out_n);
+      ok = ok && pt.density.download(io_particles.densities.data(), out_n);
+    }
+    if (pt.use_divergence) {
+      io_particles.divergences.resize(out_n);
+      ok = ok && pt.divergence.download(io_particles.divergences.data(), out_n);
+    }
+    if (pt.use_droplet) {
+      io_particles.droplets.resize(out_n);
+      ok = ok && pt.droplet.download(io_particles.droplets.data(), out_n);
+    }
+    if (pt.use_ballistic) {
+      io_particles.ballistics.resize(out_n);
+      ok = ok && pt.ballistic.download(io_particles.ballistics.data(), out_n);
+    }
+    if (pt.use_rest) {
+      io_particles.rest.resize(out_n);
+      ok = ok && pt.rest.download(reinterpret_cast<float3 *>(io_particles.rest.data()), out_n);
+      if (pt.use_dual_rest) {
+        io_particles.rest2.resize(out_n);
+        ok = ok &&
+             pt.rest2.download(reinterpret_cast<float3 *>(io_particles.rest2.data()), out_n);
+      }
+    }
+    for (size_t i = 0; i < num_pf; ++i) {
+      io_particles.paired_floats[i].values.resize(out_n);
+      ok = ok && pt.paired_floats[i].download(io_particles.paired_floats[i].values.data(), out_n);
+    }
+    for (size_t i = 0; i < num_pv3; ++i) {
+      io_particles.paired_vec3s[i].values.resize(out_n);
+      ok = ok && pt.paired_vec3s[i].download(
+                     reinterpret_cast<float3 *>(io_particles.paired_vec3s[i].values.data()),
+                     out_n);
+    }
+    if (!ok) {
+      r_error = "FLIP CUDA: failed downloading output particles";
+      return false;
+    }
+  }
+  else {
+    io_particles.apic_cx.clear();
+    io_particles.apic_cy.clear();
+    io_particles.apic_cz.clear();
+    io_particles.ages.clear();
+    io_particles.lives.clear();
+    io_particles.vorticities.clear();
+    io_particles.viscosities.clear();
+    io_particles.densities.clear();
+    io_particles.divergences.clear();
+    io_particles.droplets.clear();
+    io_particles.ballistics.clear();
+    io_particles.rest.clear();
+    io_particles.rest2.clear();
+    for (auto &c : io_particles.paired_floats) c.values.clear();
+    for (auto &c : io_particles.paired_vec3s) c.values.clear();
+  }
+
+  io_particles.initialized = true;
+
+  /* 6. Download frame-end sparse VDB tiles if requested. */
+  if (r_output_tiles != nullptr && g.topo.num_tiles > 0) {
+    const int nt = g.topo.num_tiles;
+    const size_t nvox = size_t(nt) * TILE_VOXELS;
+    const bool want_surf = config.export_surface_tiles || config.enable_narrow_band;
+    const bool want_vel = config.export_velocity_tiles || config.enable_narrow_band;
+    const bool want_press = config.export_pressure_tiles;
+
+    if (want_surf || want_vel || want_press || !g.paired_scalars.empty() ||
+        !g.paired_vec3s.empty())
+    {
+      r_output_tiles->tile_coords.resize(nt);
+      if (!g.tile_coords.download(reinterpret_cast<int3 *>(r_output_tiles->tile_coords.data()), nt))
+      {
+        r_error = "FLIP CUDA: failed downloading output tile coords";
+        return false;
+      }
+      if (want_surf) {
+        r_output_tiles->phi_surface.resize(nvox);
+        if (!g.phi_surface.download(r_output_tiles->phi_surface.data(), nvox)) return false;
+      }
+      if (want_vel) {
+        r_output_tiles->vel_u.resize(nvox);
+        r_output_tiles->vel_v.resize(nvox);
+        r_output_tiles->vel_w.resize(nvox);
+        if (!g.vel_u.download(r_output_tiles->vel_u.data(), nvox) ||
+            !g.vel_v.download(r_output_tiles->vel_v.data(), nvox) ||
+            !g.vel_w.download(r_output_tiles->vel_w.data(), nvox))
+        {
+          return false;
+        }
+      }
+      if (want_press) {
+        r_output_tiles->pressure.resize(nvox);
+        if (!g.pressure.download(r_output_tiles->pressure.data(), nvox)) return false;
+      }
+      r_output_tiles->paired_scalar_tiles.resize(g.paired_scalars.size());
+      for (size_t i = 0; i < g.paired_scalars.size(); ++i) {
+        r_output_tiles->paired_scalar_tiles[i].name = g.paired_scalars[i].name;
+        r_output_tiles->paired_scalar_tiles[i].values.resize(nvox);
+        if (!g.paired_scalars[i].data.download(
+                r_output_tiles->paired_scalar_tiles[i].values.data(), nvox))
+        {
+          return false;
+        }
+      }
+      r_output_tiles->paired_vec3_tiles.resize(g.paired_vec3s.size());
+      for (size_t i = 0; i < g.paired_vec3s.size(); ++i) {
+        r_output_tiles->paired_vec3_tiles[i].name = g.paired_vec3s[i].name;
+        r_output_tiles->paired_vec3_tiles[i].values.resize(nvox);
+        if (!g.paired_vec3s[i].data.download(
+                reinterpret_cast<float3 *>(r_output_tiles->paired_vec3_tiles[i].values.data()),
+                nvox))
+        {
+          return false;
+        }
+      }
+    }
+  }
+
+  if (r_stats != nullptr) {
+    r_stats->internal_substeps = substep;
+    r_stats->gpu_total_ms = elapsed_ms(t_total0);
+  }
   return true;
 }
+
+/** \} */
+
+}  // namespace blender::geometry::cuda

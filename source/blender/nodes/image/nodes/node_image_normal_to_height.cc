@@ -5,14 +5,23 @@
 /* Approximate reconstruction of a height map from a tangent-space normal map. */
 
 #include <limits>
+#include <string>
 
 #include "BLI_array.hh"
 #include "BLI_math_base.hh"
 #include "BLI_math_vector.hh"
 #include "BLI_math_vector_types.hh"
 
+#include "GPU_compute.hh"
+#include "GPU_compute.hh"
+#include "GPU_shader.hh"
+#include "GPU_state.hh"
+#include "GPU_storage_buffer.hh"
+
 #include "COM_node_operation.hh"
 #include "COM_utilities.hh"
+
+#include "gpu_shader_create_info.hh"
 
 #include "node_image_util.hh"
 
@@ -20,8 +29,6 @@ namespace blender::nodes::node_image_normal_to_height_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Color>("Normal"_ustr)
       .default_value({0.5f, 0.5f, 1.0f, 1.0f})
       .hide_value()
@@ -29,7 +36,6 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description("Tangent-space normal map (OpenGL-style RGB)");
   b.add_output<decl::Color>("Height"_ustr)
       .structure_type(StructureType::Dynamic)
-      .align_with_previous()
       .description("Reconstructed grayscale height map");
 
   b.add_input<decl::Float>("Scale"_ustr)
@@ -55,6 +61,213 @@ class NormalToHeightOperation : public NodeOperation {
     return this->context().get_compositing_domain();
   }
 
+  bool execute_gpu()
+  {
+    Result &input = this->get_input("Normal");
+    Result &output = this->get_result("Height");
+    const Domain domain = this->compute_domain();
+    const int2 size = domain.data_size;
+    if (size.x <= 0 || size.y <= 0) {
+      return false;
+    }
+    const float scale = this->get_input("Scale").get_single_value_default<float>();
+    const bool invert = this->get_input("Invert").get_single_value_default<bool>();
+
+    output.allocate_texture(domain);
+    const gpu::TextureFormat out_fmt = Result::gpu_texture_format(output.type(),
+                                                                  output.precision());
+
+    gpu::Shader *row_sh = gte_cached_compute_shader("n2h_rows", []() -> gpu::Shader * {
+      using namespace blender::gpu::shader;
+      ShaderCreateInfo info("pyGPU_Shader");
+      info.local_group_size(64, 1);
+      info.push_constant(Type::int2_t, "sz");
+      info.sampler(0, ImageType::Float2D, "norm_tx");
+      info.storage_buf(0, Qualifier::write, "float", "h_row[]");
+      info.compute_source_generated = R"GLSL(
+float slope_x(ivec2 p)
+{
+  vec3 c = texelFetch(norm_tx, p, 0).rgb * 2.0 - 1.0;
+  float len = length(c);
+  vec3 n = (len > 1e-8) ? (c / len) : vec3(0.0, 0.0, 1.0);
+  return -n.x / max(abs(n.z), 1e-5);
+}
+void main()
+{
+  int y = int(gl_GlobalInvocationID.x);
+  if (y >= sz.y) { return; }
+  int row = y * sz.x;
+  float prev_s = slope_x(ivec2(0, y));
+  float acc = 0.0;
+  h_row[row] = 0.0;
+  float sum = 0.0;
+  for (int x = 1; x < sz.x; x++) {
+    float s = slope_x(ivec2(x, y));
+    acc += 0.5 * (s + prev_s);
+    prev_s = s;
+    h_row[row + x] = acc;
+    sum += acc;
+  }
+  float mean = sum / float(sz.x);
+  for (int x = 0; x < sz.x; x++) {
+    h_row[row + x] -= mean;
+  }
+}
+)GLSL";
+      return GPU_shader_create_from_info_python(
+          reinterpret_cast<const GPUShaderCreateInfo *>(&info));
+    });
+
+    gpu::Shader *col_sh = gte_cached_compute_shader("n2h_cols", []() -> gpu::Shader * {
+      using namespace blender::gpu::shader;
+      ShaderCreateInfo info("pyGPU_Shader");
+      info.local_group_size(64, 1);
+      info.push_constant(Type::int2_t, "sz");
+      info.sampler(0, ImageType::Float2D, "norm_tx");
+      info.storage_buf(0, Qualifier::read_write, "float", "h_buf[]");
+      info.storage_buf(1, Qualifier::read_write, "uint", "minmax_buf[]");
+      info.compute_source_generated = R"GLSL(
+float slope_y(ivec2 p)
+{
+  vec3 c = texelFetch(norm_tx, p, 0).rgb * 2.0 - 1.0;
+  float len = length(c);
+  vec3 n = (len > 1e-8) ? (c / len) : vec3(0.0, 0.0, 1.0);
+  return -n.y / max(abs(n.z), 1e-5);
+}
+uint float_to_ordered(float f)
+{
+  uint u = floatBitsToUint(f == 0.0 ? 0.0 : f);
+  return (u & 0x80000000u) != 0u ? ~u : (u | 0x80000000u);
+}
+void main()
+{
+  int x = int(gl_GlobalInvocationID.x);
+  if (x >= sz.x) { return; }
+  /* Pass A: compute mean of vertical integration along column x. */
+  float prev_s = slope_y(ivec2(x, 0));
+  float acc = 0.0;
+  float sum = 0.0;
+  for (int y = 1; y < sz.y; y++) {
+    float s = slope_y(ivec2(x, y));
+    acc += 0.5 * (s + prev_s);
+    prev_s = s;
+    sum += acc;
+  }
+  float mean = sum / float(sz.y);
+  /* Pass B: re-integrate, average with h_row, track column min/max. */
+  prev_s = slope_y(ivec2(x, 0));
+  acc = 0.0;
+  float cmin = 1e30;
+  float cmax = -1e30;
+  for (int y = 0; y < sz.y; y++) {
+    if (y > 0) {
+      float s = slope_y(ivec2(x, y));
+      acc += 0.5 * (s + prev_s);
+      prev_s = s;
+    }
+    int idx = y * sz.x + x;
+    float h = 0.5 * (h_buf[idx] + (acc - mean));
+    h_buf[idx] = h;
+    cmin = min(cmin, h);
+    cmax = max(cmax, h);
+  }
+  atomicMax(minmax_buf[0], ~float_to_ordered(cmin));
+  atomicMax(minmax_buf[1], float_to_ordered(cmax));
+}
+)GLSL";
+      return GPU_shader_create_from_info_python(
+          reinterpret_cast<const GPUShaderCreateInfo *>(&info));
+    });
+
+    const std::string res_key = "n2h_norm:" + std::to_string(int(out_fmt));
+    gpu::Shader *norm_sh = gte_cached_compute_shader(res_key, [&]() -> gpu::Shader * {
+      using namespace blender::gpu::shader;
+      ShaderCreateInfo info("pyGPU_Shader");
+      info.local_group_size(16, 16);
+      info.push_constant(Type::int2_t, "sz");
+      info.push_constant(Type::float_t, "scale");
+      info.push_constant(Type::int_t, "invert_flag");
+      info.storage_buf(0, Qualifier::read, "float", "h_buf[]");
+      info.storage_buf(1, Qualifier::read, "uint", "minmax_buf[]");
+      info.image(0, out_fmt, Qualifier::write, ImageReadWriteType::Float2D, "out_img");
+      info.compute_source_generated = R"GLSL(
+float ordered_to_float(uint o)
+{
+  uint u = (o & 0x80000000u) != 0u ? (o & 0x7FFFFFFFu) : ~o;
+  return uintBitsToFloat(u);
+}
+void main()
+{
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+  if (p.x >= sz.x || p.y >= sz.y) { return; }
+  float h_min = ordered_to_float(~minmax_buf[0]);
+  float h_max = ordered_to_float(minmax_buf[1]);
+  float rng = max(h_max - h_min, 1e-6);
+  float h_mid = 0.5 * (h_min + h_max);
+  float h = 0.5 + ((h_buf[p.y * sz.x + p.x] - h_mid) / rng) * scale;
+  if (invert_flag != 0) { h = 1.0 - h; }
+  h = clamp(h, 0.0, 1.0);
+  imageStore(out_img, p, vec4(h, h, h, 1.0));
+}
+)GLSL";
+      return GPU_shader_create_from_info_python(
+          reinterpret_cast<const GPUShaderCreateInfo *>(&info));
+    });
+
+    if (!row_sh || !col_sh || !norm_sh) {
+      output.release();
+      return false;
+    }
+
+    const size_t h_bytes = size_t(size.x) * size_t(size.y) * sizeof(float);
+    gpu::StorageBuf *h_ssbo = GPU_storagebuf_create_ex(
+        h_bytes, nullptr, GPU_USAGE_DEVICE_ONLY, "n2h_height");
+    gpu::StorageBuf *mm_ssbo = GPU_storagebuf_create_ex(
+        2 * sizeof(uint32_t), nullptr, GPU_USAGE_DEVICE_ONLY, "n2h_minmax");
+    GPU_storagebuf_clear_to_zero(mm_ssbo);
+    GPU_memory_barrier(GPU_BARRIER_SHADER_STORAGE);
+
+    GPU_shader_bind(row_sh);
+    GPU_shader_uniform_2iv(row_sh, "sz", size);
+    input.bind_as_texture(row_sh, "norm_tx");
+    GPU_storagebuf_bind(h_ssbo, 0);
+    GPU_compute_dispatch(row_sh, (size.y + 63) / 64, 1, 1);
+    GPU_storagebuf_unbind(h_ssbo);
+    input.unbind_as_texture();
+    GPU_shader_unbind();
+    GPU_memory_barrier(GPU_BARRIER_SHADER_STORAGE);
+
+    GPU_shader_bind(col_sh);
+    GPU_shader_uniform_2iv(col_sh, "sz", size);
+    input.bind_as_texture(col_sh, "norm_tx");
+    GPU_storagebuf_bind(h_ssbo, 0);
+    GPU_storagebuf_bind(mm_ssbo, 1);
+    GPU_compute_dispatch(col_sh, (size.x + 63) / 64, 1, 1);
+    GPU_storagebuf_unbind(mm_ssbo);
+    GPU_storagebuf_unbind(h_ssbo);
+    input.unbind_as_texture();
+    GPU_shader_unbind();
+    GPU_memory_barrier(GPU_BARRIER_SHADER_STORAGE);
+
+    GPU_shader_bind(norm_sh);
+    GPU_shader_uniform_2iv(norm_sh, "sz", size);
+    GPU_shader_uniform_1f(norm_sh, "scale", scale);
+    GPU_shader_uniform_1i(norm_sh, "invert_flag", invert ? 1 : 0);
+    GPU_storagebuf_bind(h_ssbo, 0);
+    GPU_storagebuf_bind(mm_ssbo, 1);
+    output.bind_as_image(norm_sh, "out_img");
+    compute_dispatch_threads_at_least(norm_sh, size);
+    output.unbind_as_image();
+    GPU_storagebuf_unbind(mm_ssbo);
+    GPU_storagebuf_unbind(h_ssbo);
+    GPU_shader_unbind();
+
+    GPU_storagebuf_free(h_ssbo);
+    GPU_storagebuf_free(mm_ssbo);
+    GPU_memory_barrier(GPU_BARRIER_SHADER_IMAGE_ACCESS | GPU_BARRIER_TEXTURE_FETCH);
+    return true;
+  }
+
   void execute() override
   {
     Result &input = this->get_input("Normal");
@@ -64,6 +277,10 @@ class NormalToHeightOperation : public NodeOperation {
       /* Flat normal → mid-gray height (no slopes to integrate). */
       output.allocate_single_value();
       output.set_single_value(Color(0.5f, 0.5f, 0.5f, 1.0f));
+      return;
+    }
+
+    if (this->context().use_gpu() && this->execute_gpu()) {
       return;
     }
 

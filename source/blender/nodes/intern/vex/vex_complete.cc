@@ -155,6 +155,8 @@ StringRef function_param_types(const StringRef name)
       {"corner", "geo,str,int"},
       {"curve", "geo,str,int"},
       {"instance", "geo,str,int"},
+      {"bone", "geo,str,int"},
+      {"nbones", "geo"},
       {"addpoint", "geo,num"},
       {"addprim", "geo,enum,arr,bool"},
       {"add_prim", "geo,enum,arr,bool"},
@@ -193,6 +195,11 @@ StringRef function_param_types(const StringRef name)
       {"sortorder", "arr,num"},
       {"sortbyorder", "arr,arr"},
       {"reverse", "arr"},
+      {"pixel", "image,int,int"},
+      {"buffer", "image,float,float"},
+      {"setpixel", "output,int,int,value,enum"},
+      {"image_width", "image"},
+      {"image_height", "image"},
       {nullptr, nullptr},
   };
   for (int i = 0; table[i].name; i++) {
@@ -366,6 +373,14 @@ void gather_completions(Vector<std::string> &r_owned_names,
   add("zx", "Member", C::Member, K::Member, "zx", ".zx → vector2", false);
   add("zxy", "Member", C::Member, K::Member, "zxy", ".zxy → vector", false);
 
+  add("bonenum", "Geometry", C::Variable, K::Variable, "bonenum", "Current bone index", false);
+  add("numbones", "Geometry", C::Variable, K::Variable, "numbones", "Number of bones", false);
+  add("findbone", "Geometry", C::Variable, K::Function, "findbone(0, name)", "Find a bone by name", true);
+  add("bonelocal", "Geometry", C::Variable, K::Function, "bonelocal(0, index)", "Read the parent-local pose delta from rest", true);
+  add("bonelength", "Geometry", C::Variable, K::Function, "bonelength(0, index)", "Read a bone's posed length", true);
+  add("boneparent", "Geometry", C::Variable, K::Function, "boneparent(0, index)", "Read a bone's parent index", true);
+  add("bone", "Geometry", C::Variable, K::Function, "bone", "bone(geo, \"world_transform\", index)", true);
+  add("nbones", "Geometry", C::Variable, K::Function, "nbones", "nbones(geo)", true);
   add("npoints", "Geometry", C::Variable, K::Function, "npoints", "npoints()", true);
   add("nedges", "Geometry", C::Variable, K::Function, "nedges", "nedges()", true);
   add("nfaces", "Geometry", C::Variable, K::Function, "nfaces", "nfaces()", true);

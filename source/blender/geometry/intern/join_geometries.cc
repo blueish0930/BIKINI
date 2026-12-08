@@ -13,6 +13,7 @@
 #include "GEO_join_geometries.hh"
 #include "GEO_realize_instances.hh"
 
+#include "BKE_armature_geometry.hh"
 #include "BKE_attribute.hh"
 #include "BKE_instances.hh"
 
@@ -220,6 +221,76 @@ static void join_volumes(const Span<const GeometryComponent *> /*src_components*
    * of the grids. The cell size of the resulting volume has to be determined somehow. */
 }
 
+static void join_armatures(const Span<const GeometryComponent *> src_components,
+                           GeometrySet &result)
+{
+  Array<int> offsets_data(src_components.size() + 1);
+  for (const int i : src_components.index_range()) {
+    const auto &src_component = static_cast<const bke::ArmatureComponent &>(*src_components[i]);
+    offsets_data[i] = src_component.get()->bones_num();
+  }
+  const OffsetIndices offsets = offset_indices::accumulate_counts_to_offsets(offsets_data);
+
+  auto dst_armature = std::make_unique<bke::ArmatureGeometry>(offsets.total_size());
+  MutableSpan<std::string> dst_names = dst_armature->names_for_write();
+  MutableSpan<int> dst_parents = dst_armature->parent_indices_for_write();
+
+  bool any_custom_shapes = false;
+  for (const int i : src_components.index_range()) {
+    const auto &src_component = static_cast<const bke::ArmatureComponent &>(*src_components[i]);
+    if (!src_component.get()->custom_shape_geometries().is_empty()) {
+      any_custom_shapes = true;
+      break;
+    }
+  }
+  MutableSpan<int> dst_shape_geom_indices;
+  if (any_custom_shapes) {
+    dst_shape_geom_indices = dst_armature->bone_shape_geometry_indices_for_write();
+  }
+
+  for (const int i : src_components.index_range()) {
+    const auto &src_component = static_cast<const bke::ArmatureComponent &>(*src_components[i]);
+    const bke::ArmatureGeometry &src_armature = *src_component.get();
+    const IndexRange dst_range = offsets[i];
+    const int offset = dst_range.start();
+
+    const int shape_geo_offset = dst_armature->custom_shape_geometries().size();
+    for (const GeometrySet &shape_geo : src_armature.custom_shape_geometries()) {
+      dst_armature->add_custom_shape_geometry(shape_geo);
+    }
+
+    const Span<std::string> src_names = src_armature.names();
+    const Span<int> src_parents = src_armature.parent_indices();
+    const VArray<int> src_shape_indices = any_custom_shapes ?
+                                              src_armature.bone_shape_geometry_indices() :
+                                              VArray<int>();
+    for (const int j : IndexRange(src_armature.bones_num())) {
+      dst_names[offset + j] = src_names[j];
+      const int src_parent = (j < src_parents.size()) ? src_parents[j] : -1;
+      dst_parents[offset + j] = (src_parent >= 0 && src_parent < src_armature.bones_num()) ?
+                                    (src_parent + offset) :
+                                    -1;
+      if (any_custom_shapes) {
+        const int src_shape_idx = src_shape_indices[j];
+        dst_shape_geom_indices[offset + j] = (src_shape_idx >= 0) ?
+                                                 (src_shape_idx + shape_geo_offset) :
+                                                 -1;
+      }
+    }
+  }
+
+  dst_armature->tag_names_changed();
+  dst_armature->tag_topology_changed();
+
+  result.replace_armature(dst_armature.release());
+  auto &dst_component = result.get_component_for_write<bke::ArmatureComponent>();
+  join_attributes(src_components,
+                  dst_component,
+                  any_custom_shapes ?
+                      Span<StringRef>{"parent_index", "bone_shape_geometry_index"} :
+                      Span<StringRef>{"parent_index"});
+}
+
 static void join_component_type(const bke::GeometryComponent::Type component_type,
                                 const Span<GeometrySet> src_geometry_sets,
                                 const bke::AttributeFilter &attribute_filter,
@@ -248,6 +319,9 @@ static void join_component_type(const bke::GeometryComponent::Type component_typ
       return;
     case bke::GeometryComponent::Type::Volume:
       join_volumes(components, result);
+      return;
+    case bke::GeometryComponent::Type::Armature:
+      join_armatures(components, result);
       return;
     default:
       break;
@@ -293,6 +367,7 @@ GeometrySet join_geometries(
        GeometryComponent::Type::Volume,
        GeometryComponent::Type::Curve,
        GeometryComponent::Type::GreasePencil,
+       GeometryComponent::Type::Armature,
        GeometryComponent::Type::Edit});
 
   const Span<GeometryComponent::Type> types_to_join = component_types_to_join.has_value() ?

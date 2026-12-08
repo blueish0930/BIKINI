@@ -61,6 +61,7 @@ class NodeMultiFunctionBuilder : NonCopyable, NonMovable {
 
   const bNode &node();
   const bNodeTree &tree();
+  bool has_function() const;
   const mf::MultiFunction &function();
 
   /**
@@ -114,6 +115,11 @@ inline const bNodeTree &NodeMultiFunctionBuilder::tree()
 inline const std::shared_ptr<const bNodeTree> &NodeMultiFunctionBuilder::shared_tree()
 {
   return shared_tree_;
+}
+
+inline bool NodeMultiFunctionBuilder::has_function() const
+{
+  return built_fn_ != nullptr;
 }
 
 inline const mf::MultiFunction &NodeMultiFunctionBuilder::function()

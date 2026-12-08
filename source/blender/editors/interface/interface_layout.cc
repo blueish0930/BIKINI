@@ -4567,18 +4567,27 @@ void LayoutItemPanelHeader::resolve_impl()
   const int2 size = item->size();
   y_ -= size.y;
   item_position(item, x_, y_, w_, size.y);
-  this->index = panel->runtime->layout_panels.headers.size();
-  panel->runtime->layout_panels.headers.append(
-      {float(y_), float(y_ + h_), open_prop_owner, open_prop_name});
+  if (panel != nullptr) {
+    this->index = panel->runtime->layout_panels.headers.size();
+    panel->runtime->layout_panels.headers.append(
+        {float(y_), float(y_ + h_), open_prop_owner, open_prop_name});
+  }
+  else {
+    this->index = -1;
+  }
 }
 
 void LayoutItemPanelHeader::resolve_dynamic_height()
 {
   Layout::resolve_dynamic_height();
   const Panel *panel = this->root_panel();
-  LayoutPanelHeader &header = panel->runtime->layout_panels.headers[this->index];
-  header.start_y = float(y_);
-  header.end_y = float(y_ + h_);
+  if (panel != nullptr && this->index >= 0 &&
+      this->index < panel->runtime->layout_panels.headers.size())
+  {
+    LayoutPanelHeader &header = panel->runtime->layout_panels.headers[this->index];
+    header.start_y = float(y_);
+    header.end_y = float(y_ + h_);
+  }
 }
 
 /* panel body layout */
@@ -4586,22 +4595,31 @@ void LayoutItemPanelBody::resolve_impl()
 {
   Panel *panel = this->root_panel();
   LayoutColumn::resolve_impl();
-  const int space = LayoutInternal::layout_space_get(this->parent_);
-  this->index = panel->runtime->layout_panels.bodies.size();
-  panel->runtime->layout_panels.bodies.append({
-      float(y_ - space),
-      float(y_ + h_ + space),
-  });
+  if (panel != nullptr) {
+    const int space = LayoutInternal::layout_space_get(this->parent_);
+    this->index = panel->runtime->layout_panels.bodies.size();
+    panel->runtime->layout_panels.bodies.append({
+        float(y_ - space),
+        float(y_ + h_ + space),
+    });
+  }
+  else {
+    this->index = -1;
+  }
 }
 
 void LayoutItemPanelBody::resolve_dynamic_height()
 {
   Layout::resolve_dynamic_height();
   const Panel *panel = this->root_panel();
-  LayoutPanelBody &body = panel->runtime->layout_panels.bodies[this->index];
-  const int space = LayoutInternal::layout_space_get(this->parent_);
-  body.start_y = float(y_ - space);
-  body.end_y = float(y_ + h_ + space);
+  if (panel != nullptr && this->index >= 0 &&
+      this->index < panel->runtime->layout_panels.bodies.size())
+  {
+    LayoutPanelBody &body = panel->runtime->layout_panels.bodies[this->index];
+    const int space = LayoutInternal::layout_space_get(this->parent_);
+    body.start_y = float(y_ - space);
+    body.end_y = float(y_ + h_ + space);
+  }
 }
 
 /* box layout */
@@ -5369,6 +5387,28 @@ PanelLayout Layout::panel_prop(const bContext *C,
   const bool search_filter_active = region && (region->flag & RGN_FLAG_SEARCH_FILTER_ACTIVE);
   const bool is_open = is_real_open || search_filter_active;
 
+  if (this->root_panel() == nullptr) {
+    /* Layouts outside a root Panel (e.g. node canvas buttons) have no `block->panel` for
+     * `LayoutItemPanelHeader`/`LayoutPanelState`. Render as a collapsible box instead. */
+    PanelLayout panel_layout{};
+    Layout &box = this->box();
+    Layout &header = box.row(true);
+    {
+      Layout &arrow_row = header.row(true);
+      arrow_row.emboss_set(EmbossType::None);
+      arrow_row.prop(open_prop_owner,
+                     open_prop_name,
+                     UI_ITEM_NONE,
+                     "",
+                     is_open ? ICON_DOWNARROW_HLT : ICON_RIGHTARROW);
+    }
+    panel_layout.header = &header;
+    if (is_open) {
+      panel_layout.body = &box.column(false);
+    }
+    return panel_layout;
+  }
+
   PanelLayout panel_layout{};
   {
     LayoutItemPanelHeader *header_litem = MEM_new<LayoutItemPanelHeader>(__func__);
@@ -5464,7 +5504,14 @@ Layout *Layout::panel_prop(const bContext *C,
 PanelLayout Layout::panel(const bContext *C, const StringRef idname, const bool default_closed)
 {
   Panel *root_panel = this->root_panel();
-  BLI_assert(root_panel != nullptr);
+  if (root_panel == nullptr) {
+    /* Degrade cleanly outside a root Panel (e.g. node canvas buttons) without crashing. */
+    PanelLayout fallback{};
+    Layout &box = this->box();
+    fallback.header = &box.row(true);
+    fallback.body = &box.column(false);
+    return fallback;
+  }
 
   LayoutPanelState *state = BKE_panel_layout_panel_state_ensure(
       root_panel, idname, default_closed);
@@ -5479,7 +5526,9 @@ Layout *Layout::panel(const bContext *C,
                       const StringRef label)
 {
   PanelLayout panel_layout = this->panel(C, idname, default_closed);
-  panel_layout.header->label(label, ICON_NONE);
+  if (panel_layout.header) {
+    panel_layout.header->label(label, ICON_NONE);
+  }
 
   return panel_layout.body;
 }

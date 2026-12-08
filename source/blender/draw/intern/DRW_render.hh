@@ -307,6 +307,8 @@ struct DRWContext {
 
   /** Contains list of objects that needs to be extracted from other objects. */
   Set<Object *> delayed_extraction;
+  /** Meshes embedded in procedural bone shapes, with their drawing object. */
+  Map<Mesh *, Object *> delayed_mesh_extraction;
 
   /* TODO(fclem): Public. */
 

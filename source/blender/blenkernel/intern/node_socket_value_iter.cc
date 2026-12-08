@@ -128,7 +128,8 @@ class RecursiveVisitor {
                                                GeometryComponent::Type::Volume,
                                                GeometryComponent::Type::Curve,
                                                GeometryComponent::Type::Edit,
-                                               GeometryComponent::Type::GreasePencil})
+                                               GeometryComponent::Type::GreasePencil,
+                                               GeometryComponent::Type::Armature})
     {
       if (!geometry_set.has(type)) {
         continue;
@@ -159,7 +160,8 @@ class RecursiveVisitor {
                                                GeometryComponent::Type::Volume,
                                                GeometryComponent::Type::Curve,
                                                GeometryComponent::Type::Edit,
-                                               GeometryComponent::Type::GreasePencil})
+                                               GeometryComponent::Type::GreasePencil,
+                                               GeometryComponent::Type::Armature})
     {
       if (!geometry_set.has(type)) {
         continue;

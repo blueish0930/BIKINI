@@ -900,7 +900,10 @@ DrawFilter draw_filter_from_viewport_object_impl(const DRWContext &draw_ctx,
    * `OB_MESH`), use the type of the object it instances so generated geometry follows its
    * object's toggles. For what else it copies from that object and the instancer,
    * see #DEG_iterator_temp_object_from_dupli. */
-  const ObjectType ob_type = (dupli != nullptr) ? dupli->ob->type : ob.type;
+  ObjectType ob_type = dupli ? dupli->ob->type : ob.type;
+  if (dupli && dupli->preview_armature) {
+    ob_type = OB_ARMATURE;
+  }
 
   /* NOTE: checks returning `SkipRecursive` must run before those returning `Skip`,
    * an object rejected by both would otherwise walk its duplis.
@@ -1252,6 +1255,11 @@ void DRWContext::sync(iter_callback_t iter_callback)
     draw::drw_batch_cache_generate_requested_evaluated_mesh_or_curve(object, *extraction.graph);
   }
   this->delayed_extraction.clear();
+  for (const auto item : this->delayed_mesh_extraction.items()) {
+    draw::DRW_mesh_batch_cache_create_requested(
+        *extraction.graph, *item.value, *item.key, *this->scene, false, false);
+  }
+  this->delayed_mesh_extraction.clear();
 
   extraction.work_and_wait();
 

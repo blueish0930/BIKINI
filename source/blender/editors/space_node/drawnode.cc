@@ -73,6 +73,7 @@
 #include "NOD_geometry.hh"
 #include "NOD_geometry_nodes_bundle.hh"
 #include "NOD_geometry_nodes_gizmos.hh"
+#include "NOD_image_preview.hh"
 #include "NOD_node_declaration.hh"
 #include "NOD_socket.hh"
 #include "NOD_socket_declarations.hh"
@@ -134,6 +135,16 @@ static bool node_input_type_is_linked(const bNode &node, const eNodeSocketDataty
 }
 
 static void node_buts_colorramp(ui::Layout &layout, bContext * /*C*/, PointerRNA *ptr)
+{
+  const bNode &node = *static_cast<const bNode *>(ptr->data);
+  /* A connected Color Ramp socket replaces the built-in ramp. */
+  if (node_input_type_is_linked(node, SOCK_COLOR_RAMP)) {
+    return;
+  }
+  template_color_ramp(&layout, ptr, "color_ramp", false, false);
+}
+
+static void node_buts_colorramp_ex(ui::Layout &layout, bContext * /*C*/, PointerRNA *ptr)
 {
   const bNode &node = *static_cast<const bNode *>(ptr->data);
   /* A connected Color Ramp socket replaces the built-in ramp. */
@@ -506,6 +517,7 @@ static void node_shader_set_butfunc(bke::bNodeType *ntype)
       break;
     case SH_NODE_VALTORGB:
       ntype->draw_buttons = node_buts_colorramp;
+      ntype->draw_buttons_ex = node_buts_colorramp_ex;
       break;
     case SH_NODE_MATH:
       ntype->draw_buttons = node_buts_math;
@@ -890,6 +902,7 @@ static void node_texture_set_butfunc(bke::bNodeType *ntype)
 
       case TEX_NODE_VALTORGB:
         ntype->draw_buttons = node_buts_colorramp;
+        ntype->draw_buttons_ex = node_buts_colorramp_ex;
         break;
 
       case TEX_NODE_CURVE_RGB:
@@ -1085,7 +1098,7 @@ static const float std_node_socket_colors[][4] = {
     {0.49, 0.49, 0.23, 1.0}, /* SOCK_CLOSURE */
     {0.39, 0.34, 0.26, 1},   /* SOCK_FONT */
     {0, 0, 0, 1},            /* SOCK_SCENE */
-    {0, 0, 0, 1},            /* SOCK_TEXT_ID */
+    {0.88, 0.48, 0.62, 1},   /* SOCK_TEXT_ID */
     {0, 0, 0, 1},            /* SOCK_MASK */
     {0.39, 0.34, 0.26, 1},   /* SOCK_SOUND */
     {0.36, 0.47, 0.61, 1.0}, /* SOCK_INT_VECTOR */
@@ -1348,8 +1361,24 @@ static void std_node_socket_draw(
     layout->active_set(false);
   }
 
-  const bool optional_label = (socket_decl && socket_decl->optional_label) || label.is_empty();
+  const bool task_auto_optional_label =
+      (tree->type == NTREE_TASK && sock->in_out == SOCK_IN &&
+       !(STREQ(node->idname, "TaskNodeMakeBundle") && sock->type == SOCK_STRING) &&
+       ELEM(sock->type, SOCK_STRING, SOCK_OBJECT, SOCK_COLLECTION, SOCK_MATERIAL, SOCK_TEXT_ID));
+  const bool optional_label = task_auto_optional_label ||
+                              (socket_decl && socket_decl->optional_label) || label.is_empty();
   const StringRef label_or_empty = optional_label ? "" : label;
+
+  if (tree->type == NTREE_TASK) {
+    const bNodeSocket *source = bke::node_find_socket(*node, SOCK_IN, "Settings Bundle"_ustr);
+    if (source && source->is_logically_linked()) {
+      const StringRef id(sock->identifier);
+      if (ELEM(id, "Modifier Type", "Operator", "Format", "Engine", "Resolution X",
+               "Resolution Y", "Bake Type", "Selected To Active", "Margin", "Extrusion")) {
+        layout->active_set(false);
+      }
+    }
+  }
 
   const bool has_gizmo = tree->runtime->gizmo_propagation ?
                              tree->runtime->gizmo_propagation->gizmo_endpoint_sockets.contains(
@@ -1556,7 +1585,7 @@ static void std_node_socket_draw(
           }
           else {
             ui::Layout *row = &layout->split(ui::Layout::PROPERTY_SPLIT_FACTOR, false);
-            draw_node_socket_name_editable(row, sock, label);
+            draw_node_socket_name_column(row, sock, label);
             row->label(IFACE_("No Items"), ICON_NONE);
           }
         }
@@ -1580,7 +1609,7 @@ static void std_node_socket_draw(
               }
               else {
                 ui::Layout &row = layout->split(0.4f, false);
-                draw_node_socket_name_editable(&row, sock, label);
+                draw_node_socket_name_column(&row, sock, label);
                 row.row(true).prop(
                     ptr, "default_value_multi", ui::ITEM_R_EXPAND, " ", ICON_NONE);
               }
@@ -1591,7 +1620,7 @@ static void std_node_socket_draw(
               }
               else {
                 ui::Layout &row = layout->split(0.4f, false);
-                draw_node_socket_name_editable(&row, sock, label);
+                draw_node_socket_name_column(&row, sock, label);
                 row.prop_menu_enum(ptr, multi_prop, "", ICON_NONE);
               }
             }
@@ -1608,7 +1637,7 @@ static void std_node_socket_draw(
           }
           else {
             ui::Layout &row = layout->split(ui::Layout::PROPERTY_SPLIT_FACTOR, false);
-            draw_node_socket_name_editable(&row, sock, label);
+            draw_node_socket_name_column(&row, sock, label);
             if (expanded) {
               /* Use a single space for the name to work around a bug. Also see
                * #item_enum_expand_exec. */
@@ -2036,6 +2065,75 @@ namespace ed::space_node {
 /** \name Generic Drawing
  * \{ */
 
+static rctf backdrop_image_rect(const ARegion &region, const SpaceNode &snode, const ImBuf &buffer)
+{
+  const float2 offset = flag_is_set(buffer.flags, ImBufFlags::HasDisplayWindow) ?
+                            float2(buffer.display_offset) :
+                            float2(0.0f);
+  const float width = snode.zoom * buffer.x;
+  const float height = snode.zoom * buffer.y;
+  const float x = (region.winx - width) * 0.5f + snode.xof + offset.x * snode.zoom;
+  const float y = (region.winy - height) * 0.5f + snode.yof + offset.y * snode.zoom;
+  return {x, x + width, y, y + height};
+}
+
+void draw_image_preview_outline(const ImBuf &buffer, const rctf &rect)
+{
+  const Span<float> coordinates = nodes::image_preview_outline(buffer);
+  if (coordinates.size() < 6) {
+    return;
+  }
+
+  float viewport[4];
+  GPU_viewport_size_get_f(viewport);
+  const uint pos = GPU_vertformat_attr_add(
+      immVertexFormat(), "pos", gpu::VertAttrType::SFLOAT_32_32);
+  const GPUBlend previous_blend = GPU_blend_get();
+  GPU_blend(GPU_BLEND_ALPHA);
+  immBindBuiltinProgram(GPU_SHADER_3D_POLYLINE_UNIFORM_COLOR);
+  immUniform2fv("viewportSize", &viewport[2]);
+
+  const auto draw_contour = [&](const float width, const float shade, const float alpha) {
+    immUniform1f("lineWidth", width);
+    immUniformColor4f(shade, shade, shade, alpha);
+    const int vertices = int(coordinates.size() / 2);
+    immBegin(GPU_PRIM_LINE_STRIP, vertices + 1);
+    for (const int index : IndexRange(vertices + 1)) {
+      const int offset = (index % vertices) * 2;
+      immVertex2f(pos,
+                  rect.xmin + BLI_rctf_size_x(&rect) * coordinates[offset],
+                  rect.ymin + BLI_rctf_size_y(&rect) * coordinates[offset + 1]);
+    }
+    immEnd();
+  };
+  draw_contour(3.0f, 0.08f, 0.8f);
+  draw_contour(1.0f, 0.82f, 0.95f);
+  immUnbindProgram();
+  GPU_blend(previous_blend);
+}
+
+static void draw_gte_backdrop_canvas(const ARegion &region,
+                                     const SpaceNode &snode,
+                                     const ImBuf &buffer)
+{
+  const rctf rect = backdrop_image_rect(region, snode, buffer);
+  const GPUBlend previous_blend = GPU_blend_get();
+  GPU_blend(GPU_BLEND_NONE);
+  GPU_depth_test(GPU_DEPTH_NONE);
+  wmOrtho2_region_pixelspace(&region);
+  GPU_matrix_identity_set();
+
+  GPUVertFormat *format = immVertexFormat();
+  const uint position = GPU_vertformat_attr_add(format, "pos", gpu::VertAttrType::SFLOAT_32_32);
+  immBindBuiltinProgram(GPU_SHADER_2D_CHECKER);
+  immUniform4f("color1", 0.20f, 0.20f, 0.20f, 1.0f);
+  immUniform4f("color2", 0.25f, 0.25f, 0.25f, 1.0f);
+  immUniform1i("size", 10);
+  immRectf(position, rect.xmin, rect.ymin, rect.xmax, rect.ymax);
+  immUnbindProgram();
+  GPU_blend(previous_blend);
+}
+
 void draw_nodespace_back_pix(const bContext &C,
                              ARegion &region,
                              SpaceNode &snode,
@@ -2044,6 +2142,9 @@ void draw_nodespace_back_pix(const bContext &C,
   Main *bmain = CTX_data_main(&C);
   bNodeInstanceKey active_viewer_key = (snode.nodetree ? snode.nodetree->active_viewer_key :
                                                          bke::NODE_INSTANCE_KEY_NONE);
+  if (ED_node_is_image(&snode) && active_viewer_key.value == bke::NODE_INSTANCE_KEY_NONE.value) {
+    active_viewer_key = bke::NODE_INSTANCE_KEY_BASE;
+  }
 
   /* Only the backdrop is color managed, which the draw manager enables when drawing it. */
   if (GPUViewport *viewport = WM_draw_region_get_bound_viewport(&region)) {
@@ -2070,6 +2171,20 @@ void draw_nodespace_back_pix(const bContext &C,
   GPU_matrix_push_projection();
   GPU_matrix_push();
 
+  Image *ima = BKE_image_ensure_viewer(bmain, IMA_TYPE_COMPOSITE, "Viewer Node");
+  if (ED_node_is_image(&snode) && (snode.flag & SNODE_USE_ALPHA)) {
+    /* Draw behind the Viewer in the node overlay buffer. The draw manager masks this
+     * buffer with the Viewer alpha, leaving the checker only where the canvas is transparent. */
+    void *lock = nullptr;
+    BLI_thread_lock(LOCK_DRAW_IMAGE);
+    ImBuf *ibuf = BKE_image_acquire_ibuf_gpu(ima, nullptr, &lock);
+    if (ibuf && ibuf->x > 0 && ibuf->y > 0) {
+      draw_gte_backdrop_canvas(region, snode, *ibuf);
+    }
+    BKE_image_release_ibuf(ima, ibuf, lock);
+    BLI_thread_unlock(LOCK_DRAW_IMAGE);
+  }
+
   /* The draw manager is used to draw the backdrop image. */
   gpu::FrameBuffer *old_fb = GPU_framebuffer_active_get();
   GPU_framebuffer_restore();
@@ -2082,18 +2197,14 @@ void draw_nodespace_back_pix(const bContext &C,
   GPU_depth_test(GPU_DEPTH_NONE);
 
   void *lock;
-  Image *ima = BKE_image_ensure_viewer(bmain, IMA_TYPE_COMPOSITE, "Viewer Node");
   ImBuf *ibuf = BKE_image_acquire_ibuf_gpu(ima, nullptr, &lock);
   if (ibuf) {
-    /* somehow the offset has to be calculated inverse */
     wmOrtho2_region_pixelspace(&region);
-    const float2 offset = flag_is_set(ibuf->flags, ImBufFlags::HasDisplayWindow) ?
-                              float2(ibuf->display_offset) :
-                              float2(0.0f);
-    const float offset_x = snode.xof + offset.x * snode.zoom;
-    const float offset_y = snode.yof + offset.y * snode.zoom;
-    const float x = (region.winx - snode.zoom * ibuf->x) / 2 + offset_x;
-    const float y = (region.winy - snode.zoom * ibuf->y) / 2 + offset_y;
+    const rctf rect = backdrop_image_rect(region, snode, *ibuf);
+    if (ED_node_is_image(&snode)) {
+      GPU_matrix_identity_set();
+      draw_image_preview_outline(*ibuf, rect);
+    }
 
     /** \note draw selected info on backdrop
      */
@@ -2102,7 +2213,7 @@ void draw_nodespace_back_pix(const bContext &C,
       while (node) {
         if (node->is_selected()) {
           if (node->typeinfo->draw_backdrop) {
-            node->typeinfo->draw_backdrop(&snode, ibuf, node, x, y);
+            node->typeinfo->draw_backdrop(&snode, ibuf, node, rect.xmin, rect.ymin);
           }
         }
         node = node->next;

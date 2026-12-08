@@ -102,7 +102,7 @@ float sd_pyramid_iq(float3 p, float h)
   p.xz -= 0.5f;
   float3 q = float3(p.z, h * p.y - 0.5f * p.x, h * p.x + 0.5f * p.y);
   float s = max(-q.x, 0.0f);
-  float t = clamp((q.y - 0.5f * q.z) / (m2 + 0.25f), 0.0f, 1.0f);
+  float t = clamp((q.y - 0.5f * q.x) / (m2 + 0.25f), 0.0f, 1.0f);
   float a = m2 * (q.x + s) * (q.x + s) + q.y * q.y;
   float b = m2 * (q.x + 0.5f * t) * (q.x + 0.5f * t) + (q.y - m2 * t) * (q.y - m2 * t);
   float d2 = min(q.y, -q.x * m2 - q.y * 0.5f) > 0.0f ? 0.0f : min(a, b);
@@ -361,8 +361,10 @@ float sd_hexagram_2d_iq(float2 p, float r)
 }
 float sd_star_2d_iq(float2 p, float r, float n, float m)
 {
-  float an = 3.14159265f / max(n, 2.0f);
-  float en = 3.14159265f / max(m, 2.0001f);
+  float nn = max(n, 2.0f);
+  float mm = clamp(m, 2.0001f, nn);
+  float an = 3.14159265f / nn;
+  float en = 3.14159265f / mm;
   float2 acs = float2(cos(an), sin(an));
   float2 ecs = float2(cos(en), sin(en));
   /* GLSL mod is x - y*floor(x/y). Do not use fmod: negative atan2 (left
@@ -397,7 +399,7 @@ float sd_arc_2d_iq(float2 p, float2 sc, float ra, float rb)
 float sd_ring_2d_iq(float2 p, float2 n, float r, float th)
 {
   p.x = abs(p.x);
-  p = float2(n.x * p.x + n.y * p.y, -n.y * p.x + n.x * p.y);
+  p = float2(n.x * p.x - n.y * p.y, n.y * p.x + n.x * p.y);
   return max(abs(length(p) - r) - th * 0.5f,
              length(float2(p.x, max(0.0f, abs(r - p.y) - th * 0.5f))) * sign(p.x));
 }
@@ -439,6 +441,7 @@ float sd_heart_2d_iq(float2 p)
 }
 float sd_cross_2d_iq(float2 p, float2 b, float r)
 {
+  b = float2(max(b.x, b.y), min(b.x, b.y));
   p = abs(p);
   p = (p.y > p.x) ? p.yx : p.xy;
   float2 q = p - b;
@@ -497,7 +500,7 @@ float sd_oriented_box_2d_iq(float2 p, float2 a, float2 b, float th)
   float l = length(b - a);
   float2 d = (b - a) / max(l, 1e-20f);
   float2 q = p - (a + b) * 0.5f;
-  q = float2(d.x * q.x - d.y * q.y, d.y * q.x + d.x * q.y);
+  q = float2(d.x * q.x + d.y * q.y, -d.y * q.x + d.x * q.y);
   q = abs(q) - float2(l, th) * 0.5f;
   return length(max(q, float2(0.0f))) + min(max(q.x, q.y), 0.0f);
 }
@@ -521,10 +524,10 @@ float sd_stairs_2d_iq(float2 p, float2 wh, float n)
                     p - float2(ba.x, clamp(p.y, 0.0f, ba.y))));
   float s = sign(max(-p.y, p.x - ba.x));
   float dia = length(wh);
-  p = float2(wh.x * p.x - wh.y * p.y, wh.y * p.x + wh.x * p.y) / max(dia, 1e-20f);
+  p = float2(wh.x * p.x + wh.y * p.y, -wh.y * p.x + wh.x * p.y) / max(dia, 1e-20f);
   float id = clamp(round(p.x / max(dia, 1e-20f)), 0.0f, n - 1.0f);
   p.x = p.x - id * dia;
-  p = float2(wh.x * p.x + wh.y * p.y, -wh.y * p.x + wh.x * p.y) / max(dia, 1e-20f);
+  p = float2(wh.x * p.x - wh.y * p.y, wh.y * p.x + wh.x * p.y) / max(dia, 1e-20f);
   float hh = wh.y / 2.0f;
   p.y -= hh;
   if (p.y > hh * sign(p.x)) {
@@ -712,10 +715,10 @@ float evaluate_sdf_shape(float3 vector,
     return sd_arc_2d_iq(p2, sc, radius, thickness);
   }
   if (s == 52) {
-    return sd_ring_2d_iq(p2, sc, radius, thickness);
+    return sd_ring_2d_iq(p2, float2(sc.y, sc.x), radius, thickness);
   }
   if (s == 53) {
-    return sd_horseshoe_2d_iq(p2, sc, radius, float2(size.x, thickness));
+    return sd_horseshoe_2d_iq(p2, float2(sc.y, sc.x), radius, float2(size.x, thickness));
   }
   if (s == 54) {
     return sd_vesica_2d_iq(p2, radius, clamp(factor, 1e-4f, radius * 0.95f));

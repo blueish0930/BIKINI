@@ -90,6 +90,11 @@ static bNode *find_single_selected_paint_node(bNodeTree &ntree)
 
 static int2 image_process_resolution(const SpaceNode *snode)
 {
+  if (snode && snode->nodetree && snode->nodetree->type == NTREE_IMAGE &&
+      snode->nodetree->image_resolution[0] > 0 && snode->nodetree->image_resolution[1] > 0)
+  {
+    return int2(snode->nodetree->image_resolution[0], snode->nodetree->image_resolution[1]);
+  }
   if (snode) {
     return int2(math::max(1, snode->image_resolution[0]),
                 math::max(1, snode->image_resolution[1]));

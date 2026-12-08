@@ -406,7 +406,8 @@ static void log_viewer_attribute(const bNode &node, eval_log::ViewerNodeLog &r_l
              {bke::GeometryComponent::Type::Mesh,
               bke::GeometryComponent::Type::PointCloud,
               bke::GeometryComponent::Type::Curve,
-              bke::GeometryComponent::Type::GreasePencil})
+              bke::GeometryComponent::Type::GreasePencil,
+              bke::GeometryComponent::Type::Armature})
         {
           if (!geometry.has(type)) {
             continue;
@@ -414,7 +415,10 @@ static void log_viewer_attribute(const bNode &node, eval_log::ViewerNodeLog &r_l
           bke::GeometryComponent &component = geometry.get_component_for_write(type);
           AttrDomain used_domain;
           if (domain_or_auto == bke::AttrDomainSelection::Auto) {
-            if (const std::optional<AttrDomain> domain = bke::try_detect_field_domain(component,
+            if (type == bke::GeometryComponent::Type::Armature) {
+              used_domain = AttrDomain::Bone;
+            }
+            else if (const std::optional<AttrDomain> domain = bke::try_detect_field_domain(component,
                                                                                       field))
             {
               used_domain = *domain;

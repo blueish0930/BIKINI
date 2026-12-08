@@ -94,25 +94,29 @@ static bool image_node_tree_socket_type_valid(bke::bNodeTreeType * /*ntreetype*/
   if (socket_type->type == SOCK_CUSTOM) {
     return true;
   }
-  return bke::node_is_static_socket_type(*socket_type) && ELEM(socket_type->type,
-                                                               SOCK_FLOAT,
-                                                               SOCK_INT,
-                                                               SOCK_BOOLEAN,
-                                                               SOCK_VECTOR,
-                                                               SOCK_INT_VECTOR,
-                                                               SOCK_RGBA,
-                                                               SOCK_MATRIX,
-                                                               SOCK_MENU,
-                                                               SOCK_ROTATION,
-                                                               SOCK_STRING,
-                                                               SOCK_OBJECT,
-                                                               /* Geometry pipeline (Import Points / Import Geo / Point Stamp). */
-                                                               SOCK_GEOMETRY,
-                                                               /* Zones / bundles / closures. */
-                                                               SOCK_BUNDLE,
-                                                               SOCK_CLOSURE,
-                                                               SOCK_COLOR_RAMP,
-                                                               SOCK_CURVE);
+  return bke::node_is_static_socket_type(*socket_type) &&
+         (ELEM(socket_type->type,
+               SOCK_FLOAT,
+               SOCK_INT,
+               SOCK_BOOLEAN,
+               SOCK_VECTOR,
+               SOCK_INT_VECTOR,
+               SOCK_RGBA,
+               SOCK_MATRIX,
+               SOCK_MENU,
+               SOCK_ROTATION,
+               SOCK_STRING) ||
+          ELEM(socket_type->type,
+               SOCK_OBJECT,
+               SOCK_COLLECTION,
+               SOCK_IMAGE,
+               /* Geometry pipeline (Import Points / Import Geo / Point Stamp). */
+               SOCK_GEOMETRY,
+               /* Zones / bundles / closures. */
+               SOCK_BUNDLE,
+               SOCK_CLOSURE,
+               SOCK_COLOR_RAMP,
+               SOCK_CURVE));
 }
 
 static bool image_validate_link(eNodeSocketDatatype from_type, eNodeSocketDatatype to_type)

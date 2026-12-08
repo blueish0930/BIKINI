@@ -4,6 +4,7 @@
 
 #include "DNA_pointcloud_types.h"
 
+#include "BKE_armature_geometry.hh"
 #include "BKE_curves.hh"
 #include "BKE_grease_pencil.hh"
 #include "BKE_instances.hh"
@@ -185,6 +186,17 @@ static void node_geo_exec(GeoNodeExecParams params)
   }
   if (bke::Instances *instances = geometry.get_instances_for_write()) {
     set_instances_position(*instances, selection_field, final_position_field);
+  }
+  if (bke::ArmatureGeometry *armature = geometry.get_armature_for_write()) {
+    const bke::ArmatureFieldContext context(*armature);
+    Array<float3> positions(armature->bones_num());
+    fn::FieldEvaluator evaluator(context, armature->bones_num());
+    evaluator.set_selection(selection_field);
+    evaluator.add_with_destination(final_position_field, positions.as_mutable_span());
+    evaluator.evaluate();
+    MutableSpan<float4x4> transforms = armature->world_transforms_for_write();
+    evaluator.get_evaluated_selection_as_mask().foreach_index(
+        [&](const int i) { transforms[i].location() = positions[i]; });
   }
 
   params.set_output("Geometry"_ustr, std::move(geometry));

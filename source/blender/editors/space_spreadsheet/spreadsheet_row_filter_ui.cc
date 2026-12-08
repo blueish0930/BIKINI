@@ -43,7 +43,11 @@ static void filter_panel_id_fn(void * /*row_filter_v*/, char *r_name)
 static std::string operation_string(const eSpreadsheetColumnValueType data_type,
                                     const eSpreadsheetFilterOperation operation)
 {
-  if (ELEM(data_type, SPREADSHEET_VALUE_TYPE_BOOL, SPREADSHEET_VALUE_TYPE_INSTANCES)) {
+  if (ELEM(data_type,
+           SPREADSHEET_VALUE_TYPE_BOOL,
+           SPREADSHEET_VALUE_TYPE_INSTANCES,
+           SPREADSHEET_VALUE_TYPE_STRING))
+  {
     return "=";
   }
 
@@ -124,7 +128,10 @@ static std::string value_string(const SpreadsheetRowFilter &row_filter,
       return result.str();
     }
     case SPREADSHEET_VALUE_TYPE_STRING:
-      return row_filter.value_string;
+      if (row_filter.value_string != nullptr) {
+        return row_filter.value_string;
+      }
+      return "";
     case SPREADSHEET_VALUE_TYPE_QUATERNION:
     case SPREADSHEET_VALUE_TYPE_FLOAT4X4:
     case SPREADSHEET_VALUE_TYPE_BUNDLE_ITEM:

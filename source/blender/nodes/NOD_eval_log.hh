@@ -169,6 +169,9 @@ class GeometryInfoLog : public ValueLog {
     int layers_num;
     Vector<std::string> layer_names;
   };
+  struct ArmatureInfo {
+    int bones_num;
+  };
   struct InstancesInfo {
     int instances_num;
   };
@@ -185,6 +188,7 @@ class GeometryInfoLog : public ValueLog {
   std::optional<CurveInfo> curve_info;
   std::optional<PointCloudInfo> pointcloud_info;
   std::optional<GreasePencilInfo> grease_pencil_info;
+  std::optional<ArmatureInfo> armature_info;
   std::optional<InstancesInfo> instances_info;
   std::optional<EditDataInfo> edit_data_info;
   std::optional<VolumeInfo> volume_info;
@@ -631,6 +635,7 @@ class ContextualNodeTreeLogs {
  * that are used by UI code.
  */
 class NodesEvalLog {
+  friend class NodeTreeLog;
  private:
   /** Data that is stored for each thread. */
   struct LocalData {
@@ -675,6 +680,7 @@ class NodesEvalLog {
   Set<ComputeContextHash> inspection_overlay_contexts_;
   /** See #set_base_log. */
   std::shared_ptr<NodesEvalLog> base_log_;
+  bool use_latest_tree_execution_time_ = false;
 
  public:
   NodesEvalLog();
@@ -711,7 +717,8 @@ class NodesEvalLog {
    * If \a previous has a base log itself, that one is used: it is the last log of a complete
    * evaluation.
    */
-  void set_base_log(std::shared_ptr<NodesEvalLog> previous);
+  void set_base_log(std::shared_ptr<NodesEvalLog> previous,
+                    bool use_latest_tree_execution_time = false);
 
   /**
    * Get a thread-local logger for the current node tree.

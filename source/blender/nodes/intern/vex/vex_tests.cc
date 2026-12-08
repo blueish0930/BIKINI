@@ -3375,4 +3375,70 @@ TEST(nodes_vex, shader_perlin4_fbm_gpu_ok)
   }
 }
 
+TEST(nodes_vex, image_wrangle_pixel_buffer_setpixel)
+{
+  const Vector<PredeclaredName> names = {
+      {"Image", Type::Color, false, false},
+      {"IntTex", Type::Int, false, false},
+      {"Output", Type::Color, false, true},
+      {"IntOut", Type::Int, false, true},
+      {"ix", Type::Int, true, false},
+      {"iy", Type::Int, true, false},
+      {"X", Type::Float, true, false},
+      {"Y", Type::Float, true, false},
+  };
+
+  {
+    const CompileOutput ok = compile_image_wrangle(
+        "vector4 a = pixel(Image, @ix, @iy);\n"
+        "vector4 b = buffer(Image, @X, @Y);\n"
+        "float c = buffer(IntTex, @ix, @iy);\n"
+        "setpixel(Output, @ix, @iy, a + b + set(c, 0, 0, 0));\n"
+        "setpixel(IntOut, @ix, @iy, pixel(IntTex, @ix, @iy));\n",
+        names);
+    ASSERT_TRUE(bool(ok.program)) << ok.error;
+    EXPECT_TRUE(ok.program->gpu_ok) << ok.program->gpu_error;
+    EXPECT_TRUE(ok.program->gpu_pixel_inputs.contains("Image"));
+    EXPECT_TRUE(ok.program->gpu_pixel_inputs.contains("IntTex"));
+    EXPECT_TRUE(ok.program->gpu_pixel_outputs.contains("Output"));
+    EXPECT_TRUE(ok.program->gpu_pixel_outputs.contains("IntOut"));
+  }
+
+  {
+    const CompileOutput bad_pixel = compile_image_wrangle("Output = pixel(Image, 1.5, 0);", names);
+    EXPECT_FALSE(bool(bad_pixel.program));
+    EXPECT_NE(bad_pixel.error.find("integers"), std::string::npos) << bad_pixel.error;
+  }
+
+  {
+    const CompileOutput bad_setpixel_coord = compile_image_wrangle(
+        "setpixel(Output, @X, 0, c@Image);", names);
+    EXPECT_FALSE(bool(bad_setpixel_coord.program));
+    EXPECT_NE(bad_setpixel_coord.error.find("integers"), std::string::npos)
+        << bad_setpixel_coord.error;
+  }
+
+  {
+    const CompileOutput bad_mixed = compile_image_wrangle(
+        "setpixel(Output, @ix, @iy, c@Image);\nOutput = c@Image;", names);
+    EXPECT_FALSE(bool(bad_mixed.program));
+    EXPECT_NE(bad_mixed.error.find("both setpixel()"), std::string::npos) << bad_mixed.error;
+  }
+
+  {
+    const CompileOutput bad_string = compile_image_wrangle(
+        "setpixel(Output, @ix, @iy, \"bad\");", names);
+    EXPECT_FALSE(bool(bad_string.program));
+  }
+
+  {
+    const CompileOutput vec_to_int = compile_image_wrangle(
+        "setpixel(IntOut, @ix, @iy, set(1.0, 2.0, 3.0));", names);
+    ASSERT_TRUE(bool(vec_to_int.program)) << vec_to_int.error;
+    EXPECT_TRUE(vec_to_int.program->gpu_ok) << vec_to_int.program->gpu_error;
+    EXPECT_NE(vec_to_int.program->gpu_src.find(".x"), std::string::npos)
+        << vec_to_int.program->gpu_src;
+  }
+}
+
 }  // namespace blender::nodes::vex::tests

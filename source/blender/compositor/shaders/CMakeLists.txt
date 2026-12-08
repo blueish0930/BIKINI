@@ -42,50 +42,79 @@ set(SRC_GLSL_COMP
   compositor_ellipse_mask.glsl
   compositor_filter.glsl
   compositor_flip.glsl
+  compositor_bend.glsl
+  compositor_compare.glsl
+  compositor_curl.glsl
+  compositor_curvature.glsl
+  compositor_denoise_tvd_dual.glsl
+  compositor_denoise_tvd_primal.glsl
+  compositor_eikonal.glsl
+  compositor_extrapolate_boundaries.glsl
+  compositor_fill_connected.glsl
+  compositor_filter_frequencies_butterfly.glsl
+  compositor_filter_frequencies_mask.glsl
+  compositor_filter_frequencies_pack.glsl
+  compositor_filter_frequencies_unpack.glsl
+  compositor_flow_block.glsl
+  compositor_geo_sdf_compute_distance.glsl
+  compositor_height_to_ao.glsl
+  compositor_height_to_caustics.glsl
+  compositor_height_to_shadow.glsl
+  compositor_lattice_deform.glsl
+  compositor_mac_advect_color.glsl
+  compositor_mac_advect_face.glsl
+  compositor_mac_curl.glsl
+  compositor_mac_div.glsl
+  compositor_mac_from_collocated.glsl
+  compositor_mac_grad.glsl
+  compositor_mac_maccormack_color.glsl
+  compositor_mac_maccormack_face.glsl
+  compositor_mac_to_collocated.glsl
+  compositor_mac_viscosity.glsl
+  compositor_mac_vorticity.glsl
+  compositor_mg_coarsen_weights.glsl
+  compositor_mg_init_weights.glsl
+  compositor_non_divergent_div.glsl
+  compositor_non_divergent_grad.glsl
+  compositor_non_divergent_jacobi.glsl
+  compositor_non_divergent_prolong.glsl
+  compositor_non_divergent_residual.glsl
+  compositor_non_divergent_restrict.glsl
+  compositor_ocean_evaluate.glsl
+  compositor_ocean_evaluate_prep.glsl
+  compositor_ocean_spectrum.glsl
+  compositor_point_stamp_extract.glsl
+  compositor_polar_coordinates.glsl
+  compositor_prefix_sum.glsl
+  compositor_pyro_advect.glsl
+  compositor_pyro_advect_maccormack.glsl
+  compositor_pyro_buoyancy.glsl
+  compositor_pyro_combustion.glsl
+  compositor_pyro_dissipate.glsl
+  compositor_pyro_disturbance.glsl
+  compositor_pyro_emit.glsl
+  compositor_pyro_light.glsl
+  compositor_pyro_project_div.glsl
+  compositor_pyro_project_grad.glsl
+  compositor_pyro_project_jacobi.glsl
+  compositor_pyro_turbulence.glsl
+  compositor_reaction_diffusion.glsl
+  compositor_reaction_diffusion_split.glsl
+  compositor_ripple.glsl
+  compositor_sim_curl.glsl
+  compositor_sim_mask_scalar.glsl
+  compositor_sim_resample_float.glsl
+  compositor_sim_resample_float2.glsl
+  compositor_sim_vorticity.glsl
+  compositor_smooth_fill.glsl
+  compositor_solve_poisson.glsl
+  compositor_sphere_sample.glsl
+  compositor_star_glow.glsl
+  compositor_streak_blur.glsl
+  compositor_swirl.glsl
+  compositor_transform_3d.glsl
+  compositor_uv_adjacency.glsl
   compositor_fractal_primitive.glsl
-  compositor_terrain_primitive.glsl
-  compositor_terrain_pack.glsl
-  compositor_terrain_erosion_flux.glsl
-  compositor_terrain_erosion_apply.glsl
-  compositor_terrain_thermal.glsl
-  compositor_terrain_hydrofix.glsl
-  compositor_terrain_outputs.glsl
-  compositor_terrain_simulate.glsl
-  compositor_terrain_modify.glsl
-  compositor_terrain_derive.glsl
-  compositor_terrain_color.glsl
-  compositor_terrain_combine.glsl
-  compositor_fluid_advect_dye.glsl
-  compositor_fluid_advect_u.glsl
-  compositor_fluid_advect_v.glsl
-  compositor_fluid_boundary_mac.glsl
-  compositor_fluid_divergence_mac.glsl
-  compositor_fluid_gradient_mac.glsl
-  compositor_fluid_jacobi.glsl
-  compositor_fluid_prolong.glsl
-  compositor_fluid_residual.glsl
-  compositor_fluid_restrict.glsl
-  compositor_fluid_vorticity_mac.glsl
-  compositor_fluid_pavel_advect.glsl
-  compositor_fluid_pavel_advect_scalar.glsl
-  compositor_fluid_pavel_advect_velocity.glsl
-  compositor_fluid_pavel_add_velocity.glsl
-  compositor_fluid_pavel_apply_obstacle.glsl
-  compositor_fluid_pavel_boundary.glsl
-  compositor_fluid_pavel_clear.glsl
-  compositor_fluid_pavel_curl.glsl
-  compositor_fluid_pavel_divergence.glsl
-  compositor_fluid_pavel_gradient.glsl
-  compositor_fluid_pavel_mask_scalar.glsl
-  compositor_fluid_pavel_max_color.glsl
-  compositor_fluid_pavel_pressure.glsl
-  compositor_fluid_pavel_prolong.glsl
-  compositor_fluid_pavel_resample_color.glsl
-  compositor_fluid_pavel_resample_float.glsl
-  compositor_fluid_pavel_resample_float2.glsl
-  compositor_fluid_pavel_residual.glsl
-  compositor_fluid_pavel_restrict.glsl
-  compositor_fluid_pavel_vorticity.glsl
   compositor_gamma_correct.glsl
   compositor_glare_bloom_downsample.glsl
   compositor_glare_bloom_upsample.glsl
@@ -179,8 +208,6 @@ set(SRC_GLSL_COMP
 
 set(SRC_GLSL_LIB
   library/gpu_shader_compositor_texture_utilities.glsl
-  library/gpu_shader_compositor_terrain_lib.glsl
-  library/webgl_fluid_pavel_common.glsl
 )
 
 set(SRC_BSL

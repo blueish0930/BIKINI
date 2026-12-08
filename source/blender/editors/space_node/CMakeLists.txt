@@ -52,6 +52,7 @@ set(SRC
   node_select.cc
   node_select_elements_edit.cc
   node_edit_elements_edit.cc
+  node_edit_armature_edit.cc
   node_select_edit_elements_util.cc
   node_paint_edit.cc
   node_shader_preview.cc

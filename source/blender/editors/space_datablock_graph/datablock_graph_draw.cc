@@ -200,8 +200,8 @@ static const char *node_tree_subtype_tag(const bNodeTree &ntree)
       return "Compositor";
     case NTREE_IMAGE:
       return "GPU Texture Editor";
-    case NTREE_OBJECT:
-      return "Object Editor";
+    case NTREE_TASK:
+      return "Task Editor";
     case NTREE_TEXTURE:
       return "Texture";
     default:
@@ -436,12 +436,12 @@ static void node_header_color(const GraphNode &node, float r_col[4])
         r_col[2] = 0.28f;
         r_col[3] = 1.0f;
         return; /* GPU Texture Editor: olive-gold */
-      case NTREE_OBJECT:
-        r_col[0] = 0.38f;
-        r_col[1] = 0.62f;
-        r_col[2] = 0.42f;
+      case NTREE_TASK:
+        r_col[0] = 0.28f;
+        r_col[1] = 0.56f;
+        r_col[2] = 0.68f;
         r_col[3] = 1.0f;
-        return; /* Object Editor: green */
+        return; /* Task Editor: teal-blue */
       case NTREE_TEXTURE:
         r_col[0] = 0.55f;
         r_col[1] = 0.35f;

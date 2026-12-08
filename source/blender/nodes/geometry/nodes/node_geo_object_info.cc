@@ -67,6 +67,13 @@ static void node_geo_exec(GeoNodeExecParams params)
                                          GEO_NODE_TRANSFORM_SPACE_RELATIVE);
 
   Object *object = params.extract_input<Object *>("Object"_ustr);
+  if (object != nullptr && !DEG_is_evaluated(object)) {
+    if (const Depsgraph *depsgraph = params.depsgraph()) {
+      if (Object *eval_ob = DEG_get_evaluated(depsgraph, object)) {
+        object = eval_ob;
+      }
+    }
+  }
 
   const Object *self_object = params.self_object();
   /* Image Process Import Points (and other non-modifier callers) may evaluate without a

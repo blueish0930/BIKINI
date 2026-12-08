@@ -54,8 +54,10 @@ enum class AttrDomain : int8_t {
   Instance = 5,
   /* A layer in a grease pencil data-block. */
   Layer = 6,
+  /* A bone in an armature geometry. */
+  Bone = 7,
 };
-#define ATTR_DOMAIN_NUM 7
+#define ATTR_DOMAIN_NUM 8
 
 enum class AttrDomainSelection : int8_t {
   /* Used to choose automatically based on other data. */
@@ -67,6 +69,7 @@ enum class AttrDomainSelection : int8_t {
   Curve = int8_t(AttrDomain::Curve),
   Instance = int8_t(AttrDomain::Instance),
   Layer = int8_t(AttrDomain::Layer),
+  Bone = int8_t(AttrDomain::Bone),
 };
 
 }  // namespace blender::bke
