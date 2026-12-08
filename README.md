@@ -1,11 +1,12 @@
 # BIKINI
 
+# [DOCUMENTATION](https://blueish0930.github.io/BIKINI/) ｜ [文档](https://blueish0930.github.io/BIKINI/)
+
 BIKINI is a Blender branch for people who build things with nodes. It tracks Blender's daily builds
 and adds a texture editor, a task editor, and a much wider set of geometry nodes — including a
 complete armature toolset. Feature notes, node documentation and the VEX Wrangle reference live on the documentation
 site; this repository is the source you can compile.
 
-- Documentation: <https://blueish0930.github.io/BIKINI/>
 - Source repository: <https://github.com/blueish0930/BIKINI>
 - Source tree layout, third-party libraries to fetch and build steps: [BUILDING.txt](BUILDING.txt)
 - Third-party license notes: [COPYING.md](COPYING.md)
