@@ -527,7 +527,7 @@ footer.page-footer{
                       </a>
                     </li>
                     <li class="md-nav__item">
-                      <a class="md-nav__link" href="#v4-geometry" data-page="v4-geometry"><span class="zh">几何与骨骼</span><span class="en">Geometry &amp; Armature</span></a>
+                      <a class="md-nav__link" href="#v4-geometry" data-page="v4-geometry"><span class="zh">几何节点</span><span class="en">Geometry Nodes</span></a>
                     </li>
                     <li class="md-nav__item">
                       <a class="md-nav__link" href="#v4-shaders" data-page="v4-shaders"><span class="en">Shaders</span><span class="zh">着色器</span></a>
@@ -1518,8 +1518,9 @@ footer.page-footer{
                 <li><strong>任务编辑器</strong>：用 TaskNodeTree 显式执行自动化管线，含 Wedge 参数扫描与可恢复调度器。</li>
                 <li><strong>递归节点组</strong>：节点组可以调用自己，递归树可逐层展开和预览。</li>
                 <li><strong>矩阵</strong>：几何节点矩阵改为标准分量插值；着色器支持矩阵运算并读取矩阵属性。</li>
-                <li><strong>FLIP</strong>求解器性能提升 20 倍以上；<strong>UV 展开</strong>新增 bijective 与 ARAP。</li>
-                <li><strong>GTE</strong> 新增 50 个模拟/滤波节点；<strong>物体编辑器已移除</strong>。</li>
+                <li><strong>新增</strong>：66 个骨骼节点（属于几何节点）、任务编辑器、递归节点组、62 个 GTE 节点、刚体静止 / 边环 / 融并边、双射 UV 节点。</li>
+                <li><strong>改进</strong>：UV 展开的 Method 菜单（ARAP / Bijective）、Mesh Laplacian 自定义权重、UV Distortion 输出、FLIP 性能 20 倍以上、矩阵分量插值、着色器矩阵属性。</li>
+                <li><strong>GTE</strong> 新增 62 个模拟/滤波节点；<strong>物体编辑器已移除</strong>。</li>
               </ul>
               <ul class="en">
                 <li><strong>Armatures are geometry</strong>: create, read and edit them in geometry nodes; Object Info reads armature objects directly.</li>
@@ -1527,13 +1528,14 @@ footer.page-footer{
                 <li><strong>Task Editor</strong>: explicitly executed automation pipelines in a TaskNodeTree, with Wedge sweeps and a resumable scheduler.</li>
                 <li><strong>Recursive node groups</strong>: a group can call itself; the recursion tree expands and previews level by level.</li>
                 <li><strong>Matrices</strong>: geometry-node matrices interpolate per component; shaders do matrix maths and read matrix attributes.</li>
-                <li><strong>FLIP</strong> is more than 20× faster; <strong>UV Unwrap</strong> gains bijective and ARAP modes.</li>
-                <li>The <strong>GTE</strong> gains 50 simulation and filtering nodes; the <strong>Object Editor is removed</strong>.</li>
+                <li><strong>New</strong>: 66 armature nodes (under Geometry Nodes), the Task Editor, recursive groups, 62 GTE nodes, Resting Bodies / Edge Rings / Dissolve Edges, and the Bijective UV node.</li>
+                <li><strong>Improved</strong>: UV Unwrap Method menu (ARAP / Bijective), Mesh Laplacian custom weights, UV Distortion outputs, FLIP more than 20× faster, component-wise matrix interpolation, shader matrix attributes.</li>
+                <li>The <strong>GTE</strong> gains 62 simulation and filtering nodes; the <strong>Object Editor is removed</strong>.</li>
               </ul>
             </article>
 
             <article class="page" id="page-v4-geometry" data-page="v4-geometry">
-              <h1><span class="en">v4: Geometry &amp; Armature</span><span class="zh">v4：几何与骨骼</span></h1>
+              <h1><span class="en">v4: Geometry Nodes</span><span class="zh">v4：几何节点</span></h1>
               <h2><span class="en">Armature as geometry</span><span class="zh">骨架作为几何</span></h2>
               <ul class="zh">
                 <li>骨架可以像网格一样作为几何输入输出。Bone 域上的内置属性是 <code>s@name</code>、<code>i@parent_index</code>、<code>4@rest_transform</code>、<code>4@world_transform</code>；<code>v@P</code> 映射到 <code>4@world_transform</code> 的平移列。</li>
@@ -1545,7 +1547,7 @@ footer.page-footer{
                 <li><strong>Object Info</strong> reads armature objects. <strong>Edit Armature</strong> (<code>GeometryNodeEditArmature</code>) edits or poses a temporary armature in the 3D Viewport; Esc / Enter / Tab writes back.</li>
                 <li>VEX Wrangle gains a <strong>Bone</strong> domain and <code>bone</code>, <code>nbones</code>, <code>findbone</code>, <code>bonelocal</code>, <code>boneparent</code>, <code>bonelength</code>. See <a href="vex.html">VEX</a>.</li>
               </ul>
-              <h2><span class="en">Node groups</span><span class="zh">节点分组</span></h2>
+              <h2><span class="en">Armature nodes (part of Geometry Nodes)</span><span class="zh">骨骼节点（属于几何节点）</span></h2>
               <table class="io-table"><thead><tr><th><span class="en">Group</span><span class="zh">组</span></th><th><span class="en">Count</span><span class="zh">数量</span></th><th><span class="en">Examples</span><span class="zh">示例</span></th></tr></thead><tbody>
                 <tr><td>约束 / Constraints</td><td>22</td><td>Child Of、IK、Spline IK、Copy Transforms、Limit、Shrinkwrap、Transformation</td></tr>
                 <tr><td>捕捉与权重 / Capture</td><td>3</td><td>Bone Capture（Heat Weight、Geodesic Voxel、BBW、Proximity、Rigid Shell）、Correct、Mirror</td></tr>
@@ -1557,24 +1559,24 @@ footer.page-footer{
               </tbody></table>
               <h2><span class="en">Other geometry</span><span class="zh">其他几何</span></h2>
               <ul class="zh">
-                <li><strong>双射 UV</strong>（Bijective UV）：自由边界双射参数化，带原生优化算法，见<a href="manual.html#GeometryNodeBijectiveUV">手册</a>。</li>
-                <li><strong>UV 展开</strong>新增 bijective 与 ARAP 方式；<strong>UV Distortion</strong> 的输出结果已修正。</li>
+                <li><strong>UV 展开</strong>的 <strong>Method 菜单</strong>提供 Angle Based / Conformal / Minimum Stretch / ARAP / Bijective；ARAP 与 Bijective 是菜单算法，见<a href="manual.html#GeometryNodeUVUnwrap">手册</a>。</li>
+                <li><strong>双射 UV</strong>（Bijective UV）是独立节点，用预条件 L-BFGS 求自由边界双射图，和 UV 展开菜单里的 Bijective 算法不是同一个东西；<strong>UV Distortion</strong> 的输出结果已修正。</li>
                 <li><strong>刚体静止</strong>（Putting Rigid Bodies to Rest，SIGGRAPH 2025）、<strong>边环</strong>（Edge Rings）、<strong>融并边</strong>（Dissolve Edges）。</li>
                 <li><strong>Mesh Laplacian</strong> 支持自定义权重输入；<strong>FLIP</strong> 求解器性能提升 20 倍以上。</li>
                 <li>几何节点的矩阵改为<strong>标准分量插值</strong>，作为属性传递时与矢量、颜色一致。</li>
                 <li>Developable Surface / Panelization 仍在开发，未进入本构建。</li>
-                <li><strong>GPU 纹理编辑器</strong>新增 50 个模拟与滤波节点（pyro / flow 模拟区、ocean、ripple、反应扩散、频率滤波、前缀和、泊松求解等），目录见<a href="manual.html#v4-gte">手册</a>。</li>
+                <li><strong>GPU 纹理编辑器</strong>新增 62 个模拟与滤波节点（pyro / flow 模拟区、ocean、ripple、反应扩散、频率滤波、前缀和、泊松求解等），每个节点都有单独页面，见<a href="manual.html#v4-gte">目录</a>。</li>
                 <li><strong>物体编辑器已移除</strong>：ObjectNodeTree 退役，旧 .blend 里的对象节点树会退化为未定义树；场景操作改由任务编辑器完成。</li>
                 <li>GTE 的旧流体模拟输入/输出、岛填充、渲染材质节点，以及 Delaunay 3D 在当前构建中不再提供。</li>
               </ul>
               <ul class="en">
-                <li><strong>Bijective UV</strong>: free-boundary bijective parameterisation with native optimisation methods. See the <a href="manual.html#GeometryNodeBijectiveUV">manual</a>.</li>
-                <li><strong>UV Unwrap</strong> gains bijective and ARAP modes; <strong>UV Distortion</strong> output was corrected.</li>
+                <li><strong>UV Unwrap</strong>'s <strong>Method menu</strong> offers Angle Based / Conformal / Minimum Stretch / ARAP / Bijective; ARAP and Bijective are menu algorithms, see the <a href="manual.html#GeometryNodeUVUnwrap">manual</a>.</li>
+                <li><strong>Bijective UV</strong> is a separate node that solves a free-boundary bijective chart with preconditioned L-BFGS; it is not the same thing as the Bijective menu mode. <strong>UV Distortion</strong> output was corrected.</li>
                 <li><strong>Putting Rigid Bodies to Rest</strong> (SIGGRAPH 2025), <strong>Edge Rings</strong>, <strong>Dissolve Edges</strong>.</li>
                 <li><strong>Mesh Laplacian</strong> accepts custom weights; <strong>FLIP</strong> is more than 20× faster.</li>
                 <li>Geometry-node matrices now use <strong>component-wise interpolation</strong>, matching vectors and colors.</li>
                 <li>Developable Surface / Panelization is still in progress and not in this build.</li>
-                <li>The <strong>GPU Texture Editor</strong> gains 50 simulation and filtering nodes (pyro / flow zones, ocean, ripple, reaction diffusion, frequency filters, prefix sum, Poisson solve, and more); see the <a href="manual.html#v4-gte">manual catalogue</a>.</li>
+                <li>The <strong>GPU Texture Editor</strong> gains 62 simulation and filtering nodes (pyro / flow zones, ocean, ripple, reaction diffusion, frequency filters, prefix sum, Poisson solve, and more); each node has its own page; see the <a href="manual.html#v4-gte">catalogue</a>.</li>
                 <li>The <strong>Object Editor is removed</strong>: ObjectNodeTree is retired and old object-node trees degrade to undefined trees. Scene work moves to the Task Editor.</li>
                 <li>The old GTE fluid simulation input/output, island padding and render material nodes, and Delaunay 3D are no longer provided in this build.</li>
               </ul>
@@ -1636,7 +1638,16 @@ footer.page-footer{
                 <li>Reusable task groups (<code>TaskNodeGroup</code>) nest up to depth 32.</li>
               </ul>
             </article>
-            <footer class="md-footer-meta">
+            <section class="doc-donate" style="max-width:72rem;margin:2.5rem auto 0;padding:1.1rem 1.25rem;display:flex;gap:1rem;flex-wrap:wrap;align-items:center;justify-content:space-between;border-radius:1rem;border:1px solid hsla(204,100%,50%,.28);background:linear-gradient(135deg,hsla(204,100%,50%,.12),hsla(204,100%,50%,.04))">
+  <div>
+    <strong class="zh" style="font-size:1.05rem;color:#0f2744">支持 BIKINI</strong><strong class="en" style="font-size:1.05rem;color:#0f2744">Support BIKINI</strong>
+    <p class="zh" style="margin:.3rem 0 0;font-size:.9rem;color:#4a5568">免费开源构建。如果它帮到了你的工作，欢迎赞助后续开发。</p>
+    <p class="en" style="margin:.3rem 0 0;font-size:.9rem;color:#4a5568">Free and open. If it helps your work, consider supporting development.</p>
+  </div>
+  <a href="https://superhivemarket.com/products/bikiniblender" target="_blank" rel="noopener" style="display:inline-flex;align-items:center;justify-content:center;padding:.5rem 1.4rem;border-radius:999px;background:linear-gradient(180deg,hsl(204,100%,54%),hsl(204,100%,44%));color:#fff;font-weight:700;text-decoration:none;box-shadow:0 .25rem .75rem rgba(0,82,255,.28)">Donate</a>
+</section>
+
+<footer class="md-footer-meta">
               <span class="en">
                 Typography &amp; layout aligned with
                 <a href="https://developer.blender.org/docs/release_notes/5.3/geometry_nodes/" target="_blank" rel="noopener">developer.blender.org</a>
@@ -1685,7 +1696,7 @@ footer.page-footer{
           "v3-render": "v3 Render - BIKINI Developer Docs",
           "v3-interface": "v3 Interface - BIKINI Developer Docs",
           "v4-overview": "v4 Overview - BIKINI Developer Docs",
-          "v4-geometry": "v4 Geometry & Armature - BIKINI Developer Docs",
+          "v4-geometry": "v4 Geometry Nodes - BIKINI Developer Docs",
           "v4-shaders": "v4 Shaders - BIKINI Developer Docs",
           "v4-interface": "v4 Interface - BIKINI Developer Docs",
           "v4-task-editor": "v4 Task Editor - BIKINI Developer Docs"
