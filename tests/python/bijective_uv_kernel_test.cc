@@ -4,7 +4,7 @@
 /* Standalone numerical acceptance driver, intentionally not part of normal
  * builds. Compile manually with the geometry/nodes and Eigen include
  * directories. Do not use NDEBUG: assertions are acceptance checks. */
-#include "bijective_uv_solver.hh"
+#include "GEO_bijective_uv_solver.hh"
 #include <cassert>
 #include <iostream>
 
