@@ -53,7 +53,7 @@ The other assets in the same release:
 | Asset | Contents |
 | --- | --- |
 | `Release.zip` | The BIKINI build: `blender.exe`, the `5.4/` runtime data, and the prebuilt third-party libraries (including `lib/windows_x64` and `extern/luxcore`). Nothing else has to be downloaded or compiled. |
-| `BIKINI Demo Files.zip` | The demo files — the scenes used by the documentation and by the node / VEX Wrangle examples. Extract it anywhere and open the `.blend` files from inside BIKINI. |
+| `BIKINI.Demo.Files.zip` | The demo files — the scenes used by the documentation and by the node / VEX Wrangle examples. Extract it anywhere and open the `.blend` files from inside BIKINI. |
 | Build dependencies | Separate [Build Dependencies release](https://github.com/blueish0930/BIKINI/releases/tag/build-dependencies-v4.0.1): the helper that fetches the libraries needed to compile the source tree. Only needed for a local build, not for running `Release.zip`. |
 
 Building BIKINI from this repository is described in [BUILDING.txt](BUILDING.txt).
@@ -108,7 +108,7 @@ BIKINI 本体，它所需的第三方库和子模块已经一并打包在里面�
 | 文件 | 内容 |
 | --- | --- |
 | `Release.zip` | BIKINI 本体：`blender.exe`、`5.4/` 运行数据，以及预编译的第三方库（含 `lib/windows_x64` 与 `extern/luxcore`）。不需要再下载或编译任何东西。 |
-| `BIKINI Demo Files.zip` | 演示文件，也就是文档、节点与 VEX Wrangle 示例所用的场景。解压到任意位置，用 BIKINI 打开其中的 `.blend` 文件。 |
+| `BIKINI.Demo.Files.zip` | 演示文件，也就是文档、节点与 VEX Wrangle 示例所用的场景。解压到任意位置，用 BIKINI 打开其中的 `.blend` 文件。 |
 | 编译依赖 | 单独的 [Build Dependencies release](https://github.com/blueish0930/BIKINI/releases/tag/build-dependencies-v4.0.1)：自行编译源码时用来拉取依赖库的助手。只有本地构建需要，运行 `Release.zip` 时用不到。 |
 
 从本仓库自行编译的步骤见 [BUILDING.txt](BUILDING.txt)。
