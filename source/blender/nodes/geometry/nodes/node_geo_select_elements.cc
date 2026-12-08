@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <fmt/format.h>
 
+#include "BKE_armature_geometry.hh"
 #include "BKE_attribute.hh"
 #include "BKE_curves.hh"
 #include "BKE_geometry_fields.hh"
@@ -245,11 +246,12 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_input<decl::Geometry>("Geometry"_ustr)
       .supported_type({GeometryComponent::Type::Mesh,
                        GeometryComponent::Type::Curve,
+                       GeometryComponent::Type::Armature,
                        GeometryComponent::Type::PointCloud,
                        GeometryComponent::Type::Instance})
       .description(
-          "Geometry to select on. Mesh, curves, point cloud and instances each have their own "
-          "selection")
+          "Geometry to select on. Processes a single geometry component at a time in priority "
+          "order: Mesh, Curve, Armature, Point Cloud")
       .is_default_link_socket();
   b.add_output<decl::Geometry>("Geometry"_ustr)
       .propagate_all_geometry()
@@ -392,6 +394,7 @@ enum class SelectMode : int8_t {
   Curve = 3,
   PointCloud = 4,
   Instances = 5,
+  Bone = 6,
 };
 
 static SelectMode select_mode_get(const NodeGeometrySelectElements &storage)
@@ -401,6 +404,8 @@ static SelectMode select_mode_get(const NodeGeometrySelectElements &storage)
     case GeometryComponent::Type::Curve:
       /* Control points are points, also when curves are preferred over a mesh for them. */
       return domain == bke::AttrDomain::Curve ? SelectMode::Curve : SelectMode::Point;
+    case GeometryComponent::Type::Armature:
+      return SelectMode::Bone;
     case GeometryComponent::Type::PointCloud:
       return SelectMode::PointCloud;
     case GeometryComponent::Type::Instance:
@@ -435,6 +440,10 @@ static void select_mode_set(NodeGeometrySelectElements &storage, const SelectMod
       component_type = GeometryComponent::Type::Curve;
       domain = bke::AttrDomain::Curve;
       break;
+    case SelectMode::Bone:
+      component_type = GeometryComponent::Type::Armature;
+      domain = bke::AttrDomain::Bone;
+      break;
     case SelectMode::PointCloud:
       component_type = GeometryComponent::Type::PointCloud;
       break;
@@ -458,6 +467,7 @@ static void node_rna(StructRNA *srna)
       {int(bke::AttrDomain::Edge), "EDGE", 0, "Edge", "Select mesh edges"},
       {int(bke::AttrDomain::Face), "FACE", 0, "Face", "Select mesh faces"},
       {int(bke::AttrDomain::Curve), "CURVE", 0, "Spline", "Select whole curves/splines"},
+      {int(bke::AttrDomain::Bone), "BONE", 0, "Bone", "Select armature bones"},
       {int(bke::AttrDomain::Instance), "INSTANCE", 0, "Instance", "Select instances"},
       {0, nullptr, 0, nullptr, nullptr},
   };
@@ -476,6 +486,11 @@ static void node_rna(StructRNA *srna)
        ICON_CURVES_DATA,
        "Curve",
        "Select whole curves. Every curve is a temporary object that is selected in Object Mode"},
+      {int(SelectMode::Bone),
+       "BONE",
+       ICON_BONE_DATA,
+       "Bone",
+       "Select bones of the armature in Pose Mode"},
       {int(SelectMode::PointCloud),
        "POINTCLOUD",
        ICON_POINTCLOUD_DATA,
@@ -604,45 +619,53 @@ static void node_geo_exec(GeoNodeExecParams params)
   const std::optional<std::string> selection_id =
       params.get_output_anonymous_attribute_id_if_needed("Selection"_ustr);
   if (selection_id) {
+    /* Only one geometry component is active at a time, chosen by priority:
+     * Mesh > Curve > Armature > PointCloud > Instance. */
     const NodeGeometrySelectElements &storage = node_storage(params.node());
     for (const GeometryComponent::Type component_type : elements_component_types) {
-      const NodeGeometrySelectElementsSelection &selection =
-          storage.selections[elements_component_slot(component_type)];
-      if (selection.indices_num == 0 || selection.indices == nullptr) {
-        continue;
-      }
       if (elements_component_size(geometry_set, component_type) == 0) {
         continue;
       }
-      switch (component_type) {
-        case GeometryComponent::Type::Mesh:
-          store_selection(geometry_set.get_mesh_for_write()->attributes_for_write(),
-                          *selection_id,
-                          component_type,
-                          selection);
-          break;
-        case GeometryComponent::Type::Curve:
-          store_selection(
-              geometry_set.get_curves_for_write()->geometry.wrap().attributes_for_write(),
-              *selection_id,
-              component_type,
-              selection);
-          break;
-        case GeometryComponent::Type::PointCloud:
-          store_selection(geometry_set.get_pointcloud_for_write()->attributes_for_write(),
-                          *selection_id,
-                          component_type,
-                          selection);
-          break;
-        case GeometryComponent::Type::Instance:
-          store_selection(geometry_set.get_instances_for_write()->attributes_for_write(),
-                          *selection_id,
-                          component_type,
-                          selection);
-          break;
-        default:
-          break;
+      const NodeGeometrySelectElementsSelection &selection =
+          storage.selections[elements_component_slot(component_type)];
+      if (selection.indices_num > 0 && selection.indices != nullptr) {
+        switch (component_type) {
+          case GeometryComponent::Type::Mesh:
+            store_selection(geometry_set.get_mesh_for_write()->attributes_for_write(),
+                            *selection_id,
+                            component_type,
+                            selection);
+            break;
+          case GeometryComponent::Type::Curve:
+            store_selection(
+                geometry_set.get_curves_for_write()->geometry.wrap().attributes_for_write(),
+                *selection_id,
+                component_type,
+                selection);
+            break;
+          case GeometryComponent::Type::Armature:
+            store_selection(geometry_set.get_armature_for_write()->attributes_for_write(),
+                            *selection_id,
+                            component_type,
+                            selection);
+            break;
+          case GeometryComponent::Type::PointCloud:
+            store_selection(geometry_set.get_pointcloud_for_write()->attributes_for_write(),
+                            *selection_id,
+                            component_type,
+                            selection);
+            break;
+          case GeometryComponent::Type::Instance:
+            store_selection(geometry_set.get_instances_for_write()->attributes_for_write(),
+                            *selection_id,
+                            component_type,
+                            selection);
+            break;
+          default:
+            break;
+        }
       }
+      break;
     }
   }
 

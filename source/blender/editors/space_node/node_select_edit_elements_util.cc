@@ -538,6 +538,9 @@ bool elements_session_params_from_geometry(const bke::GeometrySet &geometry,
     case ComponentType::Curve:
       r_params.curves = r_data.geometry.get_curves();
       break;
+    case ComponentType::Armature:
+      r_params.armature = r_data.geometry.get_armature();
+      break;
     case ComponentType::PointCloud:
       r_params.pointcloud = r_data.geometry.get_pointcloud();
       break;
@@ -561,7 +564,9 @@ bool elements_session_params_from_geometry(const bke::GeometrySet &geometry,
     default:
       return false;
   }
-  if (!r_params.mesh && !r_params.curves && !r_params.pointcloud && !r_params.instances) {
+  if (!r_params.mesh && !r_params.curves && !r_params.armature && !r_params.pointcloud &&
+      !r_params.instances)
+  {
     return false;
   }
 

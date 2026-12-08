@@ -790,8 +790,10 @@ static void node_register()
   ntype.draw_buttons_ex = draw_ripple_buttons_ex;
   ntype.gather_link_search_ops = ripple_zone_gather_link_searches;
   ntype.get_compositor_operation = get_compositor_operation;
-  bke::node_type_storage(
-      ntype, "NodeImageSimZoneInput", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeImageSimZoneInput",
+                         node_free_standard_storage<NodeImageSimZoneInput>,
+                         node_copy_standard_storage<NodeImageSimZoneInput>);
   bke::node_register_type(ntype);
 }
 NOD_REGISTER_NODE(node_register)

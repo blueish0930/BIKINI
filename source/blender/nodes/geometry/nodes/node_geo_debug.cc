@@ -722,8 +722,10 @@ static void node_register()
       "display multiple fields without path collisions";
   ntype.enum_name_legacy = "DEBUG";
   ntype.nclass = NODE_CLASS_OUTPUT;
-  bke::node_type_storage(
-      ntype, "NodeGeometryDebug", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeGeometryDebug",
+                         node_free_standard_storage<NodeGeometryDebug>,
+                         node_copy_standard_storage<NodeGeometryDebug>);
   ntype.initfunc = node_init;
   ntype.updatefunc = node_update;
   ntype.declare = node_declare;

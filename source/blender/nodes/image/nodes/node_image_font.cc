@@ -157,15 +157,20 @@ class FontOperation : public NodeOperation {
       static std::mutex blf_mutex;
       std::lock_guard<std::mutex> lock(blf_mutex);
 
-      const int font_id = BLF_load_default(true);
+      const int font_id = BLF_load_default();
       if (font_id >= 0) {
-        BLFBufferState *state = BLF_buffer_state_push(font_id);
-        BLF_size(font_id, font_size);
-        BLF_buffer(font_id, &rgba_buf[0].x, nullptr, res.x, res.y, 4, nullptr);
+        BLFStyle style;
+        style.fontid = font_id;
+        style.size = font_size;
+
+        BLFBuffer buffer;
+        buffer.float_data = &rgba_buf[0].x;
+        buffer.size = res;
+        buffer.channels = 4;
 
         /* Render white mask with fg alpha into rgba_buf, then tint cleanly with bg + fg. */
-        const float white[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-        BLF_buffer_col(font_id, white);
+        BLFDrawParams params;
+        params.color = float4(1.0f, 1.0f, 1.0f, 1.0f);
 
         const Vector<std::string> lines = split_lines(text);
         const float line_step = font_size * line_spacing;
@@ -181,7 +186,7 @@ class FontOperation : public NodeOperation {
           }
           float line_w = 0.0f;
           float line_h = 0.0f;
-          BLF_width_and_height(font_id, line.c_str(), line.size(), &line_w, &line_h);
+          BLF_width_and_height(style, line, &line_w, &line_h);
           float x = anchor_x;
           if (align == TextAlign::Center) {
             x -= line_w * 0.5f;
@@ -190,13 +195,11 @@ class FontOperation : public NodeOperation {
             x -= line_w;
           }
           const float y = start_y - float(li) * line_step;
-          BLF_position(font_id, x, y, 0.0f);
-          BLF_draw_buffer(font_id, line.c_str(), line.size(), nullptr);
+          params.position = float3(x, y, 0.0f);
+          BLF_draw_buffer(style, params, buffer, line);
         }
 
-        BLF_buffer(font_id, nullptr, nullptr, 0, 0, 0, nullptr);
-        BLF_buffer_state_pop(state);
-        BLF_unload_id(font_id);
+        BLF_unload(font_id);
       }
     }
 

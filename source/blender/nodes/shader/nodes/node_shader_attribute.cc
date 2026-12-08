@@ -332,8 +332,10 @@ void register_node_type_sh_attribute()
   ntype.draw_buttons = file_ns::node_shader_buts_attribute;
   ntype.initfunc = file_ns::node_shader_init_attribute;
   ntype.updatefunc = file_ns::node_update;
-  bke::node_type_storage(
-      ntype, "NodeShaderAttribute", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeShaderAttribute",
+                         node_free_standard_storage<NodeShaderAttribute>,
+                         node_copy_standard_storage<NodeShaderAttribute>);
   ntype.gather_link_search_ops = file_ns::node_gather_link_searches;
   ntype.gpu_fn = file_ns::node_shader_gpu_attribute;
   ntype.materialx_fn = file_ns::node_shader_materialx;

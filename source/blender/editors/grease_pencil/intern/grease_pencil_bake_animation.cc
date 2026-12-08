@@ -105,7 +105,7 @@ static Vector<Object *> get_bake_targets(bContext &C, Depsgraph &depsgraph)
       bake_targets.append(object);
     }
     else if (object->type == OB_EMPTY) {
-      object_duplilist(&depsgraph, active_object, nullptr, duplilist);
+      object_duplilist(&depsgraph, object, nullptr, duplilist);
       for (DupliObject &duplicate_object : duplilist) {
         if (duplicate_object.ob->type != OB_GREASE_PENCIL) {
           continue;
@@ -158,7 +158,7 @@ static wmOperatorStatus bake_grease_pencil_animation_exec(bContext *C, wmOperato
 
   const bool only_selected = RNA_boolean_get(op->ptr, "only_selected");
   const int frame_offset = RNA_int_get(op->ptr, "frame_target") - frame_start;
-  const ReprojectMode reproject_mode = ReprojectMode(RNA_enum_get(op->ptr, "project_type"));
+  const ReprojectMode reproject_mode = RNA_enum_get<ReprojectMode>(op->ptr, "project_type");
 
   View3D *v3d = CTX_wm_view3d(C);
   ARegion *region = CTX_wm_region(C);

@@ -1,9 +1,9 @@
 
 msgid ""
 msgstr ""
-"Project-Id-Version: Blender 5.4.0 Alpha (b'023dcaed86e9')\n"
+"Project-Id-Version: Blender 5.4.0 Alpha (b'b7e0de734d8e')\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-16 11:03+0000\n"
+"POT-Creation-Date: 2026-12-07 10:03+0000\n"
 "PO-Revision-Date: 2026-11-14 15:13+0000\n"
 "Last-Translator: Deniz Jones <sdfoakes@gmail.com>\n"
 "Language-Team: English (United Kingdom) <https://translate.blender.org/projects/blender-ui/ui/en_GB/>\n"
@@ -12816,10 +12816,6 @@ msgstr "F-Curve and its keyframes are hidden in the Graph Editor graphs"
 
 msgid "True if the curve contributes no animation due to lack of keyframes or useful modifiers, and should be deleted"
 msgstr "True if the curve contributes no animation due to lack of keyframes or useful modifiers, and should be deleted"
-
-
-msgid "False when F-Curve could not be evaluated in past, so should be skipped when evaluating"
-msgstr "False when F-Curve could not be evaluated in past, so should be skipped when evaluating"
 
 
 msgid "Keyframes"
@@ -28245,6 +28241,10 @@ msgid "Sample rate of the audio in Hz"
 msgstr "Sample rate of the audio in Hz"
 
 
+msgid "Track Index"
+msgstr "Track Index"
+
+
 msgid "Caching"
 msgstr "Caching"
 
@@ -34662,8 +34662,116 @@ msgid "Editor menu containing buttons"
 msgstr "Editor menu containing buttons"
 
 
+msgid "Gizmo"
+msgstr "Gizmo"
+
+
+msgid "Metaball"
+msgstr "Metaball"
+
+
+msgid "Instances"
+msgstr "Instances"
+
+
+msgid "Show/Hide"
+msgstr "Show/Hide"
+
+
+msgid "Read"
+msgstr "Read"
+
+
+msgid "Sample"
+msgstr "Sample"
+
+
+msgid "Names"
+msgstr "Names"
+
+
 msgid "Write"
 msgstr "Write"
+
+
+msgid "Bone Roll"
+msgstr "Bone Roll"
+
+
+msgid "Primitives"
+msgstr "Primitives"
+
+
+msgid "Import"
+msgstr "Import"
+
+
+msgid "Clean Up"
+msgstr "Clean Up"
+
+
+msgid "Stroke"
+msgstr "Stroke"
+
+
+msgid "Utilities"
+msgstr "Utilities"
+
+
+msgid "Deprecated"
+msgstr "Deprecated"
+
+
+msgid "Math"
+msgstr "Maths"
+
+
+msgid "UV"
+msgstr "UV"
+
+
+msgid "Pivot Point"
+msgstr "Pivot Point"
+
+
+msgid "Snap"
+msgstr "Snap"
+
+
+msgid "Proportional Editing Falloff"
+msgstr "Proportional Editing Falloff"
+
+
+msgid "Mask Edit"
+msgstr "Mask Edit"
+
+
+msgid "Render Preview"
+msgstr "Render Preview"
+
+
+msgid "Automasking"
+msgstr "Automasking"
+
+
+msgid "Face Sets Edit"
+msgstr "Face Sets Edit"
+
+
+msgid "Vertex Group Locks"
+msgstr "Vertex Group Locks"
+
+
+msgid "Mirror"
+msgstr "Mirror"
+
+
+msgid "UV Mapping"
+msgstr "UV Mapping"
+
+
+msgid "Local View"
+msgstr "Local View"
 
 
 msgid "Viewpoint"
@@ -34674,16 +34782,8 @@ msgid "Navigation"
 msgstr "Navigation"
 
 
-msgid "Primitives"
-msgstr "Primitives"
-
-
 msgid "Align View"
 msgstr "Align View"
-
-
-msgid "Import"
-msgstr "Import"
 
 
 msgid "Align View to Active"
@@ -34702,16 +34802,8 @@ msgid "Select Similar"
 msgstr "Select Similar"
 
 
-msgid "Utilities"
-msgstr "Utilities"
-
-
 msgid "Select All by Trait"
 msgstr "Select All by Trait"
-
-
-msgid "Deprecated"
-msgstr "Deprecated"
 
 
 msgid "Select Linked"
@@ -34722,36 +34814,28 @@ msgid "Select Loops"
 msgstr "Select Loops"
 
 
-msgid "Math"
-msgstr "Maths"
+msgid "Linked"
+msgstr "Linked"
 
 
-msgid "UV"
-msgstr "UV"
-
-
-msgid "Read"
-msgstr "Read"
-
-
-msgid "Render Preview"
-msgstr "Render Preview"
-
-
-msgid "Sample"
-msgstr "Sample"
-
-
-msgid "Stroke"
-msgstr "Stroke"
+msgid "Layout"
+msgstr "Layout"
 
 
 msgid "Assign Material"
 msgstr "Assign Material"
 
 
-msgid "Metaball"
-msgstr "Metaball"
+msgid "Adjust"
+msgstr "Adjust"
+
+
+msgid "Keying"
+msgstr "Keying"
+
+
+msgid "Tracking"
+msgstr "Tracking"
 
 
 msgid "Light"
@@ -34760,6 +34844,10 @@ msgstr "Light"
 
 msgid "Light Probe"
 msgstr "Light Probe"
+
+
+msgid "Creative"
+msgstr "Creative"
 
 
 msgid "Add Image"
@@ -34786,14 +34874,6 @@ msgid "Quick Effects"
 msgstr "Quick Effects"
 
 
-msgid "Show/Hide"
-msgstr "Show/Hide"
-
-
-msgid "Clean Up"
-msgstr "Clean Up"
-
-
 msgid "Asset"
 msgstr "Asset"
 
@@ -34810,20 +34890,8 @@ msgid "Link/Transfer Data"
 msgstr "Link/Transfer Data"
 
 
-msgid "Linked"
-msgstr "Linked"
-
-
-msgid "Layout"
-msgstr "Layout"
-
-
 msgid "Hooks"
 msgstr "Hooks"
-
-
-msgid "Vertex Group Locks"
-msgstr "Vertex Group Locks"
 
 
 msgid "Trim/Add"
@@ -34842,10 +34910,6 @@ msgid "Random Mask"
 msgstr "Random Mask"
 
 
-msgid "Adjust"
-msgstr "Adjust"
-
-
 msgid "Clear Transform"
 msgstr "Clear Transform"
 
@@ -34854,24 +34918,12 @@ msgid "In-Betweens"
 msgstr "In-Betweens"
 
 
-msgid "Keying"
-msgstr "Keying"
-
-
 msgid "Propagate"
 msgstr "Propagate"
 
 
-msgid "Tracking"
-msgstr "Tracking"
-
-
 msgid "Bone Collections"
 msgstr "Bone Collections"
-
-
-msgid "Names"
-msgstr "Names"
 
 
 msgid "Toggle Bone Options"
@@ -34884,10 +34936,6 @@ msgstr "Enable Bone Options"
 
 msgid "Disable Bone Options"
 msgstr "Disable Bone Options"
-
-
-msgid "Creative"
-msgstr "Creative"
 
 
 msgid "Mesh Select Mode"
@@ -34916,54 +34964,6 @@ msgstr "Special Characters"
 
 msgid "Kerning"
 msgstr "Kerning"
-
-
-msgid "Bone Roll"
-msgstr "Bone Roll"
-
-
-msgid "Pivot Point"
-msgstr "Pivot Point"
-
-
-msgid "Snap"
-msgstr "Snap"
-
-
-msgid "Proportional Editing Falloff"
-msgstr "Proportional Editing Falloff"
-
-
-msgid "Mask Edit"
-msgstr "Mask Edit"
-
-
-msgid "Automasking"
-msgstr "Automasking"
-
-
-msgid "Face Sets Edit"
-msgstr "Face Sets Edit"
-
-
-msgid "Gizmo"
-msgstr "Gizmo"
-
-
-msgid "Mirror"
-msgstr "Mirror"
-
-
-msgid "Instances"
-msgstr "Instances"
-
-
-msgid "UV Mapping"
-msgstr "UV Mapping"
-
-
-msgid "Local View"
-msgstr "Local View"
 
 
 msgid "Keyframe Insert Pie"
@@ -70930,10 +70930,6 @@ msgid "Push action down onto the top of the NLA stack as a new strip"
 msgstr "Push action down onto the top of the NLA stack as a new strip"
 
 
-msgid "Track Index"
-msgstr "Track Index"
-
-
 msgid "Index of NLA action track to perform pushdown operation on"
 msgstr "Index of NLA action track to perform pushdown operation on"
 
@@ -76566,8 +76562,8 @@ msgid "Nested"
 msgstr "Nested"
 
 
-msgid "Add as child of selected collection"
-msgstr "Add as child of selected collection"
+msgid "Rename"
+msgstr "Rename"
 
 
 msgctxt "Operator"
@@ -76760,10 +76756,6 @@ msgstr "Ensure data-block gets saved even if it isn't in use (e.g. for motion an
 
 msgid "Clear Fake User"
 msgstr "Clear Fake User"
-
-
-msgid "Rename"
-msgstr "Rename"
 
 
 msgctxt "Operator"
@@ -87755,6 +87747,30 @@ msgid "Offset to apply to animation timestamps, in frames"
 msgstr "Offset to apply to animation timestamps, in frames"
 
 
+msgid "Positive X axis"
+msgstr "Positive X axis"
+
+
+msgid "Positive Y axis"
+msgstr "Positive Y axis"
+
+
+msgid "Positive Z axis"
+msgstr "Positive Z axis"
+
+
+msgid "Negative X axis"
+msgstr "Negative X axis"
+
+
+msgid "Negative Y axis"
+msgstr "Negative Y axis"
+
+
+msgid "Negative Z axis"
+msgstr "Negative Z axis"
+
+
 msgid "Vertex colors in the file are in sRGB color space"
 msgstr "Vertex colours in the file are in sRGB colour space"
 
@@ -88060,30 +88076,6 @@ msgstr "Export Vertex Groups"
 
 msgid "Export the name of the vertex group of a face. It is approximated by choosing the vertex group with the most members among the vertices of a face"
 msgstr "Export the name of the vertex group of a face. It is approximated by choosing the vertex group with the most members among the vertices of a face"
-
-
-msgid "Positive X axis"
-msgstr "Positive X axis"
-
-
-msgid "Positive Y axis"
-msgstr "Positive Y axis"
-
-
-msgid "Positive Z axis"
-msgstr "Positive Z axis"
-
-
-msgid "Negative X axis"
-msgstr "Negative X axis"
-
-
-msgid "Negative Y axis"
-msgstr "Negative Y axis"
-
-
-msgid "Negative Z axis"
-msgstr "Negative Z axis"
 
 
 msgid "Write filename only"
@@ -89307,10 +89299,6 @@ msgstr "Scheme = None. Export subdivided mesh"
 
 msgid "Best Match"
 msgstr "Best Match"
-
-
-msgid "Scheme = Catmull-Clark, when possible. Reverts to exporting the subdivided mesh for the Simple subdivision type"
-msgstr "Scheme = Catmull-Clark, when possible. Reverts to exporting the subdivided mesh for the Simple subdivision type"
 
 
 msgid "Export Textures"
@@ -90799,6 +90787,70 @@ msgid "Panel containing UI elements"
 msgstr "Panel containing UI elements"
 
 
+msgid "glTF Material Variants"
+msgstr "glTF Material Variants"
+
+
+msgid "glTF"
+msgstr "glTF"
+
+
+msgid "glTF Animations"
+msgstr "glTF Animations"
+
+
+msgid "Active Tool"
+msgstr "Active Tool"
+
+
+msgid "View Lock"
+msgstr "View Lock"
+
+
+msgid "Selectability & Visibility"
+msgstr "Selectability & Visibility"
+
+
+msgid "Shadow Settings"
+msgstr "Shadow Settings"
+
+
+msgid "SSAO Settings"
+msgstr "SSAO Settings"
+
+
+msgid "Cavity"
+msgstr "Cavity"
+
+
+msgid "Render Pass"
+msgstr "Render Pass"
+
+
+msgid "Overlays"
+msgstr "Overlays"
+
+
+msgid "Guides"
+msgstr "Guides"
+
+
+msgid "Viewer Node"
+msgstr "Viewer Node"
+
+
+msgid "Motion Tracking"
+msgstr "Motion Tracking"
+
+
+msgid "Mesh Edit Mode"
+msgstr "Mesh Edit Mode"
+
+
+msgid "Measurement"
+msgstr "Measurement"
+
+
 msgid "Curve Edit Mode"
 msgstr "Curve Edit Mode"
 
@@ -90817,10 +90869,6 @@ msgstr "Stroke Placement"
 
 msgid "Drawing Plane"
 msgstr "Drawing Plane"
-
-
-msgid "Guides"
-msgstr "Guides"
 
 
 msgid "Grease Pencil Options"
@@ -90873,66 +90921,6 @@ msgstr "VR Info"
 
 msgid "glTF Variants"
 msgstr "glTF Variants"
-
-
-msgid "glTF Material Variants"
-msgstr "glTF Material Variants"
-
-
-msgid "glTF"
-msgstr "glTF"
-
-
-msgid "glTF Animations"
-msgstr "glTF Animations"
-
-
-msgid "Active Tool"
-msgstr "Active Tool"
-
-
-msgid "View Lock"
-msgstr "View Lock"
-
-
-msgid "Selectability & Visibility"
-msgstr "Selectability & Visibility"
-
-
-msgid "Shadow Settings"
-msgstr "Shadow Settings"
-
-
-msgid "SSAO Settings"
-msgstr "SSAO Settings"
-
-
-msgid "Cavity"
-msgstr "Cavity"
-
-
-msgid "Render Pass"
-msgstr "Render Pass"
-
-
-msgid "Overlays"
-msgstr "Overlays"
-
-
-msgid "Viewer Node"
-msgstr "Viewer Node"
-
-
-msgid "Motion Tracking"
-msgstr "Motion Tracking"
-
-
-msgid "Mesh Edit Mode"
-msgstr "Mesh Edit Mode"
-
-
-msgid "Measurement"
-msgstr "Measurement"
 
 
 msgid "Import Settings"
@@ -96185,10 +96173,6 @@ msgstr "Norwegian (Bokmål) - Norsk bokmål"
 
 msgid "Persian - ﯽﺳﺭﺎﻓ"
 msgstr "Persian - ﯽﺳﺭﺎﻓ"
-
-
-msgid "Locale code: fa_IR. Translation progress: 3%"
-msgstr "Locale code: fa_IR. Translation progress: 3%"
 
 
 msgid "Polish - Polski"
@@ -106958,10 +106942,6 @@ msgid "Content Duration"
 msgstr "Content Duration"
 
 
-msgid "Length of the underlying strip source in frames, excluding handles"
-msgstr "Length of the underlying strip source in frames, excluding handles"
-
-
 msgid "Timeline frame where underlying strip source ends"
 msgstr "Timeline frame where underlying strip source ends"
 
@@ -108048,6 +108028,10 @@ msgstr "Colour balance modifier for sequence strip"
 
 msgid "Multiply the intensity of each pixel"
 msgstr "Multiply the intensity of each pixel"
+
+
+msgid "Release"
+msgstr "Release"
 
 
 msgid "RGB curves modifier for sequence strip"
@@ -113909,10 +113893,6 @@ msgstr "Press"
 
 msgid "Apply haptics on button press"
 msgstr "Apply haptics on button press"
-
-
-msgid "Release"
-msgstr "Release"
 
 
 msgid "Apply haptics on button release"
@@ -123646,8 +123626,8 @@ msgstr "Interpolation Mode"
 
 
 msgctxt "Operator"
-msgid "Easing Mode"
-msgstr "Easing Mode"
+msgid "Easing Type"
+msgstr "Easing Type"
 
 
 msgctxt "Operator"
@@ -123784,11 +123764,6 @@ msgstr "Sort By"
 
 msgid "Folders"
 msgstr "Folders"
-
-
-msgctxt "Operator"
-msgid "Cleanup"
-msgstr "Cleanup"
 
 
 msgctxt "Operator"
@@ -123976,11 +123951,6 @@ msgstr "Smooth (Gaussian)"
 msgctxt "Operator"
 msgid "Smooth (Legacy)"
 msgstr "Smooth (Legacy)"
-
-
-msgctxt "Operator"
-msgid "Easing Type"
-msgstr "Easing Type"
 
 
 msgctxt "Operator"
@@ -124388,11 +124358,6 @@ msgstr "Move Down"
 
 
 msgctxt "Operator"
-msgid "Rename..."
-msgstr "Rename..."
-
-
-msgctxt "Operator"
 msgid "Track Ordering"
 msgstr "Track Ordering"
 
@@ -124400,11 +124365,6 @@ msgstr "Track Ordering"
 msgctxt "Operator"
 msgid "Add Above Selected"
 msgstr "Add Above Selected"
-
-
-msgctxt "Operator"
-msgid "Linked Duplicate"
-msgstr "Linked Duplicate"
 
 
 msgctxt "Operator"
@@ -124894,11 +124854,6 @@ msgstr "Interactive Mirror"
 
 
 msgctxt "Operator"
-msgid "Change Path/Files"
-msgstr "Change Path/Files"
-
-
-msgctxt "Operator"
 msgid "Swap Data"
 msgstr "Swap Data"
 
@@ -124906,6 +124861,11 @@ msgstr "Swap Data"
 msgctxt "Operator"
 msgid "Copy to Selected Strips..."
 msgstr "Copy to Selected Strips..."
+
+
+msgctxt "Operator"
+msgid "Rename..."
+msgstr "Rename..."
 
 
 msgid "Raw"
@@ -125160,17 +125120,17 @@ msgstr "Remove Gaps (All)"
 
 
 msgctxt "Operator"
+msgid "Toggle Meta"
+msgstr "Toggle Meta"
+
+
+msgctxt "Operator"
 msgid "Delete Strip & Data"
 msgstr "Delete Strip & Data"
 
 
 msgid "Add Transition"
 msgstr "Add Transition"
-
-
-msgctxt "Operator"
-msgid "Toggle Meta"
-msgstr "Toggle Meta"
 
 
 msgid "Custom Proxy"
@@ -127690,16 +127650,6 @@ msgstr "Sharp Vertices"
 
 
 msgctxt "Operator"
-msgid "Delete Segment"
-msgstr "Delete Segment"
-
-
-msgctxt "Operator"
-msgid "Delete Point"
-msgstr "Delete Point"
-
-
-msgctxt "Operator"
 msgid "Copyright ©"
 msgstr "Copyright ©"
 
@@ -128067,11 +128017,6 @@ msgstr "Delete Edges"
 
 
 msgctxt "Operator"
-msgid "Bridge Faces"
-msgstr "Bridge Faces"
-
-
-msgctxt "Operator"
 msgid "Delete Faces"
 msgstr "Delete Faces"
 
@@ -128181,11 +128126,6 @@ msgstr "Camera Focal Length: %.1fmm"
 
 msgid "Camera Focal Length: %.1f°"
 msgstr "Camera Focal Length: %.1f°"
-
-
-msgctxt "Operator"
-msgid "DOF Distance (Pick)"
-msgstr "DOF Distance (Pick)"
 
 
 msgctxt "Operator"
@@ -128428,13 +128368,13 @@ msgstr "Duplicate Asset..."
 
 
 msgctxt "Operator"
-msgid "Delete Asset"
-msgstr "Delete Asset"
+msgid "Save As Asset..."
+msgstr "Save As Asset..."
 
 
 msgctxt "Operator"
-msgid "Save As Asset..."
-msgstr "Save As Asset..."
+msgid "Delete Asset"
+msgstr "Delete Asset"
 
 
 msgid "UV Map Needed"
@@ -129928,14 +129868,6 @@ msgstr "Unable to read"
 
 msgid "Unable to open"
 msgstr "Unable to open"
-
-
-msgid "Data-block '%s' had an invalid embedded node group, which has not been read"
-msgstr "Data-block '%s' had an invalid embedded node group, which has not been read"
-
-
-msgid "Scene '%s' had an invalid root collection, which has not been read"
-msgstr "Scene '%s' had an invalid root collection, which has not been read"
 
 
 msgid "Library '%s', '%s' had multiple instances, save and reload!"
@@ -134365,6 +134297,10 @@ msgid "Could not find constraint data for ObjectSolver Set Inverse"
 msgstr "Could not find constraint data for ObjectSolver Set Inverse"
 
 
+msgid "Indices must be in range"
+msgstr "Indices must be in range"
+
+
 msgid "Applied constraint was not first, result may not be as expected"
 msgstr "Applied constraint was not first, result may not be as expected"
 
@@ -134688,6 +134624,10 @@ msgstr "Applied modifier was not first, result may not be as expected"
 
 msgid "Modifier is disabled"
 msgstr "Modifier is disabled"
+
+
+msgid "No frames to bake"
+msgstr "No frames to bake"
 
 
 msgid "Modifiers cannot be added to object '%s'"
@@ -135224,10 +135164,6 @@ msgstr "Volume \"%s\" failed to load: %s"
 
 msgid "Volume \"%s\" contains points, only voxel grids are supported"
 msgstr "Volume \"%s\" contains points, only voxel grids are supported"
-
-
-msgid "No frames to bake"
-msgstr "No frames to bake"
 
 
 msgid "Bake failed: no Dynamic Paint modifier found"
@@ -141113,10 +141049,6 @@ msgid "Mesh '%s', Attribute '%s' (domain %d, type %d) cannot be converted to USD
 msgstr "Mesh '%s', Attribute '%s' (domain %d, type %d) cannot be converted to USD"
 
 
-msgid "USD export: Simple subdivision not supported, exporting subdivided mesh"
-msgstr "USD export: Simple subdivision not supported, exporting subdivided mesh"
-
-
 msgid "Instances number '%d' does not match transforms size '%d'"
 msgstr "Instances number '%d' does not match transforms size '%d'"
 
@@ -141679,10 +141611,6 @@ msgstr "Use the stored custom normal attribute as the final normals"
 
 msgid "Curve sizes must be greater than zero"
 msgstr "Curve sizes must be greater than zero"
-
-
-msgid "Indices must be in range"
-msgstr "Indices must be in range"
 
 
 msgid "Indices must be sorted in ascending order"
@@ -144720,10 +144648,6 @@ msgstr "Adjusts the brightness of the glare"
 
 msgid "Adjusts the saturation of the glare"
 msgstr "Adjusts the saturation of the glare"
-
-
-msgid "Tints the glare. Consider desaturating the glare to more accurate tinting"
-msgstr "Tints the glare. Consider desaturating the glare to more accurate tinting"
 
 
 msgid "The size of the glare relative to the image. 1 means the glare covers the entire image, 0.5 means the glare covers half the image, and so on"
@@ -149043,8 +148967,12 @@ msgid "Amount of anisotropy for reflection. Higher values give elongated highlig
 msgstr "Amount of anisotropy for reflection. Higher values give elongated highlights along the tangent direction"
 
 
-msgid "Diffuse Roughness"
-msgstr "Diffuse Roughness"
+msgid "Transmission Weight"
+msgstr "Transmission Weight"
+
+
+msgid "Transmission Depth"
+msgstr "Transmission Depth"
 
 
 msgid "Subsurface Weight"
@@ -149053,6 +148981,34 @@ msgstr "Subsurface Weight"
 
 msgid "Subsurface Radius"
 msgstr "Subsurface Radius"
+
+
+msgid "Coat Weight"
+msgstr "Coat Weight"
+
+
+msgid "Coat Roughness"
+msgstr "Coat Roughness"
+
+
+msgid "Coat IOR"
+msgstr "Coat IOR"
+
+
+msgid "Emission Color"
+msgstr "Emission Colour"
+
+
+msgid "Color of light emission from the surface"
+msgstr "Colour of light emission from the surface"
+
+
+msgid "Subsurface"
+msgstr "Subsurface"
+
+
+msgid "Diffuse Roughness"
+msgstr "Diffuse Roughness"
 
 
 msgid "Subsurface Scale"
@@ -149071,22 +149027,6 @@ msgid "Anisotropic Rotation"
 msgstr "Anisotropic Rotation"
 
 
-msgid "Transmission Weight"
-msgstr "Transmission Weight"
-
-
-msgid "Coat Weight"
-msgstr "Coat Weight"
-
-
-msgid "Coat Roughness"
-msgstr "Coat Roughness"
-
-
-msgid "Coat IOR"
-msgstr "Coat IOR"
-
-
 msgid "Coat Normal"
 msgstr "Coat Normal"
 
@@ -149097,10 +149037,6 @@ msgstr "Sheen Weight"
 
 msgid "Sheen Roughness"
 msgstr "Sheen Roughness"
-
-
-msgid "Emission Color"
-msgstr "Emission Colour"
 
 
 msgctxt "NodeTree"
@@ -149211,20 +149147,12 @@ msgid "Color of the sheen reflection"
 msgstr "Colour of the sheen reflection"
 
 
-msgid "Color of light emission from the surface"
-msgstr "Colour of light emission from the surface"
-
-
 msgid "Strength of the emitted light. A value of 1.0 ensures that the object in the image has the exact same color as the Emission Color"
 msgstr "Strength of the emitted light. A value of 1.0 ensures that the object in the image has the exact same colour as the Emission Colour"
 
 
 msgid "IOR Level"
 msgstr "IOR Level"
-
-
-msgid "Subsurface"
-msgstr "Subsurface"
 
 
 msgid "Sheen"
@@ -149442,10 +149370,6 @@ msgstr "Glossy Depth"
 
 msgid "Transparent Depth"
 msgstr "Transparent Depth"
-
-
-msgid "Transmission Depth"
-msgstr "Transmission Depth"
 
 
 msgid "Portal Depth"
@@ -151686,6 +151610,10 @@ msgstr "Pixel Art"
 
 msgid "Utility"
 msgstr "Utility"
+
+
+msgid "Tints the glare. Consider desaturating the glare to more accurate tinting"
+msgstr "Tints the glare. Consider desaturating the glare to more accurate tinting"
 
 
 msgid "Chromatic Aberration"

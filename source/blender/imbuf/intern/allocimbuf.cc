@@ -10,6 +10,7 @@
  * should remain. */
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 
 #include "IMB_colormanagement.hh"
@@ -32,8 +33,6 @@
 #include "OCIO_colorspace.hh"
 
 #include "CLG_log.h"
-
-#include "atomic_ops.h"
 
 namespace blender {
 
@@ -157,7 +156,7 @@ void IMB_freeImBuf(ImBuf *ibuf)
     return;
   }
 
-  bool needs_free = atomic_sub_and_fetch_int32(&ibuf->refcounter, 1) < 0;
+  const bool needs_free = --std::atomic_ref(ibuf->refcounter) < 0;
   if (needs_free) {
     /* Include this check here as the path may be manipulated after creation. */
     BLI_assert_msg(!(ibuf->filepath[0] == '/' && ibuf->filepath[1] == '/'),
@@ -172,7 +171,7 @@ void IMB_freeImBuf(ImBuf *ibuf)
 
 void IMB_refImBuf(ImBuf *ibuf)
 {
-  atomic_add_and_fetch_int32(&ibuf->refcounter, 1);
+  std::atomic_ref(ibuf->refcounter).fetch_add(1);
 }
 
 ImBuf *IMB_makeSingleUser(ImBuf *ibuf)
@@ -181,7 +180,7 @@ ImBuf *IMB_makeSingleUser(ImBuf *ibuf)
     return nullptr;
   }
 
-  const bool is_single = (atomic_load_int32(&ibuf->refcounter) == 0);
+  const bool is_single = (std::atomic_ref(ibuf->refcounter).load() == 0);
   if (is_single) {
     return ibuf;
   }
@@ -416,7 +415,7 @@ bool IMB_initImBuf(ImBuf *ibuf, uint x, uint y, ImBufFlags flags)
   /* float option, is set to other values when buffers get assigned. */
   ibuf->channels = 4;
   /* IMB_DPI_DEFAULT -> pixels-per-meter. */
-  ibuf->ppm[0] = ibuf->ppm[1] = IMB_DPI_DEFAULT / 0.0254;
+  ibuf->meta.ppm[0] = ibuf->meta.ppm[1] = IMB_DPI_DEFAULT / 0.0254;
   ibuf->full_update_changeset_id = IMB_partial_update_changeset_id_next();
 
   const bool init_pixels = !flag_is_set(flags, ImBufFlags::UninitializedPixels);
@@ -465,8 +464,7 @@ ImBuf *IMB_dupImBuf(const ImBuf *ibuf1)
   /* GPU textures can not be easily copied, as it is not guaranteed that this function is called
    * from within an active GPU context. */
   ibuf2->gpu.texture = nullptr;
-  ibuf2->ppm[0] = ibuf1->ppm[0];
-  ibuf2->ppm[1] = ibuf1->ppm[1];
+  ibuf2->meta = ibuf1->meta;
   ibuf2->dither = ibuf1->dither;
   ibuf2->userflags = ibuf1->userflags;
   ibuf2->userflags = ibuf1->userflags;

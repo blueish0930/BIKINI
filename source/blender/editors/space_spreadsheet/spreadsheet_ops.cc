@@ -22,6 +22,7 @@
 #include "BLI_cpp_type.hh"
 #include "BLI_index_range.hh"
 #include "BLI_listbase.hh"
+#include "BLI_math_color_c.hh"
 #include "BLI_math_matrix_types.hh"
 #include "BLI_math_quaternion_types.hh"
 #include "BLI_math_vector_types.hh"
@@ -898,36 +899,42 @@ struct InspectMatrixGeom {
   float comma_w = 0.0f;
 };
 
-static int inspect_fontid()
-{
-  return blf_mono_font >= 0 ? blf_mono_font : BLF_default();
-}
-
 static float inspect_font_px()
 {
   const uiStyle *style = ui::style_get_dpi();
   return std::max(1.0f, style->widget.points * UI_SCALE_FAC);
 }
 
+static BLFStyle inspect_font_style()
+{
+  BLFStyle style = BLF_default_mono_style();
+  if (style.fontid < 0) {
+    style = BLF_default_style();
+  }
+  style.size = inspect_font_px();
+  return style;
+}
+
 static InspectMatrixGeom inspect_measure_matrix(const float4x4 &matrix,
-                                                const int fontid,
+                                                const BLFStyle &style,
                                                 const int precision)
 {
   InspectMatrixGeom g;
-  const int desc = BLF_descender(fontid);
-  g.em = std::max(1.0f, float(BLF_ascender(fontid) - desc));
+  const BLFMetrics metrics = BLF_metrics(style);
+  const int desc = metrics.descender;
+  g.em = std::max(1.0f, float(metrics.ascender - desc));
   g.row_h = std::max(g.em * 1.16f, g.em + 1.0f * UI_SCALE_FAC);
   g.thick = std::max(2.0f * UI_SCALE_FAC, 0.11f * g.em);
   g.serif = std::max(4.0f * UI_SCALE_FAC, 0.40f * g.em);
   g.pad = std::max(3.0f * UI_SCALE_FAC, 0.22f * g.em);
   g.gap = std::max(5.0f * UI_SCALE_FAC, 0.38f * g.em);
-  const float min_w = BLF_width(fontid, "0", 1);
+  const float min_w = BLF_width(style, "0");
   for (int col = 0; col < 4; col++) {
     float cw = min_w;
     for (int row = 0; row < 4; row++) {
       char cell[40];
       inspect_fmt_cell(cell, sizeof(cell), matrix[col][row], precision, col < 3);
-      cw = std::max(cw, BLF_width(fontid, cell, strlen(cell)));
+      cw = std::max(cw, BLF_width(style, cell));
     }
     g.col_w[col] = cw;
   }
@@ -937,7 +944,7 @@ static InspectMatrixGeom inspect_measure_matrix(const float4x4 &matrix,
   }
   g.width = g.thick + g.serif + g.pad + nums_w + g.pad + g.serif + g.thick;
   g.height = g.pad + g.row_h * 4.0f + g.pad;
-  g.comma_w = BLF_width(fontid, ",", 1) + g.gap * 0.55f;
+  g.comma_w = BLF_width(style, ",") + g.gap * 0.55f;
   return g;
 }
 
@@ -974,7 +981,7 @@ struct InspectPlacedMatrix {
 
 static Vector<InspectPlacedMatrix> inspect_place_matrices(const InspectPopupArg &arg,
                                                           const rcti &rect,
-                                                          const int fontid)
+                                                          const BLFStyle &style)
 {
   Vector<InspectPlacedMatrix> placed;
   const float xmin = float(rect.xmin);
@@ -986,7 +993,7 @@ static Vector<InspectPlacedMatrix> inspect_place_matrices(const InspectPopupArg 
   float y = ymax;
   const int n = int(arg.matrices.size());
   for (int i = 0; i < n; i++) {
-    InspectMatrixGeom g = inspect_measure_matrix(arg.matrices[i], fontid, arg.precision);
+    InspectMatrixGeom g = inspect_measure_matrix(arg.matrices[i], style, arg.precision);
     const bool comma = (i + 1 < n) || arg.truncated;
     const float need = g.width + (comma ? g.comma_w : 0.0f);
     if (x > xmin && x + need > xmax) {
@@ -1012,8 +1019,7 @@ static Vector<InspectPlacedMatrix> inspect_place_matrices(const InspectPopupArg 
 
 static float inspect_content_height(const InspectPopupArg &arg, const int width_px)
 {
-  const int fontid = inspect_fontid();
-  BLF_size(fontid, inspect_font_px());
+  const BLFStyle style = inspect_font_style();
   rcti probe;
   probe.xmin = 0;
   probe.xmax = std::max(width_px, 8);
@@ -1021,7 +1027,7 @@ static float inspect_content_height(const InspectPopupArg &arg, const int width_
   probe.ymin = 0;
   float bottom = float(probe.ymax);
   if (!arg.matrices.is_empty()) {
-    const Vector<InspectPlacedMatrix> placed = inspect_place_matrices(arg, probe, fontid);
+    const Vector<InspectPlacedMatrix> placed = inspect_place_matrices(arg, probe, style);
     if (placed.is_empty()) {
       bottom = float(probe.ymax);
     }
@@ -1030,7 +1036,8 @@ static float inspect_content_height(const InspectPopupArg &arg, const int width_
     }
   }
   if (!arg.items.is_empty() || arg.truncated) {
-    const float em = std::max(1.0f, float(BLF_ascender(fontid) - BLF_descender(fontid)));
+    const BLFMetrics metrics = BLF_metrics(style);
+    const float em = std::max(1.0f, float(metrics.ascender - metrics.descender));
     const float row_h = em * 1.2f;
     if (!arg.matrices.is_empty()) {
       bottom -= row_h * 0.4f;
@@ -1038,7 +1045,7 @@ static float inspect_content_height(const InspectPopupArg &arg, const int width_
     float x = 0.0f;
     float y = bottom;
     auto emit = [&](const StringRef s) {
-      const float w = BLF_width(fontid, s.data(), s.size());
+      const float w = BLF_width(style, s);
       if (x > 0.0f && x + w > float(width_px)) {
         x = 0.0f;
         y -= row_h;
@@ -1062,12 +1069,11 @@ static float inspect_content_height(const InspectPopupArg &arg, const int width_
 
 static void inspect_draw_canvas(const InspectPopupArg &arg, const rcti &rect)
 {
-  const int fontid = inspect_fontid();
-  BLF_size(fontid, inspect_font_px());
+  const BLFStyle style = inspect_font_style();
   uchar col[4];
   ui::theme::get_color_4ubv(TH_TEXT, col);
 
-  const Vector<InspectPlacedMatrix> placed = inspect_place_matrices(arg, rect, fontid);
+  const Vector<InspectPlacedMatrix> placed = inspect_place_matrices(arg, rect, style);
   if (!placed.is_empty()) {
     GPU_blend(GPU_BLEND_ALPHA);
     const uint pos = GPU_vertformat_attr_add(
@@ -1081,8 +1087,10 @@ static void inspect_draw_canvas(const InspectPopupArg &arg, const rcti &rect)
     GPU_blend(GPU_BLEND_NONE);
   }
 
-  BLF_color4ubv(fontid, col);
-  const int desc = BLF_descender(fontid);
+  BLFDrawParams draw_params;
+  rgba_uchar_to_float(draw_params.color, col);
+  const BLFMetrics metrics = BLF_metrics(style);
+  const int desc = metrics.descender;
   for (const InspectPlacedMatrix &p : placed) {
     const InspectMatrixGeom &g = p.geom;
     const float4x4 &matrix = arg.matrices[p.index];
@@ -1091,21 +1099,21 @@ static void inspect_draw_canvas(const InspectPopupArg &arg, const rcti &rect)
       for (int row = 0; row < 4; row++) {
         char cell[40];
         inspect_fmt_cell(cell, sizeof(cell), matrix[col][row], arg.precision, col < 3);
-        const float cw = BLF_width(fontid, cell, strlen(cell));
+        const float cw = BLF_width(style, cell);
         const float row_top = p.box.ymax - g.pad - float(row) * g.row_h;
         const float extra = std::max(0.0f, g.row_h - g.em);
         const float baseline = row_top - extra * 0.5f - g.em - float(desc);
         const float tx = nums_x + (g.col_w[col] - cw);
-        BLF_position(fontid, tx, baseline, 0.0f);
-        BLF_draw(fontid, cell, strlen(cell));
+        draw_params.position = float3(tx, baseline, 0.0f);
+        BLF_draw(style, draw_params, cell);
       }
       nums_x += g.col_w[col] + g.gap;
     }
     if (p.comma) {
       const float extra = std::max(0.0f, g.row_h - g.em);
       const float baseline = p.box.ymin + g.pad + extra * 0.5f - float(desc);
-      BLF_position(fontid, p.box.xmax + 2.0f * UI_SCALE_FAC, baseline, 0.0f);
-      BLF_draw(fontid, ",", 1);
+      draw_params.position = float3(p.box.xmax + 2.0f * UI_SCALE_FAC, baseline, 0.0f);
+      BLF_draw(style, draw_params, ",");
     }
   }
   BLF_batch_draw_flush();
@@ -1119,22 +1127,22 @@ static void inspect_draw_canvas(const InspectPopupArg &arg, const rcti &rect)
   if (!placed.is_empty()) {
     y = placed.last().box.ymin - 4.0f * UI_SCALE_FAC;
   }
-  const float em = std::max(1.0f, float(BLF_ascender(fontid) - BLF_descender(fontid)));
+  const float em = std::max(1.0f, float(metrics.ascender - desc));
   const float row_h = em * 1.2f;
   float x = float(rect.xmin);
   auto draw_token = [&](const StringRef s) -> bool {
-    const float w = BLF_width(fontid, s.data(), s.size());
+    const float w = BLF_width(style, s);
     if (x > float(rect.xmin) && x + w > float(rect.xmax)) {
       x = float(rect.xmin);
       y -= row_h;
     }
     if (y - row_h < float(rect.ymin)) {
-      BLF_position(fontid, x, y - em - float(desc), 0.0f);
-      BLF_draw(fontid, "…", strlen("…"));
+      draw_params.position = float3(x, y - em - float(desc), 0.0f);
+      BLF_draw(style, draw_params, "…");
       return false;
     }
-    BLF_position(fontid, x, y - em - float(desc), 0.0f);
-    BLF_draw(fontid, s.data(), s.size());
+    draw_params.position = float3(x, y - em - float(desc), 0.0f);
+    BLF_draw(style, draw_params, s);
     x += w;
     return true;
   };

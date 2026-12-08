@@ -34,7 +34,7 @@
 #include "DNA_userdef_types.h"
 #include "DNA_volume_types.h"
 
-#include "BLI_array_utils_c.hh"
+#include "BLI_array_utils.hh"
 #include "BLI_enum_flags.hh"
 #include "BLI_listbase.hh"
 #include "BLI_math_color_c.hh"
@@ -317,6 +317,7 @@ IDTypeInfo IDType_ID_MA = {
     .init_data = material_init_data,
     .copy_data = material_copy_data,
     .free_data = material_free_data,
+    .sanitize_data = nullptr,
     .make_local = nullptr,
     .foreach_id = material_foreach_id,
     .foreach_cache = nullptr,
@@ -324,6 +325,7 @@ IDTypeInfo IDType_ID_MA = {
     .foreach_working_space_color = material_foreach_working_space_color,
     .foreach_asset_weak_reference = nullptr,
     .owner_pointer_get = nullptr,
+    .foreach_embedded_id = bke::node_tree_foreach_embedded_id,
 
     .blend_write = material_blend_write,
     .blend_read_data = material_blend_read_data,
@@ -659,7 +661,10 @@ void BKE_id_material_resize(Main *bmain, ID *id, short totcol, bool do_id_user)
     }
   }
   else {
-    *matar = static_cast<Material **>(MEM_realloc_zeroed(*matar, sizeof(void *) * totcol));
+    Material **new_matar = MEM_new_array_zeroed<Material *>(totcol, __func__);
+    std::copy_n(*matar, std::min(int(totcol), int(*totcolp)), new_matar);
+    MEM_delete(*matar);
+    *matar = new_matar;
   }
   *totcolp = totcol;
 
@@ -708,15 +713,12 @@ Material *BKE_id_material_pop(Main *bmain, ID *id, int index_i)
         *matar = nullptr;
       }
       else {
-        if (index + 1 != (*totcol)) {
-          memmove((*matar) + index,
-                  (*matar) + (index + 1),
-                  sizeof(void *) * ((*totcol) - (index + 1)));
-        }
-
+        Material **new_matar = MEM_new_array_uninitialized<Material *>(*totcol - 1, __func__);
+        std::copy_n(*matar, index, new_matar);
+        std::copy(*matar + index + 1, *matar + *totcol, new_matar + index);
+        MEM_delete(*matar);
+        *matar = new_matar;
         (*totcol)--;
-        *matar = static_cast<Material **>(
-            MEM_realloc_uninitialized(*matar, sizeof(void *) * (*totcol)));
         BKE_objects_materials_sync_length_all(bmain, id);
       }
 
@@ -957,12 +959,11 @@ void BKE_id_material_eval_assign(ID *id, int slot, Material *material)
   if (slot_index >= old_length) {
     /* Need to grow slots array. */
     const int new_length = slot_index + 1;
-    *materials_ptr = static_cast<Material **>(
-        MEM_realloc_uninitialized(*materials_ptr, sizeof(void *) * new_length));
+    Material **new_materials = MEM_new_array_zeroed<Material *>(new_length, __func__);
+    std::copy_n(*materials_ptr, old_length, new_materials);
+    MEM_delete(*materials_ptr);
+    *materials_ptr = new_materials;
     *len_ptr = new_length;
-    for (int i = old_length; i < new_length; i++) {
-      (*materials_ptr)[i] = nullptr;
-    }
   }
 
   (*materials_ptr)[slot_index] = material;
@@ -1227,10 +1228,16 @@ static void object_material_assign(
 
   if (act > ob->totcol) {
     /* Need more space in the material arrays */
-    ob->mat = static_cast<Material **>(
-        MEM_realloc_zeroed_id(ob->mat, sizeof(void *) * act, "matarray2"));
-    ob->matbits = static_cast<char *>(
-        MEM_realloc_zeroed_id(ob->matbits, sizeof(char) * act, "matbits1"));
+    Material **new_mat = MEM_new_array_zeroed<Material *>(act, "matarray2");
+    std::copy_n(ob->mat, ob->totcol, new_mat);
+    MEM_delete(ob->mat);
+    ob->mat = new_mat;
+
+    char *new_matbits = MEM_new_array_zeroed<char>(act, "matbits1");
+    std::copy_n(ob->matbits, ob->totcol, new_matbits);
+    MEM_delete(ob->matbits);
+    ob->matbits = new_matbits;
+
     ob->totcol = act;
   }
 
@@ -1320,19 +1327,32 @@ void BKE_material_attr_indices_remap(bke::MutableAttributeAccessor attributes,
   material_indices.finish();
 }
 
+/** Replace the array with a new allocation containing the elements in the new order. */
+template<typename T> static void permute_array(T *&data, const Span<uint> order)
+{
+  if (order.is_empty()) {
+    return;
+  }
+  T *new_data = MEM_new_array_uninitialized<T>(order.size(), __func__);
+  array_utils::gather(
+      Span(data, order.size()), order, MutableSpan(new_data, order.size()), exec_mode::serial);
+  MEM_delete(data);
+  data = new_data;
+}
+
 void BKE_object_material_remap(Object *ob, const uint *remap)
 {
-  Material ***matar = BKE_object_material_array_p(ob);
-  const short *totcol_p = BKE_object_material_len_p(ob);
-
-  BLI_array_permute(ob->mat, ob->totcol, remap);
+  const Span<uint> remap_span(remap, ob->totcol);
+  permute_array(ob->mat, remap_span);
 
   if (ob->matbits) {
-    BLI_array_permute(ob->matbits, ob->totcol, remap);
+    permute_array(ob->matbits, remap_span);
   }
 
+  Material ***matar = BKE_object_material_array_p(ob);
   if (matar) {
-    BLI_array_permute(*matar, *totcol_p, remap);
+    BLI_assert(*BKE_object_material_len_p(ob) == ob->totcol);
+    permute_array(*matar, remap_span);
   }
 
   if (ob->type == OB_MESH) {

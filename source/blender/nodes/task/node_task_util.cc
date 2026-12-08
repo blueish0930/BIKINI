@@ -93,11 +93,11 @@ void declare_reflected_tree_inputs(NodeDeclarationBuilder &b,
     if (io_socket == nullptr) {
       continue;
     }
-    const bke::bNodeSocketType *stype = io_socket->socket_typeinfo();
-    if (stype == nullptr) {
+    const bke::bNodeSocketType &stype = io_socket->socket_typeinfo();
+    if (&stype == &bke::NodeSocketTypeUndefined) {
       continue;
     }
-    if (skip_geometry && stype->type == SOCK_GEOMETRY) {
+    if (skip_geometry && stype.type == SOCK_GEOMETRY) {
       continue;
     }
     const UString identifier(io_socket->identifier);
@@ -108,7 +108,7 @@ void declare_reflected_tree_inputs(NodeDeclarationBuilder &b,
     const UString name(!sock_name.is_empty() ? sock_name.c_str() : io_socket->identifier);
 
     BaseSocketDeclarationBuilder *decl = nullptr;
-    switch (stype->type) {
+    switch (stype.type) {
       case SOCK_FLOAT: {
         const auto &val = bke::node_interface::get_socket_data_as<bNodeSocketValueFloat>(
             *io_socket);

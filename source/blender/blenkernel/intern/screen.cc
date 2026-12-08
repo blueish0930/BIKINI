@@ -32,6 +32,7 @@
 #include "BLI_math_rotation_c.hh"
 #include "BLI_math_vector_c.hh"
 #include "BLI_rect.hh"
+#include "BLI_resource_scope.hh"
 #include "BLI_string.hh"
 #include "BLI_string_utf8.hh"
 #include "BLI_utildefines.hh"
@@ -233,7 +234,10 @@ static void screen_blend_write(BlendWriter *writer, ID *id, const void *id_addre
   BKE_previewimg_blend_write(writer, screen->preview);
 
   /* direct data */
-  BKE_screen_area_map_blend_write(writer, AREAMAP_FROM_SCREEN(screen));
+  /* Track the resources allocated by the sub-ID-data writers, so that their pointers are never
+   * reused within the scope of this bScreen ID. */
+  ResourceScope scope;
+  BKE_screen_area_map_blend_write(writer, scope, AREAMAP_FROM_SCREEN(screen));
 }
 
 bool BKE_screen_blend_read_data(BlendDataReader *reader, bScreen *screen)
@@ -286,6 +290,7 @@ IDTypeInfo IDType_ID_SCR = {
     .init_data = screen_init_data,
     .copy_data = screen_copy_data,
     .free_data = screen_free_data,
+    .sanitize_data = nullptr,
     .make_local = nullptr,
     .foreach_id = screen_foreach_id,
     .foreach_cache = nullptr,
@@ -293,6 +298,7 @@ IDTypeInfo IDType_ID_SCR = {
     .foreach_working_space_color = nullptr,
     .foreach_asset_weak_reference = nullptr,
     .owner_pointer_get = nullptr,
+    .foreach_embedded_id = nullptr,
 
     .blend_write = screen_blend_write,
     /* Cannot be used yet, because #direct_link_screen has a return value. */
@@ -496,11 +502,10 @@ ARegion *BKE_area_region_copy(const SpaceType *st, const ARegion *region)
     if (art && art->duplicate) {
       dst->regiondata = art->duplicate(region->regiondata);
     }
-    else if (region->flag & RGN_FLAG_TEMP_REGIONDATA) {
-      dst->regiondata = nullptr;
-    }
     else {
-      dst->regiondata = MEM_dupalloc_void(region->regiondata);
+      /* Region types storing persistent data must have a duplicate callback. */
+      BLI_assert(region->flag & RGN_FLAG_TEMP_REGIONDATA);
+      dst->regiondata = nullptr;
     }
   }
 
@@ -1521,8 +1526,10 @@ static void write_panel_list(BlendWriter *writer, ListBaseT<Panel> *lb)
   }
 }
 
-static void write_area(BlendWriter *writer, ScrArea *area)
+static void write_area(ScreenBlendWriteData &screen_writer, ScrArea *area)
 {
+  BlendWriter *writer = screen_writer.writer;
+
   for (ARegion &region : area->regionbase) {
     write_region(writer, &region, area->spacetype);
     write_panel_list(writer, &region.panels);
@@ -1562,13 +1569,17 @@ static void write_area(BlendWriter *writer, ScrArea *area)
 
     SpaceType *space_type = BKE_spacetype_from_id(sl.spacetype);
     if (space_type && space_type->blend_write) {
-      space_type->blend_write(writer, &sl);
+      space_type->blend_write(screen_writer, &sl);
     }
   }
 }
 
-void BKE_screen_area_map_blend_write(BlendWriter *writer, ScrAreaMap *area_map)
+void BKE_screen_area_map_blend_write(BlendWriter *writer,
+                                     ResourceScope &scope,
+                                     ScrAreaMap *area_map)
 {
+  ScreenBlendWriteData screen_writer{writer, scope};
+
   writer->write_struct_list(&area_map->vertbase);
   writer->write_struct_list(&area_map->edgebase);
   for (ScrArea &area : area_map->areabase) {
@@ -1588,7 +1599,7 @@ void BKE_screen_area_map_blend_write(BlendWriter *writer, ScrAreaMap *area_map)
 
     writer->write_struct(area.global);
 
-    write_area(writer, &area);
+    write_area(screen_writer, &area);
 
     area.butspacetype = SPACE_EMPTY; /* Unset again, was changed above. */
   }
@@ -1798,16 +1809,16 @@ static void direct_link_area(BlendDataReader *reader, ScrArea *area)
 
   area->actionzones.clear_no_delete();
 
-  BLO_read_struct(reader, ScrVert, &area->v1);
-  BLO_read_struct(reader, ScrVert, &area->v2);
-  BLO_read_struct(reader, ScrVert, &area->v3);
-  BLO_read_struct(reader, ScrVert, &area->v4);
+  BLO_read_struct_multi_users(reader, ScrVert, &area->v1);
+  BLO_read_struct_multi_users(reader, ScrVert, &area->v2);
+  BLO_read_struct_multi_users(reader, ScrVert, &area->v3);
+  BLO_read_struct_multi_users(reader, ScrVert, &area->v4);
 }
 
 bool BKE_screen_area_map_blend_read_data(BlendDataReader *reader, ScrAreaMap *area_map)
 {
-  BLO_read_struct_list(reader, ScrVert, &area_map->vertbase);
   BLO_read_struct_list(reader, ScrEdge, &area_map->edgebase);
+  BLO_read_struct_list(reader, ScrVert, &area_map->vertbase);
   BLO_read_struct_list(reader, ScrArea, &area_map->areabase);
   for (ScrArea &area : area_map->areabase) {
     direct_link_area(reader, &area);
@@ -1815,8 +1826,8 @@ bool BKE_screen_area_map_blend_read_data(BlendDataReader *reader, ScrAreaMap *ar
 
   /* edges */
   for (ScrEdge &se : area_map->edgebase) {
-    BLO_read_struct(reader, ScrVert, &se.v1);
-    BLO_read_struct(reader, ScrVert, &se.v2);
+    BLO_read_struct_multi_users(reader, ScrVert, &se.v1);
+    BLO_read_struct_multi_users(reader, ScrVert, &se.v2);
 
     if (se.v1 == nullptr || se.v2 == nullptr) {
       BLI_freelinkN(&area_map->edgebase, &se);

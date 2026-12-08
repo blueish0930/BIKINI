@@ -493,7 +493,6 @@ static void curve_create_attribute(CurveRenderData *rdata, gpu::VertBuf &vbo_att
   GPU_vertbuf_data_alloc(vbo_attr, vert_len);
 
   const bke::CurvesGeometry &curves = rdata->curve_eval->geometry.wrap();
-  curves.ensure_can_interpolate_to_evaluated();
   /* Prefer Geometry Nodes Debug `.debug_color` over official Viewer `.viewer`.
    * Mesh→Curve from Geometry Nodes is drawn as legacy Curve; without this, Debug color
    * overlays never appear on curves (only Mesh extract had the preference). */

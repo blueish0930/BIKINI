@@ -308,8 +308,10 @@ void register_node_type_sh_parallax_occlusion()
   ntype.materialx_fn = file_ns::node_shader_materialx;
   ntype.labelfunc = node_image_label;
   ntype.add_ui_poll = object_shader_nodes_poll;
-  bke::node_type_storage(
-      ntype, "NodeShaderParallax", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeShaderParallax",
+                         node_free_standard_storage<NodeShaderParallax>,
+                         node_copy_standard_storage<NodeShaderParallax>);
 
   bke::node_register_type(ntype);
 }

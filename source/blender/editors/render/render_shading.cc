@@ -1525,7 +1525,7 @@ static wmOperatorStatus lightprobe_cache_bake_invoke(bContext *C,
   data->report = "";
 
   wmJob *wm_job = EEVEE_lightbake_job_create(
-      wm, win, bmain, view_layer, scene, probes, data->report, scene->r.cfra, 0);
+      wm, win, bmain, view_layer, scene, probes, data->report, 0, scene->r.cfra);
   if (wm_job == nullptr) {
     MEM_delete(data);
     BKE_report(op->reports, RPT_WARNING, "Cannot bake light probe while rendering");
@@ -2625,9 +2625,33 @@ void SCENE_OT_freestyle_stroke_material_create(wmOperatorType *ot)
 /** \name Texture Slot Move Operator
  * \{ */
 
+/** Texture slots are not overridable, so changes to library overrides would be lost on reload. */
+static bool texture_slot_owner_editable(const ID *id)
+{
+  return ID_IS_EDITABLE(id) && !ID_IS_OVERRIDE_LIBRARY(id);
+}
+
+static bool texture_slot_editable_poll(bContext *C)
+{
+  const ID *id = CTX_data_pointer_get_type(C, "texture_slot", RNA_TextureSlot).owner_id;
+  if (id && !texture_slot_owner_editable(id)) {
+    CTX_wm_operator_poll_msg_set(
+        C, "Cannot modify texture slots of library linked or overridden data");
+    return false;
+  }
+  return true;
+}
+
 static wmOperatorStatus texture_slot_move_exec(bContext *C, wmOperator *op)
 {
   ID *id = CTX_data_pointer_get_type(C, "texture_slot", RNA_TextureSlot).owner_id;
+  if (id && !texture_slot_owner_editable(id)) {
+    BKE_report(op->reports,
+               RPT_ERROR,
+               "Cannot modify texture slots of library linked or overridden data");
+    return OPERATOR_CANCELLED;
+  }
+
   if (id) {
     const DriverMap driver_map = BKE_animdata_build_driver_target_map(*CTX_data_main(C));
     MTex **mtex_ar, *mtexswap;
@@ -2715,6 +2739,7 @@ void TEXTURE_OT_slot_move(wmOperatorType *ot)
 
   /* API callbacks. */
   ot->exec = texture_slot_move_exec;
+  ot->poll = texture_slot_editable_poll;
 
   /* flags */
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO | OPTYPE_INTERNAL;
@@ -2840,6 +2865,23 @@ static int paste_material_nodetree_ids_relink_or_clear(LibraryIDLinkCallbackData
   return IDWALK_RET_NOP;
 }
 
+static bool paste_material_poll(bContext *C)
+{
+  if (!object_materials_supported_poll(C)) {
+    return false;
+  }
+
+  const Material *ma = static_cast<const Material *>(
+      CTX_data_pointer_get_type(C, "material", RNA_Material).data);
+  if (ma && !BKE_id_is_editable(CTX_data_main(C), &ma->id)) {
+    CTX_wm_operator_poll_msg_set(
+        C, "Cannot paste into a library linked or non-editable override material");
+    return false;
+  }
+
+  return true;
+}
+
 static wmOperatorStatus paste_material_exec(bContext *C, wmOperator *op)
 {
   Main *bmain = CTX_data_main(C);
@@ -2848,6 +2890,13 @@ static wmOperatorStatus paste_material_exec(bContext *C, wmOperator *op)
 
   if (ma == nullptr) {
     BKE_report(op->reports, RPT_WARNING, "Cannot paste without a material");
+    return OPERATOR_CANCELLED;
+  }
+
+  if (!BKE_id_is_editable(bmain, &ma->id)) {
+    BKE_report(op->reports,
+               RPT_ERROR,
+               "Cannot paste into a library linked or non-editable override material");
     return OPERATOR_CANCELLED;
   }
 
@@ -2897,7 +2946,6 @@ static wmOperatorStatus paste_material_exec(bContext *C, wmOperator *op)
 
   /* Keep animation by moving local animation to the paste node-tree. */
   if (ma->nodetree && ma_from->nodetree) {
-    BLI_assert(ma_from->nodetree->adt == nullptr);
     std::swap(ma->nodetree->adt, ma_from->nodetree->adt);
   }
 
@@ -2980,6 +3028,7 @@ static wmOperatorStatus paste_material_exec(bContext *C, wmOperator *op)
 
   /* There are some custom updates to the node tree above, better do a full update pass. */
   BKE_ntree_update_tag_all(ma->nodetree);
+  bke::animdata::action_slots_user_cache_invalidate(*bmain);
   BKE_main_ensure_invariants(*bmain);
 
   DEG_id_tag_update(&ma->id, ID_RECALC_SYNC_TO_EVAL);
@@ -2997,7 +3046,7 @@ void MATERIAL_OT_paste(wmOperatorType *ot)
 
   /* API callbacks. */
   ot->exec = paste_material_exec;
-  ot->poll = object_materials_supported_poll;
+  ot->poll = paste_material_poll;
 
   /* flags */
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO | OPTYPE_INTERNAL;
@@ -3144,7 +3193,7 @@ void TEXTURE_OT_slot_copy(wmOperatorType *ot)
 /** \name Texture Slot Paste Operator
  * \{ */
 
-static wmOperatorStatus paste_mtex_exec(bContext *C, wmOperator * /*op*/)
+static wmOperatorStatus paste_mtex_exec(bContext *C, wmOperator *op)
 {
   ID *id = CTX_data_pointer_get_type(C, "texture_slot", RNA_TextureSlot).owner_id;
 
@@ -3179,6 +3228,13 @@ static wmOperatorStatus paste_mtex_exec(bContext *C, wmOperator * /*op*/)
     }
   }
 
+  if (!texture_slot_owner_editable(id)) {
+    BKE_report(op->reports,
+               RPT_ERROR,
+               "Cannot modify texture slots of library linked or overridden data");
+    return OPERATOR_CANCELLED;
+  }
+
   paste_mtex_copybuf(id);
 
   WM_event_add_notifier(C, NC_TEXTURE | ND_SHADING_LINKS, nullptr);
@@ -3195,6 +3251,7 @@ void TEXTURE_OT_slot_paste(wmOperatorType *ot)
 
   /* API callbacks. */
   ot->exec = paste_mtex_exec;
+  ot->poll = texture_slot_editable_poll;
 
   /* flags */
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO | OPTYPE_INTERNAL;

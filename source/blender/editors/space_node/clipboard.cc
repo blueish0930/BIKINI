@@ -97,8 +97,10 @@ static bool group_interface_valid_in_tree(const bNodeTree &src_group,
       return true;
     }
     const auto &socket = reinterpret_cast<const bNodeTreeInterfaceSocket &>(item);
-    bke::bNodeSocketType *stype = socket.socket_typeinfo();
-    if (stype && !dst_tree.typeinfo->valid_socket_type(dst_tree.typeinfo, stype)) {
+    const bke::bNodeSocketType &stype = socket.socket_typeinfo();
+    if (&stype != &bke::NodeSocketTypeUndefined &&
+        !dst_tree.typeinfo->valid_socket_type(dst_tree.typeinfo, &stype))
+    {
       if (r_hint) {
         *r_hint = "Node group has socket types not supported in this editor";
       }

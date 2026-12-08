@@ -355,10 +355,7 @@ static SeqResult do_blend_mode_effect(const RenderData *context,
 
 static void init_colormix_effect(Strip *strip)
 {
-  ColorMixVars *data = MEM_new<ColorMixVars>("colormixvars");
-  strip->effectdata = data;
-  data->blend_effect = STRIP_BLEND_OVERLAY;
-  data->factor = 1.0f;
+  strip->effectdata = MEM_new<ColorMixVars>("colormixvars");
 }
 
 static void free_colormix_effect(Strip *strip, const bool /*do_id_user*/)
@@ -397,6 +394,7 @@ void color_mix_effect_get_handle(EffectHandle &rval)
 {
   rval.init = init_colormix_effect;
   rval.free = free_colormix_effect;
+  rval.copy = copy_effect_data<ColorMixVars>;
   rval.execute = do_colormix_effect;
   rval.early_out = early_out_mul_input2;
 }

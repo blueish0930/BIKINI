@@ -142,9 +142,11 @@
 #define SH_NODE_SHADOW_RAYCAST 723
 #define SH_NODE_LIGHT_ITER_INTERNAL_INPUT 724
 #define SH_NODE_LIGHT_ITER_INTERNAL_OUTPUT 725
+#define SH_NODE_BSDF_OPEN_PBR 726
 /* BIKINI custom shader nodes. IDs 720-725 were used before Material Lighting
- * Nodes landed; blend files at 503.19-29 remap those types in versioning_503. */
-#define SH_NODE_HLSL 726
+ * Nodes landed; blend files at 503.19-29 remap those types in versioning_503.
+ * ID 726 was subsequently claimed by OpenPBR BSDF; HLSL moved to 734. */
+#define SH_NODE_HLSL 734
 #define SH_NODE_SDF_SHAPE 727
 #define SH_NODE_FRACTAL_PRIMITIVE 728
 #define SH_NODE_PARALLAX_OCCLUSION 729

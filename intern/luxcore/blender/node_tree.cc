@@ -111,7 +111,7 @@ static bool lux_validate_link(eNodeSocketDatatype from, eNodeSocketDatatype to)
 }
 
 static bool lux_socket_type_valid(bke::bNodeTreeType * /*ntreetype*/,
-                                  bke::bNodeSocketType *socket_type)
+                                  const bke::bNodeSocketType *socket_type)
 {
   return bke::node_is_static_socket_type(*socket_type) &&
          ELEM(socket_type->type, SOCK_FLOAT, SOCK_INT, SOCK_VECTOR, SOCK_RGBA, SOCK_SHADER);

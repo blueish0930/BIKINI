@@ -414,7 +414,6 @@ static ClippedCurves clip_curves(const bke::CurvesGeometry &src_curves,
 
   /* Build the evaluated offsets/positions caches before querying their sizes. */
   const Span<float3> evaluated_positions = src_curves.evaluated_positions();
-  src_curves.ensure_can_interpolate_to_evaluated();
   bke::CurvesGeometry poly_curves(
       evaluated_positions.size(), src_curves.curves_num());
   BKE_defgroup_copy_list(&poly_curves.vertex_group_names, &src_curves.vertex_group_names);

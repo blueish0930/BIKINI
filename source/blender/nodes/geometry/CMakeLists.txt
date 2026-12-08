@@ -336,6 +336,7 @@ set(SRC
   nodes/node_geo_geometry_materials.cc
   nodes/node_geo_geometry_to_instance.cc
   nodes/node_geo_get_attribute_names.cc
+  nodes/node_geo_get_bone_names.cc
   nodes/node_geo_get_bundle_item.cc
   nodes/node_geo_get_geometry_bundle.cc
   nodes/node_geo_get_geometry_component.cc
@@ -633,7 +634,6 @@ set(LIB
   bf_compositor
   bf_io_common
   bf_io_csv
-  PRIVATE bf::intern::atomic
   PRIVATE bf::extern::xxhash
   PRIVATE bf::render
   PRIVATE bf::windowmanager

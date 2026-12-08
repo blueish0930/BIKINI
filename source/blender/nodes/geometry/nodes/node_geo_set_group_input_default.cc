@@ -33,8 +33,8 @@ static bool group_input_socket_is_supported(const bNodeTree &tree, const bNodeSo
   const bNodeTreeInterfaceSocket *iface = bke::node_find_interface_input_by_identifier(
       tree, group_input.identifier);
   eNodeSocketDatatype type = eNodeSocketDatatype(group_input.type);
-  if (iface != nullptr && iface->socket_typeinfo() != nullptr) {
-    type = eNodeSocketDatatype(iface->socket_typeinfo()->type);
+  if (iface != nullptr && &iface->socket_typeinfo() != &bke::NodeSocketTypeUndefined) {
+    type = eNodeSocketDatatype(iface->socket_typeinfo().type);
   }
   if (type == SOCK_GEOMETRY) {
     return true;

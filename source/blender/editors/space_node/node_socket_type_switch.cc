@@ -147,8 +147,8 @@ static std::optional<SocketTypeTarget> resolve_group_interface(bNodeTree &edit_t
     return std::nullopt;
   }
 
-  const bke::bNodeSocketType *stype = io_socket->socket_typeinfo();
-  if (stype == nullptr) {
+  const bke::bNodeSocketType &stype = io_socket->socket_typeinfo();
+  if (&stype == &bke::NodeSocketTypeUndefined) {
     return std::nullopt;
   }
 
@@ -161,7 +161,7 @@ static std::optional<SocketTypeTarget> resolve_group_interface(bNodeTree &edit_t
       RNA_NodeTreeInterfaceSocket,
       const_cast<bNodeTreeInterfaceSocket *>(io_socket));
   target.prop_name = "socket_type";
-  target.current_socket_type = stype->type;
+  target.current_socket_type = stype.type;
   target.ntree_type = interface_tree->type;
   target.supports_type = [](eNodeSocketDatatype type, int ntree_type) {
     return bke::node_tree_type_supports_socket_type_static(ntree_type, type);
@@ -1034,14 +1034,14 @@ static std::optional<StructureTarget> resolve_structure_group(bNodeTree &edit_tr
   if (interface_tree == nullptr || io_socket == nullptr) {
     return std::nullopt;
   }
-  const bke::bNodeSocketType *stype = io_socket->socket_typeinfo();
-  if (stype == nullptr) {
+  const bke::bNodeSocketType &stype = io_socket->socket_typeinfo();
+  if (&stype == &bke::NodeSocketTypeUndefined) {
     return std::nullopt;
   }
 
   StructureTarget target;
   target.owner_tree = interface_tree;
-  target.socket_data_type = stype->type;
+  target.socket_data_type = stype.type;
   target.ptr = RNA_pointer_create_discrete(
       &interface_tree->id,
       RNA_NodeTreeInterfaceSocket,

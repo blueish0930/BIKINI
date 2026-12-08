@@ -121,7 +121,7 @@ static bool is_builtin_socket_id(const StringRef id)
 static void declare_synced_group_socket(PanelDeclarationBuilder &panel,
                                         const bNodeTreeInterfaceSocket &sock)
 {
-  if (!sock.socket_typeinfo() || !sock.identifier) {
+  if (&sock.socket_typeinfo() == &bke::NodeSocketTypeUndefined || !sock.identifier) {
     return;
   }
   const StringRef iface_id(sock.identifier);
@@ -134,7 +134,7 @@ static void declare_synced_group_socket(PanelDeclarationBuilder &panel,
 
   BaseSocketDeclarationBuilder *decl_base = nullptr;
 
-  switch (eNodeSocketDatatype(sock.socket_typeinfo()->type)) {
+  switch (eNodeSocketDatatype(sock.socket_typeinfo().type)) {
     case SOCK_FLOAT: {
       auto &decl = panel.add_input<decl::Float>(u_name, u_id);
       if (sock.socket_data) {
@@ -511,7 +511,8 @@ class ImportGeoOperation : public NodeOperation {
 
       geo_tree.ensure_interface_cache();
       for (const bNodeTreeInterfaceSocket *sock : geo_tree.interface_inputs()) {
-        if (!sock || !sock->socket_typeinfo() || !sock->identifier) {
+        if (!sock || &sock->socket_typeinfo() == &bke::NodeSocketTypeUndefined || !sock->identifier)
+        {
           continue;
         }
         const std::string id(sock->identifier);
@@ -520,7 +521,7 @@ class ImportGeoOperation : public NodeOperation {
         }
         const Result &in_res = this->get_input(id);
         bke::SocketValueVariant var;
-        switch (eNodeSocketDatatype(sock->socket_typeinfo()->type)) {
+        switch (eNodeSocketDatatype(sock->socket_typeinfo().type)) {
           case SOCK_FLOAT: {
             const float v = in_res.get_single_value_default<float>();
             var = bke::SocketValueVariant::From(v);

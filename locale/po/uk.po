@@ -1,9 +1,9 @@
 
 msgid ""
 msgstr ""
-"Project-Id-Version: Blender 5.4.0 Alpha (b'023dcaed86e9')\n"
+"Project-Id-Version: Blender 5.4.0 Alpha (b'b7e0de734d8e')\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-16 11:03+0000\n"
+"POT-Creation-Date: 2026-12-07 10:03+0000\n"
 "PO-Revision-Date: 2026-07-22 11:12+0000\n"
 "Last-Translator: Gamfid <gamfid@users.noreply.translate.blender.org>\n"
 "Language-Team: Ukrainian <https://translate.blender.org/projects/blender-ui/ui/uk/>\n"
@@ -9864,10 +9864,6 @@ msgstr "Ф-крива та її ключові кадри приховані в 
 
 msgid "True if the curve contributes no animation due to lack of keyframes or useful modifiers, and should be deleted"
 msgstr "Вірно, якщо крива не бере участь в анімації через відсутність ключкадрів або корисних модифікаторів, і повинна бути видалена"
-
-
-msgid "False when F-Curve could not be evaluated in past, so should be skipped when evaluating"
-msgstr "Хибність, коли Ф-Крива не може бути розрахована у минулому, тому має бути пропущена при розрахунку"
 
 
 msgid "Keyframes"
@@ -26336,6 +26332,94 @@ msgid "Material slot name"
 msgstr "Назва гнізда матеріалу"
 
 
+msgid "Metaball"
+msgstr "Метакуля"
+
+
+msgid "Show/Hide"
+msgstr "Показати/приховати"
+
+
+msgid "Sample"
+msgstr "Вибірка"
+
+
+msgid "Names"
+msgstr "Назви"
+
+
+msgid "Bone Roll"
+msgstr "Прокручення Кістки"
+
+
+msgid "Primitives"
+msgstr "Примітиви"
+
+
+msgid "Import"
+msgstr "Імпортувати"
+
+
+msgid "Clean Up"
+msgstr "Вичищення"
+
+
+msgid "Stroke"
+msgstr "Штрих"
+
+
+msgid "Utilities"
+msgstr "Утиліти"
+
+
+msgid "Math"
+msgstr "Математика"
+
+
+msgid "UV"
+msgstr "UV"
+
+
+msgid "Pivot Point"
+msgstr "Точка Опертя"
+
+
+msgid "Snap"
+msgstr "Підхоп"
+
+
+msgid "Proportional Editing Falloff"
+msgstr "Спад Пропорційного Редагування"
+
+
+msgid "Mask Edit"
+msgstr "Редагування Маски"
+
+
+msgid "Automasking"
+msgstr "Автомаскування"
+
+
+msgid "Face Sets Edit"
+msgstr "Редагування Наборів Граней"
+
+
+msgid "Vertex Group Locks"
+msgstr "Блокування Груп Вершин"
+
+
+msgid "Mirror"
+msgstr "Дзеркалення"
+
+
+msgid "UV Mapping"
+msgstr "Розкладання UV"
+
+
+msgid "Local View"
+msgstr "Огляд Локально"
+
+
 msgid "Viewpoint"
 msgstr "Точка зору"
 
@@ -26344,16 +26428,8 @@ msgid "Navigation"
 msgstr "Навігація"
 
 
-msgid "Primitives"
-msgstr "Примітиви"
-
-
 msgid "Align View"
 msgstr "Вирівняти Огляд"
-
-
-msgid "Import"
-msgstr "Імпортувати"
 
 
 msgid "Align View to Active"
@@ -26372,10 +26448,6 @@ msgid "Select Similar"
 msgstr "Вибрати подібні"
 
 
-msgid "Utilities"
-msgstr "Утиліти"
-
-
 msgid "Select All by Trait"
 msgstr "Вибрати все за рисою"
 
@@ -26388,28 +26460,24 @@ msgid "Select Loops"
 msgstr "Виділити петлі"
 
 
-msgid "Math"
-msgstr "Математика"
+msgid "Linked"
+msgstr "Пов'язане"
 
 
-msgid "UV"
-msgstr "UV"
-
-
-msgid "Sample"
-msgstr "Вибірка"
-
-
-msgid "Stroke"
-msgstr "Штрих"
+msgid "Layout"
+msgstr "Розстановка"
 
 
 msgid "Assign Material"
 msgstr "Призначити Матеріал"
 
 
-msgid "Metaball"
-msgstr "Метакуля"
+msgid "Keying"
+msgstr "Ключування"
+
+
+msgid "Tracking"
+msgstr "Стеження"
 
 
 msgid "Light"
@@ -26444,14 +26512,6 @@ msgid "Quick Effects"
 msgstr "Швидкі ефекти"
 
 
-msgid "Show/Hide"
-msgstr "Показати/приховати"
-
-
-msgid "Clean Up"
-msgstr "Вичищення"
-
-
 msgid "Asset"
 msgstr "Актив"
 
@@ -26468,20 +26528,8 @@ msgid "Link/Transfer Data"
 msgstr "Пов'язати/Перенести Дані"
 
 
-msgid "Linked"
-msgstr "Пов'язане"
-
-
-msgid "Layout"
-msgstr "Розстановка"
-
-
 msgid "Hooks"
 msgstr "Гачки"
-
-
-msgid "Vertex Group Locks"
-msgstr "Блокування Груп Вершин"
 
 
 msgid "Sculpt Set Pivot"
@@ -26500,20 +26548,8 @@ msgid "In-Betweens"
 msgstr "У проміжках"
 
 
-msgid "Keying"
-msgstr "Ключування"
-
-
 msgid "Propagate"
 msgstr "Поширити"
-
-
-msgid "Tracking"
-msgstr "Стеження"
-
-
-msgid "Names"
-msgstr "Назви"
 
 
 msgid "Toggle Bone Options"
@@ -26554,46 +26590,6 @@ msgstr "Спеціальні символи"
 
 msgid "Kerning"
 msgstr "Кернінг"
-
-
-msgid "Bone Roll"
-msgstr "Прокручення Кістки"
-
-
-msgid "Pivot Point"
-msgstr "Точка Опертя"
-
-
-msgid "Snap"
-msgstr "Підхоп"
-
-
-msgid "Proportional Editing Falloff"
-msgstr "Спад Пропорційного Редагування"
-
-
-msgid "Mask Edit"
-msgstr "Редагування Маски"
-
-
-msgid "Automasking"
-msgstr "Автомаскування"
-
-
-msgid "Face Sets Edit"
-msgstr "Редагування Наборів Граней"
-
-
-msgid "Mirror"
-msgstr "Дзеркалення"
-
-
-msgid "UV Mapping"
-msgstr "Розкладання UV"
-
-
-msgid "Local View"
-msgstr "Огляд Локально"
 
 
 msgid "Basic"
@@ -51577,8 +51573,8 @@ msgid "Nested"
 msgstr "Вкладене"
 
 
-msgid "Add as child of selected collection"
-msgstr "Додати як нащадок вибраної колекції"
+msgid "Rename"
+msgstr "Перейменування"
 
 
 msgctxt "Operator"
@@ -51754,10 +51750,6 @@ msgstr "Забезпечити збереження цього блока дан
 
 msgid "Clear Fake User"
 msgstr "Зчистити фіктивного користувача «Псевдо»"
-
-
-msgid "Rename"
-msgstr "Перейменування"
 
 
 msgctxt "Operator"
@@ -60544,50 +60536,6 @@ msgid "Panel containing UI elements"
 msgstr "Панель, що містить елементи Інтерфейсу Користувача"
 
 
-msgid "Curve Edit Mode"
-msgstr "Режим Редагування Кривої"
-
-
-msgid "Transform Orientations"
-msgstr "Орієнтації Трансформ"
-
-
-msgid "Stroke Placement"
-msgstr "Розміщення Штриха"
-
-
-msgid "Drawing Plane"
-msgstr "Площина Рисування"
-
-
-msgid "Guides"
-msgstr "Напрямні"
-
-
-msgid "Quad View"
-msgstr "Чотирибічний Огляд"
-
-
-msgid "Onion Skin"
-msgstr "Покрив Калькою"
-
-
-msgid "Stereoscopy"
-msgstr "Стереоскопія"
-
-
-msgid "Multi Frame"
-msgstr "Багато Кадр"
-
-
-msgid "Auto-Masking"
-msgstr "Авто-Маскування"
-
-
-msgid "VR"
-msgstr "ВР"
-
-
 msgid "Active Tool"
 msgstr "Активний Засіб"
 
@@ -60616,6 +60564,10 @@ msgid "Overlays"
 msgstr "Накладки"
 
 
+msgid "Guides"
+msgstr "Напрямні"
+
+
 msgid "Motion Tracking"
 msgstr "Відстеження руху"
 
@@ -60626,6 +60578,46 @@ msgstr "Режим Редагування Сіті"
 
 msgid "Measurement"
 msgstr "Вимірювання"
+
+
+msgid "Curve Edit Mode"
+msgstr "Режим Редагування Кривої"
+
+
+msgid "Transform Orientations"
+msgstr "Орієнтації Трансформ"
+
+
+msgid "Stroke Placement"
+msgstr "Розміщення Штриха"
+
+
+msgid "Drawing Plane"
+msgstr "Площина Рисування"
+
+
+msgid "Quad View"
+msgstr "Чотирибічний Огляд"
+
+
+msgid "Onion Skin"
+msgstr "Покрив Калькою"
+
+
+msgid "Stereoscopy"
+msgstr "Стереоскопія"
+
+
+msgid "Multi Frame"
+msgstr "Багато Кадр"
+
+
+msgid "Auto-Masking"
+msgstr "Авто-Маскування"
+
+
+msgid "VR"
+msgstr "ВР"
 
 
 msgid "Chain Scaling"
@@ -71334,6 +71326,10 @@ msgid "Multiply the intensity of each pixel"
 msgstr "Помножити інтенсивність кожного пікселя"
 
 
+msgid "Release"
+msgstr "Відпущення"
+
+
 msgid "RGB curves modifier for sequence strip"
 msgstr "Модифікатор RGB-кривих для смужки послідовності"
 
@@ -75187,10 +75183,6 @@ msgid "Press"
 msgstr "Натискання"
 
 
-msgid "Release"
-msgstr "Відпущення"
-
-
 msgid "Operator Properties"
 msgstr "Властивості оператора"
 
@@ -78320,8 +78312,8 @@ msgstr "Режим Інтерполяції"
 
 
 msgctxt "Operator"
-msgid "Easing Mode"
-msgstr "Режим Полегшування"
+msgid "Easing Type"
+msgstr "Тип Полегшування"
 
 
 msgctxt "Operator"
@@ -78450,11 +78442,6 @@ msgid "Folders"
 msgstr "Теки"
 
 
-msgctxt "Operator"
-msgid "Cleanup"
-msgstr "Вичищення"
-
-
 msgid "Source List"
 msgstr "Список джерел"
 
@@ -78547,11 +78534,6 @@ msgstr "Перемкнути Аркуш експозицій"
 msgctxt "Operator"
 msgid "Box Select (Include Handles)"
 msgstr "Вибір Коробкою (Включно Держаки)"
-
-
-msgctxt "Operator"
-msgid "Easing Type"
-msgstr "Тип Полегшування"
 
 
 msgctxt "Operator"
@@ -78803,11 +78785,6 @@ msgstr "Вертикальне Розділення"
 msgctxt "Operator"
 msgid "Sound"
 msgstr "Звук"
-
-
-msgctxt "Operator"
-msgid "Rename..."
-msgstr "Перейменування..."
 
 
 msgctxt "Operator"
@@ -79099,13 +79076,13 @@ msgstr "Інтерактивне Дзеркалення"
 
 
 msgctxt "Operator"
-msgid "Change Path/Files"
-msgstr "Змінити Шлях/Файли"
+msgid "Swap Data"
+msgstr "Обміняти Дані"
 
 
 msgctxt "Operator"
-msgid "Swap Data"
-msgstr "Обміняти Дані"
+msgid "Rename..."
+msgstr "Перейменування..."
 
 
 msgid "Raw"
@@ -79258,13 +79235,13 @@ msgid "Move/Extend from Current Frame"
 msgstr "Перемістити/Розширити з Поточного Кадру"
 
 
-msgid "Add Transition"
-msgstr "Додати Перехід"
-
-
 msgctxt "Operator"
 msgid "Toggle Meta"
 msgstr "Перемкнути Мета"
+
+
+msgid "Add Transition"
+msgstr "Додати Перехід"
 
 
 msgid "Custom Proxy"
@@ -80920,16 +80897,6 @@ msgstr "Гострі Вершини"
 
 
 msgctxt "Operator"
-msgid "Delete Segment"
-msgstr "Видалити Сегмент"
-
-
-msgctxt "Operator"
-msgid "Delete Point"
-msgstr "Видалити Точку"
-
-
-msgctxt "Operator"
 msgid "Decrease Kerning"
 msgstr "Зменшити Кернинг"
 
@@ -81139,11 +81106,6 @@ msgstr "Видалити Ребра"
 
 
 msgctxt "Operator"
-msgid "Bridge Faces"
-msgstr "Міст між Гранями"
-
-
-msgctxt "Operator"
 msgid "Delete Faces"
 msgstr "Видалити Грані"
 
@@ -81217,11 +81179,6 @@ msgstr "Масштаб Відстані Оболонки"
 msgctxt "Operator"
 msgid "Scale Radius"
 msgstr "Масштаб Радіусу"
-
-
-msgctxt "Operator"
-msgid "DOF Distance (Pick)"
-msgstr "Відстань ГР (Підбір)"
 
 
 msgctxt "Operator"
@@ -83990,6 +83947,10 @@ msgid "Modifier is disabled"
 msgstr "Модифікатор вимкнено"
 
 
+msgid "No frames to bake"
+msgstr "Немає кадрів для запікання"
+
+
 msgid "Modifiers cannot be added to object '%s'"
 msgstr "Неможливо додати модифікатори до об'єкта '%s'"
 
@@ -84232,10 +84193,6 @@ msgstr "Об'єм \"%s\" не вдалося завантажити: %s"
 
 msgid "Volume \"%s\" contains points, only voxel grids are supported"
 msgstr "Об'єм \"%s\" містить точки, лише сітки вокселів підтримуються"
-
-
-msgid "No frames to bake"
-msgstr "Немає кадрів для запікання"
 
 
 msgid "Bake failed: no Dynamic Paint modifier found"
@@ -87667,16 +87624,20 @@ msgid "Random Roughness"
 msgstr "Випадкова Шорсткість"
 
 
+msgid "Transmission Depth"
+msgstr "Глибина пропускання"
+
+
 msgid "Subsurface Radius"
 msgstr "Радіус Підповерхні"
 
 
-msgid "Anisotropic Rotation"
-msgstr "Анізотропне обертання"
-
-
 msgid "Emission Color"
 msgstr "Колір випромінювання"
+
+
+msgid "Anisotropic Rotation"
+msgstr "Анізотропне обертання"
 
 
 msgid "View Vector"
@@ -87789,10 +87750,6 @@ msgstr "Глибина глянцю"
 
 msgid "Transparent Depth"
 msgstr "Глибина прозорості"
-
-
-msgid "Transmission Depth"
-msgstr "Глибина пропускання"
 
 
 msgid "Color1"

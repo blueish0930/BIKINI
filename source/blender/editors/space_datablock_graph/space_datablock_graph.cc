@@ -316,8 +316,9 @@ static void datablock_graph_blend_read_after_liblink(BlendLibReader * /*reader*/
   datablock_graph_tag_rebuild(*sdbg);
 }
 
-static void datablock_graph_blend_write(BlendWriter *writer, SpaceLink *sl)
+static void datablock_graph_blend_write(ScreenBlendWriteData &screen_writer, SpaceLink *sl)
 {
+  BlendWriter *writer = screen_writer.writer;
   SpaceDataBlockGraph *sdbg = reinterpret_cast<SpaceDataBlockGraph *>(sl);
   /* Flush runtime node positions into DNA before serializing. */
   if (sdbg->runtime && !sdbg->runtime->nodes.is_empty()) {

@@ -135,8 +135,10 @@ static void node_register()
   ntype.initfunc = node_init;
   ntype.updatefunc = node_update;
   ntype.gpu_fn = node_gpu_material;
-  bke::node_type_storage(
-      ntype, "NodeInputRotation", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeInputRotation",
+                         node_free_standard_storage<NodeInputRotation>,
+                         node_copy_standard_storage<NodeInputRotation>);
   ntype.build_multi_function = node_build_multi_function;
   bke::node_register_type(ntype);
 }

@@ -1392,7 +1392,7 @@ struct SamplePlaneData {
 static float sample_plane_get_normal_radius(const SculptSession &ss, const Brush &brush)
 {
   float test_radius = ss.cache ? ss.cache->radius : ss.cursor_radius;
-  if (brush.ob_mode == OB_MODE_SCULPT) {
+  if (brush.ob_mode & OB_MODE_SCULPT) {
     test_radius *= brush.normal_radius_factor;
   }
   return test_radius;
@@ -1401,12 +1401,12 @@ static float sample_plane_get_normal_radius(const SculptSession &ss, const Brush
 static float sample_plane_get_position_radius(const SculptSession &ss, const Brush &brush)
 {
   float test_radius = ss.cache ? ss.cache->radius : ss.cursor_radius;
-  if (brush.ob_mode == OB_MODE_SCULPT) {
+  if (brush.ob_mode & OB_MODE_SCULPT) {
     /* Layer brush produces artifacts with normal and area radius */
     if (brush.sculpt_brush_type == SCULPT_BRUSH_TYPE_PLANE && brush.area_radius_factor > 0.0f) {
       test_radius *= brush.area_radius_factor;
       if (ss.cache && brush.flag2 & BRUSH_AREA_RADIUS_PRESSURE) {
-        test_radius *= ss.cache->pressure;
+        test_radius *= BKE_curvemapping_evaluateF(brush.curve_area_radius, 0, ss.cache->pressure);
       }
     }
     else {
@@ -2258,10 +2258,26 @@ void apply_brush_texture(const PaintMode paint_mode,
                          float *r_value,
                          float4 &r_rgba)
 {
-  const StrokeCache &cache = *ss.cache;
-  const MTex *mtex = BKE_brush_mask_texture_get(&brush, paint_mode);
+  apply_brush_texture(ss,
+                      brush,
+                      *BKE_brush_mask_texture_get(&brush, paint_mode),
+                      brush_point,
+                      thread_id,
+                      r_value,
+                      r_rgba);
+}
 
-  if (!mtex->tex) {
+void apply_brush_texture(const SculptSession &ss,
+                         const Brush &brush,
+                         const MTex &mtex,
+                         const float brush_point[3],
+                         const int thread_id,
+                         float *r_value,
+                         float4 &r_rgba)
+{
+  const StrokeCache &cache = *ss.cache;
+
+  if (!mtex.tex) {
     *r_value = 1.0f;
     copy_v4_fl(r_rgba, 1.0f);
     return;
@@ -2270,10 +2286,10 @@ void apply_brush_texture(const PaintMode paint_mode,
   float point[3];
   sub_v3_v3v3(point, brush_point, cache.plane_offset);
 
-  if (mtex->brush_map_mode == MTEX_MAP_MODE_3D) {
+  if (mtex.brush_map_mode == MTEX_MAP_MODE_3D) {
     /* Get strength by feeding the vertex location directly into a texture. */
     *r_value = BKE_brush_sample_tex_3d(
-        cache.paint, &brush, mtex, point, r_rgba, thread_id, ss.tex_pool);
+        cache.paint, &brush, &mtex, point, thread_id, ss.tex_pool, r_rgba);
   }
   else {
     /* If the active area is being applied for symmetry, flip it
@@ -2287,7 +2303,7 @@ void apply_brush_texture(const PaintMode paint_mode,
 
     /* Still no symmetry supported for other paint modes.
      * Sculpt does it DIY. */
-    if (mtex->brush_map_mode == MTEX_MAP_MODE_AREA) {
+    if (mtex.brush_map_mode == MTEX_MAP_MODE_AREA) {
       /* Similar to fixed mode, but projects from brush angle
        * rather than view direction. */
 
@@ -2296,13 +2312,13 @@ void apply_brush_texture(const PaintMode paint_mode,
       float x = symm_point[0];
       float y = symm_point[1];
 
-      x *= mtex->size[0];
-      y *= mtex->size[1];
+      x *= mtex.size[0];
+      y *= mtex.size[1];
 
-      x += mtex->ofs[0];
-      y += mtex->ofs[1];
+      x += mtex.ofs[0];
+      y += mtex.ofs[1];
 
-      paint_get_tex_pixel(mtex, x, y, ss.tex_pool, thread_id, r_value, r_rgba);
+      paint_get_tex_pixel(&mtex, x, y, ss.tex_pool, thread_id, r_value, r_rgba);
 
       add_v3_fl(r_rgba, brush.texture_sample_bias);  // v3 -> Ignore alpha
       *r_value -= brush.texture_sample_bias;
@@ -2312,7 +2328,7 @@ void apply_brush_texture(const PaintMode paint_mode,
           cache.vc->region, symm_point, cache.projection_mat);
       const float point_3d[3] = {point_2d[0], point_2d[1], 0.0f};
       *r_value = BKE_brush_sample_tex_3d(
-          cache.paint, &brush, mtex, point_3d, r_rgba, thread_id, ss.tex_pool);
+          cache.paint, &brush, &mtex, point_3d, thread_id, ss.tex_pool, r_rgba);
     }
   }
 }
@@ -2732,20 +2748,19 @@ float3 tilt_effective_normal_get(const SculptSession &ss, const Brush &brush)
   return tilt_apply_to_normal(ss.cache->sculpt_normal_symm, *ss.cache, brush.tilt_strength_factor);
 }
 
-static void update_brush_local_mat(const Sculpt &sd, Object &ob)
+static void update_brush_texture_local_mat(const Sculpt &sd, Object &ob)
 {
   PRF_scope(ProfileCategory::Editor);
   StrokeCache *cache = ob.runtime->sculpt_session->cache;
 
   if (cache->mirror_symmetry_pass == 0 && cache->radial_symmetry_pass == 0) {
     const Brush *brush = BKE_paint_brush_for_read(&sd.paint);
-    const MTex *mask_tex = BKE_brush_mask_texture_get(brush, PaintMode::Sculpt);
     const float3 tip_normal = eBrushFalloffShape(brush->falloff_shape) ==
                                       PAINT_FALLOFF_SHAPE_SPHERE ?
                                   cache->sculpt_normal_symm :
                                   cache->view_normal_symm;
     const float3 motion_normal = calc_motion_normal_from_angle(
-        *cache->vc, cache->location_symm, mask_tex->rot + sd.paint.runtime->brush_rotation);
+        *cache->vc, cache->location_symm, bke::brush::tip_rotation_get(sd.paint, *brush));
     float4x4 unused;
     calc_brush_local_mat(tip_normal,
                          motion_normal,
@@ -2971,8 +2986,10 @@ void calc_brush_plane(const Depsgraph &depsgraph,
 
 float brush_plane_offset_get(const Brush &brush, const SculptSession &ss)
 {
-  return brush.flag & BRUSH_OFFSET_PRESSURE ? brush.plane_offset * ss.cache->pressure :
-                                              brush.plane_offset;
+  return brush.flag & BRUSH_OFFSET_PRESSURE ?
+             brush.plane_offset *
+                 BKE_curvemapping_evaluateF(brush.curve_plane_offset, 0, ss.cache->pressure) :
+             brush.plane_offset;
 }
 
 /** \} */
@@ -3338,15 +3355,7 @@ static void do_brush_action(const Depsgraph &depsgraph,
     update_sculpt_normal(depsgraph, sd, ob, cursor_sample_result);
   }
 
-  update_brush_local_mat(sd, ob);
-
-  /* Cube tipped brushes cannot run on the first brush step due to needing the screen delta to
-   * calculate tip alignment. */
-  if (BKE_brush_has_cube_tip(&brush, PaintMode::Sculpt) &&
-      stroke_is_first_brush_step_of_symmetry_pass(*ss.cache))
-  {
-    return;
-  }
+  update_brush_texture_local_mat(sd, ob);
 
   if (brush.deform_target == BRUSH_DEFORM_TARGET_CLOTH_SIM) {
     if (!ss.cache->cloth_sim) {
@@ -4103,16 +4112,13 @@ static void cache_paint_brush_variants_update(StrokeCache &cache, const Brush &b
 {
   cache.paint_brush.flow = brush.flow;
   if (brush.paint_flags & BRUSH_PAINT_FLOW_PRESSURE) {
-    cache.paint_brush.flow *= brush.paint_flags & BRUSH_PAINT_FLOW_PRESSURE_INVERT ?
-                                  1.0f - cache.pressure :
-                                  cache.pressure;
+    cache.paint_brush.flow *= BKE_curvemapping_evaluateF(brush.curve_flow, 0, cache.pressure);
   }
 
   cache.paint_brush.wet_mix = brush.wet_mix;
   if (brush.paint_flags & BRUSH_PAINT_WET_MIX_PRESSURE) {
-    cache.paint_brush.wet_mix *= brush.paint_flags & BRUSH_PAINT_WET_MIX_PRESSURE_INVERT ?
-                                     1.0f - cache.pressure :
-                                     cache.pressure;
+    cache.paint_brush.wet_mix *= BKE_curvemapping_evaluateF(
+        brush.curve_wet_mix, 0, cache.pressure);
 
     /* This makes wet mix more sensible in higher values, which allows to create brushes that have
      * a wider pressure range were they only blend colors without applying too much of the brush
@@ -4122,17 +4128,13 @@ static void cache_paint_brush_variants_update(StrokeCache &cache, const Brush &b
 
   cache.paint_brush.wet_persistence = brush.wet_persistence;
   if (brush.paint_flags & BRUSH_PAINT_WET_PERSISTENCE_PRESSURE) {
-    cache.paint_brush.wet_persistence = brush.paint_flags &
-                                                BRUSH_PAINT_WET_PERSISTENCE_PRESSURE_INVERT ?
-                                            1.0f - cache.pressure :
-                                            cache.pressure;
+    cache.paint_brush.wet_persistence = BKE_curvemapping_evaluateF(
+        brush.curve_wet_persistence, 0, cache.pressure);
   }
 
   cache.paint_brush.density = brush.density;
   if (brush.paint_flags & BRUSH_PAINT_DENSITY_PRESSURE) {
-    cache.paint_brush.density = brush.paint_flags & BRUSH_PAINT_DENSITY_PRESSURE_INVERT ?
-                                    1.0f - cache.pressure :
-                                    cache.pressure;
+    cache.paint_brush.density = BKE_curvemapping_evaluateF(brush.curve_density, 0, cache.pressure);
   }
 }
 
@@ -4772,8 +4774,8 @@ static void brush_init_tex(const Sculpt &sd, SculptSession &ss)
 /** Creates stroke-level toggle settings, modifies the current active brush if needed */
 static StrokeToggleSettings create_toggle_settings(const wmOperator &op, Main &bmain, Paint &paint)
 {
-  const BrushStrokeMode stroke_mode = BrushStrokeMode(RNA_enum_get(op.ptr, "mode"));
-  const BrushSwitchMode brush_switch_mode = BrushSwitchMode(RNA_enum_get(op.ptr, "brush_toggle"));
+  const BrushStrokeMode stroke_mode = RNA_enum_get<BrushStrokeMode>(op.ptr, "mode");
+  const BrushSwitchMode brush_switch_mode = RNA_enum_get<BrushSwitchMode>(op.ptr, "brush_toggle");
   const bool pen_flip = RNA_boolean_get(op.ptr, "pen_flip");
 
   StrokeToggleSettings toggle_settings;
@@ -5488,9 +5490,6 @@ static void stroke_cache_update(ViewContext &vc,
     paint_runtime.anchored_size = paint_runtime.pixel_radius;
   }
 
-  /* TODO: For brushes that does not support rake, we should allow users to set a starting
-   * rotation. Should be implemented after moving Rake and Rotation settings from the texture
-   * datablock. */
   const float tip_rotation = bke::brush::tip_rotation_get(paint, brush);
 
   /* Calculate brush's 3D normal direction from screen-space rotation. */
@@ -7550,6 +7549,59 @@ void calc_brush_texture_factors(const PaintMode paint_mode,
         paint_mode, ss, brush, positions[i], thread_id, &texture_value, texture_rgba);
 
     factors[i] *= texture_value;
+  }
+}
+
+void calc_brush_texture_factors(const PaintMode paint_mode,
+                                const SculptSession &ss,
+                                const Brush &brush,
+                                const Span<float3> positions,
+                                const Span<float> factors,
+                                const MutableSpan<float> texture_alpha_values)
+{
+  PRF_scope(ProfileCategory::Editor);
+  BLI_assert(positions.size() == factors.size());
+  BLI_assert(positions.size() == texture_alpha_values.size());
+
+  const MTex *mtex = BKE_brush_mask_texture_get(&brush, paint_mode);
+  if (!mtex->tex) {
+    texture_alpha_values.fill(1.0f);
+    return;
+  }
+  const int thread_id = BLI_task_parallel_thread_id(nullptr);
+
+  for (const int i : positions.index_range()) {
+    if (factors[i] == 0.0f) {
+      texture_alpha_values[i] = 0.0f;
+      continue;
+    }
+    float texture_value;
+    float4 texture_rgba;
+    /* NOTE: This is not a thread-safe call. */
+    apply_brush_texture(
+        paint_mode, ss, brush, positions[i], thread_id, &texture_value, texture_rgba);
+
+    texture_alpha_values[i] = std::clamp(texture_value, 0.0f, 1.0f);
+  }
+}
+
+void apply_texture_pressure_mask(const BrushMaskPressureFlags mask_pressure,
+                                 const float pressure,
+                                 const MutableSpan<float> texture_alpha_values)
+{
+  switch (mask_pressure) {
+    case BRUSH_MASK_PRESSURE_CUTOFF:
+      for (float &value : texture_alpha_values) {
+        value = ((1.0f - value) < pressure) ? 1.0f : 0.0f;
+      }
+      break;
+    case BRUSH_MASK_PRESSURE_RAMP:
+      for (float &value : texture_alpha_values) {
+        value = pressure + value * (1.0f - pressure);
+      }
+      break;
+    default:
+      break;
   }
 }
 

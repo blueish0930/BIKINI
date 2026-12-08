@@ -16,14 +16,20 @@
 #include "DNA_object_types.h"
 #include "DNA_screen_types.h"
 #include "DNA_space_types.h"
+#include "DNA_workspace_types.h"
 
 #include "BLI_listbase.hh"
 #include "BLI_sys_types.hh"
 
+#include "BKE_brush.hh"
 #include "BKE_idprop.hh"
+#include "BKE_idtype.hh"
 #include "BKE_main.hh"
 #include "BKE_node.hh"
+#include "BKE_node_legacy_types.hh"
 #include "BKE_node_runtime.hh"
+#include "BKE_paint.hh"
+#include "BKE_screen.hh"
 
 #include "NOD_geometry_nodes_srna.hh"
 
@@ -123,8 +129,7 @@ static void version_float_socket_precision(Main &bmain)
         if (bNodeTreeInterfaceSocket *socket =
                 bke::node_interface::get_item_as<bNodeTreeInterfaceSocket>(&item))
         {
-          const bke::bNodeSocketType *typeinfo = socket->socket_typeinfo();
-          if (typeinfo && typeinfo->type == SOCK_FLOAT && socket->socket_data) {
+          if (socket->socket_typeinfo().type == SOCK_FLOAT && socket->socket_data) {
             version_float_socket_value_precision(
                 *static_cast<bNodeSocketValueFloat *>(socket->socket_data));
           }
@@ -230,9 +235,138 @@ void blo_do_versions_504(FileData * /*fd*/, Library * /*lib*/, Main *bmain)
     version_float_socket_precision(*bmain);
   }
 
-  /* Move Noise / Voronoi Texture Tiling toggle onto the Tiling panel header socket (idempotent). */
+  if (!MAIN_VERSION_FILE_ATLEAST(bmain, 504, 8)) {
+    for (bScreen &screen : bmain->screens) {
+      for (ScrArea &area : screen.areabase) {
+        for (SpaceLink &sl : area.spacedata) {
+          if (sl.spacetype != SPACE_SEQ) {
+            continue;
+          }
+          ListBaseT<ARegion> *regionbase = (area.spacedata.first() == &sl) ? &area.regionbase :
+                                                                             &sl.regionbase;
+          if (ARegion *timeline_region = BKE_region_find_in_listbase_by_type(regionbase,
+                                                                             RGN_TYPE_WINDOW))
+          {
+            timeline_region->v2d.align &= ~V2D_ALIGN_NO_NEG_Y;
+          }
+        }
+      }
+    }
+  }
+
+  if (!MAIN_VERSION_FILE_ATLEAST(bmain, 504, 9)) {
+    for (Brush &brush : bmain->brushes) {
+      if (brush.ob_mode & OB_MODE_TEXTURE_PAINT) {
+        BKE_brush_init_mesh_automasking_settings(&brush);
+      }
+    }
+    for (Scene &scene : bmain->scenes) {
+      BKE_paint_mesh_automasking_settings_ensure(scene.toolsettings->imapaint.paint);
+    }
+  }
+
+  if (!MAIN_VERSION_FILE_ATLEAST(bmain, 504, 10)) {
+    for (Object &object : bmain->objects) {
+      for (ModifierData &md : object.modifiers) {
+        if (md.type == eModifierType_DataTransfer) {
+          auto &dtmd = reinterpret_cast<DataTransferModifierData &>(md);
+          /* Update when DT_TYPE_VCOL was saved (prior to eae36be372a6).
+           * Nowadays, (1 << 16) is DT_TYPE_MPROPCOL_VERT so that can be checked for (but in
+           * _isolation_, if this is set together with DT_TYPE_MLOOPCOL_VERT it could mean a user
+           * chose to transfer "Colors" in the modifier "Vertex Data" and that should not
+           * be overridden). */
+          if (((dtmd.data_types & DT_TYPE_MPROPCOL_VERT) != 0) &&
+              ((dtmd.data_types & DT_TYPE_MLOOPCOL_VERT) == 0))
+          {
+            dtmd.data_types |= DT_TYPE_MPROPCOL_LOOP | DT_TYPE_MLOOPCOL_LOOP;
+          }
+        }
+      }
+    }
+  }
+
+  /* Enable scene strip range for playback by default. */
+  if (!MAIN_VERSION_FILE_ATLEAST(bmain, 504, 11)) {
+    for (WorkSpace &workspace : bmain->workspaces) {
+      workspace.flags |= WORKSPACE_USE_STRIP_SCENE_RANGE_FOR_PLAYBACK;
+    }
+  }
+
+  if (!MAIN_VERSION_FILE_ATLEAST(bmain, 504, 12)) {
+    for (Brush &brush : bmain->brushes) {
+      bke::brush::curves_ensure(brush);
+    }
+  }
+
+  if (!MAIN_VERSION_FILE_ATLEAST(bmain, 504, 13)) {
+    for (Brush &brush : bmain->brushes) {
+      if (!brush.curve_plane_offset) {
+        brush.curve_plane_offset = BKE_paint_default_curve();
+      }
+      if (!brush.curve_area_radius) {
+        brush.curve_area_radius = BKE_paint_default_curve();
+      }
+      if (!brush.curve_flow) {
+        brush.curve_flow = brush.paint_flags & BRUSH_PAINT_UNUSED_3 ?
+                               BKE_paint_default_curve_inverted() :
+                               BKE_paint_default_curve();
+      }
+      if (!brush.curve_wet_mix) {
+        brush.curve_wet_mix = brush.paint_flags & BRUSH_PAINT_UNUSED_4 ?
+                                  BKE_paint_default_curve_inverted() :
+                                  BKE_paint_default_curve();
+      }
+      if (!brush.curve_wet_persistence) {
+        brush.curve_wet_persistence = brush.paint_flags & BRUSH_PAINT_UNUSED_5 ?
+                                          BKE_paint_default_curve_inverted() :
+                                          BKE_paint_default_curve();
+      }
+      if (!brush.curve_density) {
+        brush.curve_density = brush.paint_flags & BRUSH_PAINT_UNUSED_6 ?
+                                  BKE_paint_default_curve_inverted() :
+                                  BKE_paint_default_curve();
+      }
+
+      /* Pressure inversion is now handled by the pressure curves. */
+      brush.paint_flags &= ~(BRUSH_PAINT_UNUSED_3 | BRUSH_PAINT_UNUSED_4 | BRUSH_PAINT_UNUSED_5 |
+                             BRUSH_PAINT_UNUSED_6);
+    }
+  }
+
+  if (!MAIN_VERSION_FILE_ATLEAST(bmain, 504, 14)) {
+    /* The brush tip angle is now stored on the brush instead of the texture slots. */
+    for (Brush &brush : bmain->brushes) {
+      brush.tip_settings.flags |= BRUSH_TIP_RAKE;
+      brush.tip_settings.random_angle = 2.0f * float(M_PI);
+
+      float tip_angle = 0.0f;
+      if (brush.mtex.brush_map_mode != MTEX_MAP_MODE_STENCIL) {
+        tip_angle = brush.mtex.rot_legacy;
+      }
+      /* Only texture paint used the texture mask slot. */
+      if (tip_angle == 0.0f && brush.mask_mtex.brush_map_mode != MTEX_MAP_MODE_STENCIL &&
+          brush.ob_mode & OB_MODE_TEXTURE_PAINT)
+      {
+        tip_angle = brush.mask_mtex.rot_legacy;
+      }
+      brush.tip_settings.angle = tip_angle;
+
+      if (brush.mtex.brush_map_mode == MTEX_MAP_MODE_STENCIL) {
+        brush.mtex.stencil_angle = brush.mtex.rot_legacy;
+      }
+      if (brush.mask_mtex.brush_map_mode == MTEX_MAP_MODE_STENCIL) {
+        brush.mask_mtex.stencil_angle = brush.mask_mtex.rot_legacy;
+      }
+    }
+  }
+
+  /* Move Noise / Voronoi Texture Tiling toggle onto the Tiling panel header socket (idempotent).
+   * Also remap BIKINI ShaderNodeHLSL from legacy ID 726 (now claimed by OpenPBR BSDF) to 734. */
   FOREACH_NODETREE_BEGIN (bmain, ntree, id) {
     for (bNode &node : ntree->nodes) {
+      if (STREQ(node.idname, "ShaderNodeHLSL") && node.type_legacy == 726) {
+        node.type_legacy = SH_NODE_HLSL;
+      }
       if (STREQ(node.idname, "ShaderNodeTexNoise") && node.storage != nullptr) {
         if (!bke::node_find_socket(node, SOCK_IN, "Tiling"_ustr)) {
           bNodeSocket &input = version_node_add_socket(

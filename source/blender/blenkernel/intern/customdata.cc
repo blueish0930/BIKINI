@@ -2723,9 +2723,13 @@ void CustomData_set_layer_flag(CustomData *data,
 
 static void customData_resize(CustomData *data, const int grow_amount)
 {
-  data->layers = static_cast<CustomDataLayer *>(MEM_realloc_uninitialized(
-      data->layers, (data->maxlayer + grow_amount) * sizeof(CustomDataLayer)));
-  data->maxlayer += grow_amount;
+  const int new_maxlayer = data->maxlayer + grow_amount;
+  BLI_assert(data->totlayer <= new_maxlayer);
+  CustomDataLayer *new_layers = MEM_new_array<CustomDataLayer>(new_maxlayer, __func__);
+  std::copy_n(data->layers, data->totlayer, new_layers);
+  MEM_delete(data->layers);
+  data->layers = new_layers;
+  data->maxlayer = new_maxlayer;
 }
 
 static CustomDataLayer *customData_add_layer__internal(
@@ -4118,8 +4122,9 @@ bool CustomData_verify_versions(CustomData *data, const int index)
   CustomDataLayer *layer = &data->layers[index];
   bool keeplayer = true;
 
-  if (layer->type >= CD_NUMTYPES) {
-    keeplayer = false; /* unknown layer type from future version */
+  if (layer->type < 0 || layer->type >= CD_NUMTYPES) {
+    /* Unknown layer type from future version, or corrupt file. */
+    keeplayer = false;
   }
   else {
     typeInfo = layerType_getInfo(eCustomDataType(layer->type));
@@ -4633,16 +4638,12 @@ void CustomData_data_transfer(const MeshPairRemap *me_remap, CustomDataTransferL
 
   cd_datatransfer_interp interp = nullptr;
 
-  size_t tmp_buff_size = 32;
-  const void **tmp_data_src = nullptr;
+  /* Pointers to the source elements of the current destination element. */
+  Vector<const void *, 32> tmp_data_src;
 
   /* NOTE: null data_src may happen and be valid (see vgroups...). */
   if (!data_dst) {
     return;
-  }
-
-  if (data_src) {
-    tmp_data_src = MEM_new_array_uninitialized<const void *>(tmp_buff_size, __func__);
   }
 
   if (int(data_type) & CD_FAKE) {
@@ -4671,13 +4672,8 @@ void CustomData_data_transfer(const MeshPairRemap *me_remap, CustomDataTransferL
       continue;
     }
 
-    if (tmp_data_src) {
-      if (sources_num > tmp_buff_size) [[unlikely]] {
-        tmp_buff_size = size_t(sources_num);
-        tmp_data_src = static_cast<const void **>(MEM_realloc_uninitialized(
-            (void *)tmp_data_src, sizeof(*tmp_data_src) * tmp_buff_size));
-      }
-
+    if (data_src) {
+      tmp_data_src.resize(sources_num);
       for (int j = 0; j < sources_num; j++) {
         const size_t src_idx = size_t(mapit->indices_src[j]);
         tmp_data_src[j] = POINTER_OFFSET(data_src, (data_step * src_idx) + data_offset);
@@ -4686,7 +4682,7 @@ void CustomData_data_transfer(const MeshPairRemap *me_remap, CustomDataTransferL
 
     interp(laymap,
            POINTER_OFFSET(data_dst, data_offset),
-           tmp_data_src,
+           data_src ? tmp_data_src.data() : nullptr,
            mapit->weights_src,
            sources_num,
            mix_factor);
@@ -4698,8 +4694,6 @@ void CustomData_data_transfer(const MeshPairRemap *me_remap, CustomDataTransferL
   if (std::holds_alternative<GMutableVArraySpan>(laymap->data_dst)) {
     std::get<GMutableVArraySpan>(laymap->data_dst).save();
   }
-
-  MEM_SAFE_DELETE(tmp_data_src);
 }
 
 /** \} */
@@ -4975,9 +4969,23 @@ void CustomData_blend_read(BlendDataReader *reader, CustomData *data, const int 
 
   BLO_read_struct(reader, CustomDataExternal, &data->external);
 
+  /* Layers of the same type must be adjacent for the type map. Valid files may not have them
+   * sorted, as versioning changed point cloud layer types in place. */
+  MutableSpan<CustomDataLayer> layers_to_sort(data->layers, data->totlayer);
+  const auto type_less = [](const CustomDataLayer &a, const CustomDataLayer &b) {
+    return a.type < b.type;
+  };
+  if (!std::is_sorted(layers_to_sort.begin(), layers_to_sort.end(), type_less)) [[unlikely]] {
+    std::stable_sort(layers_to_sort.begin(), layers_to_sort.end(), type_less);
+  }
+
   int i = 0;
   while (i < data->totlayer) {
     CustomDataLayer *layer = &data->layers[i];
+
+    if (layer->type < 0) [[unlikely]] {
+      BLO_read_data_invalidate(reader, "Corrupt .blend file, invalid custom data layer type");
+    }
 
     if (layer->flag & CD_FLAG_EXTERNAL) {
       layer->flag &= ~CD_FLAG_IN_MEMORY;
@@ -5005,6 +5013,26 @@ void CustomData_blend_read(BlendDataReader *reader, CustomData *data, const int 
   data->maxlayer = data->totlayer;
 
   CustomData_update_typemap(data);
+
+  /* Active layers are offsets from the first layer of their type, check they are in range to
+   * avoid out of bounds access with corrupt files. */
+  for (int first_index = 0; first_index < data->totlayer;) {
+    const int type = data->layers[first_index].type;
+    int layers_num = 1;
+    while (first_index + layers_num < data->totlayer &&
+           data->layers[first_index + layers_num].type == type)
+    {
+      layers_num++;
+    }
+    for (CustomDataLayer &layer : MutableSpan(data->layers + first_index, layers_num)) {
+      for (int *active : {&layer.active, &layer.active_rnd}) {
+        if (*active < 0 || *active >= layers_num) [[unlikely]] {
+          *active = 0;
+        }
+      }
+    }
+    first_index += layers_num;
+  }
 }
 
 /** \} */

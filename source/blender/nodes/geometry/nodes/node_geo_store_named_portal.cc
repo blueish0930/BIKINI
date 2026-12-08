@@ -263,8 +263,10 @@ static void register_store_named_portal()
   ntype.draw_buttons = node_layout;
   ntype.geometry_node_execute = store_named_portal_exec;
   ntype.get_extra_info = store_named_portal_extra_info;
-  bke::node_type_storage(ntype, "NodeGeometryPortal", node_free_standard_storage,
-                         node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeGeometryPortal",
+                         node_free_standard_storage<NodeGeometryPortal>,
+                         node_copy_standard_storage<NodeGeometryPortal>);
   bke::node_register_type(ntype);
   node_rna(ntype.rna_ext.srna, false);
 }
@@ -283,8 +285,10 @@ static void register_named_portal()
   ntype.draw_buttons = node_layout;
   ntype.geometry_node_execute = named_portal_fallback_exec;
   ntype.get_extra_info = named_portal_extra_info;
-  bke::node_type_storage(ntype, "NodeGeometryPortal", node_free_standard_storage,
-                         node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeGeometryPortal",
+                         node_free_standard_storage<NodeGeometryPortal>,
+                         node_copy_standard_storage<NodeGeometryPortal>);
   bke::node_register_type(ntype);
   node_rna(ntype.rna_ext.srna, true);
 }

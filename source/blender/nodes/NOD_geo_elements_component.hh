@@ -13,6 +13,7 @@
 #include <array>
 #include <optional>
 
+#include "BKE_armature_geometry.hh"
 #include "BKE_attribute.hh"
 #include "BKE_curves.hh"
 #include "BKE_geometry_set.hh"
@@ -24,23 +25,35 @@
 
 namespace blender::nodes {
 
-/** The supported components, in the order they are stored in and looked for. */
-inline constexpr std::array<bke::GeometryComponent::Type, 4> elements_component_types = {
+/** The supported components, in priority order (Mesh > Curve > Armature > PointCloud > Instance). */
+inline constexpr std::array<bke::GeometryComponent::Type, 5> elements_component_types = {
     bke::GeometryComponent::Type::Mesh,
     bke::GeometryComponent::Type::Curve,
+    bke::GeometryComponent::Type::Armature,
     bke::GeometryComponent::Type::PointCloud,
     bke::GeometryComponent::Type::Instance,
 };
 
-/** Index into #elements_component_types, -1 for a component that is not supported. */
+/**
+ * Stable storage slot in #NodeGeometrySelectElements::selections (preserves backward compatibility
+ * with existing files where Mesh=0, Curve=1, PointCloud=2, Instance=3, Armature=4).
+ */
 inline int elements_component_slot(const bke::GeometryComponent::Type type)
 {
-  for (const int i : IndexRange(elements_component_types.size())) {
-    if (elements_component_types[i] == type) {
-      return i;
-    }
+  switch (type) {
+    case bke::GeometryComponent::Type::Mesh:
+      return 0;
+    case bke::GeometryComponent::Type::Curve:
+      return 1;
+    case bke::GeometryComponent::Type::PointCloud:
+      return 2;
+    case bke::GeometryComponent::Type::Instance:
+      return 3;
+    case bke::GeometryComponent::Type::Armature:
+      return 4;
+    default:
+      return -1;
   }
-  return -1;
 }
 
 inline bool elements_component_supports_domain(const bke::GeometryComponent::Type type,
@@ -51,6 +64,8 @@ inline bool elements_component_supports_domain(const bke::GeometryComponent::Typ
       return ELEM(domain, bke::AttrDomain::Point, bke::AttrDomain::Edge, bke::AttrDomain::Face);
     case bke::GeometryComponent::Type::Curve:
       return ELEM(domain, bke::AttrDomain::Point, bke::AttrDomain::Curve);
+    case bke::GeometryComponent::Type::Armature:
+      return domain == bke::AttrDomain::Bone;
     case bke::GeometryComponent::Type::PointCloud:
       return domain == bke::AttrDomain::Point;
     case bke::GeometryComponent::Type::Instance:
@@ -67,11 +82,14 @@ inline bke::AttrDomain elements_component_sanitize_domain(const bke::GeometryCom
   if (elements_component_supports_domain(type, domain)) {
     return domain;
   }
+  if (type == bke::GeometryComponent::Type::Armature) {
+    return bke::AttrDomain::Bone;
+  }
   return type == bke::GeometryComponent::Type::Instance ? bke::AttrDomain::Instance :
                                                           bke::AttrDomain::Point;
 }
 
-/** Number of vertices, control points, points or instances. */
+/** Number of vertices, control points, bones, points or instances. */
 inline int elements_component_size(const bke::GeometrySet &geometry,
                                    const bke::GeometryComponent::Type type)
 {
@@ -80,6 +98,8 @@ inline int elements_component_size(const bke::GeometrySet &geometry,
       return geometry.has_mesh() ? geometry.get_mesh()->verts_num : 0;
     case bke::GeometryComponent::Type::Curve:
       return geometry.has_curves() ? geometry.get_curves()->geometry.point_num : 0;
+    case bke::GeometryComponent::Type::Armature:
+      return geometry.has_armature() ? geometry.get_armature()->bones_num() : 0;
     case bke::GeometryComponent::Type::PointCloud:
       return geometry.has_pointcloud() ? geometry.get_pointcloud()->totpoint : 0;
     case bke::GeometryComponent::Type::Instance:

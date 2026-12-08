@@ -192,7 +192,13 @@ void OneapiDevice::build_bvh(BVH *bvh, Progress &progress, bool refit)
       bvh_embree->build(progress, &stats, embree_device, true);
     }
 
-#    if RTC_VERSION >= 40302
+    const RTCError error_code = rtcGetDeviceError(embree_device);
+    if (error_code != RTC_ERROR_NONE && error_code != RTC_ERROR_CANCELLED) {
+      set_error(string_printf("Failed to build BVH for the GPU due to Embree library error (%s)",
+                              bvh_embree->get_error_string(error_code)));
+    }
+
+#    if RTC_VERSION >= 40302 && RTC_VERSION < 40400
     thread_scoped_lock lock(scene_data_mutex);
     all_embree_scenes.push_back(bvh_embree->scene);
 #    endif
@@ -203,9 +209,9 @@ void OneapiDevice::build_bvh(BVH *bvh, Progress &progress, bool refit)
 #    else
       embree_traversable = bvh_embree->scene;
 #    endif
-#    if RTC_VERSION >= 40302
+#    if RTC_VERSION >= 40302 && RTC_VERSION < 40400
       RTCError error_code = bvh_embree->offload_scenes_to_gpu(all_embree_scenes);
-      if (error_code != RTC_ERROR_NONE) {
+      if (error_code != RTC_ERROR_NONE && error_code != RTC_ERROR_CANCELLED) {
         set_error(
             string_printf("BVH failed to migrate to the GPU due to Embree library error (%s)",
                           bvh_embree->get_error_string(error_code)));
@@ -225,7 +231,7 @@ size_t OneapiDevice::get_free_mem() const
   size_t free_memory = 0;
 
   /* Estimate: Capacity - in use. */
-  const size_t resident_memory = stats.mem_used - map_host_used;
+  const size_t resident_memory = stats.mem_used.load() - map_host_used;
   if (resident_memory < max_memory_on_device_) {
     free_memory = max_memory_on_device_ - resident_memory;
   }

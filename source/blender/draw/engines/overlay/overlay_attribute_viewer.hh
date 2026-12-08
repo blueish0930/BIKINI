@@ -80,8 +80,9 @@ class AttributeViewer : Overlay {
     gsplat_sub_ = create_sub("gsplat",
                              res.shaders->attribute_viewer_gsplat.get(),
                              color_blend | non_mesh_depth);
+    /* Note: Legacy curve uses the same shader as mesh. */
     curve_sub_ = create_sub(
-        "curve", res.shaders->attribute_viewer_curve.get(), color_blend | non_mesh_depth);
+        "curve", res.shaders->attribute_viewer_mesh.get(), color_blend | non_mesh_depth);
     curves_sub_ = create_sub(
         "curves", res.shaders->attribute_viewer_curves.get(), color_blend | non_mesh_depth);
     instance_sub_ = create_sub(

@@ -913,9 +913,9 @@ static CurveSample sample_curve_by_factor(const bke::CurvesGeometry &curves,
     return out;
   }
 
-  curves.ensure_evaluated_lengths();
-  const Span<float> acc_lengths =
-      curves.evaluated_lengths_for_curve(c_idx, cyclic);
+  const Span<float> all_evaluated_lengths = curves.evaluated_lengths();
+  const Span<float> acc_lengths = bke::curves::evaluated_lengths_for_curve(
+      all_evaluated_lengths, curves.evaluated_points_by_curve(), c_idx, cyclic);
   const float total_len = acc_lengths.is_empty() ? 0.0f : acc_lengths.last();
   out.total_length = total_len;
 

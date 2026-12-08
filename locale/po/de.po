@@ -1,9 +1,9 @@
 
 msgid ""
 msgstr ""
-"Project-Id-Version: Blender 5.4.0 Alpha (b'023dcaed86e9')\n"
+"Project-Id-Version: Blender 5.4.0 Alpha (b'b7e0de734d8e')\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-16 11:03+0000\n"
+"POT-Creation-Date: 2026-12-07 10:03+0000\n"
 "PO-Revision-Date: 2026-08-25 20:13+0000\n"
 "Last-Translator: \"Mattis V.\" <mattis@users.noreply.translate.blender.org>\n"
 "Language-Team: German <https://translate.blender.org/projects/blender-ui/ui/de/>\n"
@@ -19276,8 +19276,84 @@ msgid "Material slot name"
 msgstr "Materialsteckplatzname"
 
 
+msgid "Metaball"
+msgstr "Metaball"
+
+
+msgid "Instances"
+msgstr "Instanzen"
+
+
+msgid "Show/Hide"
+msgstr "Zeigen/Verbergen"
+
+
+msgid "Read"
+msgstr "Lesen"
+
+
+msgid "Sample"
+msgstr "Beispiel"
+
+
+msgid "Names"
+msgstr "Namen"
+
+
 msgid "Write"
 msgstr "Schreiben"
+
+
+msgid "Primitives"
+msgstr "Grundkörper"
+
+
+msgid "Import"
+msgstr "Importieren"
+
+
+msgid "Clean Up"
+msgstr "Aufräumen"
+
+
+msgid "Stroke"
+msgstr "Pinselstrich"
+
+
+msgid "Math"
+msgstr "Mathe"
+
+
+msgid "UV"
+msgstr "UV"
+
+
+msgid "Pivot Point"
+msgstr "Drehpunkt"
+
+
+msgid "Snap"
+msgstr "Einrasten"
+
+
+msgid "Proportional Editing Falloff"
+msgstr "Proportionaler Bearbeitungsabfall"
+
+
+msgid "Mask Edit"
+msgstr "Maskenbearbeitung"
+
+
+msgid "Vertex Group Locks"
+msgstr "Punktgruppen sperren"
+
+
+msgid "Mirror"
+msgstr "Spiegeln"
+
+
+msgid "Local View"
+msgstr "Lokale Ansicht"
 
 
 msgid "Viewpoint"
@@ -19288,16 +19364,8 @@ msgid "Navigation"
 msgstr "Navigation"
 
 
-msgid "Primitives"
-msgstr "Grundkörper"
-
-
 msgid "Align View"
 msgstr "Ansicht ausrichten"
-
-
-msgid "Import"
-msgstr "Importieren"
 
 
 msgid "Align View to Active"
@@ -19328,32 +19396,24 @@ msgid "Select Loops"
 msgstr "Schleifen auswählen"
 
 
-msgid "Math"
-msgstr "Mathe"
+msgid "Linked"
+msgstr "Verknüpft"
 
 
-msgid "UV"
-msgstr "UV"
-
-
-msgid "Read"
-msgstr "Lesen"
-
-
-msgid "Sample"
-msgstr "Beispiel"
-
-
-msgid "Stroke"
-msgstr "Pinselstrich"
+msgid "Layout"
+msgstr "Layout"
 
 
 msgid "Assign Material"
 msgstr "Material zuweisen"
 
 
-msgid "Metaball"
-msgstr "Metaball"
+msgid "Keying"
+msgstr "Schlüsselbilder"
+
+
+msgid "Tracking"
+msgstr "Verfolgen"
 
 
 msgid "Light"
@@ -19388,14 +19448,6 @@ msgid "Quick Effects"
 msgstr "Schnelle Effekte"
 
 
-msgid "Show/Hide"
-msgstr "Zeigen/Verbergen"
-
-
-msgid "Clean Up"
-msgstr "Aufräumen"
-
-
 msgid "Asset"
 msgstr "Asset"
 
@@ -19408,20 +19460,8 @@ msgid "Convert"
 msgstr "Konvertieren"
 
 
-msgid "Linked"
-msgstr "Verknüpft"
-
-
-msgid "Layout"
-msgstr "Layout"
-
-
 msgid "Hooks"
 msgstr "Haken"
-
-
-msgid "Vertex Group Locks"
-msgstr "Punktgruppen sperren"
 
 
 msgid "Random Mask"
@@ -19434,18 +19474,6 @@ msgstr "Transformation löschen"
 
 msgid "In-Betweens"
 msgstr "Dazwischen"
-
-
-msgid "Keying"
-msgstr "Schlüsselbilder"
-
-
-msgid "Tracking"
-msgstr "Verfolgen"
-
-
-msgid "Names"
-msgstr "Namen"
 
 
 msgid "Toggle Bone Options"
@@ -19478,34 +19506,6 @@ msgstr "Sonderzeichen"
 
 msgid "Kerning"
 msgstr "Kerning"
-
-
-msgid "Pivot Point"
-msgstr "Drehpunkt"
-
-
-msgid "Snap"
-msgstr "Einrasten"
-
-
-msgid "Proportional Editing Falloff"
-msgstr "Proportionaler Bearbeitungsabfall"
-
-
-msgid "Mask Edit"
-msgstr "Maskenbearbeitung"
-
-
-msgid "Mirror"
-msgstr "Spiegeln"
-
-
-msgid "Instances"
-msgstr "Instanzen"
-
-
-msgid "Local View"
-msgstr "Lokale Ansicht"
 
 
 msgid "Assets"
@@ -34351,6 +34351,10 @@ msgid "New Collection"
 msgstr "Neue Sammlung"
 
 
+msgid "Rename"
+msgstr "Umbenennen"
+
+
 msgctxt "Operator"
 msgid "Deselect Objects"
 msgstr "Objekte abwählen"
@@ -34490,10 +34494,6 @@ msgstr "Unechten Benutzer hinzufügen"
 
 msgid "Clear Fake User"
 msgstr "Unechten Benutzer löschen"
-
-
-msgid "Rename"
-msgstr "Umbenennen"
 
 
 msgctxt "Operator"
@@ -38462,6 +38462,30 @@ msgid "Allow .blend file to execute scripts automatically, default available fro
 msgstr "Automatische Ausführung von Skripten in .blend-Datei erlauben, Standard verfügbar in Systemeinstellungen"
 
 
+msgid "Positive X axis"
+msgstr "Positive X Achse"
+
+
+msgid "Positive Y axis"
+msgstr "Positive Y Achse"
+
+
+msgid "Positive Z axis"
+msgstr "Positive ZAchse"
+
+
+msgid "Negative X axis"
+msgstr "Negative X Achse"
+
+
+msgid "Negative Y axis"
+msgstr "Negative Y Achse"
+
+
+msgid "Negative Z axis"
+msgstr "Negative Z Achse"
+
+
 msgctxt "Operator"
 msgid "Export to PDF"
 msgstr "Export zu PDF"
@@ -38527,30 +38551,6 @@ msgstr "Materialien exportieren"
 
 msgid "Export UVs"
 msgstr "UVs exportieren"
-
-
-msgid "Positive X axis"
-msgstr "Positive X Achse"
-
-
-msgid "Positive Y axis"
-msgstr "Positive Y Achse"
-
-
-msgid "Positive Z axis"
-msgstr "Positive ZAchse"
-
-
-msgid "Negative X axis"
-msgstr "Negative X Achse"
-
-
-msgid "Negative Y axis"
-msgstr "Negative Y Achse"
-
-
-msgid "Negative Z axis"
-msgstr "Negative Z Achse"
 
 
 msgid "Import OBJ groups as vertex groups"
@@ -39300,42 +39300,6 @@ msgid "Active Palette Color"
 msgstr "Aktive Farbpalette"
 
 
-msgid "Curve Edit Mode"
-msgstr "Kurven-Bearbeitungsmodus"
-
-
-msgid "Transform Orientations"
-msgstr "Transformationsausrichtung"
-
-
-msgid "Drawing Plane"
-msgstr "Malfläche"
-
-
-msgid "Guides"
-msgstr "Hilfslinien"
-
-
-msgid "Quad View"
-msgstr "Vierfenster-Ansicht"
-
-
-msgid "Onion Skin"
-msgstr "Zwiebelhaut"
-
-
-msgid "Stereoscopy"
-msgstr "Stereoskopie"
-
-
-msgid "Auto-Masking"
-msgstr "Automatisches Maskieren"
-
-
-msgid "VR"
-msgstr "VR"
-
-
 msgid "Active Tool"
 msgstr "Aktives Werkzeug"
 
@@ -39364,6 +39328,10 @@ msgid "Overlays"
 msgstr "Überlagerungen"
 
 
+msgid "Guides"
+msgstr "Hilfslinien"
+
+
 msgid "Motion Tracking"
 msgstr "Bewegungsverfolgung"
 
@@ -39374,6 +39342,38 @@ msgstr "Maschenbearbeitungsmodus"
 
 msgid "Measurement"
 msgstr "Messung"
+
+
+msgid "Curve Edit Mode"
+msgstr "Kurven-Bearbeitungsmodus"
+
+
+msgid "Transform Orientations"
+msgstr "Transformationsausrichtung"
+
+
+msgid "Drawing Plane"
+msgstr "Malfläche"
+
+
+msgid "Quad View"
+msgstr "Vierfenster-Ansicht"
+
+
+msgid "Onion Skin"
+msgstr "Zwiebelhaut"
+
+
+msgid "Stereoscopy"
+msgstr "Stereoskopie"
+
+
+msgid "Auto-Masking"
+msgstr "Automatisches Maskieren"
+
+
+msgid "VR"
+msgstr "VR"
 
 
 msgid "Chain Scaling"
@@ -46183,6 +46183,10 @@ msgid "Color balance modifier for sequence strip"
 msgstr "Farbbalance-Modifikator für Sequenzstreifen"
 
 
+msgid "Release"
+msgstr "Loslassen"
+
+
 msgid "RGB curves modifier for sequence strip"
 msgstr "RGB-Kurven-Modifikator für Sequenzstreifen"
 
@@ -48154,10 +48158,6 @@ msgstr "Haptische Dauer"
 
 msgid "Press"
 msgstr "Drücken"
-
-
-msgid "Release"
-msgstr "Loslassen"
 
 
 msgid "Operator Mode"
@@ -50963,8 +50963,8 @@ msgstr "Interpolationsmodus"
 
 
 msgctxt "Operator"
-msgid "Easing Mode"
-msgstr "Lockerungsmodus"
+msgid "Easing Type"
+msgstr "Lockerungstyp"
 
 
 msgid "Grease Pencil Objects"
@@ -51088,11 +51088,6 @@ msgid "Folders"
 msgstr "Ordner"
 
 
-msgctxt "Operator"
-msgid "Cleanup"
-msgstr "Aufräumen"
-
-
 msgid "Source List"
 msgstr "Quellliste"
 
@@ -51192,11 +51187,6 @@ msgstr "Asset Katalog:"
 
 msgid "Simple Name"
 msgstr "Einfacher Name"
-
-
-msgctxt "Operator"
-msgid "Easing Type"
-msgstr "Lockerungstyp"
 
 
 msgctxt "Operator"
@@ -51429,11 +51419,6 @@ msgstr "Vertikal Aufteilung"
 msgctxt "Operator"
 msgid "Sound"
 msgstr "Klang"
-
-
-msgctxt "Operator"
-msgid "Rename..."
-msgstr "Umbenennen..."
 
 
 msgctxt "Operator"
@@ -51691,6 +51676,11 @@ msgstr "Interaktiver Spiegel"
 msgctxt "Operator"
 msgid "Swap Data"
 msgstr "Tauschdaten"
+
+
+msgctxt "Operator"
+msgid "Rename..."
+msgstr "Umbenennen..."
 
 
 msgid "Raw"
@@ -53332,16 +53322,6 @@ msgstr "Scharfe Ecke"
 
 
 msgctxt "Operator"
-msgid "Delete Segment"
-msgstr "Segment löschen"
-
-
-msgctxt "Operator"
-msgid "Delete Point"
-msgstr "Punkt löschen"
-
-
-msgctxt "Operator"
 msgid "Previous Character"
 msgstr "Vorheriger Buchstabe"
 
@@ -53485,11 +53465,6 @@ msgstr "Kanten löschen"
 
 
 msgctxt "Operator"
-msgid "Bridge Faces"
-msgstr "Oberflächen überbrücken"
-
-
-msgctxt "Operator"
 msgid "Delete Faces"
 msgstr "Oberfläche löschen"
 
@@ -53546,11 +53521,6 @@ msgstr "Objektlage"
 msgctxt "Operator"
 msgid "Scale Radius"
 msgstr "Radius skalieren"
-
-
-msgctxt "Operator"
-msgid "DOF Distance (Pick)"
-msgstr "Flieh-Distanz (auswählen)"
 
 
 msgctxt "Operator"
@@ -55441,6 +55411,10 @@ msgid "Constructive modifier cannot be applied to multi-res data in sculpt mode"
 msgstr "Konstruktive Modifikatoren können nicht auf Mehrfach-Auflösungsdaten im Skulpturmodus angewandt werden"
 
 
+msgid "No frames to bake"
+msgstr "Keine Einzelbilder zum Backen"
+
+
 msgid "Modifier '%s' not in object '%s'"
 msgstr "Modifikator '%s' nicht in Objekt '%s'"
 
@@ -55543,10 +55517,6 @@ msgstr "Eckgruppe ist gesperrt"
 
 msgid "No active editable object"
 msgstr "Kein aktives editierbares Objekt"
-
-
-msgid "No frames to bake"
-msgstr "Keine Einzelbilder zum Backen"
 
 
 msgid "Bake failed: no Dynamic Paint modifier found"
@@ -57801,16 +57771,20 @@ msgid "Random Roughness"
 msgstr "Zufällige Rauheit"
 
 
+msgid "Transmission Depth"
+msgstr "Transmissionstiefe"
+
+
+msgid "Emission Color"
+msgstr "Emissionsfarbe"
+
+
 msgid "Subsurface IOR"
 msgstr "Oberfläche IOR"
 
 
 msgid "Anisotropic Rotation"
 msgstr "Anisotropische Rotation"
-
-
-msgid "Emission Color"
-msgstr "Emissionsfarbe"
 
 
 msgid "View Vector"
@@ -57915,10 +57889,6 @@ msgstr "Glanztiefe"
 
 msgid "Transparent Depth"
 msgstr "Transparenztiefe"
-
-
-msgid "Transmission Depth"
-msgstr "Transmissionstiefe"
 
 
 msgid "From Min"

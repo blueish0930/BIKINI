@@ -88,7 +88,7 @@ static void update(bNodeTree *ntree)
 }
 
 static bool image_node_tree_socket_type_valid(bke::bNodeTreeType * /*ntreetype*/,
-                                              bke::bNodeSocketType *socket_type)
+                                              const bke::bNodeSocketType *socket_type)
 {
   /* Virtual extend sockets (zone item "+") are SOCK_CUSTOM / NodeSocketVirtual. */
   if (socket_type->type == SOCK_CUSTOM) {

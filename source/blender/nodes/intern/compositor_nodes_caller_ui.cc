@@ -88,8 +88,7 @@ static void draw_property_for_socket(DrawGroupInputsContext &ctx,
   /* Use #ui::Layout::prop_search to draw pointer properties because #ui::Layout::prop would not
    * have enough information about what type of ID to select for editing the values. This is
    * because pointer IDProperties contain no information about their type. */
-  const bke::bNodeSocketType *typeinfo = socket.socket_typeinfo();
-  const eNodeSocketDatatype type = typeinfo ? typeinfo->type : SOCK_CUSTOM;
+  const eNodeSocketDatatype type = socket.socket_typeinfo().type;
 
   /* Check #composite_node_tree_socket_type_valid for which socket types are valid and should be
    * drawn. */
@@ -145,7 +144,7 @@ static void draw_property_for_socket(DrawGroupInputsContext &ctx,
       }
       else if (expanded) {
         /* Use a single space when the name is empty to work around a bug with expanded enums. Also
-         * see #ui_item_enum_expand_exec. */
+         * see #item_enum_expand_exec. */
         row.row(true).prop(socket_props_ptr,
                            "value",
                            ui::ITEM_R_EXPAND,
@@ -294,8 +293,7 @@ static Array<bool> find_automatic_inputs(const bNodeTree &tree,
   int floats_left = num_float_inputs;
   int colors_left = num_color_inputs;
   for (const int i : inputs.index_range()) {
-    const bke::bNodeSocketType *typeinfo = inputs[i]->socket_typeinfo();
-    const eNodeSocketDatatype socket_type = typeinfo ? typeinfo->type : SOCK_CUSTOM;
+    const eNodeSocketDatatype socket_type = inputs[i]->socket_typeinfo().type;
     if (floats_left > 0 && socket_type == SOCK_FLOAT) {
       supplied_inputs[i] = true;
       floats_left--;
@@ -340,8 +338,7 @@ static void draw_error_message(const bNodeTree &tree, ui::Layout &layout, const 
   const Span<const bNodeTreeInterfaceSocket *> interface_ouputs = tree.interface_outputs();
 
   if (interface_inputs.size() > 0) {
-    const bke::bNodeSocketType *typeinfo = interface_inputs[0]->socket_typeinfo();
-    const eNodeSocketDatatype socket_type = typeinfo ? typeinfo->type : SOCK_CUSTOM;
+    const eNodeSocketDatatype socket_type = interface_inputs[0]->socket_typeinfo().type;
     if (socket_type != SOCK_RGBA) {
       ui::Layout &row = layout.row(false);
       row.label(RPT_("The first node group input must have the Color type"), ICON_STATUS_ERROR);
@@ -355,8 +352,7 @@ static void draw_error_message(const bNodeTree &tree, ui::Layout &layout, const 
                 ICON_STATUS_ERROR);
     }
     else {
-      const bke::bNodeSocketType *typeinfo = interface_inputs[1]->socket_typeinfo();
-      const eNodeSocketDatatype socket_type = typeinfo ? typeinfo->type : SOCK_CUSTOM;
+      const eNodeSocketDatatype socket_type = interface_inputs[1]->socket_typeinfo().type;
       if (socket_type != SOCK_RGBA) {
         ui::Layout &row = layout.row(false);
         row.label(RPT_("The second node group input must have the Color type"), ICON_STATUS_ERROR);
@@ -369,8 +365,7 @@ static void draw_error_message(const bNodeTree &tree, ui::Layout &layout, const 
     row.label(RPT_("Node group must have an output"), ICON_STATUS_ERROR);
   }
   else {
-    const bke::bNodeSocketType *typeinfo = interface_ouputs[0]->socket_typeinfo();
-    const eNodeSocketDatatype socket_type = typeinfo ? typeinfo->type : SOCK_CUSTOM;
+    const eNodeSocketDatatype socket_type = interface_ouputs[0]->socket_typeinfo().type;
     if (socket_type != SOCK_RGBA) {
       ui::Layout &row = layout.row(false);
       row.label(RPT_("The first node group output must have the Color type"), ICON_STATUS_ERROR);
@@ -410,7 +405,11 @@ void draw_compositor_nodes_modifier_ui(const bContext &C,
     ctx.input_usages.reinitialize(tree.interface_inputs().size());
     ctx.output_usages.reinitialize(tree.interface_outputs().size());
     nodes::socket_usage_inference::infer_group_interface_inputs_usage(
-        tree, *ctx.properties_ptr, ctx.input_usages, ctx.output_usages);
+        ValueInferenceContext::CompositorStripModifier,
+        tree,
+        *ctx.properties_ptr,
+        ctx.input_usages,
+        ctx.output_usages);
     const Array<bool> supplied_inputs = find_automatic_inputs(tree, 0, is_mask_used ? 2 : 1);
     draw_interface_root_panel_content(
         ctx, layout, tree.tree_interface.root_panel, supplied_inputs);

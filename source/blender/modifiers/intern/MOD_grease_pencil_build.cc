@@ -111,11 +111,13 @@ static Array<int> point_counts_to_keep_concurrent(
   const OffsetIndices<int> points_by_curve = curves.points_by_curve();
   const VArray<bool> cyclic = curves.cyclic();
 
-  curves.ensure_evaluated_lengths();
+  const OffsetIndices<int> evaluated_points_by_curve = curves.evaluated_points_by_curve();
+  const Span<float> evaluated_lengths = curves.evaluated_lengths();
   float max_length = 0;
   for (const int stroke : curves.curves_range()) {
     const bool stroke_cyclic = cyclic[stroke];
-    const float len = curves.evaluated_length_total_for_curve(stroke, stroke_cyclic);
+    const float len = bke::curves::evaluated_length_total_for_curve(
+        evaluated_lengths, evaluated_points_by_curve, stroke, stroke_cyclic);
     max_length = math::max(max_length, len);
   }
 
@@ -128,7 +130,8 @@ static Array<int> point_counts_to_keep_concurrent(
 
   auto get_stroke_factor = [&](const float factor, const int index) {
     const bool stroke_cyclic = cyclic[index];
-    const float total_length = curves.evaluated_length_total_for_curve(index, stroke_cyclic);
+    const float total_length = bke::curves::evaluated_length_total_for_curve(
+        evaluated_lengths, evaluated_points_by_curve, index, stroke_cyclic);
     if (total_length == 0) {
       return factor > 0.5f ? 1.0f : 0.0f;
     }
@@ -798,8 +801,8 @@ static void panel_draw(const bContext *C, Panel *panel)
   PointerRNA ob_ptr;
   PointerRNA *ptr = modifier_panel_get_property_pointers(panel, &ob_ptr);
 
-  const GreasePencilBuildMode mode = GreasePencilBuildMode(RNA_enum_get(ptr, "mode"));
-  GreasePencilBuildTimeMode time_mode = GreasePencilBuildTimeMode(RNA_enum_get(ptr, "time_mode"));
+  const GreasePencilBuildMode mode = RNA_enum_get<GreasePencilBuildMode>(ptr, "mode");
+  GreasePencilBuildTimeMode time_mode = RNA_enum_get<GreasePencilBuildTimeMode>(ptr, "time_mode");
 
   layout.use_property_split_set(true);
 

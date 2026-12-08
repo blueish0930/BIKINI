@@ -1083,9 +1083,6 @@ bool WM_file_read(bContext *C,
     if (bfd != nullptr) {
       wm_file_read_pre(use_data, use_userdef);
 
-      /* Close any user-loaded fonts. */
-      BLF_reset_fonts();
-
       /* Put WM into a stable state for post-readfile processes (kill jobs, removes event handlers,
        * message bus, and so on). */
       BlendFileReadWMSetupData *wm_setup_data = wm_file_read_setup_wm_init(C, bmain, false);
@@ -3044,9 +3041,6 @@ static wmOperatorStatus wm_homefile_read_exec(bContext *C, wmOperator *op)
     }
   }
 
-  /* Close any user-loaded fonts. */
-  BLF_reset_fonts();
-
   char app_template_buf[sizeof(U.app_template)];
   const char *app_template;
   PropertyRNA *prop_app_template = RNA_struct_find_property(op->ptr, "app_template");
@@ -4463,7 +4457,7 @@ static wmOperatorStatus wm_clear_recent_files_invoke(bContext *C,
 
 static wmOperatorStatus wm_clear_recent_files_exec(bContext * /*C*/, wmOperator *op)
 {
-  ClearRecentInclude include = static_cast<ClearRecentInclude>(RNA_enum_get(op->ptr, "remove"));
+  ClearRecentInclude include = RNA_enum_get<ClearRecentInclude>(op->ptr, "remove");
 
   if (include == CLEAR_RECENT_ALL) {
     wm_history_files_free();
@@ -4520,7 +4514,7 @@ static wmOperatorStatus wm_clear_recent_projects_invoke(bContext *C,
 
 static wmOperatorStatus wm_clear_recent_projects_exec(bContext * /*C*/, wmOperator *op)
 {
-  const ClearRecentInclude include = ClearRecentInclude(RNA_enum_get(op->ptr, "remove"));
+  const ClearRecentInclude include = RNA_enum_get<ClearRecentInclude>(op->ptr, "remove");
   BKE_blender_project_recent_clear(include == CLEAR_RECENT_MISSING);
   return OPERATOR_FINISHED;
 }
@@ -4601,10 +4595,9 @@ static ui::Block *block_create_autorun_warning(bContext *C, ARegion *region, voi
 
   /* Measure strings to find the longest. */
   const uiStyle *style = ui::style_get_dpi();
-  ui::fontstyle_set(&style->widget);
-  int text_width = int(BLF_width(style->widget.uifont_id, title, BLF_DRAW_STR_DUMMY_MAX));
-  text_width = std::max(text_width,
-                        int(BLF_width(style->widget.uifont_id, message, BLF_DRAW_STR_DUMMY_MAX)));
+  const BLFStyle font_style = ui::fontstyle_blf(&style->widget);
+  int text_width = int(BLF_width(font_style, title));
+  text_width = std::max(text_width, int(BLF_width(font_style, message)));
 
   const int dialog_width = std::max(int(500.0f * UI_SCALE_FAC),
                                     text_width + int(style->columnspace * 2.5));

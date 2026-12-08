@@ -282,9 +282,9 @@ get_init_socket_fn(const bNodeTreeInterface &tree_interface,
     }
     const bNodeTreeInterfaceSocket &io_socket =
         node_interface::get_item_as<bNodeTreeInterfaceSocket>(*io_item);
-    bke::bNodeSocketType *typeinfo = io_socket.socket_typeinfo();
-    if (typeinfo && typeinfo->interface_init_socket) {
-      typeinfo->interface_init_socket(&ntree.id, &io_socket, &node, &socket, data_path);
+    const bke::bNodeSocketType &typeinfo = io_socket.socket_typeinfo();
+    if (typeinfo.interface_init_socket) {
+      typeinfo.interface_init_socket(&ntree.id, &io_socket, &node, &socket, data_path);
     }
   };
 }
@@ -658,8 +658,10 @@ void register_node_type_frame()
   ntype->nclass = NODE_CLASS_LAYOUT;
   ntype->enum_name_legacy = "FRAME";
   ntype->initfunc = node_frame_init;
-  bke::node_type_storage(
-      *ntype, "NodeFrame", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(*ntype,
+                         "NodeFrame",
+                         node_free_standard_storage<NodeFrame>,
+                         node_copy_standard_storage<NodeFrame>);
   ntype->default_width = bke::NodeWidth::_160;
   ntype->minwidth = 100;
   ntype->maxwidth = FLT_MAX;
@@ -732,7 +734,10 @@ void register_node_type_reroute()
   ntype->nclass = NODE_CLASS_LAYOUT;
   ntype->declare = node_reroute_declare;
   ntype->initfunc = node_reroute_init;
-  node_type_storage(*ntype, "NodeReroute", node_free_standard_storage, node_copy_standard_storage);
+  node_type_storage(*ntype,
+                    "NodeReroute",
+                    node_free_standard_storage<NodeReroute>,
+                    node_copy_standard_storage<NodeReroute>);
   ntype->poll_instance = node_reroute_poll_instance;
 
   bke::node_register_type(*ntype);
@@ -1065,8 +1070,10 @@ void register_node_type_implicit_conversion()
   ntype->labelfunc = node_implicit_conversion_label;
   ntype->draw_buttons = node_implicit_conversion_layout;
   ntype->initfunc = node_implicit_conversion_init;
-  node_type_storage(
-      *ntype, "NodeImplicitConversion", node_free_standard_storage, node_copy_standard_storage);
+  node_type_storage(*ntype,
+                    "NodeImplicitConversion",
+                    node_free_standard_storage<NodeImplicitConversion>,
+                    node_copy_standard_storage<NodeImplicitConversion>);
   ntype->poll_instance = node_implicit_conversion_poll_instance;
   ntype->geometry_node_execute = node_implicit_conversion_geo_exec;
   ntype->get_compositor_operation = node_implicit_conversion_compositor_operation;

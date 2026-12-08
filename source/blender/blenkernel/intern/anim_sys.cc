@@ -6,6 +6,7 @@
  * \ingroup bke
  */
 
+#include <algorithm>
 #include <cfloat>
 #include <cmath>
 #include <cstddef>
@@ -341,7 +342,7 @@ void BKE_keyingsets_blend_read_data(BlendDataReader *reader, ListBaseT<KeyingSet
 
 static bool is_fcurve_evaluatable(const FCurve *fcu)
 {
-  if (fcu->flag & (FCURVE_MUTED | FCURVE_DISABLED)) {
+  if (fcu->flag & FCURVE_MUTED) {
     return false;
   }
   if (fcu->grp != nullptr && (fcu->grp->flag & AGRP_MUTED)) {
@@ -626,7 +627,7 @@ static void animsys_evaluate_drivers(PointerRNA *ptr,
     bool ok = false;
 
     /* check if this driver's curve should be skipped */
-    if ((fcu.flag & (FCURVE_MUTED | FCURVE_DISABLED)) == 0) {
+    if ((fcu.flag & FCURVE_MUTED) == 0) {
       /* check if driver itself is tagged for recalculation */
       /* XXX driver recalc flag is not set yet by depsgraph! */
       if ((driver) && !(driver->flag & DRIVER_FLAG_INVALID)) {
@@ -1023,13 +1024,13 @@ static NlaEvalChannelSnapshot *nlaeval_snapshot_get(NlaEvalSnapshot *snapshot, i
 static void nlaeval_snapshot_ensure_size(NlaEvalSnapshot *snapshot, int size)
 {
   if (size > snapshot->size) {
-    snapshot->size *= 2;
-    CLAMP_MIN(snapshot->size, size);
-    CLAMP_MIN(snapshot->size, 16);
-
-    size_t byte_size = sizeof(*snapshot->channels) * snapshot->size;
-    snapshot->channels = static_cast<NlaEvalChannelSnapshot **>(
-        MEM_realloc_zeroed_id(snapshot->channels, byte_size, "NlaEvalSnapshot::channels"));
+    const int new_size = std::max({snapshot->size * 2, size, 16});
+    NlaEvalChannelSnapshot **channels = MEM_new_array_zeroed<NlaEvalChannelSnapshot *>(
+        new_size, "NlaEvalSnapshot::channels");
+    std::copy_n(snapshot->channels, snapshot->size, channels);
+    MEM_SAFE_DELETE(snapshot->channels);
+    snapshot->channels = channels;
+    snapshot->size = new_size;
   }
 }
 
@@ -3895,7 +3896,7 @@ void BKE_animsys_eval_driver(Depsgraph *depsgraph, ID *id, int driver_index, FCu
   PointerRNA id_ptr = RNA_id_pointer_create(id);
 
   /* check if this driver's curve should be skipped */
-  if ((fcu->flag & (FCURVE_MUTED | FCURVE_DISABLED)) == 0) {
+  if ((fcu->flag & FCURVE_MUTED) == 0) {
     /* check if driver itself is tagged for recalculation */
     /* XXX driver recalc flag is not set yet by depsgraph! */
     ChannelDriver *driver_orig = fcu_orig->driver;

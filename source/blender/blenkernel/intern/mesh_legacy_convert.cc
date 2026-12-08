@@ -10,6 +10,8 @@
 
 #define DNA_DEPRECATED_ALLOW
 
+#include <algorithm>
+
 #include "MEM_guardedalloc.h"
 
 #include "DNA_customdata_types.h"
@@ -1189,10 +1191,15 @@ static void mesh_tessface_calc(Mesh &mesh)
 
   /* Not essential but without this we store over-allocated memory in the #CustomData layers. */
   if (corner_tris_num != totface) [[likely]] {
-    mface = static_cast<MFace *>(
-        MEM_realloc_uninitialized(mface, sizeof(*mface) * size_t(totface)));
-    mface_to_poly_map = static_cast<int *>(MEM_realloc_uninitialized(
-        mface_to_poly_map, sizeof(*mface_to_poly_map) * size_t(totface)));
+    MFace *new_mface = MEM_new_array_uninitialized<MFace>(size_t(totface), __func__);
+    std::copy_n(mface, totface, new_mface);
+    MEM_delete(mface);
+    mface = new_mface;
+
+    int *new_mface_to_poly_map = MEM_new_array_uninitialized<int>(size_t(totface), __func__);
+    std::copy_n(mface_to_poly_map, totface, new_mface_to_poly_map);
+    MEM_delete(mface_to_poly_map);
+    mface_to_poly_map = new_mface_to_poly_map;
   }
 
   CustomData_add_layer_with_data(fdata_legacy, CD_MFACE, mface, totface, nullptr);
@@ -1329,9 +1336,6 @@ void BKE_mesh_legacy_face_set_to_generic(Mesh *mesh)
 
 static void move_face_map_data_to_attributes(Mesh *mesh)
 {
-  if (mesh->attributes().contains("face_maps")) {
-    return;
-  }
   int *data = nullptr;
   const ImplicitSharingInfo *sharing_info = nullptr;
   for (const int i : IndexRange(mesh->face_data.totlayer)) {
@@ -1349,12 +1353,6 @@ static void move_face_map_data_to_attributes(Mesh *mesh)
     return;
   }
 
-  CustomData_add_layer_named_with_data(
-      &mesh->face_data, CD_PROP_INT32, data, mesh->faces_num, "face_maps", sharing_info);
-  if (sharing_info != nullptr) {
-    sharing_info->remove_user_and_delete_if_last();
-  }
-
   MultiValueMap<int, int> groups;
   for (const int i : IndexRange(mesh->faces_num)) {
     if (data[i] == -1) {
@@ -1370,6 +1368,10 @@ static void move_face_map_data_to_attributes(Mesh *mesh)
         ".temp_face_map_" + std::to_string(item.key), bke::AttrDomain::Face);
     attribute.span.fill_indices(item.value.as_span(), true);
     attribute.finish();
+  }
+
+  if (sharing_info != nullptr) {
+    sharing_info->remove_user_and_delete_if_last();
   }
 }
 

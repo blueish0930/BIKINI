@@ -716,10 +716,16 @@ void CurvesEvalCache::ensure_attributes(CurvesModule &module,
         }
       }
       if(changed || !material_attribute_atlas) {
-        curves.ensure_can_interpolate_to_evaluated();
         const bool padded=curves.has_cyclic_curve();
         const OffsetIndices points=curves.points_by_curve();
         const OffsetIndices evaluated=curves.evaluated_points_by_curve();
+        const VArray<int8_t> curve_types = curves.curve_types();
+        const VArray<bool> cyclic = curves.cyclic();
+        const VArray<int> resolution = curves.resolution();
+        const Span<int> bezier_evaluated_offsets = curves.bezier_evaluated_offsets();
+        const Span<bke::curves::nurbs::BasisCache> nurbs_basis_caches = curves.nurbs_basis_caches();
+        const VArray<int8_t> nurbs_orders = curves.nurbs_orders();
+        const std::optional<Span<float>> nurbs_weights = curves.nurbs_weights();
         Vector<MaterialAttributeColumn> columns;
         for(const std::string &name:material_attr_used) {
           const bool matrix=bool(shader_attribute_request(name));
@@ -739,7 +745,17 @@ void CurvesEvalCache::ensure_attributes(CurvesModule &module,
                 const IndexRange range=evaluated[curve];
                 const int start=range.start()+(padded ? curve : 0);
                 auto dst=column.values.as_mutable_span().slice(start,range.size());
-                curves.interpolate_to_evaluated(curve,GSpan(src.slice(points[curve])),GMutableSpan(dst));
+                bke::curves::interpolate_to_evaluated(points,
+                                                      curve_types,
+                                                      cyclic,
+                                                      resolution,
+                                                      bezier_evaluated_offsets,
+                                                      nurbs_basis_caches,
+                                                      nurbs_orders,
+                                                      nurbs_weights,
+                                                      curve,
+                                                      GSpan(src.slice(points[curve])),
+                                                      GMutableSpan(dst));
                 if(padded && !dst.is_empty()){column.values[start+range.size()]=dst.first();}
               }
             }
@@ -810,8 +826,7 @@ void CurvesEvalCache::ensure_bezier(const bke::CurvesGeometry &curves)
   const Span<float3> right = curves.handle_positions_right().value_or(curves.positions());
   this->handles_positions_left_buf = gpu::VertBuf::from_span(left);
   this->handles_positions_right_buf = gpu::VertBuf::from_span(right);
-  this->bezier_offsets_buf = gpu::VertBuf::from_span(
-      curves.runtime->evaluated_offsets_cache.data().all_bezier_offsets.as_span());
+  this->bezier_offsets_buf = gpu::VertBuf::from_span(curves.bezier_evaluated_offsets());
 }
 
 void CurvesEvalCache::ensure_nurbs(const bke::CurvesGeometry &curves)
@@ -828,9 +843,7 @@ void CurvesEvalCache::ensure_nurbs(const bke::CurvesGeometry &curves)
     this->control_weights_buf = gpu::VertBuf::from_span(curves.nurbs_weights().value());
   }
 
-  curves.ensure_can_interpolate_to_evaluated();
-
-  const Span<BasisCache> nurbs_basis_cache = curves.runtime->nurbs_basis_cache.data();
+  const Span<BasisCache> nurbs_basis_cache = curves.nurbs_basis_caches();
 
   Vector<int> basis_cache_offset;
   Vector<uint32_t> basis_cache_packed;

@@ -531,8 +531,10 @@ static void finish_store_named_portal(bke::bNodeType &ntype)
   ntype.internally_linked_input = node_internally_linked_input;
   ntype.gpu_fn = node_gpu_store;
   ntype.get_compositor_operation = get_compositor_operation_store;
-  bke::node_type_storage(
-      ntype, "NodeGeometryPortal", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeGeometryPortal",
+                         node_free_standard_storage<NodeGeometryPortal>,
+                         node_copy_standard_storage<NodeGeometryPortal>);
   bke::node_register_type(ntype);
   node_rna(ntype.rna_ext.srna, false);
 }
@@ -551,8 +553,10 @@ static void finish_named_portal(bke::bNodeType &ntype)
   ntype.internally_linked_input = node_internally_linked_input;
   ntype.gpu_fn = node_gpu_get;
   ntype.get_compositor_operation = get_compositor_operation_store;
-  bke::node_type_storage(
-      ntype, "NodeGeometryPortal", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeGeometryPortal",
+                         node_free_standard_storage<NodeGeometryPortal>,
+                         node_copy_standard_storage<NodeGeometryPortal>);
   bke::node_register_type(ntype);
   node_rna(ntype.rna_ext.srna, true);
 }

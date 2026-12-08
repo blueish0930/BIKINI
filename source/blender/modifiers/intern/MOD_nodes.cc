@@ -446,6 +446,24 @@ static void update_system_properties(Main &bmain, Object &object, NodesModifierD
   PointerRNA properties_ptr = RNA_pointer_create_discrete(
       &object.id, RNA_NodesModifierProperties, &nmd);
   RNA_ensure_and_sync_system_properties(bmain, properties_ptr, *nmd.modifier.system_properties);
+
+  PointerRNA inputs_ptr = RNA_pointer_get(&properties_ptr, "inputs");
+  if (!inputs_ptr.data) {
+    return;
+  }
+
+  nmd.node_group->ensure_interface_cache();
+  for (const bNodeTreeInterfaceSocket *io_socket : nmd.node_group->interface_inputs()) {
+    const bke::bNodeSocketType &stype = io_socket->socket_typeinfo();
+    if (stype.update_props_on_interface_change__geometry_nodes) {
+      PointerRNA input_ptr = RNA_pointer_get(&inputs_ptr, io_socket->identifier);
+      if (!input_ptr.data) {
+        continue;
+      }
+      const bke::UpdatePropsOnInterfaceChangeParams params{*nmd.node_group, *io_socket, input_ptr};
+      stype.update_props_on_interface_change__geometry_nodes(params);
+    }
+  }
 }
 
 void MOD_nodes_update_interface(Main &bmain, Object *object, NodesModifierData *nmd)
@@ -2058,8 +2076,10 @@ static void add_missing_data_block_mappings(
 {
   const int old_num = bake.data_blocks_num;
   const int new_num = old_num + missing.size();
-  bake.data_blocks = reinterpret_cast<NodesModifierDataBlock *>(
-      MEM_realloc_zeroed(bake.data_blocks, sizeof(NodesModifierDataBlock) * new_num));
+  NodesModifierDataBlock *data_blocks = MEM_new_array<NodesModifierDataBlock>(new_num, __func__);
+  std::copy_n(bake.data_blocks, old_num, data_blocks);
+  MEM_delete(bake.data_blocks);
+  bake.data_blocks = data_blocks;
   for (const int i : missing.index_range()) {
     NodesModifierDataBlock &data_block = bake.data_blocks[old_num + i];
     const bke::bake::BakeDataBlockID &key = missing[i];
@@ -2686,11 +2706,11 @@ bool MOD_nodes_evaluate_recursive_call(Depsgraph &depsgraph,
     }
     else {
       const bNodeTreeInterfaceSocket &socket = *tree->interface_inputs()[i];
-      const bke::bNodeSocketType *typeinfo = socket.socket_typeinfo();
-      if (typeinfo == nullptr || typeinfo->get_geometry_nodes_cpp_value == nullptr) {
+      const bke::bNodeSocketType &typeinfo = socket.socket_typeinfo();
+      if (typeinfo.get_geometry_nodes_cpp_value == nullptr) {
         return false;
       }
-      value = typeinfo->get_geometry_nodes_cpp_value(socket.socket_data);
+      value = typeinfo.get_geometry_nodes_cpp_value(socket.socket_data);
     }
     param_inputs[function.inputs.main[i]] = &scope.construct<bke::SocketValueVariant>(
         std::move(value));
@@ -2818,8 +2838,8 @@ void NodesModifierUsageInferenceCache::ensure(const Object &object, const NodesM
   PointerRNA properties_ptr = RNA_pointer_get(&nmd_ptr, "properties");
 
   ResourceScope scope;
-  const Vector<nodes::InferenceValue> group_input_values =
-      nodes::get_geometry_nodes_input_inference_values(tree, properties_ptr, scope);
+  const Vector<nodes::InferenceValue> group_input_values = nodes::get_input_inference_values(
+      nodes::ValueInferenceContext::GeometryNodesModifier, tree, properties_ptr, scope);
 
   /* Compute the hash of the input values. This has to be done every time currently, because there
    * is no reliable callback yet that is called when any of the modifier properties changes. */
@@ -2832,7 +2852,7 @@ void NodesModifierUsageInferenceCache::ensure(const Object &object, const NodesM
     if (value.is_primitive_value()) {
       const void *value_ptr = value.get_primitive_ptr();
       const bNodeTreeInterfaceSocket &io_socket = *nmd.node_group->interface_inputs()[input_i];
-      const CPPType &base_type = *io_socket.socket_typeinfo()->base_cpp_type;
+      const CPPType &base_type = *io_socket.socket_typeinfo().base_cpp_type;
       uint64_t value_hash = base_type.hash_or_fallback(value_ptr, 0);
       XXH3_64bits_update(state, &value_hash, sizeof(value_hash));
     }

@@ -1,9 +1,9 @@
 
 msgid ""
 msgstr ""
-"Project-Id-Version: Blender 5.4.0 Alpha (b'023dcaed86e9')\n"
+"Project-Id-Version: Blender 5.4.0 Alpha (b'b7e0de734d8e')\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-16 11:03+0000\n"
+"POT-Creation-Date: 2026-12-07 10:03+0000\n"
 "PO-Revision-Date: 2026-03-19 19:12+0000\n"
 "Last-Translator: Tamás Máté <royalpython132@gmail.com>\n"
 "Language-Team: Hungarian <https://translate.blender.org/projects/blender-ui/ui/hu/>\n"
@@ -6582,6 +6582,34 @@ msgid "Use Material Mask"
 msgstr "Anyagmaszk használata"
 
 
+msgid "Metaball"
+msgstr "Meta test"
+
+
+msgid "Show/Hide"
+msgstr "Mutat/Rejt"
+
+
+msgid "Import"
+msgstr "Importálás"
+
+
+msgid "Clean Up"
+msgstr "Tisztítás"
+
+
+msgid "UV"
+msgstr "UV"
+
+
+msgid "Mirror"
+msgstr "Tükrözés"
+
+
+msgid "Local View"
+msgstr "Helyi nézet"
+
+
 msgid "Navigation"
 msgstr "Navigáció"
 
@@ -6590,16 +6618,12 @@ msgid "Align View"
 msgstr "Nézet igazítása"
 
 
-msgid "Import"
-msgstr "Importálás"
+msgid "Keying"
+msgstr "Kulcsozás"
 
 
-msgid "UV"
-msgstr "UV"
-
-
-msgid "Metaball"
-msgstr "Meta test"
+msgid "Tracking"
+msgstr "Követés"
 
 
 msgid "Light"
@@ -6622,32 +6646,8 @@ msgid "Track"
 msgstr "Nyom"
 
 
-msgid "Show/Hide"
-msgstr "Mutat/Rejt"
-
-
-msgid "Clean Up"
-msgstr "Tisztítás"
-
-
-msgid "Keying"
-msgstr "Kulcsozás"
-
-
-msgid "Tracking"
-msgstr "Követés"
-
-
 msgid "Merge"
 msgstr "Összefésülés"
-
-
-msgid "Mirror"
-msgstr "Tükrözés"
-
-
-msgid "Local View"
-msgstr "Helyi nézet"
 
 
 msgctxt "MovieClip"
@@ -14366,6 +14366,10 @@ msgid "Curves"
 msgstr "Görbék"
 
 
+msgid "Release"
+msgstr "Felengedés"
+
+
 msgid "Translate X"
 msgstr "Áthelyezés X (irányba)"
 
@@ -14820,10 +14824,6 @@ msgstr "Objektumok elnyelése a környezeti szín által, minnél távolabb vann
 
 msgid "Press"
 msgstr "Lenyomás"
-
-
-msgid "Release"
-msgstr "Felengedés"
 
 
 msgid "XR Data for Window Manager Event"
@@ -15421,11 +15421,6 @@ msgstr "Interpolációs mód"
 msgctxt "Operator"
 msgid "Slide"
 msgstr "Csúszás"
-
-
-msgctxt "Operator"
-msgid "Cleanup"
-msgstr "Tisztítás"
 
 
 msgid "Source List"

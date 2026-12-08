@@ -133,22 +133,13 @@ static bNode *find_single_selected_select_elements_node(bNodeTree &ntree)
  * preferred one is used when the geometry has it, otherwise the first one that has points.
  */
 static std::optional<bke::GeometryComponent::Type> pick_select_component(
-    const bke::GeometrySet &geometry, const NodeGeometrySelectElements &storage)
+    const bke::GeometrySet &geometry, const NodeGeometrySelectElements & /*storage*/)
 {
-  using ComponentType = bke::GeometryComponent::Type;
-  const ComponentType preferred = ComponentType(storage.component_type);
-  if (nodes::elements_component_size(geometry, preferred) > 0) {
-    return preferred;
-  }
-  if (bke::AttrDomain(storage.domain) == bke::AttrDomain::Point &&
-      ELEM(preferred, ComponentType::Mesh, ComponentType::Curve))
-  {
-    for (const ComponentType type :
-         {ComponentType::Mesh, ComponentType::Curve, ComponentType::PointCloud})
-    {
-      if (nodes::elements_component_size(geometry, type) > 0) {
-        return type;
-      }
+  /* Select Elements accepts only a single geometry component at a time, chosen strictly by
+   * priority: Mesh > Curve > Armature > PointCloud > Instance. */
+  for (const bke::GeometryComponent::Type type : nodes::elements_component_types) {
+    if (nodes::elements_component_size(geometry, type) > 0) {
+      return type;
     }
   }
   return std::nullopt;
@@ -193,13 +184,11 @@ static bool commit_to_node_from_bridge(bContext *C)
   }
 
   nodes::select_elements_set_indices(*node, component_type, domain, indices);
-  /* The mode of the node follows the 1/2/3 shortcuts of a mesh session. */
+  /* Keep the node's mode synced with the edited component and domain (e.g. 1/2/3 on mesh, or
+   * auto-picked Armature/Curve/PointCloud). */
   NodeGeometrySelectElements &storage = *static_cast<NodeGeometrySelectElements *>(node->storage);
-  if (component_type == bke::GeometryComponent::Type::Mesh &&
-      storage.component_type == int8_t(component_type))
-  {
-    storage.domain = int8_t(domain);
-  }
+  storage.component_type = int8_t(component_type);
+  storage.domain = int8_t(domain);
 
   Main *bmain = CTX_data_main(C);
   if (!bmain) {
@@ -319,6 +308,11 @@ static wmOperatorStatus select_elements_edit_invoke(bContext *C,
     WM_global_report(RPT_INFO,
                      "Select Elements: selection only (gizmos off). "
                      "Mesh select tools · 1/2/3 domain · Esc/Enter/Tab confirm");
+  }
+  else if (*component_type == bke::GeometryComponent::Type::Armature) {
+    WM_global_report(RPT_INFO,
+                     "Select Elements: Pose Mode bone selection (gizmos off). "
+                     "Esc/Enter/Tab confirm");
   }
   else {
     WM_global_report(RPT_INFO,

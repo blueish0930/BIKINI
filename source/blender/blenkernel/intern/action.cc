@@ -255,7 +255,8 @@ static void action_foreach_id(ID *id, LibraryForeachIDData *data)
    * NOTE: early-returns by BKE_LIB_FOREACHID_PROCESS_... macros are forbidden in non-readonly
    * cases (see #IDWALK_RET_STOP_ITER documentation). */
 
-  constexpr LibraryForeachIDCallbackFlag idwalk_flags = IDWALK_CB_NEVER_SELF | IDWALK_CB_LOOPBACK;
+  constexpr LibraryForeachIDCallbackFlag idwalk_flags = IDWALK_CB_NEVER_SELF | IDWALK_CB_LOOPBACK |
+                                                        IDWALK_CB_DIRECT_WEAK_LINK;
 
   /* Note that `bmain` can be `nullptr`. An example is in
    * `deg_eval_copy_on_write.cc`, function `deg_expand_eval_copy_datablock`. */
@@ -270,17 +271,36 @@ static void action_foreach_id(ID *id, LibraryForeachIDData *data)
   const bool slot_user_cache_is_known_clean = bmain && !bmain->is_action_slot_to_id_map_dirty;
 
   if (slot_user_cache_is_known_clean) {
+#ifndef NDEBUG
+    /* IDWALK_NO_ORIG_POINTERS_ACCESS should only be set when reading from blend files, and at that
+     * time the is_action_slot_to_id_map_dirty flag should be set already. */
+    const bool may_access_pointers = (BKE_lib_query_foreachid_process_flags_get(data) &
+                                      IDWALK_NO_ORIG_POINTERS_ACCESS) == 0;
+    BLI_assert(may_access_pointers);
+#endif
+
     bool should_invalidate = false;
     for (animrig::Slot *slot : action.slots()) {
       for (ID *&slot_user : slot->runtime_users()) {
         ID *const old_pointer = slot_user;
-        BKE_LIB_FOREACHID_PROCESS_ID(data, slot_user, idwalk_flags);
+
+        const bool is_embedded = (id->flag & ID_FLAG_EMBEDDED_DATA);
+        BKE_LIB_FOREACHID_PROCESS_ID(data,
+                                     slot_user,
+                                     is_embedded ? idwalk_flags | IDWALK_CB_EMBEDDED_NOT_OWNING :
+                                                   idwalk_flags);
+
         /* If slot_user changed, the cache should be invalidated. Not all pointer changes are
          * semantically correct for our use. For example, when ID-remapping is used to replace
          * MECube with MESuzanne. If MECube is animated by some slot before the remap, it will
          * remain animated by that slot after the remap, even when all `object->data` pointers now
          * reference MESuzanne instead. */
         should_invalidate |= (slot_user != old_pointer);
+      }
+      for (ID *&slot_owner : slot->runtime_owners()) {
+        ID *const old_pointer = slot_owner;
+        BKE_LIB_FOREACHID_PROCESS_ID(data, slot_owner, idwalk_flags);
+        should_invalidate |= (slot_owner != old_pointer);
       }
     }
 
@@ -705,8 +725,8 @@ static void action_blend_read_data(BlendDataReader *reader, ID *id)
     BKE_fcurve_blend_read_data_listbase(reader, &action.curves);
 
     for (bActionGroup &agrp : action.groups) {
-      BLO_read_struct(reader, FCurve, &agrp.channels.first_);
-      BLO_read_struct(reader, FCurve, &agrp.channels.last_);
+      BLO_read_struct_multi_users(reader, FCurve, &agrp.channels.first_);
+      BLO_read_struct_multi_users(reader, FCurve, &agrp.channels.last_);
     }
   }
 
@@ -760,6 +780,7 @@ IDTypeInfo IDType_ID_AC = {
     .init_data = bke::action_init_data,
     .copy_data = bke::action_copy_data,
     .free_data = bke::action_free_data,
+    .sanitize_data = nullptr,
     .make_local = nullptr,
     .foreach_id = bke::action_foreach_id,
     .foreach_cache = nullptr,
@@ -767,6 +788,7 @@ IDTypeInfo IDType_ID_AC = {
     .foreach_working_space_color = nullptr,
     .foreach_asset_weak_reference = nullptr,
     .owner_pointer_get = nullptr,
+    .foreach_embedded_id = nullptr,
 
     .blend_write = bke::action_blend_write,
     .blend_read_data = bke::action_blend_read_data,
@@ -1952,12 +1974,12 @@ void BKE_pose_blend_read_data(BlendDataReader *reader, ID *id_owner, bPose *pose
     BKE_pose_channel_runtime_reset(&pchan.runtime);
     BKE_pose_channel_session_uid_generate(&pchan);
 
-    BLO_read_struct(reader, bPoseChannel, &pchan.parent);
-    BLO_read_struct(reader, bPoseChannel, &pchan.child);
-    BLO_read_struct(reader, bPoseChannel, &pchan.custom_tx);
+    BLO_read_struct_multi_users(reader, bPoseChannel, &pchan.parent);
+    BLO_read_struct_multi_users(reader, bPoseChannel, &pchan.child);
+    BLO_read_struct_multi_users(reader, bPoseChannel, &pchan.custom_tx);
 
-    BLO_read_struct(reader, bPoseChannel, &pchan.bbone_prev);
-    BLO_read_struct(reader, bPoseChannel, &pchan.bbone_next);
+    BLO_read_struct_multi_users(reader, bPoseChannel, &pchan.bbone_prev);
+    BLO_read_struct_multi_users(reader, bPoseChannel, &pchan.bbone_next);
 
     BKE_constraint_blend_read_data(reader, id_owner, &pchan.constraints);
 

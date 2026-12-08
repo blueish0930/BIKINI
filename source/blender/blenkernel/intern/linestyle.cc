@@ -728,6 +728,7 @@ IDTypeInfo IDType_ID_LS = {
     .init_data = linestyle_init_data,
     .copy_data = linestyle_copy_data,
     .free_data = linestyle_free_data,
+    .sanitize_data = nullptr,
     .make_local = nullptr,
     .foreach_id = linestyle_foreach_id,
     .foreach_cache = nullptr,
@@ -735,6 +736,7 @@ IDTypeInfo IDType_ID_LS = {
     .foreach_working_space_color = linestyle_foreach_working_space_color,
     .foreach_asset_weak_reference = nullptr,
     .owner_pointer_get = nullptr,
+    .foreach_embedded_id = bke::node_tree_foreach_embedded_id,
 
     .blend_write = linestyle_blend_write,
     .blend_read_data = linestyle_blend_read_data,

@@ -408,8 +408,8 @@ static void node_register()
   ntype.get_compositor_operation = compositor::get_pass_through_matching_sockets_operation;
   bke::node_type_storage(ntype,
                          "NodeGeometrySimulationInput",
-                         node_free_standard_storage,
-                         node_copy_standard_storage);
+                         node_free_standard_storage<NodeGeometrySimulationInput>,
+                         node_copy_standard_storage<NodeGeometrySimulationInput>);
   bke::node_register_type(ntype);
 }
 NOD_REGISTER_NODE(node_register)

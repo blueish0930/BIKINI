@@ -113,7 +113,6 @@ static void lazy_function_interface_from_node(const bNode &node,
                                               Vector<lf::Output> &r_outputs,
                                               MutableSpan<int> r_lf_index_by_bsocket)
 {
-  const bool is_muted = node.is_muted();
   const lf::ValueUsage input_usage = lf::ValueUsage::Used;
   for (const bNodeSocket *socket : node.input_sockets()) {
     if (!socket->is_available()) {
@@ -122,15 +121,8 @@ static void lazy_function_interface_from_node(const bNode &node,
     if (!socket->typeinfo->geometry_nodes_default_value) {
       continue;
     }
-    const CPPType *type;
-    if (socket->is_multi_input() && !is_muted) {
-      type = &CPPType::get<GeoNodesMultiInput<SocketValueVariant>>();
-    }
-    else {
-      type = &CPPType::get<SocketValueVariant>();
-    }
     r_lf_index_by_bsocket[socket->index_in_tree()] = r_inputs.append_and_get_index_as(
-        socket->name, *type, input_usage);
+        socket->name, CPPType::get<SocketValueVariant>(), input_usage);
   }
   for (const bNodeSocket *socket : node.output_sockets()) {
     if (!socket->is_available()) {
@@ -261,9 +253,7 @@ class LazyFunctionForGeometryNode : public LazyFunction {
     /* Bake-style cache hits skip requesting these, so the executor must not pull them eagerly. */
     const auto make_data_inputs_maybe = [&]() {
       for (lf::Input &input : inputs_) {
-        if (input.type == &CPPType::get<SocketValueVariant>() ||
-            input.type == &CPPType::get<GeoNodesMultiInput<SocketValueVariant>>())
-        {
+        if (input.type == &CPPType::get<SocketValueVariant>()) {
           input.usage = lf::ValueUsage::Maybe;
         }
       }
@@ -534,17 +524,22 @@ class LazyFunctionForMultiInput : public LazyFunction {
       inputs_.append({"Input", CPPType::get<SocketValueVariant>()});
       this->links.append(link);
     }
-    outputs_.append({"Output", CPPType::get<GeoNodesMultiInput<SocketValueVariant>>()});
+    outputs_.append({"Output", CPPType::get<SocketValueVariant>()});
   }
 
   void execute_impl(lf::Params &params, const lf::Context & /*context*/) const override
   {
-    void *output_ptr = params.get_output_data_ptr(0);
-    auto &values = *new (output_ptr) GeoNodesMultiInput<SocketValueVariant>();
-    for (const int i : inputs_.index_range()) {
-      values.values.append(params.extract_input<SocketValueVariant>(i));
+    const int inputs_num = inputs_.size();
+    if (inputs_num == 0) {
+      params.set_output(0, SocketValueVariant::from(GListPtr{}));
+      return;
     }
-    params.output_set(0);
+
+    Array<SocketValueVariant> values(inputs_num);
+    for (const int i : IndexRange(inputs_num)) {
+      values[i] = params.extract_input<SocketValueVariant>(i);
+    }
+    params.set_output(0, SocketValueVariant::from(GList::from_container(std::move(values))));
   }
 };
 
@@ -2235,9 +2230,7 @@ class LazyFunctionForGroupNode : public LazyFunction {
 
     /* Cache hits skip requesting group inputs so unchanged upstream (and the group body) can freeze. */
     for (lf::Input &input : inputs_) {
-      if (input.type == &CPPType::get<SocketValueVariant>() ||
-          input.type == &CPPType::get<GeoNodesMultiInput<SocketValueVariant>>())
-      {
+      if (input.type == &CPPType::get<SocketValueVariant>()) {
         input.usage = lf::ValueUsage::Maybe;
       }
     }
@@ -4374,11 +4367,11 @@ struct GeometryNodesLazyFunctionBuilder {
   void build_fallback_group_outputs(lf::Graph &lf_graph)
   {
     for (const bNodeTreeInterfaceSocket *interface_output : btree_.interface_outputs()) {
-      const bke::bNodeSocketType *typeinfo = interface_output->socket_typeinfo();
+      const bke::bNodeSocketType &typeinfo = interface_output->socket_typeinfo();
       lf::GraphOutputSocket &lf_socket = lf_graph.add_output(CPPType::get<SocketValueVariant>(),
                                                              interface_output->name());
-      if (typeinfo != nullptr && typeinfo->geometry_nodes_default_value != nullptr) {
-        lf_socket.set_default_value(typeinfo->geometry_nodes_default_value);
+      if (typeinfo.geometry_nodes_default_value != nullptr) {
+        lf_socket.set_default_value(typeinfo.geometry_nodes_default_value);
       }
       standard_group_output_sockets_.append(&lf_socket);
     }
@@ -6277,16 +6270,22 @@ ensure_geometry_nodes_lazy_function_graph_impl(const bNodeTree &btree)
     }
   }
   for (const bNodeTreeInterfaceSocket *interface_bsocket : btree.interface_inputs()) {
-    const bke::bNodeSocketType *typeinfo = interface_bsocket->socket_typeinfo();
+    const bke::bNodeSocketType &typeinfo = interface_bsocket->socket_typeinfo();
     /* Color Ramp and Curve have no geometry-field default. They stay on the socket
      * and must not drop the whole group graph. */
-    if (typeinfo == nullptr || typeinfo == &bke::NodeSocketTypeUndefined) {
+    if (&typeinfo == &bke::NodeSocketTypeUndefined ||
+        (!typeinfo.geometry_nodes_default_value &&
+         !ELEM(typeinfo.type, SOCK_COLOR_RAMP, SOCK_CURVE)))
+    {
       return nullptr;
     }
   }
   for (const bNodeTreeInterfaceSocket *interface_bsocket : btree.interface_outputs()) {
-    const bke::bNodeSocketType *typeinfo = interface_bsocket->socket_typeinfo();
-    if (typeinfo == nullptr || typeinfo == &bke::NodeSocketTypeUndefined) {
+    const bke::bNodeSocketType &typeinfo = interface_bsocket->socket_typeinfo();
+    if (&typeinfo == &bke::NodeSocketTypeUndefined ||
+        (!typeinfo.geometry_nodes_default_value &&
+         !ELEM(typeinfo.type, SOCK_COLOR_RAMP, SOCK_CURVE)))
+    {
       return nullptr;
     }
   }

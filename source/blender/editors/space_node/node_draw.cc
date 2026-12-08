@@ -4081,7 +4081,7 @@ static void node_draw_task_overlay(const TreeDrawContext &tree_draw_ctx,
     return;
   }
 
-  const int fontid = ui::style_get()->widget.uifont_id;
+  BLFStyle style = ui::fontstyle_blf(&ui::style_get()->widget);
   const float aspect = std::max(snode.runtime->aspect, 1e-4f);
 
   /* 4. Houdini TOPs-style work-item tray along bottom edge for batch zones. */
@@ -4163,31 +4163,26 @@ static void node_draw_task_overlay(const TreeDrawContext &tree_draw_ctx,
       summary += fmt::format(" \u00b7 +{}", tray.hidden_count);
     }
 
-    BLF_enable(fontid, BLF_ASPECT);
-    BLF_aspect(fontid, aspect, aspect, 1.0f);
-    BLF_size(fontid, 9.5f * UI_SCALE_FAC / aspect);
-    const float sum_col[4] = {
+    style.size = 9.5f * UI_SCALE_FAC / aspect;
+    BLFDrawParams params;
+    params.aspect = float3(aspect, aspect, 1.0f);
+    params.color = float4(
         tray.failed_count > 0 ? 1.00f : 0.78f,
         tray.failed_count > 0 ? 0.45f : 0.82f,
         tray.failed_count > 0 ? 0.45f : 0.87f,
-        0.92f,
-    };
-    BLF_color4fv(fontid, sum_col);
-    BLF_position(fontid,
-                 tray.tray_rect.xmin + 8.0f * UI_SCALE_FAC,
-                 tray.tray_rect.ymin + 5.0f * UI_SCALE_FAC,
-                 0.0f);
-    BLF_draw(fontid, summary.c_str(), summary.size());
-    BLF_disable(fontid, BLF_ASPECT);
+        0.92f);
+    params.position = float3(
+        tray.tray_rect.xmin + 8.0f * UI_SCALE_FAC,
+        tray.tray_rect.ymin + 5.0f * UI_SCALE_FAC,
+        0.0f);
+    BLF_draw(style, params, summary);
   }
 
   /* 5. Error caption below FAILED node (timings are drawn natively via node_get_extra_info). */
   const bool draw_error = (status == TASK_NODE_STATUS_FAILED) &&
                           !node.runtime->task_message.empty();
   if (draw_error) {
-    BLF_enable(fontid, BLF_ASPECT);
-    BLF_aspect(fontid, aspect, aspect, 1.0f);
-    BLF_size(fontid, 10.0f * UI_SCALE_FAC / aspect);
+    style.size = 10.0f * UI_SCALE_FAC / aspect;
 
     std::string msg;
     msg.reserve(std::min<size_t>(node.runtime->task_message.size(), 56));
@@ -4203,14 +4198,14 @@ static void node_draw_task_overlay(const TreeDrawContext &tree_draw_ctx,
         break;
       }
     }
-    const float err_col[4] = {1.00f, 0.36f, 0.36f, 1.00f};
-    BLF_color4fv(fontid, err_col);
-    BLF_position(fontid,
-                 rct.xmin + 2.0f * UI_SCALE_FAC,
-                 rct.ymin - 13.0f * UI_SCALE_FAC - bottom_caption_offset,
-                 0.0f);
-    BLF_draw(fontid, msg.c_str(), msg.size());
-    BLF_disable(fontid, BLF_ASPECT);
+    BLFDrawParams params;
+    params.aspect = float3(aspect, aspect, 1.0f);
+    params.color = float4(1.00f, 0.36f, 0.36f, 1.00f);
+    params.position = float3(
+        rct.xmin + 2.0f * UI_SCALE_FAC,
+        rct.ymin - 13.0f * UI_SCALE_FAC - bottom_caption_offset,
+        0.0f);
+    BLF_draw(style, params, msg);
     bottom_caption_offset += 16.0f * UI_SCALE_FAC;
   }
 
@@ -5257,17 +5252,16 @@ static void node_frame_get_label_color(const float bgcolor[4], uchar r_color[3])
 
 static void frame_node_draw_label(const bNode &node, const SpaceNode &snode)
 {
-  /* XXX font id is crap design */
-  const int fontid = ui::style_get()->widget.uifont_id;
+  BLFStyle style = ui::fontstyle_blf(&ui::style_get()->widget);
+  BLFDrawParams params;
   const NodeFrame *data = static_cast<const NodeFrame *>(node.storage);
 
-  /* Setting BLF_aspect() and then counter-scaling by aspect in BLF_size() has no effect on the
+  /* Setting the aspect and then counter-scaling by aspect in the size has no effect on the
    * rendered text size, because the two adjustments cancel each other out. But, using aspect
    * renders the text at higher resolution, which sharpens the rasterization of the text. */
   const float aspect = snode.runtime->aspect;
-  BLF_enable(fontid, BLF_ASPECT);
-  BLF_aspect(fontid, aspect, aspect, 1.0f);
-  BLF_size(fontid, data->label_size * UI_SCALE_FAC / aspect);
+  params.aspect = float3(aspect, aspect, 1.0f);
+  style.size = data->label_size * UI_SCALE_FAC / aspect;
 
   const FrameNodeLayout frame_layout = frame_node_layout(node);
 
@@ -5278,9 +5272,9 @@ static void frame_node_draw_label(const bNode &node, const SpaceNode &snode)
   /* The Text color changes according to background color. */
   uchar text_color[3];
   node_frame_get_label_color(bgcolor, text_color);
-  BLF_color3ubv(fontid, text_color);
+  rgb_uchar_to_float(params.color, text_color);
 
-  const float label_width = BLF_width(fontid, node.label, strlen(node.label));
+  const float label_width = BLF_width(style, node.label) * aspect;
 
   const rctf &rct = node.runtime->draw_bounds;
   const float label_x = BLI_rctf_cent_x(&rct) - (0.5f * label_width);
@@ -5288,14 +5282,14 @@ static void frame_node_draw_label(const bNode &node, const SpaceNode &snode)
 
   /* Label. */
   if (frame_layout.has_label) {
-    BLF_position(fontid, label_x, label_y, 0);
-    BLF_draw(fontid, node.label, strlen(node.label));
+    params.position = float3(label_x, label_y, 0);
+    BLF_draw(style, params, node.label);
   }
 
   /* Draw text body. */
   if (node.id) {
     const Text *text = id_cast<const Text *>(node.id);
-    const float line_spacing = BLF_height_max(fontid) * aspect;
+    const float line_spacing = BLF_metrics(style).line_height * aspect;
     const float line_width = (BLI_rctf_size_x(&rct) - 2 * frame_layout.margin) / aspect;
 
     const float x = rct.xmin + frame_layout.margin;
@@ -5304,16 +5298,17 @@ static void frame_node_draw_label(const bNode &node, const SpaceNode &snode)
 
     const int y_min = rct.ymin + frame_layout.margin;
 
-    BLF_enable(fontid, BLF_CLIPPING | BLF_WORD_WRAP);
-    BLF_clipping(fontid, rct.xmin, rct.ymin + frame_layout.margin, rct.xmax, rct.ymax);
+    params.clip_rect = rcti{
+        int(rct.xmin), int(rct.xmax), int(rct.ymin + frame_layout.margin), int(rct.ymax)};
 
-    BLF_wordwrap(fontid, line_width);
+    style.flags |= BLF_WORD_WRAP;
+    style.wrap_width = int(line_width);
 
     for (const TextLine &line : text->lines) {
       if (line.line[0]) {
-        BLF_position(fontid, x, y, 0);
+        params.position = float3(x, y, 0);
         ResultBLF info;
-        BLF_draw(fontid, line.line, line.len, &info);
+        BLF_draw(style, params, StringRef(line.line, line.len), &info);
         y -= line_spacing * info.lines;
       }
       else {
@@ -5323,11 +5318,7 @@ static void frame_node_draw_label(const bNode &node, const SpaceNode &snode)
         break;
       }
     }
-
-    BLF_disable(fontid, BLF_CLIPPING | BLF_WORD_WRAP);
   }
-
-  BLF_disable(fontid, BLF_ASPECT);
 }
 
 static void frame_node_draw_background(const ARegion &region,
@@ -6617,20 +6608,21 @@ static void draw_node_coordinate_overlay(ARegion &region, const SpaceNode &snode
   GPU_matrix_push_projection();
   wmOrtho2_region_pixelspace(&region);
 
-  const int font_id = BLF_set_default();
+  const BLFStyle style = BLF_default_style();
+  BLFDrawParams params;
   float text_color[4];
   ui::theme::get_color_4fv(TH_TEXT, text_color);
   text_color[3] *= math::clamp(overlay_alpha * 1.25f, 0.0f, 1.0f);
-  BLF_color4fv(font_id, text_color);
+  params.color = float4(text_color);
 
   float shadow_color[4];
   ui::theme::get_color_4fv(TH_BACK, shadow_color);
   shadow_color[3] = text_color[3];
-  BLF_enable(font_id, BLF_SHADOW);
-  BLF_shadow_offset(font_id, 0, 0);
-  BLF_shadow(font_id, FontShadowType::Outline, shadow_color);
+  params.shadow = FontShadowType::Outline;
+  params.shadow_offset = int2(0);
+  params.shadow_color = float4(shadow_color);
 
-  const float font_h = BLF_height(font_id, "0", 1);
+  const float font_h = BLF_height(style, "0");
   const float pad = 4.0f * UI_SCALE_FAC;
   const float vis_xmin = float(vis->xmin);
   const float vis_xmax = float(vis->xmax);
@@ -6665,7 +6657,7 @@ static void draw_node_coordinate_overlay(ARegion &region, const SpaceNode &snode
     const float view_x = float(i) * step_view;
     const float region_x = ui::view2d_view_to_region_x(&v2d, view_x);
     node_coord_format_label(float(i) * step_node, text, sizeof(text));
-    const float text_w = BLF_width(font_id, text, strlen(text));
+    const float text_w = BLF_width(style, text);
     const float draw_x = region_x - std::trunc(text_w * 0.5f);
     if (draw_x + text_w < vis_xmin + pad || draw_x > vis_xmax - pad) {
       continue;
@@ -6673,7 +6665,8 @@ static void draw_node_coordinate_overlay(ARegion &region, const SpaceNode &snode
     if (draw_x < y_column_right && x_label_y < vis_ymin + font_h + pad * 3.0f) {
       continue;
     }
-    BLF_draw_default(draw_x, x_label_y, 0.0f, text, sizeof(text));
+    params.position = float3(draw_x, x_label_y, 0.0f);
+    BLF_draw(style, params, text);
   }
 
   const float y_off = (font_h * 0.5f) - U.pixelsize;
@@ -6690,11 +6683,11 @@ static void draw_node_coordinate_overlay(ARegion &region, const SpaceNode &snode
       }
     }
     node_coord_format_label(float(i) * step_node, text, sizeof(text));
-    BLF_draw_default(y_label_x, region_y - y_off, 0.0f, text, sizeof(text));
+    params.position = float3(y_label_x, region_y - y_off, 0.0f);
+    BLF_draw(style, params, text);
   }
 
   BLF_batch_draw_end();
-  BLF_disable(font_id, BLF_SHADOW);
   GPU_matrix_pop_projection();
 }
 

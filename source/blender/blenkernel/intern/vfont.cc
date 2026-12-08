@@ -179,6 +179,7 @@ IDTypeInfo IDType_ID_VF = {
     .init_data = vfont_init_data,
     .copy_data = vfont_copy_data,
     .free_data = vfont_free_data,
+    .sanitize_data = nullptr,
     .make_local = nullptr,
     .foreach_id = nullptr,
     .foreach_cache = nullptr,
@@ -186,6 +187,7 @@ IDTypeInfo IDType_ID_VF = {
     .foreach_working_space_color = nullptr,
     .foreach_asset_weak_reference = nullptr,
     .owner_pointer_get = nullptr,
+    .foreach_embedded_id = nullptr,
 
     .blend_write = vfont_blend_write,
     .blend_read_data = vfont_blend_read_data,

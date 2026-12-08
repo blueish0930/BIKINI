@@ -124,8 +124,10 @@ static void node_register()
   ntype.declare = node_declare;
   ntype.initfunc = node_init;
   ntype.draw_buttons = node_layout;
-  bke::node_type_storage(
-      ntype, "NodeTaskForEachInput", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeTaskForEachInput",
+                         node_free_standard_storage<NodeTaskForEachInput>,
+                         node_copy_standard_storage<NodeTaskForEachInput>);
   bke::node_register_type(ntype);
 }
 NOD_REGISTER_NODE(node_register)

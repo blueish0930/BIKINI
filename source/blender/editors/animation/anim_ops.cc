@@ -1718,7 +1718,7 @@ static std::string visited_slot_users_to_message(
 static wmOperatorStatus rotation_mode_convert_exec(bContext *C, wmOperator *op)
 {
 
-  const eRotationModes mode = eRotationModes(RNA_enum_get(op->ptr, "mode"));
+  const eRotationModes mode = RNA_enum_get<eRotationModes>(op->ptr, "mode");
   const bool bake = RNA_boolean_get(op->ptr, "bake");
   ID *prev_id = nullptr;
 
@@ -1753,7 +1753,11 @@ static wmOperatorStatus rotation_mode_convert_exec(bContext *C, wmOperator *op)
             return true;
           }
           const animrig::Slot *slot = action.slot_for_handle(slot_handle);
-          BLI_assert(slot != nullptr);
+          if (!slot) {
+            /* No slot is assigned (e.g. a new, empty Action), so there is no animation to convert
+             * for this data-block. */
+            return true;
+          }
           SlotTransformableID identifier = {slot, transformable.rna_path()};
           int *unmodified_count = num_slot_users_to_visit.lookup_ptr(identifier);
           if (unmodified_count) {

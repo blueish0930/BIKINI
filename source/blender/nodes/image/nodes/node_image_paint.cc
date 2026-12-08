@@ -651,8 +651,10 @@ static void node_register()
   ntype.initfunc = node_init;
   ntype.draw_buttons = node_layout;
   ntype.labelfunc = node_labelfunc;
-  bke::node_type_storage(
-      ntype, "ImageUser", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "ImageUser",
+                         node_free_standard_storage<ImageUser>,
+                         node_copy_standard_storage<ImageUser>);
   ntype.get_compositor_operation = get_compositor_operation;
   ntype.flag |= NODE_PREVIEW;
 

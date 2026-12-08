@@ -319,7 +319,9 @@ static void ensure_size_socket_pixel_default(bNodeTree &ntree)
     if (!sock->socket_data) {
       continue;
     }
-    if (sock->socket_typeinfo() && sock->socket_typeinfo()->type == SOCK_VECTOR) {
+    if (&sock->socket_typeinfo() != &bke::NodeSocketTypeUndefined &&
+        sock->socket_typeinfo().type == SOCK_VECTOR)
+    {
       auto *data = static_cast<bNodeSocketValueVector *>(sock->socket_data);
       data->subtype = PROP_PIXEL;
       /* Size is 2D; values >1 are pixels at 1024 reference (resolution-independent). */
@@ -360,8 +362,9 @@ static bool fixed_interface_ok(const bNodeTree &ntree)
   }
   auto match = [&](const int i, const StringRef name, const eNodeSocketDatatype type) {
     const bNodeTreeInterfaceSocket *sock = ntree.interface_outputs()[i];
-    return sock && sock->name() == name && sock->socket_typeinfo() &&
-           sock->socket_typeinfo()->type == type;
+    return sock && sock->name() == name &&
+           &sock->socket_typeinfo() != &bke::NodeSocketTypeUndefined &&
+           sock->socket_typeinfo().type == type;
   };
   return match(0, "Points", SOCK_GEOMETRY) && match(1, "Rotation", SOCK_ROTATION) &&
          match(2, "Size", SOCK_VECTOR) && match(3, "ID", SOCK_INT);
@@ -602,8 +605,9 @@ static bool geo_fixed_output_interface_ok(const bNodeTree &ntree)
     return false;
   }
   const bNodeTreeInterfaceSocket *sock = ntree.interface_outputs()[0];
-  return sock && sock->name() == StringRef("Geometry") && sock->socket_typeinfo() &&
-         sock->socket_typeinfo()->type == SOCK_GEOMETRY;
+  return sock && sock->name() == StringRef("Geometry") &&
+         &sock->socket_typeinfo() != &bke::NodeSocketTypeUndefined &&
+         sock->socket_typeinfo().type == SOCK_GEOMETRY;
 }
 
 static void ensure_fixed_geo_group_output_interface(bNodeTree &ntree)
@@ -876,10 +880,10 @@ static bke::SocketValueVariant default_variant_from_interface_socket(
     const bNodeTreeInterfaceSocket &sock)
 {
   bke::SocketValueVariant variant;
-  if (!sock.socket_typeinfo() || !sock.socket_data) {
+  if (&sock.socket_typeinfo() == &bke::NodeSocketTypeUndefined || !sock.socket_data) {
     return variant;
   }
-  switch (eNodeSocketDatatype(sock.socket_typeinfo()->type)) {
+  switch (eNodeSocketDatatype(sock.socket_typeinfo().type)) {
     case SOCK_FLOAT:
       variant = bke::SocketValueVariant::From(
           static_cast<const bNodeSocketValueFloat *>(sock.socket_data)->value);
@@ -1130,8 +1134,9 @@ static bke::GeometrySet evaluate_nested_import_tree(
     geo_output_offset = -1;
     const Span<const bNodeTreeInterfaceSocket *> iface_outputs = geometry_tree.interface_outputs();
     for (const int i : iface_outputs.index_range()) {
-      if (iface_outputs[i] && iface_outputs[i]->socket_typeinfo() &&
-          iface_outputs[i]->socket_typeinfo()->type == SOCK_GEOMETRY)
+      if (iface_outputs[i] &&
+          &iface_outputs[i]->socket_typeinfo() != &bke::NodeSocketTypeUndefined &&
+          iface_outputs[i]->socket_typeinfo().type == SOCK_GEOMETRY)
       {
         geo_output_offset = i;
         break;

@@ -10,6 +10,8 @@
 
 #pragma once
 
+#include <string>
+
 #include "BLI_math_matrix_types.hh"
 #include "BLI_math_vector_types.hh"
 #include "BLI_span.hh"
@@ -84,6 +86,8 @@ struct GeometryEditSession {
   int seed_curves = 0;
   /** Local-space rest positions at session start (select-only: must not change). */
   Vector<float3> seed_positions;
+  /** Bone names in exact #ArmatureGeometry index order for select-only armature sessions. */
+  Vector<std::string> seed_bone_names;
   /**
    * Curves or point cloud at session start, including the selection. A select-only session
    * goes back to it when the geometry was changed anyway.

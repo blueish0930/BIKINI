@@ -16,6 +16,8 @@
 #include "DNA_space_types.h"
 
 #include "BLI_math_base.hh"
+#include "BLI_string_ref.hh"
+#include "BLI_utildefines.hh"
 
 #include "NOD_multi_function.hh"
 #include "NOD_sdf_math.hh"
@@ -210,7 +212,7 @@ static bool fractal_shader_poll(const bke::bNodeType * /*ntype*/,
                                 const bNodeTree *ntree,
                                 const char **r_disabled_hint)
 {
-  if (STR_ELEM(ntree->idname, "ShaderNodeTree", "GeometryNodeTree")) {
+  if (ELEM(StringRef(ntree->idname), "ShaderNodeTree", "GeometryNodeTree")) {
     return true;
   }
   *r_disabled_hint = RPT_("Not a shader or geometry node tree");

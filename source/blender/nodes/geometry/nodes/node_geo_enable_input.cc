@@ -128,19 +128,19 @@ static SocketValueVariant read_group_interface_socket_value(const bNodeTree &tre
         depsgraph = user_data->call_data->operator_data->depsgraphs->active;
       }
     }
-    const bke::bNodeSocketType *stype = io_socket.socket_typeinfo();
-    if (!depsgraph || !stype) {
-      if (stype && stype->geometry_nodes_default_value) {
-        return *stype->geometry_nodes_default_value;
+    const bke::bNodeSocketType &stype = io_socket.socket_typeinfo();
+    if (!depsgraph || &stype == &bke::NodeSocketTypeUndefined) {
+      if (&stype != &bke::NodeSocketTypeUndefined && stype.geometry_nodes_default_value) {
+        return *stype.geometry_nodes_default_value;
       }
       return {};
     }
     const Scene *scene = DEG_get_input_scene(depsgraph);
     const float scene_ctime = BKE_scene_ctime_get(scene);
-    if (stype->type == SOCK_INT) {
+    if (stype.type == SOCK_INT) {
       return SocketValueVariant(int(scene_ctime));
     }
-    if (stype->type == SOCK_FLOAT) {
+    if (stype.type == SOCK_FLOAT) {
       return SocketValueVariant(scene_ctime);
     }
   }
@@ -153,15 +153,15 @@ static SocketValueVariant read_group_interface_socket_value(const bNodeTree &tre
   }
 
   /* Static interface DNA value (default_input == VALUE, or fallback). */
-  const bke::bNodeSocketType *stype = io_socket.socket_typeinfo();
-  if (!stype || !io_socket.socket_data) {
+  const bke::bNodeSocketType &stype = io_socket.socket_typeinfo();
+  if (&stype == &bke::NodeSocketTypeUndefined || !io_socket.socket_data) {
     return {};
   }
-  if (stype->get_geometry_nodes_cpp_value) {
-    return stype->get_geometry_nodes_cpp_value(io_socket.socket_data);
+  if (stype.get_geometry_nodes_cpp_value) {
+    return stype.get_geometry_nodes_cpp_value(io_socket.socket_data);
   }
-  if (stype->geometry_nodes_default_value) {
-    return *stype->geometry_nodes_default_value;
+  if (stype.geometry_nodes_default_value) {
+    return *stype.geometry_nodes_default_value;
   }
   return {};
 }

@@ -514,7 +514,7 @@ static void update(bNodeTree *ntree)
 }
 
 static bool task_node_tree_socket_type_valid(bke::bNodeTreeType * /*ntreetype*/,
-                                             bke::bNodeSocketType *socket_type)
+                                             const bke::bNodeSocketType *socket_type)
 {
   if (socket_type->type == SOCK_CUSTOM) {
     return ELEM(socket_type->idname, "NodeSocketTaskExec"_ustr, "NodeSocketTaskSettings"_ustr);

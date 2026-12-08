@@ -1321,6 +1321,31 @@ void BKE_curvemapping_evaluate_premulRGBF_ex(const CurveMapping *cumap,
   }
 }
 
+void BKE_curvemapping_evaluateRGBF_ex(const CurveMapping *cumap,
+                                      float vecout[3],
+                                      const float vecin[3],
+                                      const float black[3],
+                                      const float bwmul[3])
+{
+  const float r = (vecin[0] - black[0]) * bwmul[0];
+  const float g = (vecin[1] - black[1]) * bwmul[1];
+  const float b = (vecin[2] - black[2]) * bwmul[2];
+  const float balanced_color[3] = {r, g, b};
+
+  switch (cumap->tone) {
+    default:
+    case CURVE_TONE_STANDARD: {
+      BKE_curvemapping_evaluateRGBF(cumap, vecout, balanced_color);
+      break;
+    }
+    case CURVE_TONE_FILMLIKE: {
+      const float3 output = evaluate_film_like(cumap, balanced_color);
+      copy_v3_v3(vecout, output);
+      break;
+    }
+  }
+}
+
 void BKE_curvemapping_evaluate_premulRGBF(const CurveMapping *cumap,
                                           float vecout[3],
                                           const float vecin[3])
@@ -1454,10 +1479,10 @@ bool BKE_curvemapping_is_map_identity(const CurveMapping *curve_mapping, int ind
   if (curve_map->totpoint != 2) {
     return false;
   }
-  if (curve_map->curve[0].x != 0 || curve_map->curve[0].y != 0) {
+  if (curve_map->curve[0].x != 0.0f || curve_map->curve[0].y != 0.0f) {
     return false;
   }
-  if (curve_map->curve[1].x != 0 || curve_map->curve[1].y != 0) {
+  if (curve_map->curve[1].x != 1.0f || curve_map->curve[1].y != 1.0f) {
     return false;
   }
   return true;

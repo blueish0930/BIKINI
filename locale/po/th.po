@@ -1,9 +1,9 @@
 
 msgid ""
 msgstr ""
-"Project-Id-Version: Blender 5.4.0 Alpha (b'023dcaed86e9')\n"
+"Project-Id-Version: Blender 5.4.0 Alpha (b'b7e0de734d8e')\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-16 11:03+0000\n"
+"POT-Creation-Date: 2026-12-07 10:03+0000\n"
 "PO-Revision-Date: 2026-03-19 12:41+0000\n"
 "Last-Translator: Banditer1483 <pleum.wongvarit@gmail.com>\n"
 "Language-Team: Thai <https://translate.blender.org/projects/blender-ui/ui/th/>\n"
@@ -4893,28 +4893,16 @@ msgid "Mix Color"
 msgstr "ผสมสี"
 
 
-msgid "Viewpoint"
-msgstr "จุดของมุมมอง"
+msgid "Metaball"
+msgstr "เมตาบอล"
 
 
-msgid "Navigation"
-msgstr "การนำทาง"
-
-
-msgid "Align View"
-msgstr "จัดมุมมอง"
+msgid "Names"
+msgstr "ชื่อ"
 
 
 msgid "Import"
 msgstr "นำเข้า"
-
-
-msgid "Align View to Active"
-msgstr "จัดมุมมองไปยังที่วัตถุใช้งาน"
-
-
-msgid "View Regions"
-msgstr "ขอบเขตมุมมอง"
 
 
 msgid "Math"
@@ -4923,50 +4911,6 @@ msgstr "คณิตศาสตร์"
 
 msgid "UV"
 msgstr "UV"
-
-
-msgid "Metaball"
-msgstr "เมตาบอล"
-
-
-msgid "Light"
-msgstr "แสง"
-
-
-msgid "Add Image"
-msgstr "เพิ่มภาพ"
-
-
-msgid "Apply"
-msgstr "นำไปใช้"
-
-
-msgid "Track"
-msgstr "แทร็ค"
-
-
-msgid "Layout"
-msgstr "เค้าโครง"
-
-
-msgid "Hooks"
-msgstr "ตะขอ"
-
-
-msgid "Keying"
-msgstr "คีย์"
-
-
-msgid "Names"
-msgstr "ชื่อ"
-
-
-msgid "Face Data"
-msgstr "ข้อมูลด้าน"
-
-
-msgid "Merge"
-msgstr "ผสาน"
 
 
 msgid "Pivot Point"
@@ -4991,6 +4935,62 @@ msgstr "กระจกสะท้อน"
 
 msgid "Local View"
 msgstr "มุมมองท้องถิ่น"
+
+
+msgid "Viewpoint"
+msgstr "จุดของมุมมอง"
+
+
+msgid "Navigation"
+msgstr "การนำทาง"
+
+
+msgid "Align View"
+msgstr "จัดมุมมอง"
+
+
+msgid "Align View to Active"
+msgstr "จัดมุมมองไปยังที่วัตถุใช้งาน"
+
+
+msgid "View Regions"
+msgstr "ขอบเขตมุมมอง"
+
+
+msgid "Layout"
+msgstr "เค้าโครง"
+
+
+msgid "Keying"
+msgstr "คีย์"
+
+
+msgid "Light"
+msgstr "แสง"
+
+
+msgid "Add Image"
+msgstr "เพิ่มภาพ"
+
+
+msgid "Apply"
+msgstr "นำไปใช้"
+
+
+msgid "Track"
+msgstr "แทร็ค"
+
+
+msgid "Hooks"
+msgstr "ตะขอ"
+
+
+msgid "Face Data"
+msgstr "ข้อมูลด้าน"
+
+
+msgid "Merge"
+msgstr "ผสาน"
 
 
 msgid "Zoom"
@@ -6671,6 +6671,10 @@ msgid "Text color"
 msgstr "สีข้อความ"
 
 
+msgid "Release"
+msgstr "ปล่อย"
+
+
 msgid "Text Style"
 msgstr "สไตล์ข้อความ"
 
@@ -6789,10 +6793,6 @@ msgstr "วิธีที่จะแสดง/แรเงาวัตถุ�
 
 msgid "Error Message"
 msgstr "ข้อความแสดงข้อผิดพลาด"
-
-
-msgid "Release"
-msgstr "ปล่อย"
 
 
 msgid "Cancel"
@@ -7046,11 +7046,6 @@ msgstr "ขยาย"
 
 
 msgctxt "Operator"
-msgid "Cleanup"
-msgstr "ล้าง"
-
-
-msgctxt "Operator"
 msgid "Back"
 msgstr "หลัง"
 
@@ -7163,11 +7158,6 @@ msgstr "เสียง"
 
 
 msgctxt "Operator"
-msgid "Rename..."
-msgstr "เปลี่ยนชื่อ..."
-
-
-msgctxt "Operator"
 msgid "Fit"
 msgstr "พอดี"
 
@@ -7195,6 +7185,11 @@ msgstr "ลบคีย์เฟรม..."
 msgctxt "Operator"
 msgid "Clear Keyframes..."
 msgstr "ล้างคีย์เฟรม..."
+
+
+msgctxt "Operator"
+msgid "Rename..."
+msgstr "เปลี่ยนชื่อ..."
 
 
 msgid "Storage"
@@ -7690,11 +7685,6 @@ msgstr "แผ่นผิวใหม่จากขอบ"
 msgctxt "Operator"
 msgid "Delete Edges"
 msgstr "ลบขอบ"
-
-
-msgctxt "Operator"
-msgid "Bridge Faces"
-msgstr "ต่อแผ่นผิว"
 
 
 msgctxt "Operator"

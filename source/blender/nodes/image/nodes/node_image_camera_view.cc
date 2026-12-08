@@ -470,8 +470,10 @@ static void node_register()
   ntype.initfunc = node_init;
   ntype.draw_buttons = node_layout;
   ntype.default_width = bke::NodeWidth::_160;
-  bke::node_type_storage(
-      ntype, "NodeImageCameraView", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeImageCameraView",
+                         node_free_standard_storage<NodeImageCameraView>,
+                         node_copy_standard_storage<NodeImageCameraView>);
   ntype.get_compositor_operation = get_compositor_operation;
 
   bke::node_register_type(ntype);

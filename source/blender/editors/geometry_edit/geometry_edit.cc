@@ -329,6 +329,9 @@ bool session_topology_ok()
     return curves_id->geometry.point_num == state.seed_verts &&
            curves_id->geometry.curve_num == state.seed_curves;
   }
+  if (state.temp_object->type == OB_ARMATURE) {
+    return true;
+  }
   if (const PointCloud *pointcloud = session_pointcloud()) {
     return pointcloud->totpoint == state.seed_verts;
   }
@@ -357,6 +360,9 @@ bool session_positions_ok()
   }
   if (const PointCloud *pointcloud = session_pointcloud()) {
     return positions_match(pointcloud->positions(), state.seed_positions);
+  }
+  if (state.temp_object->type == OB_ARMATURE) {
+    return true;
   }
   BMesh *bm = session_edit_bmesh();
   if (!bm || bm->totvert != state.seed_positions.size()) {
@@ -1157,6 +1163,7 @@ static void session_free_data(bContext *C, GeometryEditSession &state)
   state.object_to_world = float4x4::identity();
   state.seed_verts = state.seed_edges = state.seed_faces = state.seed_curves = 0;
   state.seed_positions.clear();
+  state.seed_bone_names.clear();
   state.seed_geometry = {};
   state.pinned_editors.clear();
 
@@ -1189,6 +1196,22 @@ bool session_selects_objects()
 static void apply_seed_selection_to_session(const SessionParams &params,
                                             const bke::AttrDomain domain)
 {
+  GeometryEditSession &state = session_state();
+  if (state.temp_object && state.temp_object->type == OB_ARMATURE && state.temp_object->pose) {
+    for (bPoseChannel &pchan : state.temp_object->pose->chanbase) {
+      pchan.flag &= ~POSE_SELECTED_ALL;
+    }
+    for (const int idx : params.seed_indices) {
+      if (idx >= 0 && idx < int(state.seed_bone_names.size())) {
+        if (bPoseChannel *pchan = BKE_pose_channel_find_name(
+                state.temp_object->pose, state.seed_bone_names[idx].c_str()))
+        {
+          pchan->flag |= POSE_SELECTED;
+        }
+      }
+    }
+    return;
+  }
   if (Curves *curves_id = session_curves()) {
     bke::CurvesGeometry &curves = curves_id->geometry.wrap();
     const bke::AttrDomain seed_domain = params.seed_domain == bke::AttrDomain::Curve ?
@@ -1282,6 +1305,7 @@ bool session_begin(bContext *C, const SessionParams &params, ReportList *reports
   state.elements_as_objects = as_objects;
   state.seed_verts = state.seed_edges = state.seed_faces = state.seed_curves = 0;
   state.seed_positions.clear();
+  state.seed_bone_names.clear();
 
   Vector<Object *> element_objects;
   Object *ob = nullptr;
@@ -1310,6 +1334,7 @@ bool session_begin(bContext *C, const SessionParams &params, ReportList *reports
       ob = add_armature_object(
           *bmain, *scene, *view_layer, *params.armature, ".GN_GeometryEdit_Temp");
       ob->dtx |= OB_DRAW_IN_FRONT;
+      state.seed_bone_names.extend(params.armature->names());
     }
     else {
       ob = add_pointcloud_object(
@@ -1425,7 +1450,9 @@ bool session_begin(bContext *C, const SessionParams &params, ReportList *reports
   state.active = true;
 
   if (!as_objects) {
-    if (params.kind == SessionKind::ArmaturePose) {
+    if (params.kind == SessionKind::ArmaturePose ||
+        (is_armature && params.kind == SessionKind::SelectOnly))
+    {
       if (!ED_object_posemode_enter_ex(bmain, ob)) {
         session_free_data(C, state);
         BKE_report(reports, RPT_ERROR, "Failed to enter Pose Mode");
@@ -1541,6 +1568,19 @@ bool session_commit_selection(bContext *C, bke::AttrDomain &r_domain, Vector<int
     r_domain = state.component_type == bke::GeometryComponent::Type::Instance ?
                    bke::AttrDomain::Instance :
                    bke::AttrDomain::Point;
+  }
+  else if (state.temp_object->type == OB_ARMATURE) {
+    r_indices.clear();
+    if (state.temp_object->pose) {
+      for (const int i : state.seed_bone_names.index_range()) {
+        const bPoseChannel *pchan = BKE_pose_channel_find_name(
+            state.temp_object->pose, state.seed_bone_names[i].c_str());
+        if (pchan && (pchan->flag & POSE_SELECTED)) {
+          r_indices.append(i);
+        }
+      }
+    }
+    r_domain = bke::AttrDomain::Bone;
   }
   else {
     BMesh *bm = session_edit_bmesh();

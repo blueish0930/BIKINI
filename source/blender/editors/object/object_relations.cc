@@ -555,7 +555,7 @@ static bool parent_set_with_depsgraph(ReportList *reports,
         cu_eval->flag |= CU_FOLLOW;
       }
 
-      /* if follow, add F-Curve for ctime (i.e. "eval_time") so that path-follow works */
+      /* if follow, add F-Curve for `ctime` (i.e. "eval_time") so that path-follow works */
       if (partype == PAR_FOLLOW) {
         /* get or create F-Curve */
         bAction *act = animrig::id_action_ensure(bmain, &cu->id);
@@ -1196,7 +1196,9 @@ void OBJECT_OT_parent_no_inverse_set(wmOperatorType *ot)
 
   /* API callbacks. */
   ot->exec = parent_noinv_set_exec;
-  ot->poll = ED_operator_object_active_editable;
+  /* The active object [which will become the parent] does not need to be editable, only other
+   * selected object(s) [which will become the child(ren)] do. */
+  ot->poll = ED_operator_object_active;
 
   /* flags */
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
@@ -3149,9 +3151,7 @@ static bool check_geometry_node_group_sockets(wmOperator *op, const bNodeTree *t
       BKE_report(op->reports, RPT_ERROR, "The node group must have a geometry output socket");
       return false;
     }
-    const bke::bNodeSocketType *typeinfo = first_output->socket_typeinfo();
-    const eNodeSocketDatatype type = typeinfo ? typeinfo->type : SOCK_CUSTOM;
-    if (type != SOCK_GEOMETRY) {
+    if (first_output->socket_typeinfo().type != SOCK_GEOMETRY) {
       BKE_report(op->reports, RPT_ERROR, "The first output must be a geometry socket");
       return false;
     }

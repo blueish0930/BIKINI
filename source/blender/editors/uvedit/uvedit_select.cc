@@ -1880,6 +1880,234 @@ void uvedit_face_select_set_no_sync(const ToolSettings *ts,
 /** \} */
 
 /* -------------------------------------------------------------------- */
+/** \name Mesh Visibility and Selection Tests
+ *
+ * The #Mesh counterparts of #uvedit_face_select_test_ex and friends.
+ * \{ */
+
+namespace ed::uv {
+
+MeshUVSelectState MeshUVSelectState::from_mesh(const Mesh &mesh)
+{
+  const bke::AttributeAccessor attributes = mesh.attributes();
+  MeshUVSelectState state;
+  state.topology = bke::mesh::UVSelectTopology::from_mesh(mesh);
+  state.uv_select_sync_valid = (mesh.flag & ME_FLAG_UV_SELECT_SYNC_VALID) != 0;
+  state.select_vert = *attributes.lookup_or_default<bool>(
+      ".select_vert", bke::AttrDomain::Point, false);
+  state.select_edge = *attributes.lookup_or_default<bool>(
+      ".select_edge", bke::AttrDomain::Edge, false);
+  state.select_poly = *attributes.lookup_or_default<bool>(
+      ".select_poly", bke::AttrDomain::Face, false);
+  state.uv_select_vert = *attributes.lookup_or_default<bool>(
+      ".uv_select_vert", bke::AttrDomain::Corner, false);
+  state.uv_select_edge = *attributes.lookup_or_default<bool>(
+      ".uv_select_edge", bke::AttrDomain::Corner, false);
+  state.uv_select_face = *attributes.lookup_or_default<bool>(
+      ".uv_select_face", bke::AttrDomain::Face, false);
+  return state;
+}
+
+bool face_visible_test(const ToolSettings &ts, const MeshUVSelectState &state, const int face)
+{
+  if (state.topology.face_hidden(face)) {
+    return false;
+  }
+  if (ts.uv_flag & UV_FLAG_SELECT_SYNC) {
+    return true;
+  }
+  return state.select_poly[face];
+}
+
+bool face_select_test(const ToolSettings &ts, const MeshUVSelectState &state, const int face)
+{
+  if (ts.uv_flag & UV_FLAG_SELECT_SYNC) {
+    if (!state.uv_select_sync_valid || ED_uvedit_sync_uvselect_ignore(&ts)) {
+      return state.select_poly[face];
+    }
+    /* Caller checks for visibility. */
+    BLI_assert(!state.topology.face_hidden(face));
+    return state.uv_select_face[face];
+  }
+
+  if (ts.uv_selectmode == UV_SELECT_FACE) {
+    return state.uv_select_face[face];
+  }
+  const Span<bool> corner_flag = (ts.uv_selectmode & UV_SELECT_VERT) ? state.uv_select_vert :
+                                                                       state.uv_select_edge;
+  const IndexRange face_corners = state.topology.faces[face];
+  return std::all_of(face_corners.begin(), face_corners.end(), [&](const int corner) {
+    return corner_flag[corner];
+  });
+}
+
+/** Mirror of #uvedit_vert_is_face_select_any_other. */
+static bool vert_is_face_select_any_other(const ToolSettings &ts,
+                                          const MeshUVSelectState &state,
+                                          const int corner)
+{
+  const bke::mesh::UVSelectTopology &topology = state.topology;
+  const int face = topology.corner_to_face[corner];
+  for (const int other : topology.vert_to_corner[topology.corner_verts[corner]]) {
+    const int other_face = topology.corner_to_face[other];
+    if (other_face == face || !face_visible_test(ts, state, other_face)) {
+      continue;
+    }
+    if (bke::mesh::uvselect_corners_share_vert(topology, corner, other) &&
+        face_select_test(ts, state, other_face))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Mirror of #uvedit_edge_is_face_select_any_other. */
+static bool edge_is_face_select_any_other(const ToolSettings &ts,
+                                          const MeshUVSelectState &state,
+                                          const int corner)
+{
+  const bke::mesh::UVSelectTopology &topology = state.topology;
+  for (const int other : topology.edge_to_corner[topology.corner_edges[corner]]) {
+    const int other_face = topology.corner_to_face[other];
+    if (other == corner || !face_visible_test(ts, state, other_face)) {
+      continue;
+    }
+    if (bke::mesh::uvselect_corners_share_edge(topology, corner, other) &&
+        face_select_test(ts, state, other_face))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Mirror of #uvedit_vert_is_edge_select_any_other. The edges around the vertex are found through
+ * the faces around it, so each edge may be checked more than once.
+ */
+static bool vert_is_edge_select_any_other(const ToolSettings &ts,
+                                          const MeshUVSelectState &state,
+                                          const int corner)
+{
+  const bke::mesh::UVSelectTopology &topology = state.topology;
+  const int vert = topology.corner_verts[corner];
+  for (const int vert_corner : topology.vert_to_corner[vert]) {
+    for (const int edge : {topology.corner_edges[vert_corner],
+                           topology.corner_edges[topology.corner_prev(vert_corner)]})
+    {
+      for (const int edge_corner : topology.edge_to_corner[edge]) {
+        if (!face_visible_test(ts, state, topology.corner_to_face[edge_corner])) {
+          continue;
+        }
+        /* Use #other to check if the UVs are connected (share the same UV coordinates) and
+         * #edge_corner for the actual edge selection test. */
+        const int other = topology.corner_verts[edge_corner] == vert ?
+                              edge_corner :
+                              topology.corner_next(edge_corner);
+        if (bke::mesh::uvselect_corners_share_vert(topology, corner, other) &&
+            edge_select_test(ts, state, edge_corner))
+        {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+bool edge_select_test(const ToolSettings &ts, const MeshUVSelectState &state, const int corner)
+{
+  const bke::mesh::UVSelectTopology &topology = state.topology;
+  const int face = topology.corner_to_face[corner];
+  const int corner_next = topology.corner_next(corner);
+  if (ts.uv_flag & UV_FLAG_SELECT_SYNC) {
+    if (!state.uv_select_sync_valid && ts.selectmode == SCE_SELECT_FACE) {
+      /* Face only is a special case that can respect sticky modes. */
+      switch (ts.uv_sticky) {
+        case UV_STICKY_LOCATION:
+          return state.select_poly[face] || edge_is_face_select_any_other(ts, state, corner);
+        case UV_STICKY_DISABLE:
+          return state.select_poly[face];
+        default:
+          /* #UV_STICKY_VERT */
+          return state.select_edge[topology.corner_edges[corner]];
+      }
+    }
+
+    if (!state.uv_select_sync_valid || ED_uvedit_sync_uvselect_ignore(&ts)) {
+      if (ts.selectmode & SCE_SELECT_FACE) {
+        return state.select_poly[face];
+      }
+      if ((ts.selectmode & ~SCE_SELECT_FACE) == SCE_SELECT_EDGE) {
+        return state.select_edge[topology.corner_edges[corner]];
+      }
+      return state.select_vert[topology.corner_verts[corner]] &&
+             state.select_vert[topology.corner_verts[corner_next]];
+    }
+
+    return state.uv_select_edge[corner];
+  }
+
+  if (ts.uv_selectmode & UV_SELECT_VERT) {
+    return state.uv_select_vert[corner] && state.uv_select_vert[corner_next];
+  }
+  return state.uv_select_edge[corner];
+}
+
+bool uv_select_test(const ToolSettings &ts, const MeshUVSelectState &state, const int corner)
+{
+  const bke::mesh::UVSelectTopology &topology = state.topology;
+  const int face = topology.corner_to_face[corner];
+  const int vert = topology.corner_verts[corner];
+  if (ts.uv_flag & UV_FLAG_SELECT_SYNC) {
+    if (!state.uv_select_sync_valid && ts.selectmode == SCE_SELECT_FACE) {
+      /* Face only is a special case that can respect sticky modes. */
+      switch (ts.uv_sticky) {
+        case UV_STICKY_LOCATION:
+          return state.select_poly[face] || vert_is_face_select_any_other(ts, state, corner);
+        case UV_STICKY_DISABLE:
+          return state.select_poly[face];
+        default:
+          /* #UV_STICKY_VERT */
+          return state.select_vert[vert];
+      }
+    }
+
+    if (state.uv_select_sync_valid) {
+      /* Pass. */
+    }
+    else if ((ts.selectmode & ~SCE_SELECT_FACE) == SCE_SELECT_EDGE) {
+      /* Edge/Face is a special case that can respect sticky modes. */
+      switch (ts.uv_sticky) {
+        case UV_STICKY_LOCATION:
+          return state.select_poly[face] || vert_is_edge_select_any_other(ts, state, corner);
+        case UV_STICKY_DISABLE:
+          return state.select_edge[topology.corner_edges[corner]] ||
+                 state.select_edge[topology.corner_edges[topology.corner_prev(corner)]];
+        default:
+          /* #UV_STICKY_VERT */
+          return state.select_vert[vert];
+      }
+    }
+
+    if (!state.uv_select_sync_valid || ED_uvedit_sync_uvselect_ignore(&ts)) {
+      if (ts.selectmode & SCE_SELECT_FACE) {
+        return state.select_poly[face];
+      }
+      return state.select_vert[vert];
+    }
+    return state.uv_select_vert[corner];
+  }
+
+  return state.uv_select_vert[corner];
+}
+
+}  // namespace ed::uv
+
+/** \} */
+
+/* -------------------------------------------------------------------- */
 /** \name UV Select Abstraction API
  *
  * This exists to support selecting UVs from the 3D viewport,
@@ -4275,7 +4503,7 @@ static wmOperatorStatus uv_select_linked_internal(bContext *C,
     extend = RNA_boolean_get(op->ptr, "extend");
     deselect = RNA_boolean_get(op->ptr, "deselect");
   }
-  const UVDelimitMode delimit_mode = UVDelimitMode(RNA_enum_get(op->ptr, "delimit"));
+  const UVDelimitMode delimit_mode = RNA_enum_get<UVDelimitMode>(op->ptr, "delimit");
 
   Vector<Object *> objects = BKE_view_layer_array_from_objects_in_edit_mode_unique_data_with_uvs(
       *bmain, scene, view_layer, nullptr);
@@ -4954,7 +5182,7 @@ static wmOperatorStatus uv_box_select_exec(bContext *C, wmOperator *op)
   WM_operator_properties_border_to_rctf(op, &rectf);
   ui::view2d_region_to_view_rctf(&region->v2d, &rectf, &rectf);
 
-  const eSelectOp sel_op = eSelectOp(RNA_enum_get(op->ptr, "mode"));
+  const eSelectOp sel_op = RNA_enum_get<eSelectOp>(op->ptr, "mode");
   const bool select = (sel_op != SEL_OP_SUB);
   const bool use_pre_deselect = SEL_OP_USE_PRE_DESELECT(sel_op);
 
@@ -5243,7 +5471,7 @@ static wmOperatorStatus uv_circle_select_exec(bContext *C, wmOperator *op)
   bool changed_multi = false;
 
   wmGesture *gesture = static_cast<wmGesture *>(op->customdata);
-  const eSelectOp sel_op = ED_select_op_modal(eSelectOp(RNA_enum_get(op->ptr, "mode")),
+  const eSelectOp sel_op = ED_select_op_modal(RNA_enum_get<eSelectOp>(op->ptr, "mode"),
                                               WM_gesture_is_modal_first(gesture));
   const bool select = (sel_op != SEL_OP_SUB);
   const bool use_pre_deselect = SEL_OP_USE_PRE_DESELECT(sel_op);
@@ -5256,7 +5484,6 @@ static wmOperatorStatus uv_circle_select_exec(bContext *C, wmOperator *op)
     state = MEM_new<UVCircleSelectState>(__func__, scene, std::move(objects), use_select_linked);
     gesture->user_data.data = state;
     gesture->user_data.free_fn = uv_circle_select_state_free;
-    gesture->user_data.use_free = true;
   }
 
   const Span<Object *> objects = state->objects.as_span();
@@ -5680,7 +5907,7 @@ static wmOperatorStatus uv_lasso_select_exec(bContext *C, wmOperator *op)
     return OPERATOR_PASS_THROUGH;
   }
 
-  const eSelectOp sel_op = eSelectOp(RNA_enum_get(op->ptr, "mode"));
+  const eSelectOp sel_op = RNA_enum_get<eSelectOp>(op->ptr, "mode");
   bool changed = do_lasso_select_mesh_uv(C, mcoords, sel_op);
 
   return changed ? OPERATOR_FINISHED : OPERATOR_CANCELLED;
@@ -6447,9 +6674,9 @@ static wmOperatorStatus uv_select_similar_vert_exec(bContext *C, wmOperator *op)
   Depsgraph *depsgraph = CTX_data_ensure_evaluated_depsgraph(C);
   ToolSettings *ts = CTX_data_tool_settings(C);
 
-  const eUVSelectSimilar type = eUVSelectSimilar(RNA_enum_get(op->ptr, "type"));
+  const eUVSelectSimilar type = RNA_enum_get<eUVSelectSimilar>(op->ptr, "type");
   const float threshold = RNA_float_get(op->ptr, "threshold");
-  const eSimilarCmp compare = eSimilarCmp(RNA_enum_get(op->ptr, "compare"));
+  const eSimilarCmp compare = RNA_enum_get<eSimilarCmp>(op->ptr, "compare");
 
   Vector<Object *> objects = BKE_view_layer_array_from_objects_in_edit_mode_unique_data_with_uvs(
       *bmain, scene, view_layer, nullptr);
@@ -6555,9 +6782,9 @@ static wmOperatorStatus uv_select_similar_edge_exec(bContext *C, wmOperator *op)
   Depsgraph *depsgraph = CTX_data_ensure_evaluated_depsgraph(C);
   ToolSettings *ts = CTX_data_tool_settings(C);
 
-  const eUVSelectSimilar type = eUVSelectSimilar(RNA_enum_get(op->ptr, "type"));
+  const eUVSelectSimilar type = RNA_enum_get<eUVSelectSimilar>(op->ptr, "type");
   const float threshold = RNA_float_get(op->ptr, "threshold");
-  const eSimilarCmp compare = eSimilarCmp(RNA_enum_get(op->ptr, "compare"));
+  const eSimilarCmp compare = RNA_enum_get<eSimilarCmp>(op->ptr, "compare");
 
   Vector<Object *> objects = BKE_view_layer_array_from_objects_in_edit_mode_unique_data_with_uvs(
       *bmain, scene, view_layer, nullptr);
@@ -6664,9 +6891,9 @@ static wmOperatorStatus uv_select_similar_face_exec(bContext *C, wmOperator *op)
   Depsgraph *depsgraph = CTX_data_ensure_evaluated_depsgraph(C);
   ToolSettings *ts = CTX_data_tool_settings(C);
 
-  const eUVSelectSimilar type = eUVSelectSimilar(RNA_enum_get(op->ptr, "type"));
+  const eUVSelectSimilar type = RNA_enum_get<eUVSelectSimilar>(op->ptr, "type");
   const float threshold = RNA_float_get(op->ptr, "threshold");
-  const eSimilarCmp compare = eSimilarCmp(RNA_enum_get(op->ptr, "compare"));
+  const eSimilarCmp compare = RNA_enum_get<eSimilarCmp>(op->ptr, "compare");
 
   Vector<Object *> objects = BKE_view_layer_array_from_objects_in_edit_mode_unique_data_with_uvs(
       *bmain, scene, view_layer, nullptr);
@@ -6800,9 +7027,9 @@ static wmOperatorStatus uv_select_similar_island_exec(bContext *C, wmOperator *o
   Depsgraph *depsgraph = CTX_data_ensure_evaluated_depsgraph(C);
   ToolSettings *ts = CTX_data_tool_settings(C);
 
-  const eUVSelectSimilar type = eUVSelectSimilar(RNA_enum_get(op->ptr, "type"));
+  const eUVSelectSimilar type = RNA_enum_get<eUVSelectSimilar>(op->ptr, "type");
   const float threshold = RNA_float_get(op->ptr, "threshold");
-  const eSimilarCmp compare = eSimilarCmp(RNA_enum_get(op->ptr, "compare"));
+  const eSimilarCmp compare = RNA_enum_get<eSimilarCmp>(op->ptr, "compare");
 
   Vector<Object *> objects = BKE_view_layer_array_from_objects_in_edit_mode_unique_data_with_uvs(
       *bmain, scene, view_layer, nullptr);
@@ -7036,41 +7263,34 @@ void UV_OT_select_similar(wmOperatorType *ot)
  * So an edge that has two connected edge loops only assigns one loop in the array.
  * \{ */
 
-BMFace **ED_uvedit_selected_faces(const Scene *scene, BMesh *bm, int len_max, int *r_faces_len)
+Vector<BMFace *> ED_uvedit_selected_faces(const Scene *scene, BMesh *bm, int len_max)
 {
   CLAMP_MAX(len_max, bm->totface);
-  int faces_len = 0;
-  BMFace **faces = MEM_new_array_uninitialized<BMFace *>(len_max, __func__);
+  Vector<BMFace *> faces;
 
   BMIter iter;
   BMFace *f;
   BM_ITER_MESH (f, &iter, bm, BM_FACES_OF_MESH) {
     if (uvedit_face_visible_test(scene, f)) {
       if (uvedit_face_select_test(scene, bm, f)) {
-        faces[faces_len++] = f;
-        if (faces_len == len_max) {
-          goto finally;
+        faces.append(f);
+        if (faces.size() == len_max) {
+          return faces;
         }
       }
     }
   }
 
-finally:
-  *r_faces_len = faces_len;
-  if (faces_len != len_max) {
-    faces = static_cast<BMFace **>(MEM_realloc_uninitialized(faces, sizeof(*faces) * faces_len));
-  }
   return faces;
 }
 
-BMLoop **ED_uvedit_selected_edges(const Scene *scene, BMesh *bm, int len_max, int *r_edges_len)
+Vector<BMLoop *> ED_uvedit_selected_edges(const Scene *scene, BMesh *bm, int len_max)
 {
   const BMUVOffsets offsets = BM_uv_map_offsets_get(bm);
   BLI_assert(offsets.uv >= 0);
 
   CLAMP_MAX(len_max, bm->totloop);
-  int edges_len = 0;
-  BMLoop **edges = MEM_new_array_uninitialized<BMLoop *>(len_max, __func__);
+  Vector<BMLoop *> edges;
 
   BMIter iter;
   BMFace *f;
@@ -7093,9 +7313,9 @@ BMLoop **ED_uvedit_selected_edges(const Scene *scene, BMesh *bm, int len_max, in
           if (uvedit_edge_select_test(scene, bm, l_iter, offsets)) {
             BM_elem_flag_enable(l_iter, BM_ELEM_TAG);
 
-            edges[edges_len++] = l_iter;
-            if (edges_len == len_max) {
-              goto finally;
+            edges.append(l_iter);
+            if (edges.size() == len_max) {
+              return edges;
             }
 
             /* Tag other connected loops so we don't consider them separate edges. */
@@ -7113,22 +7333,16 @@ BMLoop **ED_uvedit_selected_edges(const Scene *scene, BMesh *bm, int len_max, in
     }
   }
 
-finally:
-  *r_edges_len = edges_len;
-  if (edges_len != len_max) {
-    edges = static_cast<BMLoop **>(MEM_realloc_uninitialized(edges, sizeof(*edges) * edges_len));
-  }
   return edges;
 }
 
-BMLoop **ED_uvedit_selected_verts(const Scene *scene, BMesh *bm, int len_max, int *r_verts_len)
+Vector<BMLoop *> ED_uvedit_selected_verts(const Scene *scene, BMesh *bm, int len_max)
 {
   const BMUVOffsets offsets = BM_uv_map_offsets_get(bm);
   BLI_assert(offsets.uv >= 0);
 
   CLAMP_MAX(len_max, bm->totloop);
-  int verts_len = 0;
-  BMLoop **verts = MEM_new_array_uninitialized<BMLoop *>(len_max, __func__);
+  Vector<BMLoop *> verts;
 
   BMIter iter;
   BMFace *f;
@@ -7151,9 +7365,9 @@ BMLoop **ED_uvedit_selected_verts(const Scene *scene, BMesh *bm, int len_max, in
           if (uvedit_uv_select_test(scene, bm, l_iter, offsets)) {
             BM_elem_flag_enable(l_iter->v, BM_ELEM_TAG);
 
-            verts[verts_len++] = l_iter;
-            if (verts_len == len_max) {
-              goto finally;
+            verts.append(l_iter);
+            if (verts.size() == len_max) {
+              return verts;
             }
 
             /* Tag other connected loops so we don't consider them separate vertices. */
@@ -7170,11 +7384,6 @@ BMLoop **ED_uvedit_selected_verts(const Scene *scene, BMesh *bm, int len_max, in
     }
   }
 
-finally:
-  *r_verts_len = verts_len;
-  if (verts_len != len_max) {
-    verts = static_cast<BMLoop **>(MEM_realloc_uninitialized(verts, sizeof(*verts) * verts_len));
-  }
   return verts;
 }
 
@@ -7311,7 +7520,7 @@ static wmOperatorStatus uv_select_mode_exec(bContext *C, wmOperator *op)
 {
   Scene *scene = CTX_data_scene(C);
   ToolSettings *ts = scene->toolsettings;
-  const eTool_UvSelectMode new_uv_selectmode = eTool_UvSelectMode(RNA_enum_get(op->ptr, "type"));
+  const eTool_UvSelectMode new_uv_selectmode = RNA_enum_get<eTool_UvSelectMode>(op->ptr, "type");
 
   /* Early exit if no change in current selection mode */
   if (new_uv_selectmode == ts->uv_selectmode) {

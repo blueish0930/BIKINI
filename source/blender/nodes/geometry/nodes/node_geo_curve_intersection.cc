@@ -15,6 +15,7 @@
 #include "BKE_pointcloud.hh"
 
 #include "BLI_kdopbvh.hh"
+#include "BLI_lazy_threading.hh"
 #include "BLI_listbase.hh"
 #include "BLI_math_geom.hh"
 #include "BLI_noise.hh"
@@ -505,7 +506,7 @@ static BVHTree *create_curve_segment_bvhtree(const bke::CurvesGeometry &src_curv
                                              const AttributeOutputs &attribute_outputs)
 {
   /* Lengths are required to return factor information for sorting. */
-  src_curves.ensure_evaluated_lengths();
+  const Span<float> all_evaluated_lengths = src_curves.evaluated_lengths();
 
   const int bvh_points_num = src_curves.evaluated_points_num() + src_curves.curves_num();
   BVHTree *bvhtree = BLI_bvhtree_new(bvh_points_num, curve_isect_eps, 8, 8);
@@ -529,9 +530,9 @@ static BVHTree *create_curve_segment_bvhtree(const bke::CurvesGeometry &src_curv
     if (use_distance_field) {
       dist_by_curve = distance_values.as_span().slice(points);
     }
-    const Span<float> lengths = src_curves.evaluated_lengths_for_curve(curve_i, cyclic[curve_i]);
-    const float curve_length = src_curves.evaluated_length_total_for_curve(curve_i,
-                                                                           cyclic[curve_i]);
+    const Span<float> lengths = bke::curves::evaluated_lengths_for_curve(
+        all_evaluated_lengths, evaluated_points_by_curve, curve_i, cyclic[curve_i]);
+    const float curve_length = lengths.is_empty() ? 0.0f : lengths.last();
     const int segment_count = positions.size() - 1;
 
     auto add_segment = [&](const bool is_cyclic,
@@ -646,7 +647,7 @@ static void set_curve_intersections_plane(const bke::CurvesGeometry &src_curves,
 {
   const VArray<bool> cyclic = src_curves.cyclic();
   const OffsetIndices evaluated_points_by_curve = src_curves.evaluated_points_by_curve();
-  src_curves.ensure_evaluated_lengths();
+  const Span<float> all_evaluated_lengths = src_curves.evaluated_lengths();
   const bool use_angle = min_max_angle.x > 0.0f || min_max_angle.y < pi_2_f;
   const bool use_direction_data = attribute_outputs.direction || attribute_outputs.pair_direction;
 
@@ -662,10 +663,9 @@ static void set_curve_intersections_plane(const bke::CurvesGeometry &src_curves,
         if (positions.size() <= 1) {
           continue;
         }
-        const Span<float> lengths = src_curves.evaluated_lengths_for_curve(curve_i,
-                                                                           cyclic[curve_i]);
-        const float curve_length = src_curves.evaluated_length_total_for_curve(curve_i,
-                                                                               cyclic[curve_i]);
+        const Span<float> lengths = bke::curves::evaluated_lengths_for_curve(
+            all_evaluated_lengths, evaluated_points_by_curve, curve_i, cyclic[curve_i]);
+        const float curve_length = lengths.is_empty() ? 0.0f : lengths.last();
 
         auto add_closest = [&](const int2 pos_index,
                                const float3 a,

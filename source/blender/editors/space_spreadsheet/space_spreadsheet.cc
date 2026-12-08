@@ -425,9 +425,9 @@ const SpreadsheetTable *get_active_table(const SpaceSpreadsheet &sspreadsheet)
 
 static int get_index_column_width(const int tot_rows)
 {
-  const int fontid = BLF_default();
-  BLF_size(fontid, ui::style_get_dpi()->widget.points * UI_SCALE_FAC);
-  return std::to_string(std::max(0, tot_rows - 1)).size() * BLF_width(fontid, "0", 1) +
+  BLFStyle style = BLF_default_style();
+  style.size = ui::style_get_dpi()->widget.points * UI_SCALE_FAC;
+  return std::to_string(std::max(0, tot_rows - 1)).size() * BLF_width(style, "0") +
          UI_UNIT_X * 0.75;
 }
 
@@ -856,8 +856,9 @@ static void spreadsheet_blend_read_data(BlendDataReader *reader, SpaceLink *sl)
   spreadsheet_table_id_blend_read(reader, &sspreadsheet->geometry_id.base);
 }
 
-static void spreadsheet_blend_write(BlendWriter *writer, SpaceLink *sl)
+static void spreadsheet_blend_write(ScreenBlendWriteData &screen_writer, SpaceLink *sl)
 {
+  BlendWriter *writer = screen_writer.writer;
   writer->write_struct_cast<SpaceSpreadsheet>(
       sl, [](BlendStructWriter<SpaceSpreadsheet> &struct_writer) {
         struct_writer.shallow_data.runtime = nullptr;

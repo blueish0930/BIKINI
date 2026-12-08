@@ -121,7 +121,8 @@ static void node_buts_mix_rgb(ui::Layout &layout, bContext * /*C*/, PointerRNA *
 
 static void node_buts_time(ui::Layout &layout, bContext * /*C*/, PointerRNA *ptr)
 {
-  template_curve_mapping(&layout, ptr, "curve", 's', false, false, false, false, false);
+  template_curve_mapping(
+      &layout, ptr, "curve", ui::CurveMappingLabels::None, false, false, false, false, false);
 }
 
 static bool node_input_type_is_linked(const bNode &node, const eNodeSocketDatatype type)
@@ -161,7 +162,8 @@ static void node_buts_curvevec(ui::Layout &layout, bContext * /*C*/, PointerRNA 
   if (node_input_type_is_linked(node, SOCK_CURVE)) {
     return;
   }
-  template_curve_mapping(&layout, ptr, "mapping", 'v', false, false, false, false, true);
+  template_curve_mapping(
+      &layout, ptr, "mapping", ui::CurveMappingLabels::XYZ, false, false, false, false, true);
 }
 
 static void node_buts_curvefloat(ui::Layout &layout, bContext * /*C*/, PointerRNA *ptr)
@@ -171,7 +173,8 @@ static void node_buts_curvefloat(ui::Layout &layout, bContext * /*C*/, PointerRN
   if (node_input_type_is_linked(node, SOCK_CURVE)) {
     return;
   }
-  template_curve_mapping(&layout, ptr, "mapping", 0, false, false, false, false, true);
+  template_curve_mapping(
+      &layout, ptr, "mapping", ui::CurveMappingLabels::None, false, false, false, false, true);
 }
 
 }  // namespace ed::space_node
@@ -211,8 +214,15 @@ static void node_buts_curvecol(ui::Layout &layout, bContext * /*C*/, PointerRNA 
 
   /* "Tone" (Standard/Film-like) only used in the Compositor. */
   bNodeTree *ntree = id_cast<bNodeTree *>(ptr->owner_id);
-  template_curve_mapping(
-      &layout, ptr, "mapping", 'c', false, false, false, (ntree->type == NTREE_COMPOSIT), true);
+  template_curve_mapping(&layout,
+                         ptr,
+                         "mapping",
+                         ui::CurveMappingLabels::CRGB,
+                         false,
+                         false,
+                         false,
+                         (ntree->type == NTREE_COMPOSIT),
+                         true);
 }
 
 static void node_buts_normal(ui::Layout &layout, bContext * /*C*/, PointerRNA *ptr)
@@ -619,7 +629,8 @@ static void node_composit_buts_huecorrect(ui::Layout &layout, bContext * /*C*/, 
     cumap->flag &= ~CUMA_DRAW_SAMPLE;
   }
 
-  template_curve_mapping(&layout, ptr, "mapping", 'h', false, false, false, false, false);
+  template_curve_mapping(
+      &layout, ptr, "mapping", ui::CurveMappingLabels::HSV, false, false, false, false, false);
 }
 
 static void node_composit_buts_combsep_color(ui::Layout &layout, bContext * /*C*/, PointerRNA *ptr)
@@ -1301,8 +1312,11 @@ static ui::Block *node_socket_widget_popup_create(bContext *C, ARegion *region, 
     template_color_ramp(&layout, &data->ptr, "default_value", false, true);
   }
   else {
+    const ui::CurveMappingLabels labels = data->curve_type == 'v' ? ui::CurveMappingLabels::XYZ :
+                                          data->curve_type == 'c' ? ui::CurveMappingLabels::CRGB :
+                                                                    ui::CurveMappingLabels::None;
     template_curve_mapping(
-        &layout, &data->ptr, "default_value", data->curve_type, false, false, false, false, true);
+        &layout, &data->ptr, "default_value", labels, false, false, false, false, true);
   }
   ui::block_layout_resolve(block);
   block_bounds_set_normal(block, int(0.3f * UI_UNIT_X));
@@ -1796,9 +1810,7 @@ static void std_node_socket_interface_draw(ID *id,
 {
   PointerRNA ptr = RNA_pointer_create_discrete(id, RNA_NodeTreeInterfaceSocket, interface_socket);
 
-  const bke::bNodeSocketType *typeinfo = interface_socket->socket_typeinfo();
-  BLI_assert(typeinfo != nullptr);
-  eNodeSocketDatatype type = typeinfo->type;
+  eNodeSocketDatatype type = interface_socket->socket_typeinfo().type;
 
   ui::Layout *col = &layout->column(false);
 
@@ -1902,7 +1914,7 @@ static void std_node_socket_interface_draw(ID *id,
     case SOCK_CURVE: {
       const bool is_ramp = type == SOCK_COLOR_RAMP;
       PointerRNA typed_ptr = RNA_pointer_create_discrete(
-          id, typeinfo->ext_interface.srna, interface_socket);
+          id, interface_socket->socket_typeinfo().ext_interface.srna, interface_socket);
       void *poin = nullptr;
       int curve_type = 0;
       if (is_ramp) {

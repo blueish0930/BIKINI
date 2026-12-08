@@ -4132,8 +4132,8 @@ struct NodeGeometrySelectElements {
   /** Selection of files from before every component had its own, moved to #selections. */
   int indices_num = 0;
   int *indices = nullptr;
-  /** Indexed by mesh, curves, point cloud, instances. */
-  NodeGeometrySelectElementsSelection selections[4];
+  /** Indexed by mesh (0), curves (1), point cloud (2), instances (3), armature (4). */
+  NodeGeometrySelectElementsSelection selections[5];
 };
 
 /**

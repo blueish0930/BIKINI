@@ -467,12 +467,12 @@ static ImBuf *ibJpegImageFromCinfo(jpeg_decompress_struct *cinfo,
       /* Density_unit may be 0 for unknown, 1 for dots/inch, or 2 for dots/cm. */
       if (cinfo->density_unit == 1) {
         /* Convert inches to meters. */
-        ibuf->ppm[0] = double(cinfo->X_density) / 0.0254;
-        ibuf->ppm[1] = double(cinfo->Y_density) / 0.0254;
+        ibuf->meta.ppm[0] = double(cinfo->X_density) / 0.0254;
+        ibuf->meta.ppm[1] = double(cinfo->Y_density) / 0.0254;
       }
       else if (cinfo->density_unit == 2) {
-        ibuf->ppm[0] = double(cinfo->X_density) * 100.0;
-        ibuf->ppm[1] = double(cinfo->Y_density) * 100.0;
+        ibuf->meta.ppm[0] = double(cinfo->X_density) * 100.0;
+        ibuf->meta.ppm[1] = double(cinfo->Y_density) * 100.0;
       }
 
       ibuf->ftype = IMB_FTYPE_JPG;
@@ -690,13 +690,10 @@ static void write_jpeg(jpeg_compress_struct *cinfo, ImBuf *ibuf)
    * Our profiles are only valid for RGB channels. */
   const ColorSpace *colorspace = ibuf->byte_buffer.colorspace;
   if (colorspace && cinfo->in_color_space == JCS_RGB) {
-    Vector<char> icc_profile = IMB_colormanagement_space_to_icc_profile(colorspace);
+    const Vector<char> icc_profile = IMB_colormanagement_space_to_icc_profile(colorspace);
     if (!icc_profile.is_empty()) {
-      icc_profile.prepend({'I', 'C', 'C', '_', 'P', 'R', 'O', 'F', 'I', 'L', 'E', 0, 0, 1});
-      jpeg_write_marker(cinfo,
-                        JPEG_APP0 + 2,
-                        reinterpret_cast<const JOCTET *>(icc_profile.data()),
-                        icc_profile.size());
+      jpeg_write_icc_profile(
+          cinfo, reinterpret_cast<const JOCTET *>(icc_profile.data()), uint(icc_profile.size()));
     }
   }
 
@@ -806,7 +803,7 @@ static int init_jpeg(FILE *outfile, jpeg_compress_struct *cinfo, ImBuf *ibuf)
 
   /* JFIF stores the density as integers in either dots per inch or centimeter.
    * Use whichever unit rounds with the least error. */
-  if (ibuf->ppm[0] > 0.0 && ibuf->ppm[1] > 0.0) {
+  if (ibuf->meta.ppm[0] > 0.0 && ibuf->meta.ppm[1] > 0.0) {
     /* The JFIF unit code & the size of the unit in meters. */
     struct Unit {
       UINT8 code;
@@ -819,7 +816,7 @@ static int init_jpeg(FILE *outfile, jpeg_compress_struct *cinfo, ImBuf *ibuf)
     double error_best = std::numeric_limits<double>::max();
     for (const Unit &unit : units) {
       UINT16 density[2];
-      const double error_test = jpeg_density_from_ppm(ibuf->ppm, unit.scale, density);
+      const double error_test = jpeg_density_from_ppm(ibuf->meta.ppm, unit.scale, density);
       if (error_test < error_best) {
         error_best = error_test;
         cinfo->density_unit = unit.code;

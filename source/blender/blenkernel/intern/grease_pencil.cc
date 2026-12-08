@@ -185,7 +185,7 @@ static void grease_pencil_set_runtime_visibilities(ID &id_dst, GreasePencil &gre
  *
  * They can't be created anymore, but older versions could write them. Replace them with regular
  * frames using an empty drawing, instead of treating them as corrupt, since there could exist
- * valid blendfiles containing them.
+ * valid blend-files containing them.
  */
 static void grease_pencil_replace_end_frames_after_read(GreasePencil &grease_pencil)
 {
@@ -436,6 +436,7 @@ IDTypeInfo IDType_ID_GP = {
     .init_data = grease_pencil_init_data,
     .copy_data = grease_pencil_copy_data,
     .free_data = grease_pencil_free_data,
+    .sanitize_data = nullptr,
     .make_local = nullptr,
     .foreach_id = grease_pencil_foreach_id,
     .foreach_cache = nullptr,
@@ -443,6 +444,7 @@ IDTypeInfo IDType_ID_GP = {
     .foreach_working_space_color = grease_pencil_foreach_working_space_color,
     .foreach_asset_weak_reference = nullptr,
     .owner_pointer_get = nullptr,
+    .foreach_embedded_id = nullptr,
 
     .blend_write = grease_pencil_blend_write,
     .blend_read_data = grease_pencil_blend_read_data,
@@ -4138,7 +4140,6 @@ std::optional<Bounds<float3>> GreasePencil::bounds_min_max(const int frame,
       bounds = bounds::merge(bounds, drawing_bounds);
       continue;
     }
-    curves.ensure_can_interpolate_to_evaluated();
     Array<float> radii_eval(curves.evaluated_points_num());
     curves.interpolate_to_evaluated(radius_span, radii_eval.as_mutable_span());
     const Bounds<float3> drawing_bounds = *bounds::min_max_with_radii(positions_world.as_span(),
@@ -4428,7 +4429,7 @@ bke::greasepencil::Layer &GreasePencil::duplicate_layer(
   this->attribute_storage.wrap().resize(bke::AttrDomain::Layer, numLayers + 1);
   bke::MutableAttributeAccessor attributes = this->attributes_for_write();
   attributes.foreach_attribute([&](const bke::AttributeIter &iter) {
-    if (iter.storage_type == bke::AttrStorageType::Single) {
+    if (iter.storage_type == bke::GList::StorageType::Single) {
       return;
     }
     bke::GSpanAttributeWriter attr = attributes.lookup_for_write_span(iter.name);
@@ -4503,14 +4504,14 @@ static void reorder_attribute_domain(bke::AttributeStorage &data,
     }
     const CPPType &type = bke::attribute_type_to_cpp_type(attr.data_type());
     switch (attr.storage_type()) {
-      case bke::AttrStorageType::Array: {
+      case bke::GList::StorageType::Array: {
         GArray<> new_data(type, new_by_old_map.size());
         array_utils::gather(
             std::get<GSpan>(attr.data().values()), new_by_old_map, new_data.as_mutable_span());
         attr.assign_data(bke::GList(std::move(new_data)));
         break;
       }
-      case bke::AttrStorageType::Single: {
+      case bke::GList::StorageType::Single: {
         break;
       }
     }
@@ -4832,7 +4833,7 @@ static void shrink_attribute_storage(bke::AttributeStorage &storage,
   for (bke::Attribute &attr : storage) {
     const CPPType &type = bke::attribute_type_to_cpp_type(attr.data_type());
     switch (attr.storage_type()) {
-      case bke::AttrStorageType::Array: {
+      case bke::GList::StorageType::Array: {
         const GSpan data = std::get<GSpan>(attr.data().values());
 
         GArray<> new_data(type, size - 1, NoInitialization());
@@ -4844,7 +4845,7 @@ static void shrink_attribute_storage(bke::AttributeStorage &storage,
         attr.assign_data(bke::GList(std::move(new_data)));
         break;
       }
-      case bke::AttrStorageType::Single: {
+      case bke::GList::StorageType::Single: {
         attr.data().resize(size - 1);
         break;
       }
@@ -5177,7 +5178,7 @@ static void read_layer_tree(GreasePencil &grease_pencil, BlendDataReader *reader
   }
   read_layer_tree_group(reader, grease_pencil.root_group_ptr, nullptr);
   /* Read active layer after the tree, so it is null if its node failed to read. */
-  BLO_read_struct(reader, GreasePencilLayerTreeNode, &grease_pencil.active_node);
+  BLO_read_struct_multi_users(reader, GreasePencilLayerTreeNode, &grease_pencil.active_node);
 
   grease_pencil.root_group_ptr->wrap().update_from_dna_read();
 }

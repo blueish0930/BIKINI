@@ -955,6 +955,8 @@ static void item_enum_expand_elem_exec(Layout *layout,
   if (but_type == ButtonType::Tab) {
     but->flag |= BUT_DRAG_LOCK;
   }
+
+  button_enum_prop_value_set(but, item->value);
 }
 
 static void item_enum_expand_exec(Layout *layout,
@@ -2372,6 +2374,8 @@ void Layout::prop(PointerRNA *ptr,
       but->icon = ICON_CHECKBOX_DEHLT;
       but->iconadd = (enum_value & int(value)) ? 1 : 0;
     }
+    Button *enum_but = block->last_but();
+    button_enum_prop_value_set(enum_but, value);
   }
   /* expanded enum */
   else if (type == PROP_ENUM && expand) {

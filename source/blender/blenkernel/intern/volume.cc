@@ -306,6 +306,7 @@ IDTypeInfo IDType_ID_VO = {
     .init_data = volume_init_data,
     .copy_data = volume_copy_data,
     .free_data = volume_free_data,
+    .sanitize_data = nullptr,
     .make_local = nullptr,
     .foreach_id = volume_foreach_id,
     .foreach_cache = volume_foreach_cache,
@@ -313,6 +314,7 @@ IDTypeInfo IDType_ID_VO = {
     .foreach_working_space_color = nullptr,
     .foreach_asset_weak_reference = nullptr,
     .owner_pointer_get = nullptr,
+    .foreach_embedded_id = nullptr,
 
     .blend_write = volume_blend_write,
     .blend_read_data = volume_blend_read_data,

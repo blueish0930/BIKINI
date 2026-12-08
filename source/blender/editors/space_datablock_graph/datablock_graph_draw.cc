@@ -56,7 +56,8 @@ static float2 edge_point(const float2 &p1,
 
 /**
  * View units per screen pixel (same as SpaceNode.runtime->aspect).
- * Only for #BLF_ASPECT sharpness — never multiply layout positions by this (zoom would misalign).
+ * Only for #BLFDrawParams::aspect sharpness — never multiply layout positions by this (zoom would
+ * misalign).
  */
 static float view_aspect(const View2D &v2d, const ARegion &region)
 {
@@ -65,15 +66,15 @@ static float view_aspect(const View2D &v2d, const ARegion &region)
 }
 
 /**
- * Sharp view2d text (Geometry Nodes trick): BLF_ASPECT + size/aspect cancel for layout size
- * but rasterize at higher resolution. Positions stay in plain view units.
+ * Sharp view2d text (Geometry Nodes trick): #BLFDrawParams::aspect + size/aspect cancel for
+ * layout size but rasterize at higher resolution. Positions stay in plain view units.
  */
-static void blf_setup_view_text(const int fontid, const float size_ui, const float aspect)
+static BLFStyle blf_view_text_style(const float size_ui, const float aspect)
 {
   const float a = std::max(aspect, 1e-6f);
-  BLF_enable(fontid, BLF_ASPECT);
-  BLF_aspect(fontid, a, a, 1.0f);
-  BLF_size(fontid, size_ui * UI_SCALE_FAC / a);
+  BLFStyle style = BLF_default_style();
+  style.size = size_ui * UI_SCALE_FAC / a;
+  return style;
 }
 
 static void draw_edge(const GraphNode &from,
@@ -156,36 +157,36 @@ static void draw_edge(const GraphNode &from,
 
   const float2 mid = almost_horizontal ? float2((p1.x + p2_draw.x) * 0.5f, p1.y) :
                                          edge_point(p1, c1, c2, p2_draw, 0.5f);
-  const int fontid = BLF_default();
+  const float aspect_scale = std::max(aspect, 1e-6f);
+  const BLFStyle style = blf_view_text_style(11.0f, aspect_scale);
+  BLFDrawParams params;
+  params.aspect = float3(aspect_scale, aspect_scale, 1.0f);
 
   if (is_cycle) {
-    blf_setup_view_text(fontid, 11.0f, aspect);
     float err_col[4];
     ui::theme::get_color_4fv(TH_REDALERT, err_col);
-    BLF_color4fv(fontid, err_col);
+    params.color = float4(err_col);
     const char *msg = IFACE_("CYCLE");
-    const float tw = BLF_width(fontid, msg, strlen(msg));
-    BLF_position(fontid, mid.x - tw * 0.5f, mid.y + 4.0f * UI_SCALE_FAC, 0.0f);
-    BLF_draw(fontid, msg, strlen(msg));
+    const float tw = BLF_width(style, msg) * aspect_scale;
+    params.position = float3(mid.x - tw * 0.5f, mid.y + 4.0f * UI_SCALE_FAC, 0.0f);
+    BLF_draw(style, params, msg);
   }
 
   /* Usage count on every edge (how many ID pointer links this wire aggregates). */
   {
-    blf_setup_view_text(fontid, 11.0f, aspect);
     float label_col[4] = {0.92f, 0.94f, 0.98f, 1.0f};
     if (usage_count > 1) {
       label_col[0] = 1.0f;
       label_col[1] = 0.85f;
       label_col[2] = 0.35f;
     }
-    BLF_color4fv(fontid, label_col);
+    params.color = float4(label_col);
     const std::string msg = fmt::format("×{}", std::max(1, usage_count));
-    const float tw = BLF_width(fontid, msg.c_str(), msg.size());
+    const float tw = BLF_width(style, msg) * aspect_scale;
     const float y_off = (is_cycle ? -12.0f : 4.0f) * UI_SCALE_FAC;
-    BLF_position(fontid, mid.x - tw * 0.5f, mid.y + y_off, 0.0f);
-    BLF_draw(fontid, msg.c_str(), msg.size());
+    params.position = float3(mid.x - tw * 0.5f, mid.y + y_off, 0.0f);
+    BLF_draw(style, params, msg);
   }
-  BLF_disable(fontid, BLF_ASPECT);
 }
 
 /** Subtype tag for node groups (appended to the base "NodeTree" type name). */
@@ -568,13 +569,8 @@ static void draw_node_label(const GraphNode &node, const float aspect)
     return;
   }
   const rctf rect = datablock_graph_node_rect(node);
-  const int fontid = BLF_default();
   /* Same view units as node card header — do not multiply by zoom aspect. */
   const float left_pad = 24.0f * UI_SCALE_FAC;
-
-  /* Light text on dark node cards. */
-  float text_color[4] = {0.92f, 0.93f, 0.95f, 1.0f};
-  BLF_color4fv(fontid, text_color);
 
   const std::string type_name = graph_node_type_label(node);
   std::string line1;
@@ -618,30 +614,34 @@ static void draw_node_label(const GraphNode &node, const float aspect)
     }
   }
 
-  blf_setup_view_text(fontid, 12.0f, aspect);
+  const float a = std::max(aspect, 1e-6f);
+  BLFStyle style = blf_view_text_style(12.0f, a);
+  BLFDrawParams params;
+  params.aspect = float3(a, a, 1.0f);
+  /* Light text on dark node cards. */
+  params.color = float4(0.92f, 0.93f, 0.95f, 1.0f);
   /* Do not clip labels to node width — "users: N" / "on ObjectName" must stay fully readable.
    * Text may draw past the card edge (no scissor on this pass). */
   const float name_y = rect.ymax - 17.0f * UI_SCALE_FAC;
   const float sub_y = name_y - 24.0f * UI_SCALE_FAC;
-  BLF_position(fontid, rect.xmin + left_pad, name_y, 0.0f);
-  BLF_draw(fontid, line1.c_str(), line1.size());
+  params.position = float3(rect.xmin + left_pad, name_y, 0.0f);
+  BLF_draw(style, params, line1);
 
-  blf_setup_view_text(fontid, 10.0f, aspect);
-  float sub_color[4] = {0.72f, 0.74f, 0.78f, 1.0f};
-  BLF_color4fv(fontid, sub_color);
-  BLF_position(fontid, rect.xmin + left_pad, sub_y, 0.0f);
-  BLF_draw(fontid, line2.c_str(), line2.size());
-  BLF_disable(fontid, BLF_ASPECT);
+  style = blf_view_text_style(10.0f, a);
+  params.color = float4(0.72f, 0.74f, 0.78f, 1.0f);
+  params.position = float3(rect.xmin + left_pad, sub_y, 0.0f);
+  BLF_draw(style, params, line2);
 }
 
 static void draw_empty_hint_pixel_space(const ARegion *region)
 {
-  const int fontid = BLF_default();
-  BLF_size(fontid, 13.0f * UI_SCALE_FAC);
+  BLFStyle style = BLF_default_style();
+  style.size = 13.0f * UI_SCALE_FAC;
 
   float text_color[4];
   ui::theme::get_color_4fv(TH_TEXT, text_color);
-  BLF_color4fv(fontid, text_color);
+  BLFDrawParams params;
+  params.color = float4(text_color);
 
   const char *line1 = IFACE_("Select a data-block in the left browser to show who references it.");
   const char *line2 = IFACE_(
@@ -650,14 +650,14 @@ static void draw_empty_hint_pixel_space(const ARegion *region)
 
   const float margin = 24.0f * UI_SCALE_FAC;
   const float max_w = std::max(40.0f, float(region->winx) - margin * 2.0f);
-  const float line_h = BLF_height_max(fontid) * 1.35f;
+  const float line_h = float(BLF_metrics(style).line_height) * 1.35f;
 
   auto draw_wrapped = [&](const char *text, float y) {
     /* Simple wrap by measuring. */
     std::string remaining = text;
     while (!remaining.empty()) {
       size_t fit = remaining.size();
-      while (fit > 1 && BLF_width(fontid, remaining.c_str(), fit) > max_w) {
+      while (fit > 1 && BLF_width(style, StringRef(remaining.c_str(), fit)) > max_w) {
         /* Step back to previous space. */
         size_t cut = fit;
         while (cut > 0 && remaining[cut - 1] != ' ') {
@@ -665,7 +665,7 @@ static void draw_empty_hint_pixel_space(const ARegion *region)
         }
         if (cut == 0) {
           /* Hard cut. */
-          while (fit > 1 && BLF_width(fontid, remaining.c_str(), fit) > max_w) {
+          while (fit > 1 && BLF_width(style, StringRef(remaining.c_str(), fit)) > max_w) {
             fit--;
           }
           break;
@@ -676,9 +676,9 @@ static void draw_empty_hint_pixel_space(const ARegion *region)
         fit = 1;
       }
       const std::string line = remaining.substr(0, fit);
-      const float tw = BLF_width(fontid, line.c_str(), line.size());
-      BLF_position(fontid, (float(region->winx) - tw) * 0.5f, y, 0.0f);
-      BLF_draw(fontid, line.c_str(), line.size());
+      const float tw = BLF_width(style, line);
+      params.position = float3((float(region->winx) - tw) * 0.5f, y, 0.0f);
+      BLF_draw(style, params, line);
       y -= line_h;
       size_t next = fit;
       while (next < remaining.size() && remaining[next] == ' ') {

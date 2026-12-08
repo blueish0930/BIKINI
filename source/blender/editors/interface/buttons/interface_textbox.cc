@@ -39,7 +39,7 @@
 
 namespace blender::ui {
 
-static int textbox_code_cell_w(int fontid);
+static int textbox_code_cell_w(const BLFStyle &style);
 
 float textbox_code_font_scale(const ButtonTextBox *textbox)
 {
@@ -49,17 +49,17 @@ float textbox_code_font_scale(const ButtonTextBox *textbox)
   return 1.0f;
 }
 
-static int textbox_blf_fontid(const ButtonTextBox *textbox, const uiFontStyle &fstyle)
+static BLFStyle textbox_blf_style(const ButtonTextBox *textbox, const uiFontStyle &fstyle)
 {
-  if ((textbox->flag & BUT_CODE_EDITOR) && blf_mono_font >= 0) {
-    const float px = textbox->last_code_font_px > 0.5f ?
-                         textbox->last_code_font_px :
-                         std::max(fstyle.points * UI_SCALE_FAC * textbox_code_font_scale(textbox),
-                                  1.0f);
-    BLF_size(blf_mono_font, px);
-    return blf_mono_font;
+  BLFStyle mono_style = BLF_default_mono_style();
+  if ((textbox->flag & BUT_CODE_EDITOR) && mono_style.fontid >= 0) {
+    mono_style.size = textbox->last_code_font_px > 0.5f ?
+                          textbox->last_code_font_px :
+                          std::max(fstyle.points * UI_SCALE_FAC * textbox_code_font_scale(textbox),
+                                   1.0f);
+    return mono_style;
   }
-  return fstyle.uifont_id;
+  return fontstyle_blf(&fstyle);
 }
 
 void textbox_code_sync_font(ButtonTextBox *textbox, const int text_w_px, const int text_h_px)
@@ -72,14 +72,13 @@ void textbox_code_sync_font(ButtonTextBox *textbox, const int text_w_px, const i
   const float font_px = std::max(
       1.0f, widget.points * UI_SCALE_FAC / aspect * textbox_code_font_scale(textbox));
   textbox->last_code_font_px = font_px;
-  if (blf_mono_font >= 0) {
-    BLF_size(blf_mono_font, font_px);
-  }
-  const CodeLineMetrics m = textbox_code_metrics(blf_mono_font,
+  BLFStyle mono_style = BLF_default_mono_style();
+  mono_style.size = font_px;
+  const CodeLineMetrics m = textbox_code_metrics(mono_style,
                                                  std::max(textbox->last_total_lines, 1));
   const int gutter = textbox_code_gutter_for_width(m, text_w_px);
   textbox->last_code_gutter = gutter;
-  textbox->last_code_cell_w = (blf_mono_font >= 0) ? textbox_code_cell_w(blf_mono_font) : 0;
+  textbox->last_code_cell_w = (mono_style.fontid >= 0) ? textbox_code_cell_w(mono_style) : 0;
   textbox->last_code_visible_w = std::max(8, text_w_px - gutter);
   /* Line spacing tracks the font, not the widget packed into visible_lines slots. */
   textbox->last_code_line_h = std::max(1.0f, m.line_h);
@@ -90,6 +89,12 @@ void textbox_code_sync_font(ButtonTextBox *textbox, const int text_w_px, const i
 void invalidate_text_wrap_cache(const ARegion &region)
 {
   for (Block &block : region.runtime->uiblocks) {
+    /* Don't invalidate text wrap cache in blocks that can't refresh since they can't regenerate
+     * their layout. This may show overflowing text, but that is better than completely removing
+     * the text content. */
+    if (block.handle && !block.handle->can_refresh) {
+      continue;
+    }
     block.text_wrap_cache.clear();
     block.markdown_layout_cache.clear();
     for (Button &button : block.buttons()) {
@@ -238,9 +243,9 @@ int textbox_scroll_hit_test(const ButtonTextBox *textbox,
   return TEXTBOX_SCROLL_HIT_NONE;
 }
 
-static int textbox_code_cell_w(const int fontid)
+static int textbox_code_cell_w(const BLFStyle &style)
 {
-  return std::max(1, int(std::lround(double(BLF_fixed_width(fontid)))));
+  return std::max(1, int(std::lround(double(BLF_metrics(style).fixed_width))));
 }
 
 static int textbox_code_char_columns(const char *s)
@@ -254,7 +259,7 @@ static int textbox_code_char_columns(const char *s)
   return std::max(1, BLI_str_utf8_char_width_safe(s));
 }
 
-int textbox_code_x_from_offset(const int fontid,
+int textbox_code_x_from_offset(const BLFStyle &style,
                                const StringRef line,
                                const int offset,
                                const int cell_w)
@@ -263,7 +268,7 @@ int textbox_code_x_from_offset(const int fontid,
   if (n <= 0 || line.is_empty()) {
     return 0;
   }
-  const int cell = cell_w > 0 ? cell_w : textbox_code_cell_w(fontid);
+  const int cell = cell_w > 0 ? cell_w : textbox_code_cell_w(style);
   int cols = 0;
   int i = 0;
   const char *s = line.data();
@@ -275,12 +280,12 @@ int textbox_code_x_from_offset(const int fontid,
   return cols * cell;
 }
 
-int textbox_code_offset_from_x(const int fontid,
+int textbox_code_offset_from_x(const BLFStyle &style,
                                const StringRef line,
                                const float x,
                                const int cell_w)
 {
-  const int cell = cell_w > 0 ? cell_w : textbox_code_cell_w(fontid);
+  const int cell = cell_w > 0 ? cell_w : textbox_code_cell_w(style);
   if (line.is_empty() || cell <= 0 || x <= 0.0f) {
     return 0;
   }
@@ -309,11 +314,12 @@ int textbox_code_offset_from_x(const int fontid,
   return best_off;
 }
 
-CodeLineMetrics textbox_code_metrics(const int fontid, const int total_lines)
+CodeLineMetrics textbox_code_metrics(const BLFStyle &style, const int total_lines)
 {
   CodeLineMetrics m;
-  const int asc = BLF_ascender(fontid);
-  const int desc = BLF_descender(fontid);
+  const BLFMetrics metrics = BLF_metrics(style);
+  const int asc = metrics.ascender;
+  const int desc = metrics.descender;
   m.descender = desc;
   m.em = std::max(1.0f, float(asc - desc));
   /* Tight em-box plus a little leading so the caret hugs the glyphs instead of
@@ -327,7 +333,7 @@ CodeLineMetrics textbox_code_metrics(const int fontid, const int total_lines)
   digits = std::clamp(digits, 2, 6);
   /* Gutter follows the font (em), not a fixed UI_SCALE pixel pad — otherwise zooming
    * the node editor leaves a huge black strip and hides the left of the code. */
-  m.gutter = textbox_code_cell_w(fontid) * digits +
+  m.gutter = textbox_code_cell_w(style) * digits +
              int(std::lround(std::max(m.em * 0.4f, 1.0f)));
   return m;
 }
@@ -356,10 +362,9 @@ void textbox_scroll_to_cursor(ButtonTextBox *textbox)
   if ((textbox->flag & BUT_CODE_EDITOR) && line_cursor >= 0 && line_cursor < lines.size()) {
     uiFontStyle fstyle = style_get()->widget;
     fontscale(&fstyle.points, textbox->block->aspect);
-    fontstyle_set(&fstyle);
-    const int fontid = textbox_blf_fontid(textbox, fstyle);
+    const BLFStyle code_style = textbox_blf_style(textbox, fstyle);
     const int caret_px = textbox_code_x_from_offset(
-        fontid,
+        code_style,
         lines[line_cursor],
         std::max(0, but_pos - int(lines[line_cursor].begin() - lines[0].begin())),
         textbox->last_code_cell_w);
@@ -382,9 +387,10 @@ void textbox_textedit_set_cursor_pos(ButtonTextBox *textbox,
   const Vector<StringRef> lines = textbox_wrap_lines(textbox);
   uiFontStyle fstyle = style_get()->widget;
   fontscale(&fstyle.points, aspect);
-  fontstyle_set(&fstyle);
-  const int fontid = textbox_blf_fontid(textbox, fstyle);
-  const bool is_code = (textbox->flag & BUT_CODE_EDITOR) && blf_mono_font >= 0;
+  const BLFStyle style = fontstyle_blf(&fstyle);
+  const BLFStyle code_style = textbox_blf_style(textbox, fstyle);
+  const bool is_code = (textbox->flag & BUT_CODE_EDITOR) &&
+                       (BLF_default_mono_style().fontid >= 0);
   const int text_pad = (textbox->drawflag & BUT_NO_TEXT_PADDING) ? 0 :
                                                                   button_text_padding(textbox);
 
@@ -400,13 +406,10 @@ void textbox_textedit_set_cursor_pos(ButtonTextBox *textbox,
     rect.ymax -= int(textbox_vertical_padding() / aspect);
     rect.ymin += int(textbox_vertical_padding() / aspect);
     rect.ymin += int(textbox_hscroll_height() / aspect);
-    if (textbox->last_code_font_px > 0.5f) {
-      BLF_size(blf_mono_font, textbox->last_code_font_px);
-    }
     const int gutter = textbox->last_code_gutter > 0 ?
                            textbox->last_code_gutter :
                            textbox_code_gutter_for_width(
-                               textbox_code_metrics(fontid, textbox->last_total_lines),
+                               textbox_code_metrics(code_style, textbox->last_total_lines),
                                BLI_rcti_size_x(&rect));
     const float rx = xy.x - float(region->winrct.xmin);
     const float ry = xy.y - float(region->winrct.ymin);
@@ -427,7 +430,7 @@ void textbox_textedit_set_cursor_pos(ButtonTextBox *textbox,
     const int hscroll = textbox->col_scroll();
     const float local_x = (rx - origin_x) + float(hscroll);
     const int offset = textbox_code_offset_from_x(
-        fontid, line, local_x, textbox->last_code_cell_w);
+        code_style, line, local_x, textbox->last_code_cell_w);
     position = int(line.begin() - lines[0].data()) + offset;
   }
   else {
@@ -452,8 +455,7 @@ void textbox_textedit_set_cursor_pos(ButtonTextBox *textbox,
     line_under_mouse = std::clamp<int>(line_under_mouse, 0, int(lines.size()) - 1);
 
     const StringRef line = lines[line_under_mouse];
-    const int offset = BLF_str_offset_from_cursor_position(
-        fontid, line.data(), line.size(), int(xy.x - start.x));
+    const int offset = BLF_str_offset_from_cursor_position(style, line, int(xy.x - start.x));
     position = int(line.begin() - lines[0].data()) + offset;
   }
 #ifdef WITH_INPUT_IME
@@ -499,9 +501,9 @@ void textbox_jump_line(ButtonTextBox *textbox,
   const int col = std::max(0, textbox->pos - int(lines[line_cursor].begin() - str));
   uiFontStyle fstyle = style_get()->widget;
   fontscale(&fstyle.points, textbox->block->aspect);
-  fontstyle_set(&fstyle);
-  const int fontid = textbox_blf_fontid(textbox, fstyle);
-  const bool is_code = (textbox->flag & BUT_CODE_EDITOR) && blf_mono_font >= 0;
+  const BLFStyle style = fontstyle_blf(&fstyle);
+  const bool is_code = (textbox->flag & BUT_CODE_EDITOR) &&
+                       (BLF_default_mono_style().fontid >= 0);
   StringRef dest_line = nullptr;
   if (direction == STRCUR_DIR_NEXT) {
     if (line_cursor == lines.size() - 1) {
@@ -527,13 +529,8 @@ void textbox_jump_line(ButtonTextBox *textbox,
       dest_off = std::min(col, int(dest_line.size()));
     }
     else {
-      const int offset = BLF_str_offset_to_cursor(fontid,
-                                                  lines[line_cursor].begin(),
-                                                  lines[line_cursor].size(),
-                                                  col,
-                                                  0);
-      dest_off = int(BLF_str_offset_from_cursor_position(
-          fontid, dest_line.data(), dest_line.size(), offset));
+      const int offset = BLF_str_offset_to_cursor(style, lines[line_cursor], col, 0);
+      dest_off = int(BLF_str_offset_from_cursor_position(style, dest_line, offset));
     }
     textbox->pos = dest_line.begin() - str + dest_off;
   }
@@ -616,8 +613,7 @@ Vector<StringRef> textbox_wrap_lines(ButtonTextBox *textbox)
 
   if (textbox->flag & BUT_CODE_EDITOR) {
     fontscale(&fstyle.points, aspect);
-    fontstyle_set(&fstyle);
-    const int fontid = textbox_blf_fontid(textbox, fstyle);
+    const BLFStyle code_style = textbox_blf_style(textbox, fstyle);
     Vector<StringRef> lines;
     const char *p = text.data();
     const char *end = p + text.size();
@@ -637,10 +633,10 @@ Vector<StringRef> textbox_wrap_lines(ButtonTextBox *textbox)
     }
     int max_px = 0;
     for (const StringRef line : lines) {
-      max_px = std::max(max_px, textbox_code_x_from_offset(fontid, line, int(line.size())));
+      max_px = std::max(max_px, textbox_code_x_from_offset(code_style, line, int(line.size())));
     }
     /* Extra em so the last glyph isn't flush against the vertical scrollbar. */
-    const CodeLineMetrics m = textbox_code_metrics(fontid, int(lines.size()));
+    const CodeLineMetrics m = textbox_code_metrics(code_style, int(lines.size()));
     textbox->last_max_line_px = max_px + int(std::lround(m.em));
     textbox->last_total_lines = int(lines.size());
     cache.wrapped_lines = std::move(lines);
@@ -648,9 +644,8 @@ Vector<StringRef> textbox_wrap_lines(ButtonTextBox *textbox)
   }
 
   fontscale(&fstyle.points, aspect);
-  fontstyle_set(&fstyle);
   Vector<StringRef> lines = BLF_string_wrap(
-      fstyle.uifont_id, text, width, BLFWrapMode::HardLimit | BLFWrapMode::Typographical);
+      fontstyle_blf(&fstyle), text, width, BLFWrapMode::HardLimit | BLFWrapMode::Typographical);
   if (lines.is_empty()) {
     lines.append(text);
   }
@@ -696,10 +691,11 @@ Vector<StringRef> textbox_wrap_placeholder(ButtonTextBox *textbox)
   cache.aspect = aspect;
 
   fontscale(&fstyle.points, aspect);
-  fontstyle_set(&fstyle);
 
-  cache.wrapped_lines = BLF_string_wrap(
-      fstyle.uifont_id, cache.text, width, BLFWrapMode::HardLimit | BLFWrapMode::Typographical);
+  cache.wrapped_lines = BLF_string_wrap(fontstyle_blf(&fstyle),
+                                        cache.text,
+                                        width,
+                                        BLFWrapMode::HardLimit | BLFWrapMode::Typographical);
 
   return cache.wrapped_lines;
 }

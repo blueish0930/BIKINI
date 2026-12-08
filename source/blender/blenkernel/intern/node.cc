@@ -597,15 +597,13 @@ static void node_foreach_working_space_color(ID *id, const IDTypeForeachColorFun
   }
 
   for (bNodeTreeInterfaceSocket *socket : ntree->interface_inputs()) {
-    const bke::bNodeSocketType *typeinfo = socket->socket_typeinfo();
-    if (typeinfo && typeinfo->type == SOCK_RGBA && socket->socket_data) {
+    if (socket->socket_typeinfo().type == SOCK_RGBA && socket->socket_data) {
       bNodeSocketValueRGBA *rgba = static_cast<bNodeSocketValueRGBA *>(socket->socket_data);
       fn.single(rgba->value);
     }
   }
   for (bNodeTreeInterfaceSocket *socket : ntree->interface_outputs()) {
-    const bke::bNodeSocketType *typeinfo = socket->socket_typeinfo();
-    if (typeinfo && typeinfo->type == SOCK_RGBA && socket->socket_data) {
+    if (socket->socket_typeinfo().type == SOCK_RGBA && socket->socket_data) {
       bNodeSocketValueRGBA *rgba = static_cast<bNodeSocketValueRGBA *>(socket->socket_data);
       fn.single(rgba->value);
     }
@@ -1094,7 +1092,7 @@ static void write_legacy_properties(bNodeTree &ntree, Map<ID **, ID *> &r_ids_to
 
 /* The NodeImageLayer storage for the output sockets was removed from runtime usage, but older
  * blend files can still provide it. Reuse that allocation for forward-compatible writing, then
- * free it after writing with free_legacy_socket_storage. */
+ * free it after writing with #node_free_legacy_socket_storage. */
 static void initialize_legacy_socket_storage(bNode &node)
 {
   if (ELEM(node.type_legacy, CMP_NODE_R_LAYERS, CMP_NODE_IMAGE)) {
@@ -1110,19 +1108,6 @@ static void initialize_legacy_socket_storage(bNode &node)
       }
       else {
         STRNCPY_UTF8(storage->pass_name, output.identifier);
-      }
-    }
-  }
-}
-
-/* See initialize_legacy_socket_storage. */
-static void free_legacy_socket_storage(bNode &node)
-{
-  if (ELEM(node.type_legacy, CMP_NODE_R_LAYERS, CMP_NODE_IMAGE)) {
-    for (bNodeSocket &output : node.outputs) {
-      if (output.storage) {
-        MEM_delete(static_cast<NodeImageLayer *>(output.storage));
-        output.storage = nullptr;
       }
     }
   }
@@ -1203,6 +1188,18 @@ static void pixel_subtype_forward_compat(BlendWriter *writer, const bNodeSocket 
 }
 
 }  // namespace forward_compat
+
+void node_free_legacy_socket_storage(bNode &node)
+{
+  if (ELEM(node.type_legacy, CMP_NODE_R_LAYERS, CMP_NODE_IMAGE)) {
+    for (bNodeSocket &output : node.outputs) {
+      if (output.storage) {
+        MEM_delete(static_cast<NodeImageLayer *>(output.storage));
+        output.storage = nullptr;
+      }
+    }
+  }
+}
 
 static void write_node_socket_default_value(BlendWriter *writer, const bNodeSocket *sock)
 {
@@ -1508,7 +1505,7 @@ void node_tree_blend_write(BlendWriter *writer, bNodeTree *ntree)
    * same ID. */
   if (!writer->is_undo()) {
     for (bNode &node : ntree->nodes) {
-      forward_compat::free_legacy_socket_storage(node);
+      node_free_legacy_socket_storage(node);
     }
     for (const auto &item : ids_to_restore.items()) {
       *item.key = item.value;
@@ -1712,6 +1709,12 @@ static void direct_link_node_socket_default_value(BlendDataReader *reader, bNode
     return;
   }
 
+  if (!is_node_socket_supported(sock)) {
+    /* Avoid keeping this dangling pointer for unknown socket types. */
+    sock->default_value = nullptr;
+    return;
+  }
+
   if (BLO_read_fileversion_get(reader) >=
       versioning_internal::MIN_BLENDFILE_VERSION_FOR_MODERN_NODE_SOCKET_DEFAULT_VALUE_READING)
   {
@@ -1822,7 +1825,9 @@ static void direct_link_node_socket_default_value(BlendDataReader *reader, bNode
       case SOCK_BUNDLE:
       case SOCK_CLOSURE:
       case SOCK_DYNAMIC:
-        BLI_assert_unreachable();
+        /* These types may have values in the future which the current Blender version does not
+         * know about. */
+        sock->default_value = nullptr;
         break;
     }
   }
@@ -1999,6 +2004,9 @@ static void direct_link_node_socket_default_value(BlendDataReader *reader, bNode
       case SOCK_CURVE:
       case SOCK_DYNAMIC:
         BLI_assert_unreachable();
+        /* This should never happen in non-tampered-with .blend files but still handle it
+         * gracefully. */
+        sock->default_value = nullptr;
         break;
     }
   }
@@ -2059,7 +2067,7 @@ static void direct_link_node_socket(BlendDataReader *reader, const bNode *node, 
   BLO_read_struct(reader, IDProperty, &sock->prop);
   IDP_BlendDataRead(reader, &sock->prop);
 
-  BLO_read_struct(reader, bNodeLink, &sock->link);
+  BLO_read_struct_multi_users(reader, bNodeLink, &sock->link);
   sock->typeinfo = nullptr;
 
   direct_link_node_socket_storage(reader, node, sock);
@@ -2209,37 +2217,10 @@ static void node_update_idname_from_experimental(bNode &node)
   }
 }
 
-void node_tree_blend_read_data(BlendDataReader *reader, ID *owner_id, bNodeTree *ntree)
+void node_tree_blend_read_data(BlendDataReader *reader, bNodeTree *ntree)
 {
-  /* Special case for this pointer, do not rely on regular `lib_link` process here. Avoids needs
-   * for do_versioning, and ensures coherence of data in any case.
-   *
-   * NOTE: Old versions are very often 'broken' here, just fix it silently in these cases.
-   */
-  if (BLO_read_fileversion_get(reader) > 300) {
-    BLI_assert((ntree->id.flag & ID_FLAG_EMBEDDED_DATA) != 0 || owner_id == nullptr);
-  }
-  BLI_assert(owner_id == nullptr || owner_id->lib == ntree->id.lib);
-  if (owner_id != nullptr && (ntree->id.flag & ID_FLAG_EMBEDDED_DATA) == 0) {
-    /* This is unfortunate, but currently a lot of existing files (including startup ones) have
-     * missing `ID_FLAG_EMBEDDED_DATA` flag.
-     *
-     * NOTE: Using do_version is not a solution here, since this code will be called before any
-     * do_version takes place. Keeping it here also ensures future (or unknown existing) similar
-     * bugs won't go easily unnoticed. */
-    if (BLO_read_fileversion_get(reader) > 300) {
-      CLOG_WARN(&LOG,
-                "Fixing root node tree '%s' owned by '%s' missing EMBEDDED tag, please consider "
-                "re-saving your (startup) file",
-                ntree->id.name,
-                owner_id->name);
-    }
-    ntree->id.flag |= ID_FLAG_EMBEDDED_DATA;
-  }
-  ntree->owner_id = owner_id;
-  if (owner_id != nullptr) {
-    BKE_libblock_owner_bmain_set(ntree->id, owner_id->owner_bmain_for_write(), false);
-  }
+  /* Set for embedded node trees after reading, by the owner ID. */
+  ntree->owner_id = nullptr;
 
   /* NOTE: writing and reading goes in sync, for speed. */
   ntree->typeinfo = nullptr;
@@ -2282,7 +2263,7 @@ void node_tree_blend_read_data(BlendDataReader *reader, ID *owner_id, bNodeTree 
 
   /* and we connect the rest */
   for (bNode &node : ntree->nodes) {
-    BLO_read_struct(reader, bNode, &node.parent);
+    BLO_read_struct_multi_users(reader, bNode, &node.parent);
 
     for (bNodeSocket &sock : node.inputs.items_mutable()) {
       direct_link_node_socket(reader, &node, &sock);
@@ -2305,10 +2286,10 @@ void node_tree_blend_read_data(BlendDataReader *reader, ID *owner_id, bNodeTree 
   ntree->tree_interface.read_data(reader);
 
   for (bNodeLink &link : ntree->links) {
-    BLO_read_struct(reader, bNode, &link.fromnode);
-    BLO_read_struct(reader, bNode, &link.tonode);
-    BLO_read_struct(reader, bNodeSocket, &link.fromsock);
-    BLO_read_struct(reader, bNodeSocket, &link.tosock);
+    BLO_read_struct_multi_users(reader, bNode, &link.fromnode);
+    BLO_read_struct_multi_users(reader, bNode, &link.tonode);
+    BLO_read_struct_multi_users(reader, bNodeSocket, &link.fromsock);
+    BLO_read_struct_multi_users(reader, bNodeSocket, &link.tosock);
   }
 
   for (bNode &node : ntree->nodes) {
@@ -2339,7 +2320,7 @@ void node_tree_blend_read_data(BlendDataReader *reader, ID *owner_id, bNodeTree 
 static void ntree_blend_read_data(BlendDataReader *reader, ID *id)
 {
   bNodeTree *ntree = reinterpret_cast<bNodeTree *>(id);
-  node_tree_blend_read_data(reader, nullptr, ntree);
+  node_tree_blend_read_data(reader, ntree);
 }
 
 static void ntree_blend_read_after_liblink(BlendLibReader *reader, ID *id)
@@ -2718,6 +2699,7 @@ IDTypeInfo IDType_ID_NT = {
     .init_data = bke::ntree_init_data,
     .copy_data = bke::ntree_copy_data,
     .free_data = bke::ntree_free_data,
+    .sanitize_data = nullptr,
     .make_local = nullptr,
     .foreach_id = bke::node_foreach_id,
     .foreach_cache = nullptr,
@@ -2725,6 +2707,7 @@ IDTypeInfo IDType_ID_NT = {
     .foreach_working_space_color = bke::node_foreach_working_space_color,
     .foreach_asset_weak_reference = nullptr,
     .owner_pointer_get = bke::node_owner_pointer_get,
+    .foreach_embedded_id = nullptr,
 
     .blend_write = bke::ntree_blend_write,
     .blend_read_data = bke::ntree_blend_read_data,
@@ -3930,6 +3913,8 @@ std::optional<UString> node_static_socket_type(const int type,
           return "NodeSocketFloatFrequency"_ustr;
         case PROP_PIXEL:
           return "NodeSocketFloatPixel"_ustr;
+        case PROP_WAVELENGTH_UM:
+          return "NodeSocketFloatWavelengthUm"_ustr;
         case PROP_NONE:
         default:
           return "NodeSocketFloat"_ustr;
@@ -4150,6 +4135,8 @@ std::optional<StringRefNull> node_static_socket_interface_type_new(
           return "NodeTreeInterfaceSocketFloatFrequency";
         case PROP_PIXEL:
           return "NodeTreeInterfaceSocketFloatPixel";
+        case PROP_WAVELENGTH_UM:
+          return "NodeTreeInterfaceSocketFloatWavelengthUm";
         case PROP_NONE:
         default:
           return "NodeTreeInterfaceSocketFloat";
@@ -5855,6 +5842,15 @@ bNodeTree *node_tree_from_id(ID *id)
 {
   bNodeTree **nodetree = node_tree_ptr_from_id(id);
   return (nodetree != nullptr) ? *nodetree : nullptr;
+}
+
+void node_tree_foreach_embedded_id(
+    ID *id,
+    FunctionRef<void(ID **embedded_id_p, ID_Type id_type, StringRefNull rna_identifier)> fn)
+{
+  bNodeTree **nodetree = node_tree_ptr_from_id(id);
+  BLI_assert(nodetree != nullptr);
+  fn(reinterpret_cast<ID **>(nodetree), ID_NT, "node_tree");
 }
 
 void node_tree_node_flag_set(bNodeTree &ntree, const eNode_Flag flag, const bool enable)

@@ -112,7 +112,6 @@ void IMAGE_OT_paint_layer_mask_move(wmOperatorType *ot);
 void IMAGE_OT_paint_layer_mask_set_active(wmOperatorType *ot);
 void IMAGE_OT_paint_layer_open_image(wmOperatorType *ot);
 
-
 /**
  * Gets active viewer user.
  */

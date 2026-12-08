@@ -19,6 +19,7 @@
 
 namespace blender {
 struct ARegion;
+struct BLFStyle;
 struct TextboxState;
 
 namespace ui {
@@ -72,11 +73,11 @@ int textbox_scroll_hit_test(const ButtonTextBox *textbox,
 
 /** Pixel x of a byte offset in a code-editor line (advance width, not glyph ink).
  * \param cell_w: Monospace cell from the last draw; 0 queries the font. */
-int textbox_code_x_from_offset(int fontid, StringRef line, int offset, int cell_w = 0);
+int textbox_code_x_from_offset(const BLFStyle &style, StringRef line, int offset, int cell_w = 0);
 /** Byte offset of a caret gap nearest to pixel x.
  * Finds the two closest characters (spaces count) and returns the void between them.
  * \param cell_w: Monospace cell from the last draw; 0 queries the font. */
-int textbox_code_offset_from_x(int fontid, StringRef line, float x, int cell_w = 0);
+int textbox_code_offset_from_x(const BLFStyle &style, StringRef line, float x, int cell_w = 0);
 
 struct CodeLineMetrics {
   float em = 16.0f;
@@ -85,7 +86,7 @@ struct CodeLineMetrics {
   int descender = 0;
   int gutter = 0;
 };
-CodeLineMetrics textbox_code_metrics(int fontid, int total_lines);
+CodeLineMetrics textbox_code_metrics(const BLFStyle &style, int total_lines);
 
 inline int textbox_code_gutter_for_width(const CodeLineMetrics &m, const int widget_w)
 {

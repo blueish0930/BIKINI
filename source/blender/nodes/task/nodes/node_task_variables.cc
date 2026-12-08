@@ -104,8 +104,10 @@ static void register_node()
   ntype.nclass = NODE_CLASS_INPUT;
   ntype.declare = node_declare;
   ntype.initfunc = node_init;
-  bke::node_type_storage(
-      ntype, "NodeTaskVariableRef", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeTaskVariableRef",
+                         node_free_standard_storage<NodeTaskVariableRef>,
+                         node_copy_standard_storage<NodeTaskVariableRef>);
   bke::node_register_type(ntype);
 }
 
@@ -151,8 +153,10 @@ static void register_node()
   ntype.nclass = NODE_CLASS_CONVERTER;
   ntype.declare = node_declare;
   ntype.initfunc = node_init;
-  bke::node_type_storage(
-      ntype, "NodeTaskVariableRef", node_free_standard_storage, node_copy_standard_storage);
+  bke::node_type_storage(ntype,
+                         "NodeTaskVariableRef",
+                         node_free_standard_storage<NodeTaskVariableRef>,
+                         node_copy_standard_storage<NodeTaskVariableRef>);
   bke::node_register_type(ntype);
 }
 

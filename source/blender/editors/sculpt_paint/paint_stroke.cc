@@ -250,8 +250,6 @@ bool PaintStroke::update(bContext *C,
   /* Use to perform all operations except applying the stroke,
    * needed for operations that require cursor motion (rake). */
   bool is_dry_run = false;
-  bool do_random = false;
-  bool do_random_mask = false;
   *r_location_is_set = false;
   /* XXX: Use pressure value from first brush step for brushes which don't
    *      support strokes (grab, thumb). They depends on initial state and
@@ -290,14 +288,6 @@ bool PaintStroke::update(bContext *C,
 
   if (paint_supports_dynamic_tex_coords(brush, mode)) {
 
-    if (ELEM(brush.mtex.brush_map_mode,
-             MTEX_MAP_MODE_VIEW,
-             MTEX_MAP_MODE_AREA,
-             MTEX_MAP_MODE_RANDOM))
-    {
-      do_random = true;
-    }
-
     if (brush.mtex.brush_map_mode == MTEX_MAP_MODE_RANDOM) {
       BKE_brush_randomize_texture_coords(paint, false);
     }
@@ -307,15 +297,6 @@ bool PaintStroke::update(bContext *C,
 
     /* take care of mask texture, if any */
     if (brush.mask_mtex.tex) {
-
-      if (ELEM(brush.mask_mtex.brush_map_mode,
-               MTEX_MAP_MODE_VIEW,
-               MTEX_MAP_MODE_AREA,
-               MTEX_MAP_MODE_RANDOM))
-      {
-        do_random_mask = true;
-      }
-
       if (brush.mask_mtex.brush_map_mode == MTEX_MAP_MODE_RANDOM) {
         BKE_brush_randomize_texture_coords(paint, true);
       }
@@ -334,8 +315,7 @@ bool PaintStroke::update(bContext *C,
 
     paint_runtime.anchored_size = paint_runtime.pixel_radius = sqrtf(dx * dx + dy * dy);
 
-    paint_runtime.brush_rotation = paint_runtime.brush_rotation_sec = atan2f(dy, dx) +
-                                                                      float(0.5f * M_PI);
+    paint_runtime.brush_rotation = atan2f(dy, dx) + float(0.5f * M_PI);
 
     if (brush.flag & BRUSH_EDGE_TO_EDGE) {
       halfway[0] = dx * 0.5f + initial_mouse_[0];
@@ -378,7 +358,7 @@ bool PaintStroke::update(bContext *C,
     /* curve strokes do their own rake calculation */
     if (brush.stroke_method != BRUSH_STROKE_CURVE) {
       if (!BKE_paint_calculate_rake_rotation(
-              *paint, brush, mouse_init, mode, true, !rake_started_))
+              *paint, this->paint_mode, brush, mouse_init, true, !rake_started_))
       {
         /* Not enough motion to define an angle. */
         if (!rake_started_) {
@@ -391,23 +371,15 @@ bool PaintStroke::update(bContext *C,
     }
   }
 
-  if ((do_random || do_random_mask) && !rng_) {
-    /* Lazy initialization. */
-    rng_ = RandomNumberGenerator::from_random_seed();
-  }
-
-  if (do_random) {
-    if (brush.mtex.brush_angle_mode & MTEX_ANGLE_RANDOM) {
-      paint_runtime.brush_rotation += -brush.mtex.random_angle / 2.0f +
-                                      brush.mtex.random_angle * rng_->get_float();
+  if (brush.tip_settings.flags & BRUSH_TIP_RANDOM_ANGLE) {
+    if (!rng_) {
+      /* Lazy initialization. */
+      rng_ = RandomNumberGenerator::from_random_seed();
     }
-  }
 
-  if (do_random_mask) {
-    if (brush.mask_mtex.brush_angle_mode & MTEX_ANGLE_RANDOM) {
-      paint_runtime.brush_rotation_sec += -brush.mask_mtex.random_angle / 2.0f +
-                                          brush.mask_mtex.random_angle * rng_->get_float();
-    }
+    const float random_rotation = -brush.tip_settings.random_angle / 2.0f +
+                                  brush.tip_settings.random_angle * rng_->get_float();
+    paint_runtime.brush_rotation += random_rotation;
   }
 
   if (!location_sampled) {
@@ -908,8 +880,8 @@ PaintStroke::PaintStroke(bContext *C,
     event_type_ = 0;
   }
 
-  stroke_mode_ = BrushStrokeMode(RNA_enum_get(op->ptr, "mode"));
-  brush_switch_mode_ = BrushSwitchMode(RNA_enum_get(op->ptr, "brush_toggle"));
+  stroke_mode_ = RNA_enum_get<BrushStrokeMode>(op->ptr, "mode");
+  brush_switch_mode_ = RNA_enum_get<BrushSwitchMode>(op->ptr, "brush_toggle");
 
   original_ = paint_brush_type_raycast_original(*this->brush,
                                                 BKE_paintmode_get_active_from_context(C));
@@ -938,7 +910,7 @@ PaintStroke::PaintStroke(bContext *C,
 
   if (stroke_mode_ == BrushStrokeMode::Invert) {
     if (this->brush->stroke_method == BRUSH_STROKE_CURVE) {
-      RNA_enum_set(op->ptr, "mode", int(BrushStrokeMode::Normal));
+      RNA_enum_set(op->ptr, "mode", BrushStrokeMode::Normal);
     }
   }
   /* initialize here */
@@ -979,12 +951,8 @@ void PaintStroke::done(bContext *C, const bool is_cancel)
 
   /* reset rotation here to avoid doing so in cursor display */
   if (this->brush) {
-    if (!(this->brush->mtex.brush_angle_mode & MTEX_ANGLE_RAKE)) {
+    if (!(this->brush->tip_settings.flags & BRUSH_TIP_RAKE)) {
       paint_runtime->brush_rotation = 0.0f;
-    }
-
-    if (!(this->brush->mask_mtex.brush_angle_mode & MTEX_ANGLE_RAKE)) {
-      paint_runtime->brush_rotation_sec = 0.0f;
     }
   }
 
@@ -1330,9 +1298,7 @@ bool PaintStroke::curve_end(bContext *C, wmOperator *op)
                                     sizeof(float[2]));
     }
 
-    if ((br.mtex.brush_angle_mode & MTEX_ANGLE_RAKE) ||
-        (br.mask_mtex.brush_angle_mode & MTEX_ANGLE_RAKE))
-    {
+    if (br.tip_settings.flags & BRUSH_TIP_RAKE) {
       do_rake = true;
       for (int j = 0; j < 2; j++) {
         BKE_curve_forward_diff_tangent_bezier(pcp->bez.vec[1][j],
@@ -1348,7 +1314,7 @@ bool PaintStroke::curve_end(bContext *C, wmOperator *op)
     for (int j = 0; j < PAINT_CURVE_NUM_SEGMENTS; j++) {
       if (do_rake) {
         const float rotation = atan2f(tangents[2 * j + 1], tangents[2 * j]) + float(0.5f * M_PI);
-        BKE_paint_update_brush_rake_rotation(*paint, br, rotation);
+        BKE_paint_update_brush_rake_rotation(*paint, this->paint_mode, br, rotation);
       }
 
       if (!stroke_started_) {
@@ -1584,12 +1550,10 @@ wmOperatorStatus PaintStroke::modal(bContext *C, wmOperator *op, const wmEvent *
       paint_stroke_line_constrain(this->last_mouse_position, this->constrained_pos, mouse);
     }
     if (stroke_started_ && (first_modal || ISMOUSE_MOTION(event->type))) {
-      if ((br->mtex.brush_angle_mode & MTEX_ANGLE_RAKE) ||
-          (br->mask_mtex.brush_angle_mode & MTEX_ANGLE_RAKE))
-      {
+      if (br->tip_settings.flags & BRUSH_TIP_RAKE) {
         copy_v2_v2(paint_runtime.last_rake, this->last_mouse_position);
       }
-      BKE_paint_calculate_rake_rotation(*paint, *br, mouse, mode, true, true);
+      BKE_paint_calculate_rake_rotation(*paint, mode, *br, mouse, true, true);
     }
   }
   else if (first_modal ||
