@@ -530,6 +530,9 @@ footer.page-footer{
                       <a class="md-nav__link" href="#v4-geometry" data-page="v4-geometry"><span class="zh">几何节点</span><span class="en">Geometry Nodes</span></a>
                     </li>
                     <li class="md-nav__item">
+                      <a class="md-nav__link" href="#v4-gte" data-page="v4-gte"><span class="en">GPU Texture Editor</span><span class="zh">GPU 纹理编辑器</span></a>
+                    </li>
+                    <li class="md-nav__item">
                       <a class="md-nav__link" href="#v4-shaders" data-page="v4-shaders"><span class="en">Shaders</span><span class="zh">着色器</span></a>
                     </li>
                     <li class="md-nav__item">
@@ -1517,7 +1520,8 @@ footer.page-footer{
               <p class="en">This drop is the V4 section of the list. Armatures become geometry, with 66 new bone and rigging nodes, the Task Editor, recursive node groups and matrix attributes. Sockets and steps are in the <a href="manual.html#v4-overview">user manual · v4</a>.</p>
               <h2><span class="en">Modules</span><span class="zh">模块</span></h2>
               <ul class="module-index">
-                <li><a href="#v4-geometry" data-page="v4-geometry"><span class="en">Geometry &amp; Armature</span><span class="zh">几何与骨骼</span></a></li>
+                <li><a href="#v4-geometry" data-page="v4-geometry"><span class="en">Geometry Nodes</span><span class="zh">几何节点</span></a></li>
+                <li><a href="#v4-gte" data-page="v4-gte"><span class="en">GPU Texture Editor</span><span class="zh">GPU 纹理编辑器</span></a></li>
                 <li><a href="#v4-shaders" data-page="v4-shaders"><span class="en">Shaders</span><span class="zh">着色器</span></a></li>
                 <li><a href="#v4-interface" data-page="v4-interface"><span class="en">Interface</span><span class="zh">界面</span></a></li>
                 <li><a href="#v4-task-editor" data-page="v4-task-editor"><span class="en">Task Editor</span><span class="zh">任务编辑器</span></a></li>
@@ -1528,9 +1532,8 @@ footer.page-footer{
                 <li><strong>任务编辑器</strong>：用 TaskNodeTree 显式执行自动化管线，含 Wedge 参数扫描与可恢复调度器。</li>
                 <li><strong>递归节点组</strong>：节点组可以调用自己，递归树可逐层展开和预览。</li>
                 <li><strong>矩阵</strong>：几何节点矩阵改为标准分量插值；着色器支持矩阵运算并读取矩阵属性。</li>
-                <li><strong>新增</strong>：66 个骨骼节点（属于几何节点）、任务编辑器、递归节点组、62 个 GTE 节点、刚体静止 / 边环 / 融并边、双射 UV 节点。</li>
+                <li><strong>新增</strong>：66 个骨骼节点（属于几何节点）、任务编辑器、递归节点组、62 个 GTE 节点、刚体静止 / 边环 / 融并边。</li>
                 <li><strong>改进</strong>：UV 展开的 Method 菜单（ARAP / Bijective）、Mesh Laplacian 自定义权重、UV Distortion 输出、FLIP 性能 20 倍以上、矩阵分量插值、着色器矩阵属性。</li>
-                <li><strong>GTE</strong> 新增 62 个模拟/滤波节点；<strong>物体编辑器已移除</strong>。</li>
               </ul>
               <ul class="en">
                 <li><strong>Armatures are geometry</strong>: create, read and edit them in geometry nodes; Object Info reads armature objects directly.</li>
@@ -1540,7 +1543,7 @@ footer.page-footer{
                 <li><strong>Matrices</strong>: geometry-node matrices interpolate per component; shaders do matrix maths and read matrix attributes.</li>
                 <li><strong>New</strong>: 66 armature nodes (under Geometry Nodes), the Task Editor, recursive groups, 62 GTE nodes, Resting Bodies / Edge Rings / Dissolve Edges.</li>
                 <li><strong>Improved</strong>: UV Unwrap Method menu (ARAP / Bijective), Mesh Laplacian custom weights, UV Distortion outputs, FLIP more than 20× faster, component-wise matrix interpolation, shader matrix attributes.</li>
-                <li>The <strong>GTE</strong> gains 62 simulation and filtering nodes; the <strong>Object Editor is removed</strong>.</li>
+                <li>The <strong>GTE</strong> gains 62 simulation and filtering nodes.</li>
               </ul>
             </article>
 
@@ -1558,14 +1561,14 @@ footer.page-footer{
                 <li>VEX Wrangle gains a <strong>Bone</strong> domain and <code>bone</code>, <code>nbones</code>, <code>findbone</code>, <code>bonelocal</code>, <code>boneparent</code>, <code>bonelength</code>. See <a href="vex.html">VEX</a>.</li>
               </ul>
               <h2><span class="en">Armature nodes (part of Geometry Nodes)</span><span class="zh">骨骼节点（属于几何节点）</span></h2>
-              <table class="io-table"><thead><tr><th><span class="en">Group</span><span class="zh">组</span></th><th><span class="en">Count</span><span class="zh">数量</span></th><th><span class="en">Examples</span><span class="zh">示例</span></th></tr></thead><tbody>
-                <tr><td>约束 / Constraints</td><td>22</td><td>Child Of、IK、Spline IK、Copy Transforms、Limit、Shrinkwrap、Transformation</td></tr>
-                <tr><td>捕捉与权重 / Capture</td><td>3</td><td>Bone Capture（Heat Weight、Geodesic Voxel、BBW、Proximity、Rigid Shell）、Correct、Mirror</td></tr>
-                <tr><td>变形与解算 / Deform</td><td>9</td><td>Bone Deform（LBS / 对偶四元数 / OCoR）、Dem Bones、PBD、Full-Body IK、Ragdoll、Bendy Bone、Spring Bone</td></tr>
-                <tr><td>MotionClip</td><td>8</td><td>Create、Evaluate、Blend、Retime、Extract、Extract Locomotion、Pack、Update</td></tr>
-                <tr><td>读取骨骼 / Input</td><td>6</td><td>Name、Parent Index、Rest/World/Local Transform、Length</td></tr>
-                <tr><td>写入骨骼 / Set</td><td>5</td><td>Set Name、Parent、Transform、Length、Shape</td></tr>
-                <tr><td>绑定工具 / Rigging</td><td>13</td><td>Create Bone、Curve/Edge to Armature、Mirror、Orient、Retarget、Reverse Foot、Foot Grounding、Rig Doctor</td></tr>
+              <table class="io-table"><thead><tr><th><span class="en">Group</span><span class="zh">组</span></th><th style="width:8%"><span class="en">Count</span><span class="zh">数量</span></th><th><span class="en">All nodes</span><span class="zh">全部节点</span></th></tr></thead><tbody>
+                <tr><td>约束 / Constraints</td><td>22</td><td>Child Of Constraint、Clamp To Constraint、Copy Location Constraint、Copy Rotation Constraint、Copy Scale Constraint、Copy Transforms Constraint、Damped Track Constraint、Floor Constraint、Follow Path Constraint、Inverse Kinematics Constraint、Limit Distance Constraint、Limit Location Constraint、Limit Rotation Constraint、Limit Scale Constraint、Locked Track Constraint、Maintain Volume Constraint、Pivot Constraint、Shrinkwrap Constraint、Spline IK Constraint、Stretch To Constraint、Track To Constraint、Transformation Constraint</td></tr>
+                <tr><td>捕捉与权重 / Capture</td><td>3</td><td>Bone Capture、Bone Capture Correct、Bone Capture Mirror</td></tr>
+                <tr><td>变形与解算 / Deform</td><td>9</td><td>Analytical 2-Bone IK、Bendy Bone Chain、Bone Chain PBD Collision、Bone Deform、Bone Ragdoll Solver、Dem Bones Skinning Converter、Full-Body IK、Smooth Bone Motion、Spring Bone</td></tr>
+                <tr><td>MotionClip</td><td>8</td><td>MotionClip Blend、MotionClip Create、MotionClip Evaluate、MotionClip Extract、MotionClip Extract Locomotion、MotionClip Pack、MotionClip Retime、MotionClip Update</td></tr>
+                <tr><td>读取骨骼 / Input</td><td>6</td><td>Bone Length、Bone Local Transform、Bone Name、Bone Parent Index、Bone Rest Transform、Bone World Transform</td></tr>
+                <tr><td>写入骨骼 / Set</td><td>5</td><td>Set Bone Length、Set Bone Name、Set Bone Parent、Set Bone Shape、Set Bone Transform</td></tr>
+                <tr><td>绑定工具 / Rigging</td><td>13</td><td>Bone Info、Create Bone、Curve to Armature、Edge to Armature、Edit Armature、Find Bone、Foot Grounding、Mirror Armature、Orient Bones、Reset Armature Pose、Retarget Armature、Reverse Foot、Rig Doctor</td></tr>
               </tbody></table>
               <h2><span class="en">Other geometry</span><span class="zh">其他几何</span></h2>
               <ul class="zh">
@@ -1573,21 +1576,36 @@ footer.page-footer{
                 <li><strong>刚体静止</strong>（Putting Rigid Bodies to Rest，SIGGRAPH 2025）、<strong>边环</strong>（Edge Rings）、<strong>融并边</strong>（Dissolve Edges）。</li>
                 <li><strong>Mesh Laplacian</strong> 支持自定义权重输入；<strong>FLIP</strong> 求解器性能提升 20 倍以上。</li>
                 <li>几何节点的矩阵改为<strong>标准分量插值</strong>，作为属性传递时与矢量、颜色一致。</li>
+                <li><strong>Delaunay 3D</strong> 节点在当前构建中不再提供。</li>
                 <li>Developable Surface / Panelization 仍在开发，未进入本构建。</li>
-                <li><strong>GPU 纹理编辑器</strong>新增 62 个模拟与滤波节点（pyro / flow 模拟区、ocean、ripple、反应扩散、频率滤波、前缀和、泊松求解等），每个节点都有单独页面，见<a href="manual.html#ImageNodeRipple">节点页</a>。</li>
-                <li><strong>物体编辑器已移除</strong>：ObjectNodeTree 退役，旧 .blend 里的对象节点树会退化为未定义树；场景操作改由任务编辑器完成。</li>
-                <li>GTE 的旧流体模拟输入/输出、岛填充、渲染材质节点，以及 Delaunay 3D 在当前构建中不再提供。</li>
               </ul>
               <ul class="en">
                 <li><strong>UV Unwrap</strong>'s <strong>Method menu</strong> offers Angle Based / Conformal / Minimum Stretch / ARAP / Bijective; ARAP and Bijective are menu algorithms, see the <a href="manual.html#GeometryNodeUVUnwrap">manual</a>.</li>
                 <li><strong>Putting Rigid Bodies to Rest</strong> (SIGGRAPH 2025), <strong>Edge Rings</strong>, <strong>Dissolve Edges</strong>.</li>
                 <li><strong>Mesh Laplacian</strong> accepts custom weights; <strong>FLIP</strong> is more than 20× faster.</li>
                 <li>Geometry-node matrices now use <strong>component-wise interpolation</strong>, matching vectors and colors.</li>
+                <li>The <strong>Delaunay 3D</strong> node is no longer provided in this build.</li>
                 <li>Developable Surface / Panelization is still in progress and not in this build.</li>
-                <li>The <strong>GPU Texture Editor</strong> gains 62 simulation and filtering nodes (pyro / flow zones, ocean, ripple, reaction diffusion, frequency filters, prefix sum, Poisson solve, and more); each node has its own page; see a <a href="manual.html#ImageNodeRipple">node page</a>.</li>
-                <li>The <strong>Object Editor is removed</strong>: ObjectNodeTree is retired and old object-node trees degrade to undefined trees. Scene work moves to the Task Editor.</li>
-                <li>The old GTE fluid simulation input/output, island padding and render material nodes, and Delaunay 3D are no longer provided in this build.</li>
               </ul>
+            </article>
+
+            <article class="page" id="page-v4-gte" data-page="v4-gte">
+              <h1><span class="en">v4: GPU Texture Editor</span><span class="zh">v4：GPU 纹理编辑器</span></h1>
+              <p class="zh">GPU 纹理编辑器是独立的图像节点编辑器（<code>ImageNodeTree</code>），<strong>不是几何节点</strong>。本版新增 62 个节点，节点名如下；接口和用法见<a href="manual.html#ImageNodeRipple">用户手册 · GPU 纹理编辑器</a>。</p>
+              <p class="en">The GPU Texture Editor is a separate image node editor (<code>ImageNodeTree</code>), <strong>not geometry nodes</strong>. This version adds the 62 nodes listed below; sockets and usage are in the <a href="manual.html#ImageNodeRipple">user manual · GPU Texture Editor</a>.</p>
+              <h2><span class="en">Added nodes (62)</span><span class="zh">新增节点（62 个）</span></h2>
+              <p>Bend、Blur with Adjacency、Cache、Compare、Curl、Curvature、Denoise TVD、Distort with Adjacency、Eikonal、Extrapolate Pixels、Extrapolate with Adjacency、Fill Connected、Filter Frequencies、Flow Block、Flow Simulation Input、Flow Simulation Output、Font、Geometry to Adjacency、Height to AO、Height to Caustics、Height to Shadow、Lattice Deform、Non-Divergent、Normal Blend、Ocean Evaluate、Ocean Spectrum、Points from Blobs、Polar Coordinates、Prefix Sum、Pyro Advect、Pyro Buoyancy、Pyro Combustion、Pyro Dissipate、Pyro Disturbance、Pyro Emit、Pyro Light、Pyro Simulation Input、Pyro Simulation Output、Pyro Turbulence、Rasterize Curves、Rasterize Setup、Reaction Diffusion (Step)、Reaction-Diffusion Input、Reaction-Diffusion Output、Ripple Simulation Input、Ripple Simulation Output、Ripple Solver (Step)、Scene Time、Segment by Connectivity、Set Resolution、Set Tiling Mode、Smooth Fill、Solve Poisson、Space Transform with Adjacency、Sphere Sample、Star Glow、Statistics by ID、Streak Blur、Swirl、Time Shift、Transform 3D、Wrangle</p>
+              <h2><span class="en">Removed</span><span class="zh">移除</span></h2>
+              <ul class="zh">
+                <li>Fluid Simulation Input、Fluid Simulation Output 移除，由 Flow / Pyro 模拟区节点替代。</li>
+                <li>Island Padding、Render Material 移除。</li>
+              </ul>
+              <ul class="en">
+                <li>Fluid Simulation Input and Fluid Simulation Output are removed and replaced by the Flow / Pyro simulation zone nodes.</li>
+                <li>Island Padding and Render Material are removed.</li>
+              </ul>
+              <p class="src zh">GPU 纹理编辑器（ImageNodeTree）的更新，不属于几何节点。</p>
+              <p class="src en">GPU Texture Editor (ImageNodeTree) changes, not geometry nodes.</p>
             </article>
 
             <article class="page" id="page-v4-shaders" data-page="v4-shaders">
@@ -1614,6 +1632,7 @@ footer.page-footer{
                 <li><strong>UV Distortion</strong> 输出修正，数值与展开结果一致。</li>
                 <li><strong>Mesh Laplacian</strong> 增加自定义权重输入。</li>
                 <li>矩阵属性在电子表格与叠加层里按分量显示，和矢量属性一样。</li>
+                <li><strong>物体编辑器已移除</strong>：ObjectNodeTree 退役，旧 .blend 里的对象节点树会退化为未定义树；场景操作改由任务编辑器完成。</li>
               </ul>
               <ul class="en">
                 <li><strong>Recursive node groups</strong>: a group can call itself. The recursion tree flattens the call chain; each level can be selected and debugged on its own.</li>
@@ -1621,6 +1640,7 @@ footer.page-footer{
                 <li><strong>UV Distortion</strong> output is corrected to match the layout.</li>
                 <li><strong>Mesh Laplacian</strong> accepts a custom weight input.</li>
                 <li>Matrix attributes display per component in the spreadsheet and overlays, like vector attributes.</li>
+                <li>The <strong>Object Editor is removed</strong>: ObjectNodeTree is retired and old object-node trees degrade to undefined trees. Scene work moves to the Task Editor.</li>
               </ul>
             </article>
 
@@ -1645,7 +1665,9 @@ footer.page-footer{
                 <li>Error policy <code>CONTINUE</code> marks failures red and keeps going; <code>ABORT</code> stops at the first failure. <code>HASH_OUTPUT</code> caching skips combinations whose inputs and outputs are unchanged.</li>
                 <li>Reusable task groups (<code>TaskNodeGroup</code>) nest up to depth 32.</li>
               </ul>
-            </article>
+                          <h2><span class="en">Added Task nodes (102)</span><span class="zh">新增 Task 节点（102 个）</span></h2>
+              <p>Action / NLA、Armature Pose、Assert、Assign Material、Bake Animation、Bake Geometry Nodes、Bake Physics、Bake Texture、Bind / Weight、Branch、Build PBR Material、Collection、Color &amp; Render Setup、Combine Bundle、Convert Object、Create Object、Create Primitive、Custom Properties、Delete Object、Duplicate Object、Edit Armature、Edit F-Curves、Edit Shader Nodes、Encode Video、Event Hook、Event Tick、Export Asset、Export Settings、File Operations、File Path、Find Files、Folder Path、For Each、Get Local Variable、Get Object Data、Get Property、Grease Pencil / Line Art、Group、HTTP Request、Image、Import Asset、Inspect Object、Keyframe、List Operations、Log Message、Make List、Manage Asset、Manage Collection、Manage Drivers、Manage Image、Manage Library、Material、Mesh Data Layers、Modifier Settings、Modify Constraints、Modify Modifiers、Notify、Object、Python Script、Query Objects、Range、Read JSON / CSV、Render、Repeat、Run Compositor、Run Geometry Nodes、Run Image Nodes、Run Operator、Save Blend、Scene &amp; View Layer、Scene Cleanup、Scene Info、Separate Bundle、Sequence、Set Local Variable、Set Object Data、Set Origin、Set Parent、Set Property、Set Timeline、Settings、Setup Camera、Setup Force Field、Setup Light、Setup Rigid Body、Setup Text、Setup World、Shape Keys、Shell Command、Split Path、Switch、Task Begin、Text、Transform Object、Try / On Error、VSE Sequencer、Viewport Display、Viewport Playblast、Wait / Delay、Wedge、While、Write Data</p>
+</article>
             
 <footer class="md-footer-meta">
               <span class="en">
@@ -1697,6 +1719,7 @@ footer.page-footer{
           "v3-interface": "v3 Interface - BIKINI Developer Docs",
           "v4-overview": "v4 Overview - BIKINI Developer Docs",
           "v4-geometry": "v4 Geometry Nodes - BIKINI Developer Docs",
+          "v4-gte": "v4 GPU Texture Editor - BIKINI Developer Docs",
           "v4-shaders": "v4 Shaders - BIKINI Developer Docs",
           "v4-interface": "v4 Interface - BIKINI Developer Docs",
           "v4-task-editor": "v4 Task Editor - BIKINI Developer Docs"
@@ -1724,7 +1747,8 @@ footer.page-footer{
           "v3-render": "v3 渲染 - BIKINI 开发者文档",
           "v3-interface": "v3 界面 - BIKINI 开发者文档",
           "v4-overview": "v4 概览 - BIKINI 开发者文档",
-          "v4-geometry": "v4 几何与骨骼 - BIKINI 开发者文档",
+          "v4-geometry": "v4 几何节点 - BIKINI 开发者文档",
+          "v4-gte": "v4 GPU 纹理编辑器 - BIKINI 开发者文档",
           "v4-shaders": "v4 着色器 - BIKINI 开发者文档",
           "v4-interface": "v4 界面 - BIKINI 开发者文档",
           "v4-task-editor": "v4 任务编辑器 - BIKINI 开发者文档"
