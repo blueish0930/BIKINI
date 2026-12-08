@@ -82,8 +82,22 @@ int urename(const char *oldname, const char *newname, const bool do_replace)
     /* Closer to UNIX `rename` behavior, as it at least allows to replace an existing file.
      * Return value logic is inverted however (returns non-zero on success, 0 on failure).
      * Note that the operation will still fail if the 'newname' existing file is opened anywhere.
+     * Retry briefly on transient sharing/access locks (e.g. Explorer thumbnails, AV scanners) to
+     * avoid leaving stray `.blend@` temporary files behind.
      */
-    r = (MoveFileExW(oldname_16, newname_16, do_replace ? MOVEFILE_REPLACE_EXISTING : 0) == 0);
+    const DWORD flags = do_replace ? MOVEFILE_REPLACE_EXISTING : 0;
+    for (int attempt = 0; attempt < 8; ++attempt) {
+      if (MoveFileExW(oldname_16, newname_16, flags) != 0) {
+        r = 0;
+        break;
+      }
+      r = 1;
+      const DWORD err = GetLastError();
+      if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED) {
+        break;
+      }
+      Sleep(25);
+    }
   }
 
   UTF16_UN_ENCODE(newname);
