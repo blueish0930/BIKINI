@@ -30,6 +30,10 @@ class TOPBAR_HT_upper_bar(Header):
 
         TOPBAR_MT_editor_menus.draw_collapsible(context, layout)
 
+        if hasattr(bpy.types, "WM_OT_branch_donate"):
+            import custom_donate
+            custom_donate.draw_topbar_button(context, layout)
+
         layout.separator(type='LINE')
 
         if not screen.show_fullscreen:

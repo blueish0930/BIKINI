@@ -2076,6 +2076,17 @@ install(
 
 
 # -----------------------------------------------------------------------------
+# Donate Assets
+
+if(EXISTS "${CMAKE_SOURCE_DIR}/release/datafiles/donate")
+  install(
+    DIRECTORY ${CMAKE_SOURCE_DIR}/release/datafiles/donate
+    DESTINATION ${TARGETDIR_VER}/datafiles
+  )
+endif()
+
+
+# -----------------------------------------------------------------------------
 # Bundle assets
 
 set(ASSET_BUNDLE_DIR ${CMAKE_SOURCE_DIR}/assets/)
