@@ -22,12 +22,14 @@
 
 #include "BKE_global.hh"
 #include "BKE_volume.hh"
+#include "BKE_volume_grid.hh"
 #include "BKE_volume_grid_fwd.hh"
 #include "BKE_volume_render.hh"
 
 #include "GPU_attribute_convert.hh"
 #include "GPU_batch.hh"
 #include "GPU_capabilities.hh"
+#include "GPU_context.hh"
 #include "GPU_texture.hh"
 
 #include "DRW_render.hh"
@@ -312,6 +314,69 @@ static DRWVolumeGrid *volume_grid_cache_get(const Volume *volume,
   size_t channels = bke::volume_grid::get_channels_num(bke::volume_grid::get_type(*grid));
   if (!ELEM(channels, 1, 3)) {
     return cache_grid;
+  }
+
+  /* Zero-OpenVDB Direct GPU-Resident Display Path (CUDA FP16 -> GL PBO -> 3D Texture). */
+  if (const std::shared_ptr<const bke::volume_grid::VolumeGpuDisplaySource> gpu_src =
+          grid->gpu_display_source())
+  {
+    bke::volume_grid::VolumeGpuDisplayDesc desc;
+    if (gpu_src->get_desc(desc)) {
+      if (desc.is_empty || desc.resolution[0] <= 0 || desc.resolution[1] <= 0 ||
+          desc.resolution[2] <= 0)
+      {
+        return cache_grid;
+      }
+      if (desc.channels == int(channels)) {
+        const size_t total_vox = size_t(desc.resolution[0]) * size_t(desc.resolution[1]) *
+                                 size_t(desc.resolution[2]);
+        const size_t byte_size = total_vox * channels * sizeof(uint16_t);
+        GPUPixelBuffer *pb = GPU_pixel_buffer_create(byte_size);
+        if (pb != nullptr) {
+          bool copied = false;
+          if (GPU_backend_get_type() == GPU_BACKEND_OPENGL) {
+            const GPUPixelBufferNativeHandle nh = GPU_pixel_buffer_get_native_handle(pb);
+            if (nh.handle != 0) {
+              copied = gpu_src->copy_to_gl_pbo(nh.handle, byte_size);
+            }
+          }
+          if (!copied) {
+            void *mapped = GPU_pixel_buffer_map(pb);
+            if (mapped != nullptr) {
+              copied = gpu_src->copy_to_mapped_pbo(mapped, byte_size);
+              GPU_pixel_buffer_unmap(pb);
+            }
+          }
+          if (copied) {
+            cache_grid->texture_to_object = float4x4(desc.texture_to_object);
+            cache_grid->object_to_texture = math::invert(cache_grid->texture_to_object);
+            const gpu::TextureFormat format = (channels == 3) ?
+                                                  gpu::TextureFormat::SFLOAT_16_16_16 :
+                                                  gpu::TextureFormat::SFLOAT_16;
+            cache_grid->texture = GPU_texture_create_3d("volume_grid",
+                                                        UNPACK3(desc.resolution),
+                                                        1,
+                                                        format,
+                                                        GPU_TEXTURE_USAGE_SHADER_READ,
+                                                        nullptr);
+            if (cache_grid->texture != nullptr) {
+              GPU_texture_update_sub_from_pixel_buffer(cache_grid->texture,
+                                                       GPU_DATA_HALF_FLOAT,
+                                                       pb,
+                                                       0,
+                                                       0,
+                                                       0,
+                                                       UNPACK3(desc.resolution));
+              GPU_texture_swizzle_set(cache_grid->texture, (channels == 3) ? "rgb1" : "rrr1");
+              GPU_texture_extend_mode(cache_grid->texture, GPU_SAMPLER_EXTEND_MODE_CLAMP_TO_BORDER);
+              GPU_pixel_buffer_free(pb);
+              return cache_grid;
+            }
+          }
+          GPU_pixel_buffer_free(pb);
+        }
+      }
+    }
   }
 
   DenseFloatVolumeGrid dense_grid;

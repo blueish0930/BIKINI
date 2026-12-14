@@ -312,6 +312,11 @@ enum class RasterizeDepthMode : int {
   Farthest = 1,
 };
 
+enum class RasterizeBlendMode : int {
+  Replace = 0,
+  Additive = 1,
+};
+
 struct RasterizeSetupData {
   RasterizeSpace space = RasterizeSpace::World;
   RasterizeFitMode fit_mode = RasterizeFitMode::Manual;
@@ -323,6 +328,7 @@ struct RasterizeSetupData {
   const Object *camera = nullptr;
   RasterizeFaceCull face_cull = RasterizeFaceCull::None;
   RasterizeDepthMode depth_mode = RasterizeDepthMode::Closest;
+  RasterizeBlendMode blend_mode = RasterizeBlendMode::Replace;
 };
 
 void store_rasterize_setup(const std::shared_ptr<const bke::GeometrySet> &geo,

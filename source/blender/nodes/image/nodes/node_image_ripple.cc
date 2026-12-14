@@ -588,8 +588,11 @@ class RippleZoneOutputOperation : public NodeOperation {
     Result &out_h = this->get_result("Height");
     Result &out_v = this->get_result("Velocity");
 
-    if (sim_zone::should_hold_solved_frame(
-            session_uid, output_id, frame, this->context().get_scene()))
+    if (sim_zone::should_hold_solved_frame(session_uid,
+                                           output_id,
+                                           frame,
+                                           this->context().get_scene(),
+                                           this->context().get_compositing_domain().data_size))
     {
       sim_zone::emit_cached_feedback_socket(*this, session_uid, output_id, "Height");
       sim_zone::emit_cached_feedback_socket(*this, session_uid, output_id, "Velocity");

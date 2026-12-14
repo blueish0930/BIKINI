@@ -98,6 +98,12 @@ static void node_declare(NodeDeclarationBuilder &b)
       .max(2.0f)
       .structure_type(StructureType::Single)
       .description("3D volumetric crevice ambient occlusion strength");
+  lit.add_input<decl::Bool>("Legacy Light-Coupled Emission"_ustr)
+      .default_value(false)
+      .structure_type(StructureType::Single)
+      .description(
+          "Stylized legacy mode where AO and key sunlight dim outer thermal emission; disabled "
+          "keeps self-emission strictly invariant to lighting");
 
   PanelDeclarationBuilder &cam =
       b.add_panel("Camera"_ustr)
@@ -145,6 +151,11 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_output<decl::Float>("Alpha"_ustr)
       .structure_type(StructureType::Dynamic)
       .description("Combined 3D smoke and flame opacity");
+  b.add_output<decl::Color>("Emission"_ustr)
+      .structure_type(StructureType::Dynamic)
+      .description(
+          "Independent linear self-emission RGBA mapped strictly from reaction rate and "
+          "temperature (invariant to AO and directional lights)");
 }
 
 using namespace blender::compositor;
@@ -168,7 +179,10 @@ class PyroLightOperation : public NodeOperation {
   {
     Result &out_col = this->get_result("Color");
     Result &out_a = this->get_result("Alpha");
-    if (!out_col.should_compute() && !out_a.should_compute()) {
+    Result *out_emiss = this->has_result("Emission") ? &this->get_result("Emission") : nullptr;
+    if (!out_col.should_compute() && !out_a.should_compute() &&
+        !(out_emiss && out_emiss->should_compute()))
+    {
       return;
     }
 
@@ -179,6 +193,9 @@ class PyroLightOperation : public NodeOperation {
       }
       if (out_a.should_compute()) {
         out_a.allocate_invalid();
+      }
+      if (out_emiss && out_emiss->should_compute()) {
+        out_emiss->allocate_invalid();
       }
       return;
     }
@@ -210,6 +227,10 @@ class PyroLightOperation : public NodeOperation {
         this->get_input("Scatter Radius").get_single_value_default<float>(), 0.01f);
     const float ao_str = math::max(
         this->get_input("Ambient Occlusion").get_single_value_default<float>(), 0.0f);
+    const bool legacy_emiss =
+        this->has_input("Legacy Light-Coupled Emission") ?
+            this->get_input("Legacy Light-Coupled Emission").get_single_value_default<bool>() :
+            false;
 
     const float cam_yaw = this->get_input("Camera Yaw").get_single_value_default<float>();
     const float cam_pitch = this->get_input("Camera Pitch").get_single_value_default<float>();
@@ -246,7 +267,9 @@ class PyroLightOperation : public NodeOperation {
                             steps,
                             jitter_seed,
                             &out_col,
-                            &out_a);
+                            &out_a,
+                            legacy_emiss,
+                            out_emiss);
   }
 };
 

@@ -362,6 +362,45 @@ void BKE_volume_grid_wireframe(const Volume *volume,
   }
 
 #ifdef WITH_OPENVDB
+  if (const std::shared_ptr<const bke::volume_grid::VolumeGpuDisplaySource> gpu_src =
+          volume_grid->gpu_display_source())
+  {
+    bke::volume_grid::VolumeGpuDisplayDesc desc;
+    if (gpu_src->get_desc(desc)) {
+      if (desc.is_empty || desc.resolution[0] <= 0 || desc.resolution[1] <= 0 ||
+          desc.resolution[2] <= 0)
+      {
+        cb(cb_userdata, nullptr, nullptr, 0, 0);
+        return;
+      }
+      const float3 bmin(desc.bounds_min);
+      const float3 bmax(desc.bounds_max);
+      if (volume->display.wireframe_type == VOLUME_WIREFRAME_POINTS) {
+        float3 center = 0.5f * (bmin + bmax);
+        cb(cb_userdata, reinterpret_cast<float (*)[3]>(&center), nullptr, 1, 0);
+      }
+      else {
+        float3 verts[8] = {
+            {bmin.x, bmin.y, bmin.z},
+            {bmax.x, bmin.y, bmin.z},
+            {bmax.x, bmax.y, bmin.z},
+            {bmin.x, bmax.y, bmin.z},
+            {bmin.x, bmin.y, bmax.z},
+            {bmax.x, bmin.y, bmax.z},
+            {bmax.x, bmax.y, bmax.z},
+            {bmin.x, bmax.y, bmax.z},
+        };
+        int edges[12][2] = {
+            {0, 1}, {1, 2}, {2, 3}, {3, 0},
+            {4, 5}, {5, 6}, {6, 7}, {7, 4},
+            {0, 4}, {1, 5}, {2, 6}, {3, 7},
+        };
+        cb(cb_userdata, reinterpret_cast<float (*)[3]>(verts), edges, 8, 12);
+      }
+      return;
+    }
+  }
+
   bke::VolumeTreeAccessToken tree_token;
   const openvdb::GridBase &grid = volume_grid->grid(tree_token);
 
@@ -441,6 +480,42 @@ void BKE_volume_grid_selection_surface(const Volume * /*volume*/,
                                        void *cb_userdata)
 {
 #ifdef WITH_OPENVDB
+  if (const std::shared_ptr<const bke::volume_grid::VolumeGpuDisplaySource> gpu_src =
+          volume_grid->gpu_display_source())
+  {
+    bke::volume_grid::VolumeGpuDisplayDesc desc;
+    if (gpu_src->get_desc(desc)) {
+      if (desc.is_empty || desc.resolution[0] <= 0 || desc.resolution[1] <= 0 ||
+          desc.resolution[2] <= 0)
+      {
+        cb(cb_userdata, nullptr, nullptr, 0, 0);
+        return;
+      }
+      const float3 bmin(desc.bounds_min);
+      const float3 bmax(desc.bounds_max);
+      float3 verts[8] = {
+          {bmin.x, bmin.y, bmin.z},
+          {bmax.x, bmin.y, bmin.z},
+          {bmax.x, bmax.y, bmin.z},
+          {bmin.x, bmax.y, bmin.z},
+          {bmin.x, bmin.y, bmax.z},
+          {bmax.x, bmin.y, bmax.z},
+          {bmax.x, bmax.y, bmax.z},
+          {bmin.x, bmax.y, bmax.z},
+      };
+      int tris[12][3] = {
+          {0, 2, 1}, {0, 3, 2},
+          {4, 5, 6}, {4, 6, 7},
+          {0, 1, 5}, {0, 5, 4},
+          {1, 2, 6}, {1, 6, 5},
+          {2, 3, 7}, {2, 7, 6},
+          {3, 0, 4}, {3, 4, 7},
+      };
+      cb(cb_userdata, reinterpret_cast<float (*)[3]>(verts), tris, 8, 12);
+      return;
+    }
+  }
+
   bke::VolumeTreeAccessToken tree_token;
   const openvdb::GridBase &grid = volume_grid->grid(tree_token);
   Vector<openvdb::CoordBBox> boxes = get_bounding_boxes(volume_grid->grid_type(), grid, true);

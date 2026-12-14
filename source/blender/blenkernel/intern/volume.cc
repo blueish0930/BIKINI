@@ -636,6 +636,20 @@ std::optional<Bounds<float3>> BKE_volume_min_max(const Volume *volume)
     std::optional<Bounds<float3>> result;
     for (const int i : IndexRange(BKE_volume_num_grids(volume))) {
       const bke::VolumeGridData *volume_grid = BKE_volume_grid_get(volume, i);
+      if (const std::shared_ptr<const bke::volume_grid::VolumeGpuDisplaySource> gpu_src =
+              volume_grid->gpu_display_source())
+      {
+        bke::volume_grid::VolumeGpuDisplayDesc desc;
+        if (gpu_src->get_desc(desc)) {
+          if (!desc.is_empty && desc.resolution[0] > 0 && desc.resolution[1] > 0 &&
+              desc.resolution[2] > 0)
+          {
+            result = bounds::merge(
+                result, Bounds<float3>(float3(desc.bounds_min), float3(desc.bounds_max)));
+          }
+          continue;
+        }
+      }
       bke::VolumeTreeAccessToken tree_token;
       result = bounds::merge(result, BKE_volume_grid_bounds(volume_grid->grid_ptr(tree_token)));
     }

@@ -223,7 +223,7 @@ static void extract_per_triangle_collider_attributes(const Mesh &mesh,
     r_prepared.tri_friction.reinitialize(num_tris);
     for (const int64_t t : IndexRange(num_tris)) {
       const float val = reader.varray[tri_faces[t]];
-      r_prepared.tri_friction[t] = std::isfinite(val) ? std::clamp(val, 0.0f, 1.0f) :
+      r_prepared.tri_friction[t] = std::isfinite(val) ? std::clamp(val, 0.0f, 10.0f) :
                                                         r_prepared.friction;
     }
   }
@@ -234,7 +234,7 @@ static void extract_per_triangle_collider_attributes(const Mesh &mesh,
     r_prepared.tri_bounce.reinitialize(num_tris);
     for (const int64_t t : IndexRange(num_tris)) {
       const float val = reader.varray[tri_faces[t]];
-      r_prepared.tri_bounce[t] = std::isfinite(val) ? std::clamp(val, 0.0f, 1.0f) :
+      r_prepared.tri_bounce[t] = std::isfinite(val) ? std::clamp(val, 0.0f, 2.0f) :
                                                       r_prepared.bounce;
     }
   }
@@ -287,8 +287,8 @@ static float3 apply_contact_velocity_response(const float3 &dynamic_vel,
                                               const float bounce,
                                               const float stick)
 {
-  const float f = std::clamp(friction, 0.0f, 1.0f);
-  const float e = std::clamp(bounce, 0.0f, 1.0f);
+  const float f = std::clamp(friction, 0.0f, 10.0f);
+  const float e = std::clamp(bounce, 0.0f, 2.0f);
   const float s = std::clamp(stick, 0.0f, 1.0f);
 
   const float3 v_rel = dynamic_vel - solid_vel;
@@ -311,7 +311,7 @@ static float3 apply_contact_velocity_response(const float3 &dynamic_vel,
   }
   else {
     v_rel_n_new = vn * normal;
-    v_rel_t_new = (1.0f - s) * (1.0f - f) * v_rel_t;
+    v_rel_t_new = (1.0f - s) * (1.0f - std::min(f, 1.0f)) * v_rel_t;
   }
 
   return solid_vel + v_rel_n_new + v_rel_t_new;
@@ -390,8 +390,8 @@ static FlipColliderSample sample_vdb_collider_point(
     result.velocity = float3(0.0f);
   }
 
-  result.friction = std::clamp(defaults.friction, 0.0f, 1.0f);
-  result.bounce = std::clamp(defaults.bounce, 0.0f, 1.0f);
+  result.friction = std::clamp(defaults.friction, 0.0f, 10.0f);
+  result.bounce = std::clamp(defaults.bounce, 0.0f, 2.0f);
   result.stick = std::clamp(defaults.stick, 0.0f, 1.0f);
   result.kill = defaults.kill_particles;
   result.valid = true;
@@ -584,8 +584,8 @@ bool prepare_flip_collider(const FlipColliderInput &input,
 {
   r_prepared = PreparedFlipCollider();
   r_prepared.thickness = std::max(input.settings.thickness, 0.0f);
-  r_prepared.friction = std::clamp(input.settings.friction, 0.0f, 1.0f);
-  r_prepared.bounce = std::clamp(input.settings.bounce, 0.0f, 1.0f);
+  r_prepared.friction = std::clamp(input.settings.friction, 0.0f, 10.0f);
+  r_prepared.bounce = std::clamp(input.settings.bounce, 0.0f, 2.0f);
   r_prepared.stick = std::clamp(input.settings.stick, 0.0f, 1.0f);
   r_prepared.kill_particles = input.settings.kill_particles;
 
@@ -1268,7 +1268,11 @@ FlipContactResult FlipMultiColliderSystem::resolve_particle_contact(
               }
               n = safe_normalize(n);
               const float pen = std::max(0.0f, safe_margin - cs.phi);
-              pos = contact_p + (pen + push_eps) * n;
+              const float3 rem = (1.0f - lo) * seg;
+              const float3 rem_t = rem - std::min(0.0f, math::dot(rem, n)) * n;
+              const float slip = (1.0f - std::clamp(cs.stick, 0.0f, 1.0f)) *
+                                 (1.0f - std::clamp(cs.friction, 0.0f, 1.0f));
+              pos = contact_p + (pen + push_eps) * n + slip * rem_t;
               vel = apply_contact_velocity_response(
                   vel, cs.velocity, n, cs.friction, cs.bounce, cs.stick);
               last_normal = n;

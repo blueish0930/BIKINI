@@ -31,8 +31,10 @@
 #include "WM_types.hh"
 
 #include "GPU_context.hh"
+#include "GPU_compute.hh"
 #include "GPU_shader.hh"
 #include "GPU_state.hh"
+#include "GPU_storage_buffer.hh"
 #include "GPU_texture.hh"
 
 #include "COM_bundle_item.hh"
@@ -91,8 +93,8 @@ struct MGScratchKey {
 
 struct MGPyramidGPU {
   int2 base_size = int2(0);
-  gpu::TextureFormat scalar_fmt = gpu::TextureFormat::SFLOAT_16;
-  gpu::TextureFormat weights_fmt = gpu::TextureFormat::SFLOAT_16_16_16_16;
+  gpu::TextureFormat scalar_fmt = gpu::TextureFormat::SFLOAT_32;
+  gpu::TextureFormat weights_fmt = gpu::TextureFormat::SFLOAT_32_32_32_32;
   bool weights_valid = false;
   bool last_obs_single = false;
   float last_obs_val = -1.0f;
@@ -100,6 +102,19 @@ struct MGPyramidGPU {
   float last_axisymmetry = -1.0f;
   float last_axis_x = -1.0f;
   Vector<MGLevelGPU> levels;
+
+  /* Persistent FP32 GPU-resident MG-PCG workspace (zero per-frame allocations, zero CPU sync). */
+  gpu::Texture *pcg_x_a = nullptr;
+  gpu::Texture *pcg_x_b = nullptr;
+  gpu::Texture *pcg_r_a = nullptr;
+  gpu::Texture *pcg_r_b = nullptr;
+  gpu::Texture *pcg_p_a = nullptr;
+  gpu::Texture *pcg_p_b = nullptr;
+  gpu::Texture *pcg_ap = nullptr;
+  gpu::Texture *pcg_div = nullptr;
+  gpu::StorageBuf *pcg_partial = nullptr;
+  gpu::StorageBuf *pcg_scalars = nullptr;
+  int pcg_num_partials = 0;
 
   MGPyramidGPU() = default;
   ~MGPyramidGPU()
@@ -118,10 +133,25 @@ struct MGPyramidGPU {
         last_boundary_mode(other.last_boundary_mode),
         last_axisymmetry(other.last_axisymmetry),
         last_axis_x(other.last_axis_x),
-        levels(std::move(other.levels))
+        levels(std::move(other.levels)),
+        pcg_x_a(other.pcg_x_a),
+        pcg_x_b(other.pcg_x_b),
+        pcg_r_a(other.pcg_r_a),
+        pcg_r_b(other.pcg_r_b),
+        pcg_p_a(other.pcg_p_a),
+        pcg_p_b(other.pcg_p_b),
+        pcg_ap(other.pcg_ap),
+        pcg_div(other.pcg_div),
+        pcg_partial(other.pcg_partial),
+        pcg_scalars(other.pcg_scalars),
+        pcg_num_partials(other.pcg_num_partials)
   {
     other.levels.clear();
     other.weights_valid = false;
+    other.pcg_x_a = other.pcg_x_b = other.pcg_r_a = other.pcg_r_b = nullptr;
+    other.pcg_p_a = other.pcg_p_b = other.pcg_ap = other.pcg_div = nullptr;
+    other.pcg_partial = other.pcg_scalars = nullptr;
+    other.pcg_num_partials = 0;
   }
   MGPyramidGPU &operator=(MGPyramidGPU &&other) noexcept
   {
@@ -137,8 +167,23 @@ struct MGPyramidGPU {
       last_axisymmetry = other.last_axisymmetry;
       last_axis_x = other.last_axis_x;
       levels = std::move(other.levels);
+      pcg_x_a = other.pcg_x_a;
+      pcg_x_b = other.pcg_x_b;
+      pcg_r_a = other.pcg_r_a;
+      pcg_r_b = other.pcg_r_b;
+      pcg_p_a = other.pcg_p_a;
+      pcg_p_b = other.pcg_p_b;
+      pcg_ap = other.pcg_ap;
+      pcg_div = other.pcg_div;
+      pcg_partial = other.pcg_partial;
+      pcg_scalars = other.pcg_scalars;
+      pcg_num_partials = other.pcg_num_partials;
       other.levels.clear();
       other.weights_valid = false;
+      other.pcg_x_a = other.pcg_x_b = other.pcg_r_a = other.pcg_r_b = nullptr;
+      other.pcg_p_a = other.pcg_p_b = other.pcg_ap = other.pcg_div = nullptr;
+      other.pcg_partial = other.pcg_scalars = nullptr;
+      other.pcg_num_partials = 0;
     }
     return *this;
   }
@@ -171,6 +216,36 @@ struct MGPyramidGPU {
       lvl.weights = nullptr;
     }
     levels.clear();
+    if (has_ctx) {
+      auto free_tex = [](gpu::Texture *&t) {
+        if (t) {
+          GPU_texture_free(t);
+          t = nullptr;
+        }
+      };
+      free_tex(pcg_x_a);
+      free_tex(pcg_x_b);
+      free_tex(pcg_r_a);
+      free_tex(pcg_r_b);
+      free_tex(pcg_p_a);
+      free_tex(pcg_p_b);
+      free_tex(pcg_ap);
+      free_tex(pcg_div);
+      if (pcg_partial) {
+        GPU_storagebuf_free(pcg_partial);
+        pcg_partial = nullptr;
+      }
+      if (pcg_scalars) {
+        GPU_storagebuf_free(pcg_scalars);
+        pcg_scalars = nullptr;
+      }
+    }
+    else {
+      pcg_x_a = pcg_x_b = pcg_r_a = pcg_r_b = nullptr;
+      pcg_p_a = pcg_p_b = pcg_ap = pcg_div = nullptr;
+      pcg_partial = pcg_scalars = nullptr;
+    }
+    pcg_num_partials = 0;
     base_size = int2(0);
     weights_valid = false;
   }
@@ -412,6 +487,7 @@ void clear_cache(SimZoneCache &cache)
   cache.solved_frames.clear();
   cache.last_solved = INT_MIN;
   cache.input_frame = INT_MIN;
+  cache.eval_resolution = int2(0);
 }
 
 void prepare_cook()
@@ -492,7 +568,10 @@ static Set<int> frame_cook_dependencies(const bNodeTree &ntree, const Span<int> 
   return visited;
 }
 
-int sim_resume_frame(const bNodeTree &ntree, const Scene &scene, const int target_frame)
+int sim_resume_frame(const bNodeTree &ntree,
+                     const Scene &scene,
+                     const int target_frame,
+                     const int2 expected_resolution)
 {
   const int start_frame = scene_sim_start_frame(scene);
   if (target_frame <= start_frame) {
@@ -519,9 +598,17 @@ int sim_resume_frame(const bNodeTree &ntree, const Scene &scene, const int targe
       continue;
     }
     SimZoneCache *cache = lookup_cache_ptr(uid, node->identifier);
-    if (!cache || cache->last_solved == INT_MIN || cache->last_solved > target_frame) {
+    const bool res_mismatch = (cache != nullptr && expected_resolution.x > 0 &&
+                               expected_resolution.y > 0 && cache->eval_resolution.x > 0 &&
+                               cache->eval_resolution != expected_resolution);
+    if (!cache || cache->last_solved == INT_MIN || cache->last_solved > target_frame ||
+        res_mismatch)
+    {
       if (cache) {
         clear_cache(*cache);
+        if (res_mismatch) {
+          mg_free_zone_pyramid_gpu(zone_mg_cache_key(uid, node->identifier));
+        }
       }
       const int resume = math::max(start_frame, target_frame - k_max_scrub_steps);
       earliest = math::min(earliest, resume);
@@ -540,7 +627,8 @@ int sim_resume_frame(const bNodeTree &ntree, const Scene &scene, const int targe
 bool should_hold_solved_frame(const uint session_uid,
                               const int32_t output_node_id,
                               const int frame,
-                              const Scene &scene)
+                              const Scene &scene,
+                              const int2 expected_resolution)
 {
   if (output_node_id == 0) {
     return false;
@@ -550,7 +638,15 @@ bool should_hold_solved_frame(const uint session_uid,
     return false;
   }
   const SimZoneCache *cache = lookup_cache_ptr(session_uid, output_node_id);
-  return cache != nullptr && cache->last_solved == frame && !cache->feedback.is_empty();
+  if (cache == nullptr || cache->last_solved != frame || cache->feedback.is_empty()) {
+    return false;
+  }
+  if (expected_resolution.x > 0 && expected_resolution.y > 0 && cache->eval_resolution.x > 0 &&
+      cache->eval_resolution != expected_resolution)
+  {
+    return false;
+  }
+  return true;
 }
 
 bool emit_cached_feedback_socket(NodeOperation &op,
@@ -846,8 +942,17 @@ bool begin_input_frame(NodeOperation &op,
 
   if (output_node_id != 0) {
     if (SimZoneCache *cache = lookup_cache_ptr(session_uid, output_node_id)) {
-      if (at_start || (cache->last_solved != INT_MIN && frame < cache->last_solved)) {
+      const int2 expected_res = op.context().get_compositing_domain().data_size;
+      const bool res_mismatch = (expected_res.x > 0 && expected_res.y > 0 &&
+                                 cache->eval_resolution.x > 0 &&
+                                 cache->eval_resolution != expected_res);
+      if (at_start || (cache->last_solved != INT_MIN && frame < cache->last_solved) ||
+          res_mismatch)
+      {
         clear_cache(*cache);
+        if (res_mismatch) {
+          mg_free_zone_pyramid_gpu(zone_mg_cache_key(session_uid, output_node_id));
+        }
       }
     }
   }
@@ -975,6 +1080,7 @@ void store_feedback_field(Context &context,
   if (capture_result(context, value, slot)) {
     cache.last_solved = frame;
     cache.solved_frames.add(frame);
+    cache.eval_resolution = context.get_compositing_domain().data_size;
   }
 }
 
@@ -1108,7 +1214,7 @@ namespace {
 static void mg_barrier()
 {
   GPU_memory_barrier(GPU_BARRIER_SHADER_IMAGE_ACCESS | GPU_BARRIER_TEXTURE_FETCH |
-                     GPU_BARRIER_TEXTURE_UPDATE);
+                     GPU_BARRIER_TEXTURE_UPDATE | GPU_BARRIER_SHADER_STORAGE);
 }
 
 static inline void mg_bind_tex(gpu::Shader *sh, const char *name, gpu::Texture *tex)
@@ -1121,10 +1227,15 @@ static inline void mg_bind_img(gpu::Shader *sh, const char *name, gpu::Texture *
   GPU_texture_image_bind(tex, GPU_shader_get_sampler_binding(sh, name));
 }
 
-static void mg_smooth_rbgs(gpu::Shader *jac_sh, MGLevelGPU &lvl, const int sweeps, const float omega)
+static void mg_smooth_rbgs(gpu::Shader *jac_sh,
+                           MGLevelGPU &lvl,
+                           const int sweeps,
+                           const float omega,
+                           const bool reverse = false)
 {
   for (int i = 0; i < sweeps; i++) {
-    for (int phase = 1; phase <= 2; phase++) {
+    for (int step = 0; step < 2; step++) {
+      const int phase = reverse ? (2 - step) : (1 + step);
       GPU_shader_bind(jac_sh);
       GPU_shader_uniform_1f(jac_sh, "omega", omega);
       GPU_shader_uniform_1i(jac_sh, "rb_phase", phase);
@@ -1198,24 +1309,205 @@ static void mg_prolong_gpu(gpu::Shader *prl_sh,
   std::swap(fine.p_a, fine.p_b);
 }
 
-static void mg_vcycle_gpu(Vector<MGLevelGPU> &levels,
-                          const int l,
-                          gpu::Shader *jac_sh,
-                          gpu::Shader *res_sh,
-                          gpu::Shader *rst_sh,
-                          gpu::Shader *prl_sh,
-                          const float alpha)
+static void mg_vcycle_spd_gpu(Vector<MGLevelGPU> &levels,
+                              const int l,
+                              gpu::Shader *jac_sh,
+                              gpu::Shader *res_sh,
+                              gpu::Shader *rst_sh,
+                              gpu::Shader *prl_sh)
 {
+  /* Strictly Symmetric Positive Definite (SPD) Galerkin V-cycle preconditioner M^-1:
+   * - Pre-smooth: Red -> Black (omega = 1.0)
+   * - Restrict: R = P^T (2x2 sum)
+   * - Coarsest: Symmetric RB + BR sweeps
+   * - Prolong: P with alpha = 1.0
+   * - Post-smooth: Black -> Red (exact transpose of pre-smooth!) */
   if (l >= levels.size() - 1) {
-    mg_smooth_rbgs(jac_sh, levels[l], 8, 1.0f);
+    mg_smooth_rbgs(jac_sh, levels[l], 4, 1.0f, false);
+    mg_smooth_rbgs(jac_sh, levels[l], 4, 1.0f, true);
     return;
   }
-  mg_smooth_rbgs(jac_sh, levels[l], 2, 1.0f);
+  mg_smooth_rbgs(jac_sh, levels[l], 2, 1.0f, false);
   mg_compute_residual_gpu(res_sh, levels[l]);
   mg_restrict_gpu(rst_sh, levels[l], levels[l + 1]);
-  mg_vcycle_gpu(levels, l + 1, jac_sh, res_sh, rst_sh, prl_sh, alpha);
-  mg_prolong_gpu(prl_sh, levels[l], levels[l + 1], alpha);
-  mg_smooth_rbgs(jac_sh, levels[l], 2, 1.0f);
+  mg_vcycle_spd_gpu(levels, l + 1, jac_sh, res_sh, rst_sh, prl_sh);
+  mg_prolong_gpu(prl_sh, levels[l], levels[l + 1], 1.0f);
+  mg_smooth_rbgs(jac_sh, levels[l], 2, 1.0f, true);
+}
+
+static gpu::Texture *mg_pcg_solve_gpu(Context &context,
+                                      MGPyramidGPU &pyr,
+                                      gpu::Texture *div_tex,
+                                      gpu::Texture *warm_tex,
+                                      const float warm_scale,
+                                      const int max_iters,
+                                      gpu::Shader *jac_sh,
+                                      gpu::Shader *res_sh,
+                                      gpu::Shader *rst_sh,
+                                      gpu::Shader *prl_sh)
+{
+  Vector<MGLevelGPU> &levels = pyr.levels;
+  const int2 sz = levels[0].size;
+  const bool has_pcg =
+      (pyr.pcg_x_a != nullptr && pyr.pcg_partial != nullptr && pyr.pcg_scalars != nullptr &&
+       GPU_shader_create_info_get("compositor_mg_pcg_init") != nullptr &&
+       GPU_shader_create_info_get("compositor_mg_pcg_dot") != nullptr &&
+       GPU_shader_create_info_get("compositor_mg_pcg_update_p") != nullptr &&
+       GPU_shader_create_info_get("compositor_mg_pcg_apply_a") != nullptr &&
+       GPU_shader_create_info_get("compositor_mg_pcg_update_xr") != nullptr);
+  if (!has_pcg) {
+    /* Fallback to SPD V-cycles directly on levels[0]. */
+    const float zero_f = 0.0f;
+    GPU_texture_clear(levels[0].p_a, GPU_DATA_FLOAT, &zero_f);
+    if (div_tex != levels[0].rhs) {
+      GPU_texture_copy(levels[0].rhs, div_tex);
+    }
+    mg_barrier();
+    for (int vc = 0; vc < max_iters; vc++) {
+      mg_vcycle_spd_gpu(levels, 0, jac_sh, res_sh, rst_sh, prl_sh);
+    }
+    return levels[0].p_a;
+  }
+
+  gpu::Shader *init_sh = context.get_shader("compositor_mg_pcg_init");
+  gpu::Shader *dot_sh = context.get_shader("compositor_mg_pcg_dot");
+  gpu::Shader *up_p_sh = context.get_shader("compositor_mg_pcg_update_p");
+  gpu::Shader *ap_sh = context.get_shader("compositor_mg_pcg_apply_a");
+  gpu::Shader *up_xr_sh = context.get_shader("compositor_mg_pcg_update_xr");
+
+  const int gx = (sz.x + 15) / 16;
+  const int gy = (sz.y + 15) / 16;
+  const int num_partials = gx * gy;
+
+  GPU_storagebuf_clear_to_zero(pyr.pcg_scalars);
+  mg_barrier();
+
+  /* 1. Initialize x0 (optional warm start), r0 = (-div) - A*x0, levels[0].rhs = -r0, p0 = 0. */
+  {
+    GPU_shader_bind(init_sh);
+    GPU_shader_uniform_1i(init_sh, "use_warm", (warm_tex != nullptr) ? 1 : 0);
+    GPU_shader_uniform_1f(init_sh, "warm_scale", warm_scale);
+    mg_bind_tex(init_sh, "div_tx", div_tex);
+    mg_bind_tex(init_sh, "warm_tx", (warm_tex != nullptr) ? warm_tex : div_tex);
+    mg_bind_tex(init_sh, "weights_tx", levels[0].weights);
+    mg_bind_img(init_sh, "x_img", pyr.pcg_x_a);
+    mg_bind_img(init_sh, "r_img", pyr.pcg_r_a);
+    mg_bind_img(init_sh, "neg_r_img", levels[0].rhs);
+    mg_bind_img(init_sh, "p_img", pyr.pcg_p_a);
+    compute_dispatch_threads_at_least(init_sh, sz);
+    GPU_texture_image_unbind(pyr.pcg_x_a);
+    GPU_texture_image_unbind(pyr.pcg_r_a);
+    GPU_texture_image_unbind(levels[0].rhs);
+    GPU_texture_image_unbind(pyr.pcg_p_a);
+    GPU_texture_unbind(div_tex);
+    if (warm_tex != nullptr) {
+      GPU_texture_unbind(warm_tex);
+    }
+    GPU_texture_unbind(levels[0].weights);
+    GPU_shader_unbind();
+    mg_barrier();
+  }
+
+  auto dispatch_dot = [&](gpu::Texture *a_tex,
+                          gpu::Texture *b_tex,
+                          const int target_slot,
+                          const int iter) {
+    /* Stage 0: parallel workgroup reduction. */
+    GPU_shader_bind(dot_sh);
+    GPU_shader_uniform_1i(dot_sh, "stage", 0);
+    GPU_shader_uniform_1i(dot_sh, "num_partials", num_partials);
+    GPU_shader_uniform_1i(dot_sh, "target_slot", target_slot);
+    GPU_shader_uniform_1i(dot_sh, "iter", iter);
+    mg_bind_tex(dot_sh, "a_tx", a_tex);
+    mg_bind_tex(dot_sh, "b_tx", b_tex);
+    GPU_storagebuf_bind(pyr.pcg_partial, GPU_shader_get_ssbo_binding(dot_sh, "pcg_partial"));
+    GPU_storagebuf_bind(pyr.pcg_scalars, GPU_shader_get_ssbo_binding(dot_sh, "pcg_scalars"));
+    GPU_compute_dispatch(dot_sh, uint(gx), uint(gy), 1u);
+    mg_barrier();
+
+    /* Stage 1: single workgroup final reduction + race-free alpha/beta write. */
+    GPU_shader_uniform_1i(dot_sh, "stage", 1);
+    GPU_compute_dispatch(dot_sh, 1u, 1u, 1u);
+    GPU_storagebuf_unbind(pyr.pcg_partial);
+    GPU_storagebuf_unbind(pyr.pcg_scalars);
+    GPU_texture_unbind(a_tex);
+    GPU_texture_unbind(b_tex);
+    GPU_shader_unbind();
+    mg_barrier();
+  };
+
+  const float zero_f = 0.0f;
+  for (int it = 0; it < max_iters; it++) {
+    /* 2. Preconditioner: solve L z = -r  <=>  A z = r via 1 strictly SPD V-cycle from z=0. */
+    GPU_texture_clear(levels[0].p_a, GPU_DATA_FLOAT, &zero_f);
+    mg_barrier();
+    mg_vcycle_spd_gpu(levels, 0, jac_sh, res_sh, rst_sh, prl_sh);
+
+    /* 3. rz_cur = dot(r, z) and race-free beta = (it == 0) ? 0 : rz_cur / rz_prev. */
+    dispatch_dot(pyr.pcg_r_a, levels[0].p_a, 0, it);
+
+    /* 4. p = z + beta * p. */
+    {
+      GPU_shader_bind(up_p_sh);
+      mg_bind_tex(up_p_sh, "z_tx", levels[0].p_a);
+      mg_bind_tex(up_p_sh, "p_tx", pyr.pcg_p_a);
+      GPU_storagebuf_bind(pyr.pcg_scalars, GPU_shader_get_ssbo_binding(up_p_sh, "pcg_scalars"));
+      mg_bind_img(up_p_sh, "p_img", pyr.pcg_p_b);
+      compute_dispatch_threads_at_least(up_p_sh, sz);
+      GPU_texture_image_unbind(pyr.pcg_p_b);
+      GPU_storagebuf_unbind(pyr.pcg_scalars);
+      GPU_texture_unbind(levels[0].p_a);
+      GPU_texture_unbind(pyr.pcg_p_a);
+      GPU_shader_unbind();
+      mg_barrier();
+      std::swap(pyr.pcg_p_a, pyr.pcg_p_b);
+    }
+
+    /* 5. Ap = A * p. */
+    {
+      GPU_shader_bind(ap_sh);
+      mg_bind_tex(ap_sh, "p_tx", pyr.pcg_p_a);
+      mg_bind_tex(ap_sh, "weights_tx", levels[0].weights);
+      mg_bind_img(ap_sh, "ap_img", pyr.pcg_ap);
+      compute_dispatch_threads_at_least(ap_sh, sz);
+      GPU_texture_image_unbind(pyr.pcg_ap);
+      GPU_texture_unbind(pyr.pcg_p_a);
+      GPU_texture_unbind(levels[0].weights);
+      GPU_shader_unbind();
+      mg_barrier();
+    }
+
+    /* 6. pAp = dot(p, Ap) and race-free alpha = rz_cur / pAp. */
+    dispatch_dot(pyr.pcg_p_a, pyr.pcg_ap, 2, it);
+
+    /* 7. x += alpha * p; r -= alpha * Ap; levels[0].rhs = -r. */
+    {
+      GPU_shader_bind(up_xr_sh);
+      mg_bind_tex(up_xr_sh, "x_tx", pyr.pcg_x_a);
+      mg_bind_tex(up_xr_sh, "r_tx", pyr.pcg_r_a);
+      mg_bind_tex(up_xr_sh, "p_tx", pyr.pcg_p_a);
+      mg_bind_tex(up_xr_sh, "ap_tx", pyr.pcg_ap);
+      GPU_storagebuf_bind(pyr.pcg_scalars, GPU_shader_get_ssbo_binding(up_xr_sh, "pcg_scalars"));
+      mg_bind_img(up_xr_sh, "x_img", pyr.pcg_x_b);
+      mg_bind_img(up_xr_sh, "r_img", pyr.pcg_r_b);
+      mg_bind_img(up_xr_sh, "neg_r_img", levels[0].rhs);
+      compute_dispatch_threads_at_least(up_xr_sh, sz);
+      GPU_texture_image_unbind(pyr.pcg_x_b);
+      GPU_texture_image_unbind(pyr.pcg_r_b);
+      GPU_texture_image_unbind(levels[0].rhs);
+      GPU_storagebuf_unbind(pyr.pcg_scalars);
+      GPU_texture_unbind(pyr.pcg_x_a);
+      GPU_texture_unbind(pyr.pcg_r_a);
+      GPU_texture_unbind(pyr.pcg_p_a);
+      GPU_texture_unbind(pyr.pcg_ap);
+      GPU_shader_unbind();
+      mg_barrier();
+      std::swap(pyr.pcg_x_a, pyr.pcg_x_b);
+      std::swap(pyr.pcg_r_a, pyr.pcg_r_b);
+    }
+  }
+
+  return pyr.pcg_x_a;
 }
 
 static MGPyramidGPU &mg_acquire_and_prepare_levels_gpu(Context &context,
@@ -1229,10 +1521,10 @@ static MGPyramidGPU &mg_acquire_and_prepare_levels_gpu(Context &context,
                                                        const float axis_x = 0.5f,
                                                        const bool reuse_weights = false)
 {
-  const gpu::TextureFormat scalar_fmt = Result::gpu_texture_format(ResultType::Float,
-                                                                   context.get_precision());
-  const gpu::TextureFormat weights_fmt = Result::gpu_texture_format(ResultType::Color,
-                                                                    context.get_precision());
+  /* Always use FP32 (SFLOAT_32 / SFLOAT_32_32_32_32) inside the Poisson MG-PCG pyramid
+   * to prevent FP16 gradient cancellation and coarse Galerkin weight loss. */
+  const gpu::TextureFormat scalar_fmt = gpu::TextureFormat::SFLOAT_32;
+  const gpu::TextureFormat weights_fmt = gpu::TextureFormat::SFLOAT_32_32_32_32;
   MGPyramidGPU &pyr = (cache_key != 0) ?
                           zone_mg_pyramids().lookup_or_add_default(cache_key) :
                           scratch_mg_pyramids().lookup_or_add_default(
@@ -1273,6 +1565,29 @@ static MGPyramidGPU &mg_acquire_and_prepare_levels_gpu(Context &context,
       }
       cur_sz = int2(math::max((cur_sz.x + 1) / 2, 1), math::max((cur_sz.y + 1) / 2, 1));
     }
+
+    auto mk_pcg_tex = [&](const char *name) {
+      gpu::Texture *t = GPU_texture_create_2d(
+          name, base_size.x, base_size.y, 1, scalar_fmt, GPU_TEXTURE_USAGE_GENERAL, nullptr);
+      GPU_texture_clear(t, GPU_DATA_FLOAT, &zero_f);
+      return t;
+    };
+    pyr.pcg_x_a = mk_pcg_tex("mg_pcg_xa");
+    pyr.pcg_x_b = mk_pcg_tex("mg_pcg_xb");
+    pyr.pcg_r_a = mk_pcg_tex("mg_pcg_ra");
+    pyr.pcg_r_b = mk_pcg_tex("mg_pcg_rb");
+    pyr.pcg_p_a = mk_pcg_tex("mg_pcg_pa");
+    pyr.pcg_p_b = mk_pcg_tex("mg_pcg_pb");
+    pyr.pcg_ap = mk_pcg_tex("mg_pcg_ap");
+    pyr.pcg_div = mk_pcg_tex("mg_pcg_div");
+    const int gx = (base_size.x + 15) / 16;
+    const int gy = (base_size.y + 15) / 16;
+    pyr.pcg_num_partials = math::max(gx * gy, 1);
+    pyr.pcg_partial = GPU_storagebuf_create(size_t(pyr.pcg_num_partials) * sizeof(float));
+    pyr.pcg_scalars = GPU_storagebuf_create(8 * sizeof(float));
+    GPU_storagebuf_clear_to_zero(pyr.pcg_partial);
+    GPU_storagebuf_clear_to_zero(pyr.pcg_scalars);
+
     pyr.base_size = base_size;
     pyr.scalar_fmt = scalar_fmt;
     pyr.weights_fmt = weights_fmt;
@@ -1400,9 +1715,9 @@ bool project_velocity_multigrid_gpu(Context &context,
     return false;
   }
 
-  const int budget = math::clamp(total_vcycles, 1, 8);
+  const int budget = math::clamp(total_vcycles, 1, 16);
   const int outer_iters = (budget >= 2) ? 2 : 1;
-  const int inner_vcycles = math::max(1, (budget + outer_iters - 1) / outer_iters);
+  const int inner_pcg_iters = math::max(1, (budget + outer_iters - 1) / outer_iters);
 
   Result up_vel(context, in_vel.type(), in_vel.precision());
   Result up_obs(context, ResultType::Float, context.get_precision());
@@ -1457,15 +1772,13 @@ bool project_velocity_multigrid_gpu(Context &context,
     vel_b.allocate_texture(domain, true);
   }
 
-  Result p_total_a = context.create_result(ResultType::Float);
-  Result p_total_b = context.create_result(ResultType::Float);
-  p_total_a.set_reference_count(1);
-  p_total_b.set_reference_count(1);
+  gpu::Texture *p_total_a = nullptr;
+  gpu::Texture *p_total_b = nullptr;
   if (out_pressure != nullptr) {
-    p_total_a.allocate_texture(domain, true);
-    p_total_b.allocate_texture(domain, true);
-    GPU_texture_clear(p_total_a.gpu_texture(), GPU_DATA_FLOAT, &zero_f);
-    GPU_texture_clear(p_total_b.gpu_texture(), GPU_DATA_FLOAT, &zero_f);
+    p_total_a = pyr.pcg_r_b;
+    p_total_b = pyr.pcg_p_b;
+    GPU_texture_clear(p_total_a, GPU_DATA_FLOAT, &zero_f);
+    GPU_texture_clear(p_total_b, GPU_DATA_FLOAT, &zero_f);
     mg_barrier();
   }
 
@@ -1486,9 +1799,9 @@ bool project_velocity_multigrid_gpu(Context &context,
         context, div_sh, "obstacle_vel_tx", ovel_src, ResultType::Float2, 1);
     gpu::Texture *s_ed0 = sim_bind_result_tex(
         context, div_sh, "extra_div_tx", div_src, ResultType::Float, 2);
-    mg_bind_img(div_sh, "div_img", levels[0].rhs);
+    mg_bind_img(div_sh, "div_img", pyr.pcg_div);
     compute_dispatch_threads_at_least(div_sh, levels[0].size);
-    GPU_texture_image_unbind(levels[0].rhs);
+    GPU_texture_image_unbind(pyr.pcg_div);
     sim_unbind_result_tex(cur_vel, s_v0);
     sim_unbind_result_tex(obs_src, s_o0);
     sim_unbind_result_tex(ovel_src, s_ov0);
@@ -1496,19 +1809,15 @@ bool project_velocity_multigrid_gpu(Context &context,
     GPU_shader_unbind();
     mg_barrier();
 
-    GPU_texture_clear(levels[0].p_a, GPU_DATA_FLOAT, &zero_f);
-    mg_barrier();
-
-    for (int vc = 0; vc < inner_vcycles; vc++) {
-      mg_vcycle_gpu(levels, 0, jac_sh, res_sh, rst_sh, prl_sh, 1.6f);
-    }
+    gpu::Texture *p_sol = mg_pcg_solve_gpu(
+        context, pyr, pyr.pcg_div, nullptr, 0.0f, inner_pcg_iters, jac_sh, res_sh, rst_sh, prl_sh);
 
     /* Subtract pressure gradient and enforce obstacle / wall BCs. */
     GPU_shader_bind(grd_sh);
     GPU_shader_uniform_1i(grd_sh, "boundary_mode", boundary_mode);
     gpu::Texture *s_vg = sim_bind_result_tex(
         context, grd_sh, "velocity_tx", cur_vel, ResultType::Float2, 3);
-    mg_bind_tex(grd_sh, "pressure_tx", levels[0].p_a);
+    mg_bind_tex(grd_sh, "pressure_tx", p_sol);
     gpu::Texture *s_og = sim_bind_result_tex(
         context, grd_sh, "obstacle_tx", obs_src, ResultType::Float, 0);
     gpu::Texture *s_ovg = sim_bind_result_tex(
@@ -1517,7 +1826,7 @@ bool project_velocity_multigrid_gpu(Context &context,
     compute_dispatch_threads_at_least(grd_sh, domain.data_size);
     dst_vel.unbind_as_image();
     sim_unbind_result_tex(cur_vel, s_vg);
-    GPU_texture_unbind(levels[0].p_a);
+    GPU_texture_unbind(p_sol);
     sim_unbind_result_tex(obs_src, s_og);
     sim_unbind_result_tex(ovel_src, s_ovg);
     GPU_shader_unbind();
@@ -1528,31 +1837,50 @@ bool project_velocity_multigrid_gpu(Context &context,
     }
 
     if (out_pressure != nullptr) {
-      GPU_shader_bind(prl_sh);
-      GPU_shader_uniform_1f(prl_sh, "alpha", 1.0f);
-      p_total_a.bind_as_texture(prl_sh, "fine_tx");
-      mg_bind_tex(prl_sh, "coarse_tx", levels[0].p_a);
-      mg_bind_tex(prl_sh, "weights_tx", levels[0].weights);
-      p_total_b.bind_as_image(prl_sh, "out_fine_img");
-      compute_dispatch_threads_at_least(prl_sh, domain.data_size);
-      p_total_b.unbind_as_image();
-      p_total_a.unbind_as_texture();
-      GPU_texture_unbind(levels[0].p_a);
-      GPU_texture_unbind(levels[0].weights);
-      GPU_shader_unbind();
-      mg_barrier();
-      std::swap(p_total_a, p_total_b);
+      if (outer == 0) {
+        GPU_texture_copy(levels[0].res, p_sol);
+        mg_barrier();
+      }
+      else {
+        GPU_shader_bind(prl_sh);
+        GPU_shader_uniform_1f(prl_sh, "alpha", 1.0f);
+        mg_bind_tex(prl_sh, "fine_tx", levels[0].res);
+        mg_bind_tex(prl_sh, "coarse_tx", p_sol);
+        mg_bind_tex(prl_sh, "weights_tx", levels[0].weights);
+        mg_bind_img(prl_sh, "out_fine_img", pyr.pcg_div);
+        compute_dispatch_threads_at_least(prl_sh, domain.data_size);
+        GPU_texture_image_unbind(pyr.pcg_div);
+        GPU_texture_unbind(levels[0].res);
+        GPU_texture_unbind(p_sol);
+        GPU_texture_unbind(levels[0].weights);
+        GPU_shader_unbind();
+        mg_barrier();
+        GPU_texture_copy(levels[0].res, pyr.pcg_div);
+        mg_barrier();
+      }
     }
   }
 
   out_vel.share_data(vel_a);
 
-  if (out_pressure != nullptr) {
-    out_pressure->share_data(p_total_a);
+  if (out_pressure != nullptr &&
+      GPU_shader_create_info_get("compositor_sim_resample_float") != nullptr)
+  {
+    if (gpu::Shader *copy_sh = context.get_shader("compositor_sim_resample_float")) {
+      out_pressure->allocate_texture(domain, true);
+      GPU_shader_bind(copy_sh);
+      GPU_shader_uniform_1f(copy_sh, "value_scale", 1.0f);
+      mg_bind_tex(copy_sh, "input_tx", levels[0].res);
+      out_pressure->bind_as_image(copy_sh, "output_img");
+      compute_dispatch_threads_at_least(copy_sh, domain.data_size);
+      out_pressure->unbind_as_image();
+      GPU_texture_unbind(levels[0].res);
+      GPU_shader_unbind();
+      mg_barrier();
+    }
   }
 
   if (out_div != nullptr) {
-    out_div->allocate_texture(domain, true);
     GPU_shader_bind(div_sh);
     GPU_shader_uniform_1i(div_sh, "boundary_mode", boundary_mode);
     GPU_shader_uniform_1f(div_sh, "extra_div_scale", 0.0f);
@@ -1565,27 +1893,35 @@ bool project_velocity_multigrid_gpu(Context &context,
         context, div_sh, "obstacle_vel_tx", ovel_src, ResultType::Float2, 1);
     gpu::Texture *s_edd = sim_bind_result_tex(
         context, div_sh, "extra_div_tx", nullptr, ResultType::Float, 2);
-    out_div->bind_as_image(div_sh, "div_img");
+    mg_bind_img(div_sh, "div_img", pyr.pcg_div);
     compute_dispatch_threads_at_least(div_sh, domain.data_size);
-    out_div->unbind_as_image();
+    GPU_texture_image_unbind(pyr.pcg_div);
     vel_a.unbind_as_texture();
     sim_unbind_result_tex(obs_src, s_od);
     sim_unbind_result_tex(ovel_src, s_ovd);
     sim_unbind_result_tex(nullptr, s_edd);
     GPU_shader_unbind();
     mg_barrier();
+
+    if (gpu::Shader *copy_sh = context.get_shader("compositor_sim_resample_float")) {
+      out_div->allocate_texture(domain, true);
+      GPU_shader_bind(copy_sh);
+      GPU_shader_uniform_1f(copy_sh, "value_scale", 1.0f);
+      mg_bind_tex(copy_sh, "input_tx", pyr.pcg_div);
+      out_div->bind_as_image(copy_sh, "output_img");
+      compute_dispatch_threads_at_least(copy_sh, domain.data_size);
+      out_div->unbind_as_image();
+      GPU_texture_unbind(pyr.pcg_div);
+      GPU_shader_unbind();
+      mg_barrier();
+    }
   }
 
   vel_a.release();
   if (vel_b.is_allocated()) {
     vel_b.release();
   }
-  if (p_total_a.is_allocated()) {
-    p_total_a.release();
-  }
-  if (p_total_b.is_allocated()) {
-    p_total_b.release();
-  }
+  UNUSED_VARS(p_total_a, p_total_b);
   if (up_vel.is_allocated()) {
     up_vel.release();
   }
@@ -1998,7 +2334,7 @@ static void cpu_mg_build_levels(const int2 base_size,
           if (x0_ok) { cT += fine.w[fidx(x0, y1)].w; }
           if (x1_ok) { cT += fine.w[fidx(x1_raw, y1)].w; }
         }
-        lvl.w[size_t(t.y) * size_t(cur.x) + size_t(t.x)] = float4(cL, cR, cB, cT);
+        lvl.w[size_t(t.y) * size_t(cur.x) + size_t(t.x)] = float4(cL, cR, cB, cT) * 0.5f;
       });
     }
     levels.push_back(std::move(lvl));
@@ -2040,13 +2376,37 @@ static void cpu_mg_residual_restrict(CPUMGLevel &fine, CPUMGLevel &coarse)
   });
 
   parallel_for(coarse.size, [&](const int2 t) {
-    const int bx = t.x * 2;
-    const int by = t.y * 2;
+    static constexpr float w1d[4] = {0.25f, 0.75f, 0.75f, 0.25f};
     float s = 0.0f;
-    if (bx < fw && by < fh) { s += fine.res[fidx(bx, by)]; }
-    if (bx + 1 < fw && by < fh) { s += fine.res[fidx(bx + 1, by)]; }
-    if (bx < fw && by + 1 < fh) { s += fine.res[fidx(bx, by + 1)]; }
-    if (bx + 1 < fw && by + 1 < fh) { s += fine.res[fidx(bx + 1, by + 1)]; }
+    for (int dj = 0; dj < 4; dj++) {
+      const int dy = dj - 1;
+      const int fy = t.y * 2 + dy;
+      if (fy < 0 || fy >= fh) {
+        continue;
+      }
+      float wy = w1d[dj];
+      if (dy == 0 && t.y == 0) {
+        wy = 1.0f;
+      }
+      else if (dy == 1 && t.y == coarse.size.y - 1) {
+        wy = 1.0f;
+      }
+      for (int di = 0; di < 4; di++) {
+        const int dx = di - 1;
+        const int fx = t.x * 2 + dx;
+        if (fx < 0 || fx >= fw) {
+          continue;
+        }
+        float wx = w1d[di];
+        if (dx == 0 && t.x == 0) {
+          wx = 1.0f;
+        }
+        else if (dx == 1 && t.x == coarse.size.x - 1) {
+          wx = 1.0f;
+        }
+        s += (wx * wy) * fine.res[fidx(fx, fy)];
+      }
+    }
     coarse.rhs[size_t(t.y) * size_t(coarse.size.x) + size_t(t.x)] = s;
   });
   std::fill(coarse.p.begin(), coarse.p.end(), 0.0f);
@@ -2064,35 +2424,189 @@ static void cpu_mg_prolong_add(CPUMGLevel &fine, const CPUMGLevel &coarse, const
       fine.p[c] = 0.0f;
       return;
     }
-    const int cx = math::min(t.x / 2, cw - 1);
-    const int cy = math::min(t.y / 2, ch - 1);
-    fine.p[c] += alpha * coarse.p[size_t(cy) * size_t(cw) + size_t(cx)];
+    const float cx = 0.5f * float(t.x) - 0.25f;
+    const float cy = 0.5f * float(t.y) - 0.25f;
+    const int x0 = int(std::floor(cx));
+    const int y0 = int(std::floor(cy));
+    const float fx = cx - float(x0);
+    const float fy = cy - float(y0);
+    const int x0c = math::clamp(x0, 0, math::max(cw - 1, 0));
+    const int x1c = math::clamp(x0 + 1, 0, math::max(cw - 1, 0));
+    const int y0c = math::clamp(y0, 0, math::max(ch - 1, 0));
+    const int y1c = math::clamp(y0 + 1, 0, math::max(ch - 1, 0));
+    const float c00 = coarse.p[size_t(y0c) * size_t(cw) + size_t(x0c)];
+    const float c10 = coarse.p[size_t(y0c) * size_t(cw) + size_t(x1c)];
+    const float c01 = coarse.p[size_t(y1c) * size_t(cw) + size_t(x0c)];
+    const float c11 = coarse.p[size_t(y1c) * size_t(cw) + size_t(x1c)];
+    const float cv = math::interpolate(math::interpolate(c00, c10, fx),
+                                       math::interpolate(c01, c11, fx),
+                                       fy);
+    fine.p[c] += alpha * cv;
   });
 }
 
-static void cpu_mg_vcycle(std::vector<CPUMGLevel> &levels, const int l, const float alpha)
+static void cpu_mg_smooth_rbgs_dir(CPUMGLevel &lvl,
+                                   const int sweeps,
+                                   const float omega,
+                                   const bool reverse)
+{
+  const int w = lvl.size.x;
+  const int h = lvl.size.y;
+  auto idx = [w](int x, int y) { return size_t(y) * size_t(w) + size_t(x); };
+  for (int s = 0; s < sweeps; s++) {
+    for (int step = 0; step < 2; step++) {
+      const int phase = reverse ? (1 - step) : step;
+      parallel_for(lvl.size, [&](const int2 texel) {
+        if (((texel.x + texel.y) & 1) != phase) {
+          return;
+        }
+        const size_t c = idx(texel.x, texel.y);
+        const float4 wt = lvl.w[c];
+        const float diag = wt.x + wt.y + wt.z + wt.w;
+        if (diag < 1e-4f) {
+          lvl.p[c] = 0.0f;
+          return;
+        }
+        float sum_p = 0.0f;
+        if (texel.x > 0 && wt.x > 0.0f) {
+          sum_p += wt.x * lvl.p[idx(texel.x - 1, texel.y)];
+        }
+        if (texel.x < w - 1 && wt.y > 0.0f) {
+          sum_p += wt.y * lvl.p[idx(texel.x + 1, texel.y)];
+        }
+        if (texel.y > 0 && wt.z > 0.0f) {
+          sum_p += wt.z * lvl.p[idx(texel.x, texel.y - 1)];
+        }
+        if (texel.y < h - 1 && wt.w > 0.0f) {
+          sum_p += wt.w * lvl.p[idx(texel.x, texel.y + 1)];
+        }
+        const float p_jac = (sum_p - lvl.rhs[c]) / diag;
+        lvl.p[c] = math::interpolate(lvl.p[c], p_jac, omega);
+      });
+    }
+  }
+}
+
+static void cpu_mg_vcycle_spd(std::vector<CPUMGLevel> &levels, const int l)
 {
   if (l >= int(levels.size()) - 1) {
-    cpu_mg_smooth_rbgs(levels[l], 8, 1.0f);
+    cpu_mg_smooth_rbgs_dir(levels[l], 4, 1.0f, false);
+    cpu_mg_smooth_rbgs_dir(levels[l], 4, 1.0f, true);
     return;
   }
-  cpu_mg_smooth_rbgs(levels[l], 2, 1.0f);
+  cpu_mg_smooth_rbgs_dir(levels[l], 2, 1.0f, false);
   cpu_mg_residual_restrict(levels[l], levels[l + 1]);
-  cpu_mg_vcycle(levels, l + 1, alpha);
-  cpu_mg_prolong_add(levels[l], levels[l + 1], alpha);
-  cpu_mg_smooth_rbgs(levels[l], 2, 1.0f);
+  cpu_mg_vcycle_spd(levels, l + 1);
+  cpu_mg_prolong_add(levels[l], levels[l + 1], 1.0f);
+  cpu_mg_smooth_rbgs_dir(levels[l], 2, 1.0f, true);
 }
 
 static void cpu_mg_solve_vcycles(std::vector<CPUMGLevel> &levels,
-                                 const int num_vcycles,
+                                 const int num_iters,
                                  const bool clear_level0 = true)
 {
-  if (clear_level0) {
-    std::fill(levels[0].p.begin(), levels[0].p.end(), 0.0f);
+  /* Exact CPU parity with GPU SPD MG-PCG: solve A x = -div where A = -L is SPD. */
+  CPUMGLevel &lvl0 = levels[0];
+  const int w = lvl0.size.x;
+  const int h = lvl0.size.y;
+  const size_t n = size_t(w) * size_t(h);
+  auto idx = [w](int x, int y) { return size_t(y) * size_t(w) + size_t(x); };
+
+  std::vector<float> div_orig = lvl0.rhs;
+  std::vector<float> x(n, 0.0f);
+  if (!clear_level0 && lvl0.p.size() == n) {
+    x = lvl0.p;
   }
-  for (int vc = 0; vc < num_vcycles; vc++) {
-    cpu_mg_vcycle(levels, 0, 1.6f);
+  std::vector<float> r(n, 0.0f);
+  std::vector<float> p_dir(n, 0.0f);
+  std::vector<float> ap(n, 0.0f);
+
+  auto apply_a = [&](const std::vector<float> &in_v, std::vector<float> &out_v) {
+    parallel_for(lvl0.size, [&](const int2 texel) {
+      const size_t c = idx(texel.x, texel.y);
+      const float4 wt = lvl0.w[c];
+      const float diag = wt.x + wt.y + wt.z + wt.w;
+      if (diag < 1e-4f) {
+        out_v[c] = 0.0f;
+        return;
+      }
+      float sum_v = 0.0f;
+      if (texel.x > 0 && wt.x > 0.0f) {
+        sum_v += wt.x * in_v[idx(texel.x - 1, texel.y)];
+      }
+      if (texel.x < w - 1 && wt.y > 0.0f) {
+        sum_v += wt.y * in_v[idx(texel.x + 1, texel.y)];
+      }
+      if (texel.y > 0 && wt.z > 0.0f) {
+        sum_v += wt.z * in_v[idx(texel.x, texel.y - 1)];
+      }
+      if (texel.y < h - 1 && wt.w > 0.0f) {
+        sum_v += wt.w * in_v[idx(texel.x, texel.y + 1)];
+      }
+      out_v[c] = diag * in_v[c] - sum_v;
+    });
+  };
+
+  if (!clear_level0) {
+    parallel_for(lvl0.size, [&](const int2 texel) {
+      const size_t c = idx(texel.x, texel.y);
+      const float4 wt = lvl0.w[c];
+      if (wt.x + wt.y + wt.z + wt.w < 1e-4f) {
+        x[c] = 0.0f;
+      }
+    });
+    apply_a(x, ap);
+    for (size_t i = 0; i < n; i++) {
+      r[i] = (-div_orig[i]) - ap[i];
+    }
   }
+  else {
+    for (size_t i = 0; i < n; i++) {
+      const float4 wt = lvl0.w[i];
+      r[i] = (wt.x + wt.y + wt.z + wt.w < 1e-4f) ? 0.0f : (-div_orig[i]);
+    }
+  }
+
+  double rz_prev = 0.0;
+  for (int it = 0; it < num_iters; it++) {
+    for (size_t i = 0; i < n; i++) {
+      lvl0.rhs[i] = -r[i];
+      lvl0.p[i] = 0.0f;
+    }
+    cpu_mg_vcycle_spd(levels, 0);
+
+    double rz_cur = 0.0;
+    for (size_t i = 0; i < n; i++) {
+      rz_cur += double(r[i]) * double(lvl0.p[i]);
+    }
+    if (rz_cur <= 1e-24) {
+      break;
+    }
+    const float beta = (it == 0 || rz_prev <= 1e-24) ?
+                           0.0f :
+                           float(math::clamp(rz_cur / rz_prev, 0.0, 1e4));
+    rz_prev = rz_cur;
+
+    for (size_t i = 0; i < n; i++) {
+      p_dir[i] = lvl0.p[i] + beta * p_dir[i];
+    }
+    apply_a(p_dir, ap);
+
+    double pap = 0.0;
+    for (size_t i = 0; i < n; i++) {
+      pap += double(p_dir[i]) * double(ap[i]);
+    }
+    if (pap <= 1e-24) {
+      break;
+    }
+    const float alpha = float(math::clamp(rz_cur / pap, 0.0, 1e6));
+    for (size_t i = 0; i < n; i++) {
+      x[i] += alpha * p_dir[i];
+      r[i] -= alpha * ap[i];
+    }
+  }
+  lvl0.p = std::move(x);
+  lvl0.rhs = std::move(div_orig);
 }
 
 static inline float cpu_bilerp_scalar(const float *buf, const int2 sz, const float px, const float py)
@@ -2393,9 +2907,9 @@ void project_velocity_multigrid_cpu(Context &context,
   std::optional<CPUResultView> v_ext;
   if (extra_div) { v_ext.emplace(context, *extra_div); }
 
-  const int budget = math::clamp(total_vcycles, 1, 8);
+  const int budget = math::clamp(total_vcycles, 1, 16);
   const int outer_iters = (budget >= 2) ? 2 : 1;
-  const int inner_vcycles = math::max(1, (budget + outer_iters - 1) / outer_iters);
+  const int inner_pcg_iters = math::max(1, (budget + outer_iters - 1) / outer_iters);
   const float extra_div_scale = (extra_div != nullptr) ? (1.0f / float(math::max(size.y, 1))) : 0.0f;
   const bool open_x = (boundary_mode == 0 || boundary_mode == 2);
   const bool open_y = (boundary_mode == 0);
@@ -2509,7 +3023,7 @@ void project_velocity_multigrid_cpu(Context &context,
 
   for (int outer = 0; outer < outer_iters; outer++) {
     compute_rhs(1.0f, levels[0].rhs);
-    cpu_mg_solve_vcycles(levels, inner_vcycles);
+    cpu_mg_solve_vcycles(levels, inner_pcg_iters);
     const std::vector<float> &p0 = levels[0].p;
 
     parallel_for(size, [&](const int2 texel) {
@@ -2741,7 +3255,7 @@ bool project_velocity_mac_gpu(Context &context,
     return false;
   }
 
-  const int budget = math::clamp(total_vcycles, 1, 8);
+  const int budget = math::clamp(total_vcycles, 1, 16);
 
   const Result *div_src = (extra_div != nullptr &&
                            (extra_div->is_allocated() || extra_div->is_single_value())) ?
@@ -2772,7 +3286,7 @@ bool project_velocity_mac_gpu(Context &context,
                                                         reuse_weights);
   Vector<MGLevelGPU> &levels = pyr.levels;
 
-  /* Compute exact MAC divergence RHS. */
+  /* Compute exact MAC divergence RHS into FP32 pcg_div. */
   GPU_shader_bind(div_sh);
   GPU_shader_uniform_1i(div_sh, "boundary_mode", boundary_mode);
   GPU_shader_uniform_1f(div_sh, "extra_div_scale", extra_div_scale);
@@ -2786,9 +3300,9 @@ bool project_velocity_mac_gpu(Context &context,
       context, div_sh, "obstacle_vel_tx", ovel_src, ResultType::Float2, 1);
   gpu::Texture *s_ed0 = sim_bind_result_tex(
       context, div_sh, "extra_div_tx", div_src, ResultType::Float, 2);
-  mg_bind_img(div_sh, "div_img", levels[0].rhs);
+  mg_bind_img(div_sh, "div_img", pyr.pcg_div);
   compute_dispatch_threads_at_least(div_sh, levels[0].size);
-  GPU_texture_image_unbind(levels[0].rhs);
+  GPU_texture_image_unbind(pyr.pcg_div);
   in_u.unbind_as_texture();
   in_v.unbind_as_texture();
   sim_unbind_result_tex(obs_src, s_o0);
@@ -2797,36 +3311,14 @@ bool project_velocity_mac_gpu(Context &context,
   GPU_shader_unbind();
   mg_barrier();
 
-  /* Optional pressure warm-start from previous substep/frame (0.8 * prev_p). */
-  bool has_warm_p = false;
-  if (warm_p != nullptr && warm_p->is_allocated() && !warm_p->is_single_value() &&
-      warm_p->is_stored_on_gpu() && warm_p->domain().data_size == domain.data_size &&
-      GPU_shader_create_info_get("compositor_sim_resample_float") != nullptr)
-  {
-    if (gpu::Shader *copy_sh = context.get_shader("compositor_sim_resample_float")) {
-      GPU_shader_bind(copy_sh);
-      GPU_shader_uniform_1f(copy_sh, "value_scale", 0.8f);
-      warm_p->bind_as_texture(copy_sh, "input_tx");
-      mg_bind_img(copy_sh, "output_img", levels[0].p_a);
-      compute_dispatch_threads_at_least(copy_sh, levels[0].size);
-      GPU_texture_image_unbind(levels[0].p_a);
-      warm_p->unbind_as_texture();
-      GPU_shader_unbind();
-      mg_barrier();
-      has_warm_p = true;
-    }
-  }
-  if (!has_warm_p) {
-    const float zero_f = 0.0f;
-    GPU_texture_clear(levels[0].p_a, GPU_DATA_FLOAT, &zero_f);
-    mg_barrier();
-  }
-
-  /* Run `budget` Galerkin V-cycles on exact Laplacian L == D_mac * G_mac. */
-  for (int vc = 0; vc < budget; vc++) {
-    mg_vcycle_gpu(levels, 0, jac_sh, res_sh, rst_sh, prl_sh, 1.6f);
-  }
-  /* Compute MAC gradient subtraction and copy pressure if requested. */
+  /* Solve exact MAC Poisson system in FP32 via GPU-resident SPD MG-PCG with warm-start. */
+  gpu::Texture *warm_tex =
+      (warm_p != nullptr && warm_p->is_allocated() && !warm_p->is_single_value() &&
+       warm_p->is_stored_on_gpu() && warm_p->domain().data_size == domain.data_size) ?
+          warm_p->gpu_texture() :
+          nullptr;
+  gpu::Texture *p_sol = mg_pcg_solve_gpu(
+      context, pyr, pyr.pcg_div, warm_tex, 0.8f, budget, jac_sh, res_sh, rst_sh, prl_sh);
 
   /* Update staggered u/v faces cleanly (avoiding double Batty weight attenuation on cut rims). */
   const int2 u_sz(domain.data_size.x + 1, domain.data_size.y);
@@ -2839,7 +3331,7 @@ bool project_velocity_mac_gpu(Context &context,
     GPU_shader_uniform_1i(grd_sh, "axis", axis);
     GPU_shader_uniform_1i(grd_sh, "boundary_mode", boundary_mode);
     in_face.bind_as_texture(grd_sh, "face_tx");
-    mg_bind_tex(grd_sh, "pressure_tx", levels[0].p_a);
+    mg_bind_tex(grd_sh, "pressure_tx", p_sol);
     gpu::Texture *s_og = sim_bind_result_tex(
         context, grd_sh, "obstacle_tx", obs_src, ResultType::Float, 0);
     gpu::Texture *s_ovg = sim_bind_result_tex(
@@ -2848,7 +3340,7 @@ bool project_velocity_mac_gpu(Context &context,
     compute_dispatch_threads_at_least(grd_sh, sz);
     dst_face.unbind_as_image();
     in_face.unbind_as_texture();
-    GPU_texture_unbind(levels[0].p_a);
+    GPU_texture_unbind(p_sol);
     sim_unbind_result_tex(obs_src, s_og);
     sim_unbind_result_tex(ovel_src, s_ovg);
     GPU_shader_unbind();
@@ -2866,11 +3358,11 @@ bool project_velocity_mac_gpu(Context &context,
       out_p->allocate_texture(domain, true);
       GPU_shader_bind(copy_sh);
       GPU_shader_uniform_1f(copy_sh, "value_scale", 1.0f);
-      mg_bind_tex(copy_sh, "input_tx", levels[0].p_a);
+      mg_bind_tex(copy_sh, "input_tx", p_sol);
       out_p->bind_as_image(copy_sh, "output_img");
       compute_dispatch_threads_at_least(copy_sh, domain.data_size);
       out_p->unbind_as_image();
-      GPU_texture_unbind(levels[0].p_a);
+      GPU_texture_unbind(p_sol);
       GPU_shader_unbind();
       mg_barrier();
     }

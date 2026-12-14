@@ -54,9 +54,9 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_input<decl::Bundle>("Volume"_ustr)
       .description("Input 3D Pyro Volume bundle (creates a fresh volume if unlinked)");
   b.add_input<decl::Int>("Voxel Resolution"_ustr)
-      .default_value(96)
+      .default_value(160)
       .min(16)
-      .max(160)
+      .max(2048)
       .structure_type(StructureType::Single)
       .description("3D voxel resolution when Volume is unlinked");
   b.add_input<decl::Menu>("Shape"_ustr)
@@ -173,7 +173,15 @@ class PyroEmitOperation : public NodeOperation {
     }
 
     pyro3d::PyroVolumeDataPtr in_vol = pyro3d::extract_volume(this->get_input("Volume"));
-    const int res_dim = this->get_input("Voxel Resolution").get_single_value_default<int>();
+    int res_dim = 128;
+    if (const bNodeSocket *rs = this->node().input_by_identifier("Voxel Resolution"_ustr)) {
+      if (rs->is_available()) {
+        res_dim = this->get_input("Voxel Resolution").get_single_value_default<int>();
+      }
+      else if (const bNodeSocketValueInt *iv = rs->default_value_typed<bNodeSocketValueInt>()) {
+        res_dim = iv->value;
+      }
+    }
     const int shape = this->get_input("Shape").get_single_value_default<MenuValue>().value;
     const float3 center = this->get_input("Center").get_single_value_default<float3>();
     const float3 radius = this->get_input("Radius").get_single_value_default<float3>();
@@ -224,6 +232,19 @@ static NodeOperation *get_compositor_operation(Context &context, const bNode &no
   return new PyroEmitOperation(context, node);
 }
 
+static void node_update(bNodeTree *ntree, bNode *node)
+{
+  if (ntree == nullptr || node == nullptr) {
+    return;
+  }
+  bNodeSocket *vol_sock = bke::node_find_socket(*node, SOCK_IN, "Volume"_ustr);
+  bNodeSocket *res_sock = bke::node_find_socket(*node, SOCK_IN, "Voxel Resolution"_ustr);
+  if (vol_sock != nullptr && res_sock != nullptr) {
+    /* Inside a simulation zone, Pyro Simulation Output controls Voxel Resolution. */
+    bke::node_set_socket_availability(*ntree, *res_sock, !vol_sock->is_directly_linked());
+  }
+}
+
 static void node_register()
 {
   static bke::bNodeType ntype;
@@ -233,8 +254,9 @@ static void node_register()
   ntype.ui_description =
       "Emit 3D volumetric Density, Temperature, Fuel, Divergence, and burst Velocity into a Pyro "
       "Volume";
-  ntype.nclass = NODE_CLASS_OP_FILTER;
+  ntype.nclass = NODE_CLASS_INPUT;
   ntype.declare = node_declare;
+  ntype.updatefunc = node_update;
   ntype.get_compositor_operation = get_compositor_operation;
 
   bke::node_register_type(ntype);

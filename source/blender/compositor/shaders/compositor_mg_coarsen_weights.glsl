@@ -69,5 +69,7 @@ void main()
     }
   }
 
-  imageStore(coarse_weights_img, texel, float4(cL, cR, cB, cT));
+  /* Exact 2D finite-volume coarse Laplacian scaling (0.5x sum of 2 fine faces):
+   * prevents piecewise-constant 2^L Galerkin over-stiffness across deep V-cycles. */
+  imageStore(coarse_weights_img, texel, float4(cL, cR, cB, cT) * 0.5f);
 }

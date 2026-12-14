@@ -3134,10 +3134,10 @@ static void rna_SpaceNodeEditor_tree_type_set(PointerRNA *ptr, int value)
   if (snode->tree_idname[0] && STREQ(snode->tree_idname, "ImageNodeTree")) {
     snode->flag |= SNODE_BACKDRAW;
     if (snode->image_resolution[0] < 1) {
-      snode->image_resolution[0] = 1024;
+      snode->image_resolution[0] = 512;
     }
     if (snode->image_resolution[1] < 1) {
-      snode->image_resolution[1] = 1024;
+      snode->image_resolution[1] = 512;
     }
   }
 }
@@ -3243,14 +3243,14 @@ static void rna_SpaceNodeEditor_image_resolution_get(PointerRNA *ptr, int *value
   if (snode && snode->nodetree && snode->nodetree->type == NTREE_IMAGE) {
     values[0] = (snode->nodetree->image_resolution[0] > 0) ?
                     snode->nodetree->image_resolution[0] :
-                    ((snode->image_resolution[0] > 0) ? snode->image_resolution[0] : 1024);
+                    ((snode->image_resolution[0] > 0) ? snode->image_resolution[0] : 512);
     values[1] = (snode->nodetree->image_resolution[1] > 0) ?
                     snode->nodetree->image_resolution[1] :
-                    ((snode->image_resolution[1] > 0) ? snode->image_resolution[1] : 1024);
+                    ((snode->image_resolution[1] > 0) ? snode->image_resolution[1] : 512);
     return;
   }
-  values[0] = (snode && snode->image_resolution[0] > 0) ? snode->image_resolution[0] : 1024;
-  values[1] = (snode && snode->image_resolution[1] > 0) ? snode->image_resolution[1] : 1024;
+  values[0] = (snode && snode->image_resolution[0] > 0) ? snode->image_resolution[0] : 512;
+  values[1] = (snode && snode->image_resolution[1] > 0) ? snode->image_resolution[1] : 512;
 }
 
 static void rna_SpaceNodeEditor_image_resolution_set(PointerRNA *ptr, const int *values)
@@ -3289,8 +3289,10 @@ static void rna_SpaceNodeEditor_image_resolution_update(Main * /*bmain*/,
     ImageProcessTreeDirtyState &dirty = image_process_tree_dirty_state(
         snode->nodetree->id.session_uid);
     dirty.topology_dirty = true;
+    dirty.viewer_preview_only = false;
     dirty.dirty_node_ids.clear();
     WM_main_add_notifier(NC_NODE | NA_EDITED, snode->nodetree);
+    WM_main_add_notifier(NC_IMAGE | ND_DRAW, nullptr);
   }
   WM_main_add_notifier(NC_SPACE | ND_SPACE_NODE, nullptr);
 }

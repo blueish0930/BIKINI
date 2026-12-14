@@ -445,6 +445,185 @@ static void mirror_closed_wall_phi(FlipSparseMacGrid &grid)
   grid.phi_surface.as_mutable_span().copy_from(mirrored);
 }
 
+static bool cell_outside_closed_domain(const FlipSparseMacGrid &grid,
+                                       const int gi,
+                                       const int gj,
+                                       const int gk,
+                                       const int margin)
+{
+  const int3 dmin = grid.domain_min_cell;
+  const int3 dmax = grid.domain_max_cell;
+  const uint8_t mask = grid.closed_bounds_mask;
+  return ((mask & FLIP_BOUND_X_NEG) && gi < dmin.x - margin) ||
+         ((mask & FLIP_BOUND_X_POS) && gi >= dmax.x + margin) ||
+         ((mask & FLIP_BOUND_Y_NEG) && gj < dmin.y - margin) ||
+         ((mask & FLIP_BOUND_Y_POS) && gj >= dmax.y + margin) ||
+         ((mask & FLIP_BOUND_Z_NEG) && gk < dmin.z - margin) ||
+         ((mask & FLIP_BOUND_Z_POS) && gk >= dmax.z + margin);
+}
+
+static void cleanup_out_of_closed_domain_phi(FlipSparseMacGrid &grid,
+                                             const float bg_dist,
+                                             const bool keep_one_cell_closed_wall_halo)
+{
+  const int num_tiles = grid.num_tiles;
+  if (num_tiles == 0 || !grid.implicit_box_domain || grid.phi_surface.is_empty()) {
+    return;
+  }
+  const int3 dmin = grid.domain_min_cell;
+  const int3 dmax = grid.domain_max_cell;
+  const uint8_t mask = grid.closed_bounds_mask;
+
+  if (!keep_one_cell_closed_wall_halo) {
+    threading::parallel_for(IndexRange(num_tiles), 8, [&](const IndexRange range) {
+      for (const int64_t t : range) {
+        const int tid = int(t);
+        const int64_t base = t << 9;
+        for (int loc = 0; loc < FLIP_TILE_VOXELS; ++loc) {
+          int gi, gj, gk;
+          grid.voxel_global_coord(tid, loc, gi, gj, gk);
+          if (gi < dmin.x || gi >= dmax.x || gj < dmin.y || gj >= dmax.y || gk < dmin.z ||
+              gk >= dmax.z)
+          {
+            grid.phi_surface[base | loc] = bg_dist;
+          }
+        }
+      }
+    });
+    return;
+  }
+
+  /* Narrow-Band mode: reset any closed-wall exterior voxels strictly beyond a 1-cell Neumann
+   * boundary halo back to positive background (`bg_dist`), and sync the 1-cell closed-wall halo
+   * directly from the adjacent interior cell (`[ci, cj, ck]`). Open faces stay untouched so
+   * splashes exiting open boundaries preserve their surface SDF. */
+  if (mask == 0) {
+    return;
+  }
+  threading::parallel_for(IndexRange(num_tiles), 8, [&](const IndexRange range) {
+    for (const int64_t t : range) {
+      const int tid = int(t);
+      const int64_t base = t << 9;
+      for (int loc = 0; loc < FLIP_TILE_VOXELS; ++loc) {
+        int gi, gj, gk;
+        grid.voxel_global_coord(tid, loc, gi, gj, gk);
+        if (cell_outside_closed_domain(grid, gi, gj, gk, 1)) {
+          grid.phi_surface[base | loc] = bg_dist;
+          continue;
+        }
+        int ci = gi;
+        int cj = gj;
+        int ck = gk;
+        bool in_one_cell_halo = false;
+        if ((mask & FLIP_BOUND_X_NEG) && gi < dmin.x) {
+          ci = dmin.x;
+          in_one_cell_halo = true;
+        }
+        else if ((mask & FLIP_BOUND_X_POS) && gi >= dmax.x) {
+          ci = dmax.x - 1;
+          in_one_cell_halo = true;
+        }
+        if ((mask & FLIP_BOUND_Y_NEG) && gj < dmin.y) {
+          cj = dmin.y;
+          in_one_cell_halo = true;
+        }
+        else if ((mask & FLIP_BOUND_Y_POS) && gj >= dmax.y) {
+          cj = dmax.y - 1;
+          in_one_cell_halo = true;
+        }
+        if ((mask & FLIP_BOUND_Z_NEG) && gk < dmin.z) {
+          ck = dmin.z;
+          in_one_cell_halo = true;
+        }
+        else if ((mask & FLIP_BOUND_Z_POS) && gk >= dmax.z) {
+          ck = dmax.z - 1;
+          in_one_cell_halo = true;
+        }
+        if (in_one_cell_halo) {
+          const int cv = grid.find_voxel(ci, cj, ck);
+          grid.phi_surface[base | loc] = (cv >= 0) ? grid.phi_surface[cv] : bg_dist;
+        }
+      }
+    }
+  });
+}
+
+static void zero_closed_wall_outer_mac_vel(FlipSparseMacGrid &grid)
+{
+  const int num_tiles = grid.num_tiles;
+  if (num_tiles == 0 || !grid.implicit_box_domain || grid.closed_bounds_mask == 0) {
+    return;
+  }
+  const int3 dmin = grid.domain_min_cell;
+  const int3 dmax = grid.domain_max_cell;
+  const uint8_t mask = grid.closed_bounds_mask;
+
+  threading::parallel_for(IndexRange(num_tiles), 8, [&](const IndexRange range) {
+    for (const int64_t t : range) {
+      const int tid = int(t);
+      const int64_t base = t << 9;
+      for (int loc = 0; loc < FLIP_TILE_VOXELS; ++loc) {
+        int gi, gj, gk;
+        grid.voxel_global_coord(tid, loc, gi, gj, gk);
+        const int64_t vox = base | loc;
+        const bool out_u = ((mask & FLIP_BOUND_X_NEG) && gi <= dmin.x) ||
+                           ((mask & FLIP_BOUND_X_POS) && gi >= dmax.x) ||
+                           ((mask & FLIP_BOUND_Y_NEG) && gj < dmin.y) ||
+                           ((mask & FLIP_BOUND_Y_POS) && gj >= dmax.y) ||
+                           ((mask & FLIP_BOUND_Z_NEG) && gk < dmin.z) ||
+                           ((mask & FLIP_BOUND_Z_POS) && gk >= dmax.z);
+        if (out_u) {
+          grid.vel[0][vox] = 0.0f;
+        }
+        const bool out_v = ((mask & FLIP_BOUND_X_NEG) && gi < dmin.x) ||
+                           ((mask & FLIP_BOUND_X_POS) && gi >= dmax.x) ||
+                           ((mask & FLIP_BOUND_Y_NEG) && gj <= dmin.y) ||
+                           ((mask & FLIP_BOUND_Y_POS) && gj >= dmax.y) ||
+                           ((mask & FLIP_BOUND_Z_NEG) && gk < dmin.z) ||
+                           ((mask & FLIP_BOUND_Z_POS) && gk >= dmax.z);
+        if (out_v) {
+          grid.vel[1][vox] = 0.0f;
+        }
+        const bool out_w = ((mask & FLIP_BOUND_X_NEG) && gi < dmin.x) ||
+                           ((mask & FLIP_BOUND_X_POS) && gi >= dmax.x) ||
+                           ((mask & FLIP_BOUND_Y_NEG) && gj < dmin.y) ||
+                           ((mask & FLIP_BOUND_Y_POS) && gj >= dmax.y) ||
+                           ((mask & FLIP_BOUND_Z_NEG) && gk <= dmin.z) ||
+                           ((mask & FLIP_BOUND_Z_POS) && gk >= dmax.z);
+        if (out_w) {
+          grid.vel[2][vox] = 0.0f;
+        }
+      }
+    }
+  });
+}
+
+template<typename T>
+static void reset_closed_wall_out_of_domain_field(const FlipSparseMacGrid &grid,
+                                                  const MutableSpan<T> field,
+                                                  const T &background)
+{
+  const int num_tiles = grid.num_tiles;
+  if (num_tiles == 0 || !grid.implicit_box_domain || grid.closed_bounds_mask == 0 ||
+      field.size() != grid.total_voxels())
+  {
+    return;
+  }
+  threading::parallel_for(IndexRange(num_tiles), 8, [&](const IndexRange range) {
+    for (const int64_t t : range) {
+      const int tid = int(t);
+      const int64_t base = t << 9;
+      for (int loc = 0; loc < FLIP_TILE_VOXELS; ++loc) {
+        int gi, gj, gk;
+        grid.voxel_global_coord(tid, loc, gi, gj, gk);
+        if (cell_outside_closed_domain(grid, gi, gj, gk, 0)) {
+          field[base | loc] = background;
+        }
+      }
+    }
+  });
+}
+
 }  // namespace
 
 /* -------------------------------------------------------------------- */
@@ -675,7 +854,7 @@ void flip_build_surface_and_narrowband(FlipSparseMacGrid &grid,
         },
         [](const float a, const float b) { return std::max(a, b); });
   }
-  const int search_r = std::clamp(int(std::ceil((max_r + 1.5f * dx) * inv_dx)), 1, 3);
+  const int search_r = std::clamp(int(std::ceil(max_r * inv_dx)), 1, 3);
 
   /* Step 1: Particle sphere SDF (`phi_nb_particles`, `gasparticletosdf` method=2 equivalent). */
   threading::parallel_for(IndexRange(num_tiles), 4, [&](const IndexRange range) {
@@ -737,14 +916,15 @@ void flip_build_surface_and_narrowband(FlipSparseMacGrid &grid,
     }
   });
 
-  /* Mirror `phi_surface` across closed box walls before FIM so closed container walls
-   * do not generate synthetic air free-surface shells (`T07` Narrow-Band). */
-  if (settings.enable_narrow_band && grid.implicit_box_domain) {
+  /* Mirror `phi_surface` across closed box walls before FIM (in both Full-Volume and Narrow-Band
+   * modes) so closed container walls never generate synthetic air free-surface zero-crossings
+   * or corner meniscus kicks (`T02`, `T07`, `T12`). */
+  if (grid.implicit_box_domain) {
     mirror_closed_wall_phi(grid);
   }
 
   /* Step 3: FIM Eikonal SDF reinitialization across the active narrow band. */
-  const int fim_sweeps = std::clamp(int(std::ceil(reinit_band_cells * 0.5f)) + 3, 4, 12);
+  const int fim_sweeps = std::clamp(int(std::ceil(reinit_band_cells * 0.5f)) + 4, 5, 12);
   flip_fim_reinitialize_sdf(grid, grid.phi_surface.as_mutable_span(), reinit_band_cells, fim_sweeps);
 
   /* Step 4: Post-FIM morphological closing erosion (`delta = max(0, r_min_sdf - r_default)`).
@@ -765,6 +945,13 @@ void flip_build_surface_and_narrowband(FlipSparseMacGrid &grid,
         }
       }
     });
+  }
+
+  /* Step 5: Post-FIM out-of-domain ghost cleanup (`bg_dist`). In Full-Volume mode clear all
+   * out-of-domain voxels; in Narrow-Band mode preserve only the 1-cell closed-wall Neumann halo
+   * needed for smooth wall-adjacent SDF interpolation while preventing unbounded ghost growth. */
+  if (grid.implicit_box_domain) {
+    cleanup_out_of_closed_domain_phi(grid, bg_dist, settings.enable_narrow_band);
   }
 }
 
@@ -826,6 +1013,10 @@ void flip_extrapolate_mac_velocity(FlipSparseMacGrid &grid,
       });
     }
 
+    const int di_axis = -int(axis == 0);
+    const int dj_axis = -int(axis == 1);
+    const int dk_axis = -int(axis == 2);
+
     auto run_wavefront_passes = [&](const int pass_count, const bool solid_only) {
       for (int pass = 0; pass < pass_count; ++pass) {
         std::atomic<int64_t> newly_valid{0};
@@ -844,13 +1035,18 @@ void flip_extrapolate_mac_velocity(FlipSparseMacGrid &grid,
                 next_valid[vox] = 1;
                 continue;
               }
-              if (solid_only && open_a[vox] >= 1.0f && grid.phi_solid[vox] > grid.dx) {
-                next_vel[vox] = vel_a[vox];
-                if (do_apic_delta) {
-                  next_delta[vox] = delta[vox];
+              if (solid_only) {
+                const int nv_lo = grid.neighbor_voxel(tid, loc, di_axis, dj_axis, dk_axis);
+                const float ps_hi = grid.phi_solid[vox];
+                const float ps_lo = (nv_lo >= 0) ? grid.phi_solid[nv_lo] : ps_hi;
+                if (std::min(ps_hi, ps_lo) >= 0.0f) {
+                  next_vel[vox] = vel_a[vox];
+                  if (do_apic_delta) {
+                    next_delta[vox] = delta[vox];
+                  }
+                  next_valid[vox] = 0;
+                  continue;
                 }
-                next_valid[vox] = 0;
-                continue;
               }
 
               float sum = 0.0f;
@@ -974,6 +1170,7 @@ void flip_advect_narrowband_grids(FlipSparseMacGrid &grid,
                                   0.0f,
                                   substep_dt);
     grid.pressure.as_mutable_span().copy_from(scratch_b);
+    reset_closed_wall_out_of_domain_field(grid, grid.pressure.as_mutable_span(), 0.0f);
   }
 
   if (!settings.enable_narrow_band) {
@@ -1022,6 +1219,9 @@ void flip_advect_narrowband_grids(FlipSparseMacGrid &grid,
   }
   const int fim_sweeps = std::clamp(int(std::ceil(reinit_band_cells * 0.5f)) + 3, 4, 10);
   flip_fim_reinitialize_sdf(grid, grid.phi_surface.as_mutable_span(), reinit_band_cells, fim_sweeps);
+  if (grid.implicit_box_domain) {
+    cleanup_out_of_closed_domain_phi(grid, bg_dist, settings.enable_narrow_band);
+  }
 
   /* Stage 6b.2: Clamped Modified MacCormack advection of staggered MAC velocity `vel[0..2]`. */
   for (int axis = 0; axis < 3; ++axis) {
@@ -1065,6 +1265,7 @@ void flip_advect_narrowband_grids(FlipSparseMacGrid &grid,
   for (int axis = 0; axis < 3; ++axis) {
     grid.vel[axis].as_mutable_span().copy_from(grid.vel_temp[axis]);
   }
+  zero_closed_wall_outer_mac_vel(grid);
 
   /* Stage 6b.3: Clamped MacCormack advection of paired custom Narrow-Band channels. */
   for (FlipGridScalarChannel &ch : grid.paired_scalars) {
@@ -1078,6 +1279,7 @@ void flip_advect_narrowband_grids(FlipSparseMacGrid &grid,
                                   ch.background,
                                   substep_dt);
     ch.data.as_mutable_span().copy_from(ch.temp);
+    reset_closed_wall_out_of_domain_field(grid, ch.data.as_mutable_span(), ch.background);
   }
   if (!grid.paired_vec3s.is_empty()) {
     Array<float3> vec_hat(n_vox);
@@ -1092,68 +1294,11 @@ void flip_advect_narrowband_grids(FlipSparseMacGrid &grid,
                                   ch.background,
                                   substep_dt);
       ch.data.as_mutable_span().copy_from(ch.temp);
+      reset_closed_wall_out_of_domain_field(grid, ch.data.as_mutable_span(), ch.background);
     }
   }
 }
 
 /** \} */
-
-static void mirror_closed_wall_phi(FlipSparseMacGrid &grid)
-{
-  const int num_tiles = grid.num_tiles;
-  if (num_tiles == 0 || !grid.implicit_box_domain || grid.closed_bounds_mask == 0) {
-    return;
-  }
-  const int3 dmin = grid.domain_min_cell;
-  const int3 dmax = grid.domain_max_cell;
-  const uint8_t mask = grid.closed_bounds_mask;
-  Array<float> mirrored(grid.phi_surface);
-
-  threading::parallel_for(IndexRange(num_tiles), 8, [&](const IndexRange range) {
-    for (const int64_t t : range) {
-      const int tid = int(t);
-      const int64_t base = t << 9;
-      for (int loc = 0; loc < FLIP_TILE_VOXELS; ++loc) {
-        int gi, gj, gk;
-        grid.voxel_global_coord(tid, loc, gi, gj, gk);
-        int ci = gi;
-        int cj = gj;
-        int ck = gk;
-        bool clamped = false;
-        if (gi < dmin.x && (mask & FLIP_BOUND_X_NEG)) {
-          ci = dmin.x;
-          clamped = true;
-        }
-        else if (gi >= dmax.x && (mask & FLIP_BOUND_X_POS)) {
-          ci = dmax.x - 1;
-          clamped = true;
-        }
-        if (gj < dmin.y && (mask & FLIP_BOUND_Y_NEG)) {
-          cj = dmin.y;
-          clamped = true;
-        }
-        else if (gj >= dmax.y && (mask & FLIP_BOUND_Y_POS)) {
-          cj = dmax.y - 1;
-          clamped = true;
-        }
-        if (gk < dmin.z && (mask & FLIP_BOUND_Z_NEG)) {
-          ck = dmin.z;
-          clamped = true;
-        }
-        else if (gk >= dmax.z && (mask & FLIP_BOUND_Z_POS)) {
-          ck = dmax.z - 1;
-          clamped = true;
-        }
-        if (clamped) {
-          const int cv = grid.find_voxel(ci, cj, ck);
-          if (cv >= 0) {
-            mirrored[base | loc] = grid.phi_surface[cv];
-          }
-        }
-      }
-    }
-  });
-  grid.phi_surface.as_mutable_span().copy_from(mirrored);
-}
 
 }  // namespace blender::geometry

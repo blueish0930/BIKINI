@@ -379,6 +379,38 @@ WrValue wr_builtin(vex::Builtin fn, const std::vector<WrValue> &a,
     }
     return r;
   }
+  case B::Reflect: {
+    const WrValue I = arg(0);
+    const WrValue N = arg(1);
+    const int dim = std::max(wr_size(I), wr_size(N));
+    Scalar d = 0.0f;
+    for (int i = 0; i < dim; i++) {
+      d = add(d, mul(wr_component(N, i), wr_component(I, i)));
+    }
+    const Scalar two_d = mul(2.0f, d);
+    return wr_binary(NODE_MATH_SUBTRACT,
+                     I,
+                     wr_binary(NODE_MATH_MULTIPLY, N, wr_scalar(two_d)));
+  }
+  case B::Refract: {
+    const WrValue I = arg(0);
+    const WrValue N = arg(1);
+    const Scalar eta = wr_component(arg(2), 0);
+    const int dim = std::max(wr_size(I), wr_size(N));
+    Scalar d = 0.0f;
+    for (int i = 0; i < dim; i++) {
+      d = add(d, mul(wr_component(N, i), wr_component(I, i)));
+    }
+    const Scalar k = sub(1.0f, mul(mul(eta, eta), sub(1.0f, mul(d, d))));
+    const Scalar valid = sub(1.0f, op(NODE_MATH_LESS_THAN, k, 0.0f));
+    const Scalar sqrt_k = op(NODE_MATH_SQRT, op(NODE_MATH_MAXIMUM, k, 0.0f));
+    const Scalar n_scale = add(mul(eta, d), sqrt_k);
+    const WrValue raw = wr_binary(
+        NODE_MATH_SUBTRACT,
+        wr_binary(NODE_MATH_MULTIPLY, I, wr_scalar(eta)),
+        wr_binary(NODE_MATH_MULTIPLY, N, wr_scalar(n_scale)));
+    return wr_binary(NODE_MATH_MULTIPLY, raw, wr_scalar(valid));
+  }
   case B::Noise:
   case B::Hash:
   case B::Rand: {

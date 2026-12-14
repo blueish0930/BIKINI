@@ -167,10 +167,10 @@ void ED_node_set_tree_type(SpaceNode *snode, bke::bNodeTreeType *typeinfo)
   if (typeinfo && typeinfo->idname == "ImageNodeTree"_ustr) {
     snode->flag |= SNODE_BACKDRAW;
     if (snode->image_resolution[0] < 1) {
-      snode->image_resolution[0] = 1024;
+      snode->image_resolution[0] = 512;
     }
     if (snode->image_resolution[1] < 1) {
-      snode->image_resolution[1] = 1024;
+      snode->image_resolution[1] = 512;
     }
     /* Restore remembered group (same-session pointer, else left for snode_set_context + Main). */
     if (!snode->selected_node_group || snode->selected_node_group->type != NTREE_IMAGE) {

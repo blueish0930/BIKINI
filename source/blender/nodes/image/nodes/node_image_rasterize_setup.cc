@@ -99,6 +99,21 @@ static const EnumPropertyItem depth_mode_items[] = {
     {0, nullptr, 0, nullptr, nullptr},
 };
 
+static const EnumPropertyItem blend_mode_items[] = {
+    {int(RasterizeBlendMode::Replace),
+     "REPLACE",
+     0,
+     N_("Replace"),
+     N_("Standard depth-tested opaque rasterization")},
+    {int(RasterizeBlendMode::Additive),
+     "ADDITIVE",
+     0,
+     N_("Additive"),
+     N_("Disable depth testing and add overlapping fragments linearly (for optical caustics and "
+        "lens flares)")},
+    {0, nullptr, 0, nullptr, nullptr},
+};
+
 static RasterizeSpace space_from_node(const bNode *node)
 {
   if (!node) {
@@ -200,6 +215,11 @@ static void node_declare(NodeDeclarationBuilder &b)
         .static_items(depth_mode_items)
         .structure_type(StructureType::Single)
         .description("Keep closest or farthest surface at each pixel");
+    opts.add_input<decl::Menu>("Blend Mode"_ustr)
+        .default_value(RasterizeBlendMode::Replace)
+        .static_items(blend_mode_items)
+        .structure_type(StructureType::Single)
+        .description("Replace uses depth testing; Additive sums overlapping fragments linearly");
   }
 
   b.add_output<decl::Geometry>("Geometry"_ustr)
@@ -296,6 +316,10 @@ class RasterizeSetupOperation : public NodeOperation {
     if (this->has_input("Depth Mode")) {
       setup.depth_mode = RasterizeDepthMode(
           this->get_input("Depth Mode").get_single_value_default<MenuValue>().value);
+    }
+    if (this->has_input("Blend Mode")) {
+      setup.blend_mode = RasterizeBlendMode(
+          this->get_input("Blend Mode").get_single_value_default<MenuValue>().value);
     }
 
     std::shared_ptr<const bke::GeometrySet> const_geo = std::move(out_geo);

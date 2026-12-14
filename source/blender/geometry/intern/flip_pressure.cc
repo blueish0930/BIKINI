@@ -60,89 +60,29 @@ static bool face_is_closed_domain_wall(const FlipSparseMacGrid &grid,
 }
 
 /**
- * Exact area fraction of a linear scalar field > 0 on a 2D triangle with corner values (a, b, c).
- * Returns 0.0 if all corners are <= 0 (so a flat solid wall aligned with a MAC face gives 0.0).
+ * 3x3 quadrature open-face fraction matching GPU `k_compute_cutcell_and_surface_weights`:
+ * `clamp(phi_solid * inv_dx + 0.5, 0, 1)` averaged over `{-dx/3, 0, +dx/3}^2`.
  */
-static float tri_positive_fraction(float a, float b, float c)
-{
-  if (a > b) {
-    std::swap(a, b);
-  }
-  if (b > c) {
-    std::swap(b, c);
-  }
-  if (a > b) {
-    std::swap(a, b);
-  }
-  if (c <= 0.0f) {
-    return 0.0f;
-  }
-  if (a >= 0.0f) {
-    return 1.0f;
-  }
-  if (b <= 0.0f) {
-    const float t0 = c / (c - a);
-    const float t1 = c / (c - b);
-    return std::clamp(t0 * t1, 0.0f, 1.0f);
-  }
-  const float t1 = (-a) / (b - a);
-  const float t2 = (-a) / (c - a);
-  return std::clamp(1.0f - t1 * t2, 0.0f, 1.0f);
-}
-
-/** Orientation-invariant area fraction of `field > 0` on a 2D quad via 4-triangle center split. */
-static float quad_positive_fraction(const float f00,
-                                    const float f10,
-                                    const float f01,
-                                    const float f11)
-{
-  if (f00 <= 0.0f && f10 <= 0.0f && f01 <= 0.0f && f11 <= 0.0f) {
-    return 0.0f;
-  }
-  if (f00 > 0.0f && f10 > 0.0f && f01 > 0.0f && f11 > 0.0f) {
-    return 1.0f;
-  }
-  const float fc = 0.25f * (f00 + f10 + f01 + f11);
-  return 0.25f * (tri_positive_fraction(f00, f10, fc) + tri_positive_fraction(f10, f11, fc) +
-                  tri_positive_fraction(f11, f01, fc) + tri_positive_fraction(f01, f00, fc));
-}
-
-/**
- * 3x3 supersampled face area fraction where `sign_mult * field > 0` over the MAC face square.
- * Evaluates a 4x4 grid of corners across [-0.5*dx, +0.5*dx]^2 and integrates 9 sub-quads.
- */
-static float supersample_face_fraction_3x3(const FlipSparseMacGrid &grid,
-                                           const Span<float> field,
-                                           const float background,
-                                           const float sign_mult,
-                                           const int axis,
-                                           const int tile_id,
-                                           const int local_idx)
+static float supersample_open_weight_3x3(const FlipSparseMacGrid &grid,
+                                         const Span<float> phi_solid,
+                                         const float background,
+                                         const int axis,
+                                         const int tile_id,
+                                         const int local_idx)
 {
   const float3 center = grid.face_position_world(axis, tile_id, local_idx);
   const int t1 = (axis + 1) % 3;
   const int t2 = (axis + 2) % 3;
-  const float offsets[4] = {
-      -0.5f * grid.dx,
-      -(1.0f / 6.0f) * grid.dx,
-      +(1.0f / 6.0f) * grid.dx,
-      +0.5f * grid.dx,
-  };
-
-  float vals[4][4];
-  for (int m = 0; m < 4; ++m) {
-    for (int n = 0; n < 4; ++n) {
-      float3 p = center;
-      p[t1] += offsets[m];
-      p[t2] += offsets[n];
-      vals[m][n] = sign_mult * grid.sample_cell_scalar(field, p, background);
-    }
-  }
+  const float offsets[3] = {-(1.0f / 3.0f) * grid.dx, 0.0f, +(1.0f / 3.0f) * grid.dx};
 
   float sum = 0.0f;
   for (int m = 0; m < 3; ++m) {
     for (int n = 0; n < 3; ++n) {
-      sum += quad_positive_fraction(vals[m][n], vals[m + 1][n], vals[m][n + 1], vals[m + 1][n + 1]);
+      float3 p = center;
+      p[t1] += offsets[m];
+      p[t2] += offsets[n];
+      const float ps = grid.sample_cell_scalar(phi_solid, p, background);
+      sum += std::clamp(ps * grid.inv_dx + 0.5f, 0.0f, 1.0f);
     }
   }
   return std::clamp(sum * (1.0f / 9.0f), 0.0f, 1.0f);
@@ -894,8 +834,7 @@ void flip_compute_cutcell_and_surface_weights(FlipSparseMacGrid &grid,
               beta = 0.0f;
             }
             else {
-              beta = supersample_face_fraction_3x3(
-                  grid, grid.phi_solid, solid_bg, +1.0f, a, tid, loc);
+              beta = supersample_open_weight_3x3(grid, grid.phi_solid, solid_bg, a, tid, loc);
               if (beta < FLIP_OPEN_WEIGHT_FLOOR) {
                 beta = 0.0f;
               }
@@ -1323,27 +1262,21 @@ bool flip_solve_variational_pressure(FlipSparseMacGrid &grid,
     return double(std::clamp(rho0 / std::max(rho_f, 1.0e-3f * rho0), 0.01f, 100.0f));
   };
 
+  const auto get_dirichlet_theta = [&](const int64_t c_fluid, const int64_t c_dir) -> double {
+    if (c_dir >= 0 && is_pressure_bc_cell[c_dir]) {
+      /* Cell-center Dirichlet BC (`pressuresurface` / hydrostatic waterline) at distance dx. */
+      return 1.0;
+    }
+    const float phi_i = phi_proj[c_fluid];
+    const float phi_j = (c_dir >= 0) ? phi_proj[c_dir] : std::max(4.0f * dx, 1.0f);
+    const double denom = double(std::max(phi_j - phi_i, 1.0e-6f * dx));
+    return std::clamp(double(-phi_i) / denom, double(FLIP_GFM_THETA_MIN), 1.0);
+  };
+
   const auto get_dirichlet_bc_scaled = [&](const int64_t c_fluid,
                                            const int64_t c_dir,
                                            const double theta) -> double {
     if (c_dir >= 0 && is_pressure_bc_cell[c_dir]) {
-      if (has_pressure_bnd && grid.phi_pressuresurface[c_dir] < 0.0f &&
-          !grid.boundary_pressure_cell.is_empty())
-      {
-        const double p_bc_phys = (1.0 - theta) * double(grid.boundary_pressure_cell[c_fluid]) +
-                                 theta * double(dirichlet_pressure[c_dir]);
-        return p_bc_phys * pressure_to_scaled;
-      }
-      if (has_waterline_hydro) {
-        const float3 wp_fluid = grid.cell_center_world(int(c_fluid >> 9), int(c_fluid & 511));
-        const float3 wp_dir = grid.cell_center_world(int(c_dir >> 9), int(c_dir & 511));
-        const float3 x_gamma = float(1.0 - theta) * wp_fluid + float(theta) * wp_dir;
-        const double p_bc_phys = std::max(
-            0.0,
-            -double(waterline_sdf_at_world(settings, wl_up, x_gamma)) * double(rho0) *
-                double(wl_g));
-        return p_bc_phys * pressure_to_scaled;
-      }
       return double(dirichlet_pressure[c_dir]) * pressure_to_scaled;
     }
     if (has_surface_pressure) {
@@ -1365,8 +1298,8 @@ bool flip_solve_variational_pressure(FlipSparseMacGrid &grid,
   Array<double> Ap(total_voxels, 0.0);
   Array<uint8_t> is_dof(total_voxels, 0);
 
-  /* Up to 3 passes when wall_separation is enabled (1 primary + up to 2 detachment re-solves). */
-  const int max_detach_passes = (!write_to_visc_pressure && settings.wall_separation) ? 3 : 1;
+  /* Up to 2 passes when wall_separation is enabled (1 primary + 1 detachment re-solve). */
+  const int max_detach_passes = (!write_to_visc_pressure && settings.wall_separation) ? 2 : 1;
   int total_iterations = 0;
   double final_rel_res = 0.0;
   bool final_converged = true;
@@ -1454,7 +1387,6 @@ bool flip_solve_variational_pressure(FlipSparseMacGrid &grid,
                 continue;
               }
 
-              const float phi_i = phi_proj[v];
               double diag_val = 0.0;
               double dir_excess = 0.0;
               double rhs_val = has_goal_div ? (double(dx) * double(grid.goal_divergence[v])) : 0.0;
@@ -1481,10 +1413,7 @@ bool flip_solve_variational_pressure(FlipSparseMacGrid &grid,
                       diag_val += double(beta) * eta;
                     }
                     else {
-                      const float phi_j = (nbr >= 0) ? phi_proj[nbr] : dx;
-                      const double denom = double(std::max(phi_j - phi_i, 1.0e-6f * dx));
-                      const double theta = std::clamp(
-                          double(-phi_i) / denom, double(FLIP_GFM_THETA_MIN), 1.0);
+                      const double theta = get_dirichlet_theta(v, nbr);
                       const double eta = get_face_inv_density(v, nbr, false);
                       const double w_dir = (double(beta) * eta) / theta;
                       diag_val += w_dir;
@@ -1515,10 +1444,7 @@ bool flip_solve_variational_pressure(FlipSparseMacGrid &grid,
                       diag_val += w;
                     }
                     else {
-                      const float phi_j = (nbr >= 0) ? phi_proj[nbr] : dx;
-                      const double denom = double(std::max(phi_j - phi_i, 1.0e-6f * dx));
-                      const double theta = std::clamp(
-                          double(-phi_i) / denom, double(FLIP_GFM_THETA_MIN), 1.0);
+                      const double theta = get_dirichlet_theta(v, nbr);
                       const double eta = get_face_inv_density(v, nbr, false);
                       const double w_dir = (double(beta) * eta) / theta;
                       diag_val += w_dir;
@@ -1723,7 +1649,7 @@ bool flip_solve_variational_pressure(FlipSparseMacGrid &grid,
 
     /* Step 8: Optional wall-tension detachment (release negative-pressure wall-touching DOFs). */
     if (detach_pass + 1 < max_detach_passes && !breakdown) {
-      const double neg_thresh = -1.0e-4 * double(dx);
+      const double neg_thresh = -1.0e-2 * double(rho0) * double(dx) * pressure_to_scaled;
       const int detached = threading::parallel_reduce(
           IndexRange(grid.num_tiles),
           4,
@@ -1737,19 +1663,31 @@ bool flip_solve_variational_pressure(FlipSparseMacGrid &grid,
                 if (!is_dof[v] || x[v] >= neg_thresh) {
                   continue;
                 }
+                if (has_pressure_bnd && grid.phi_pressuresurface[v] < 2.0f * dx) {
+                  continue;
+                }
                 bool touches_wall = false;
+                bool adj_press_bnd = false;
                 for (int a = 0; a < 3; ++a) {
-                  if (get_face_beta(a, tid, loc, false) < 1.0f ||
-                      get_face_beta(a, tid, loc, true) < 1.0f)
+                  if (get_face_beta(a, tid, loc, false) < 0.999f ||
+                      get_face_beta(a, tid, loc, true) < 0.999f)
                   {
                     touches_wall = true;
-                    break;
+                  }
+                  if (has_pressure_bnd) {
+                    const int nm = grid.neighbor_voxel(
+                        tid, loc, -int(a == 0), -int(a == 1), -int(a == 2));
+                    const int np = grid.upper_face_index(a, tid, loc);
+                    if ((nm >= 0 && grid.phi_pressuresurface[nm] < 0.0f) ||
+                        (np >= 0 && grid.phi_pressuresurface[np] < 0.0f))
+                    {
+                      adj_press_bnd = true;
+                    }
                   }
                 }
-                if (touches_wall) {
-                  phi_proj[v] = 0.5f * dx;
+                if (touches_wall && !adj_press_bnd) {
+                  phi_proj[v] = 0.25f * dx;
                   dirichlet_pressure[v] = 0.0f;
-                  is_pressure_bc_cell[v] = 1;
                   count++;
                 }
               }
@@ -1818,22 +1756,14 @@ bool flip_solve_variational_pressure(FlipSparseMacGrid &grid,
             grid.face_valid[a][v_pos] = 1;
           }
           else if (pos_dof && !neg_dof) {
-            const float phi_i = phi_proj[v_pos];
-            const float phi_j = (v_neg >= 0) ? phi_proj[v_neg] : dx;
-            const double denom = double(std::max(phi_j - phi_i, 1.0e-6f * dx));
-            const double theta = std::clamp(
-                double(-phi_i) / denom, double(FLIP_GFM_THETA_MIN), 1.0);
+            const double theta = get_dirichlet_theta(v_pos, v_neg);
             const double eta = get_face_inv_density(v_pos, v_neg, false);
             const double p_bc = get_dirichlet_bc_scaled(v_pos, v_neg, theta);
             grid.vel[a][v_pos] -= float((eta / theta) * (x[v_pos] - p_bc));
             grid.face_valid[a][v_pos] = 1;
           }
           else if (!pos_dof && neg_dof) {
-            const float phi_i = phi_proj[v_neg];
-            const float phi_j = phi_proj[v_pos];
-            const double denom = double(std::max(phi_j - phi_i, 1.0e-6f * dx));
-            const double theta = std::clamp(
-                double(-phi_i) / denom, double(FLIP_GFM_THETA_MIN), 1.0);
+            const double theta = get_dirichlet_theta(v_neg, v_pos);
             const double eta = get_face_inv_density(v_neg, v_pos, false);
             const double p_bc = get_dirichlet_bc_scaled(v_neg, v_pos, theta);
             grid.vel[a][v_pos] -= float((eta / theta) * (p_bc - x[v_neg]));

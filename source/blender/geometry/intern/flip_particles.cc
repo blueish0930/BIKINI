@@ -617,29 +617,31 @@ static int compute_cell_goal_ppc(const FlipSparseMacGrid &grid,
                                  const FlipSolverSettings &settings)
 {
   const int64_t vox = (int64_t(tile_id) << 9) | local_idx;
-  if (grid.phi_solid[vox] <= 0.0f || grid.domain_sdf_at_cell(tile_id, local_idx) > 0.0f) {
+  const float dx = grid.dx;
+  if (grid.phi_solid[vox] <= 0.02f * dx || grid.domain_sdf_at_cell(tile_id, local_idx) > 0.0f) {
     return 0;
   }
   if (grid.has_boundary_volumes && !grid.phi_sink.is_empty() && grid.phi_sink[vox] < 0.0f) {
     return 0;
   }
-  const float dx = grid.dx;
   const float phi = grid.phi_surface[vox];
   const float W = std::max(1.5f, settings.narrow_band_width);
   if (settings.enable_narrow_band && (phi + W * dx < 0.0f)) {
     /* Deep narrow-band interior (`nb_sink < 0`): zero target particles. */
     return 0;
   }
+  const bool is_src = grid.has_boundary_volumes && !grid.phi_source.is_empty() &&
+                      grid.phi_source[vox] < 0.0f;
   const int base_ppc = std::max(1, settings.target_particles_per_cell);
   const float oversamp = std::max(1.0f, settings.surface_oversampling);
   const float oband = std::max(0.0f, settings.oversampling_band) * dx;
-  if (phi <= 0.0f && phi >= -oband) {
-    return std::max(base_ppc, int(std::ceil(float(base_ppc) * oversamp)));
-  }
-  if (phi < -oband) {
+  if ((phi < -0.1f * dx || is_src) && phi <= 0.0f) {
+    if (phi >= -oband) {
+      return std::max(base_ppc, int(std::ceil(float(base_ppc) * oversamp)));
+    }
     return base_ppc;
   }
-  if (grid.has_boundary_volumes && !grid.phi_source.is_empty() && grid.phi_source[vox] < 0.0f) {
+  if (is_src) {
     return base_ppc;
   }
   return 0;
@@ -901,6 +903,11 @@ void flip_apply_narrowband_volume_forces(FlipSparseMacGrid &grid,
   const float ref_rho = std::max(settings.density, 1.0e-3f);
   const bool has_force_vol = grid.has_force_volume && !grid.force_cell.is_empty();
 
+  const int3 dmin = grid.domain_min_cell;
+  const int3 dmax = grid.domain_max_cell;
+  const uint8_t mask = grid.closed_bounds_mask;
+  const bool check_closed_box = grid.implicit_box_domain && (mask != 0);
+
   for (int axis = 0; axis < 3; ++axis) {
     const int di = -int(axis == 0);
     const int dj = -int(axis == 1);
@@ -913,6 +920,19 @@ void flip_apply_narrowband_volume_forces(FlipSparseMacGrid &grid,
         const int tid = int(t);
         const int64_t base = t << 9;
         for (int loc = 0; loc < FLIP_TILE_VOXELS; ++loc) {
+          if (check_closed_box) {
+            int gi, gj, gk;
+            grid.voxel_global_coord(tid, loc, gi, gj, gk);
+            const bool out_x = ((mask & FLIP_BOUND_X_NEG) && (axis == 0 ? gi <= dmin.x : gi < dmin.x)) ||
+                               ((mask & FLIP_BOUND_X_POS) && gi >= dmax.x);
+            const bool out_y = ((mask & FLIP_BOUND_Y_NEG) && (axis == 1 ? gj <= dmin.y : gj < dmin.y)) ||
+                               ((mask & FLIP_BOUND_Y_POS) && gj >= dmax.y);
+            const bool out_z = ((mask & FLIP_BOUND_Z_NEG) && (axis == 2 ? gk <= dmin.z : gk < dmin.z)) ||
+                               ((mask & FLIP_BOUND_Z_POS) && gk >= dmax.z);
+            if (out_x || out_y || out_z) {
+              continue;
+            }
+          }
           const int64_t vox = base | loc;
           const int nv_neg = grid.neighbor_voxel(tid, loc, di, dj, dk);
           const float phi_p = grid.phi_surface[vox];
@@ -1613,12 +1633,16 @@ void flip_reseed_and_source_particles(FlipSparseMacGrid &grid,
             if (bins.cell_counts[vox] <= settings.target_particles_per_cell) {
               continue;
             }
+            const bool is_src = has_source && !grid.phi_source.is_empty() &&
+                                grid.phi_source[vox] < 0.0f;
+            if (!is_src && grid.phi_surface[vox] >= -0.1f * dx) {
+              continue;
+            }
             const int goal_ppc = compute_cell_goal_ppc(grid, tid, loc, settings);
             if (goal_ppc <= 0) {
               continue;
             }
-            const int cull_limit = std::max(settings.max_particles_per_cell,
-                                            int(std::floor(1.5f * float(goal_ppc))));
+            const int cull_limit = std::max(2 * settings.max_particles_per_cell, 2 * goal_ppc);
             const Span<int32_t> plist = bins.particles_in_cell(int(vox));
 
             int surviving = 0;
@@ -1821,75 +1845,80 @@ void flip_reseed_and_source_particles(FlipSparseMacGrid &grid,
         const uint32_t cell_hash = hash_u32(uint32_t(gi * 73856093) ^ uint32_t(gj * 19349663) ^
                                             uint32_t(gk * 83492791) ^ step_seed);
 
-        /* Stratified sub-cell lattice dimensions matching quota/oversampling density. */
-        int sx = 2, sy = 2, sz = 2;
-        if (quota > 18) {
-          sx = sy = sz = 3;
-        }
-        else if (quota > 12) {
-          sx = 3;
-          sy = 3;
-          sz = 2;
-        }
-        else if (quota > 8) {
-          sx = 3;
-          sy = 2;
-          sz = 2;
-        }
+        /* Stratified sub-cell lattice dimensions matching GPU kernel (`k_reseed_emit_particles`). */
+        const int sx = (quota > 8) ? 3 : 2;
+        const int sy = 2;
+        const int sz = 2;
         const int total_slots = sx * sy * sz;
         const Span<int32_t> existing = bins.particles_in_cell(vox);
         Vector<SpawnedParticle> &births = per_cell_births[si];
         births.reserve(quota);
 
-        const int attempts = std::max(total_slots, quota * 2);
-        for (int a = 0; a < attempts && int(births.size()) < quota; ++a) {
-          const int slot = a % total_slots;
-          const int lx = slot % sx;
-          const int ly = (slot / sx) % sy;
-          const int lz = slot / (sx * sy);
+        for (int s = 0; s < quota; ++s) {
+          float3 cand = cell_min + float3(0.5f * dx);
+          bool accepted = false;
+          for (int trial = 0; trial < 8; ++trial) {
+            const int slot = (s + trial) % total_slots;
+            const int lx = slot % sx;
+            const int ly = (slot / sx) % sy;
+            const int lz = slot / (sx * sy);
 
-          const float jx = hash_unit_float(cell_hash, uint32_t(a * 3 + 0), step_seed);
-          const float jy = hash_unit_float(cell_hash, uint32_t(a * 3 + 1), step_seed);
-          const float jz = hash_unit_float(cell_hash, uint32_t(a * 3 + 2), step_seed);
+            const uint32_t rseed = cell_hash ^ uint32_t((s * 31 + trial * 17) * 2654435761u);
+            auto rand01 = [](const uint32_t sd) -> float {
+              return float(hash_u32(sd) & 0x00FFFFFFu) * (1.0f / 16777216.0f);
+            };
+            const float jx = 0.15f + 0.70f * rand01(rseed + 1u);
+            const float jy = 0.15f + 0.70f * rand01(rseed + 2u);
+            const float jz = 0.15f + 0.70f * rand01(rseed + 3u);
 
-          const float3 cand = cell_min + float3((float(lx) + jx) / float(sx),
-                                                (float(ly) + jy) / float(sy),
-                                                (float(lz) + jz) / float(sz)) *
-                                             dx;
+            const float3 try_pos = cell_min + float3((float(lx) + jx) / float(sx),
+                                                     (float(ly) + jy) / float(sy),
+                                                     (float(lz) + jz) / float(sz)) *
+                                                  dx;
 
-          if (grid.sample_cell_scalar(grid.phi_solid, cand, dx) <= 0.02f * dx) {
-            continue;
-          }
-          if (grid.domain_sdf_at_world(cand) > 0.0f) {
-            continue;
-          }
-          if (is_emitter) {
-            if (grid.sample_cell_scalar(grid.phi_source, cand, dx) >= 0.0f) {
+            if (grid.sample_cell_scalar(grid.phi_solid, try_pos, dx) <= 0.02f * dx) {
               continue;
             }
-          }
-          else {
-            if (grid.sample_cell_scalar(grid.phi_surface, cand, dx) >= -0.25f * dx) {
+            if (grid.domain_sdf_at_world(try_pos) > 0.0f) {
               continue;
             }
-          }
-
-          bool too_close = false;
-          for (const int32_t ep : existing) {
-            if (math::distance_squared(cand, particles.positions[ep]) < min_sep_sq) {
-              too_close = true;
-              break;
+            if (is_emitter) {
+              if (grid.sample_cell_scalar(grid.phi_source, try_pos, dx) >= 0.0f) {
+                continue;
+              }
             }
-          }
-          if (!too_close) {
-            for (const SpawnedParticle &bp : births) {
-              if (math::distance_squared(cand, bp.pos) < min_sep_sq) {
+            else {
+              if (grid.sample_cell_scalar(grid.phi_surface, try_pos, dx) >= -0.25f * dx) {
+                continue;
+              }
+            }
+
+            bool too_close = false;
+            for (const int32_t ep : existing) {
+              if (math::distance_squared(try_pos, particles.positions[ep]) < min_sep_sq) {
                 too_close = true;
                 break;
               }
             }
+            if (!too_close) {
+              for (const SpawnedParticle &bp : births) {
+                if (math::distance_squared(try_pos, bp.pos) < min_sep_sq) {
+                  too_close = true;
+                  break;
+                }
+              }
+            }
+            if (!too_close) {
+              cand = try_pos;
+              accepted = true;
+              break;
+            }
+            if (trial == 7) {
+              cand = try_pos;
+              accepted = true;
+            }
           }
-          if (too_close) {
+          if (!accepted) {
             continue;
           }
 
@@ -2209,20 +2238,36 @@ void flip_g2p_and_attributes(const FlipSparseMacGrid &grid,
     }
     const int64_t n_vox = grid.total_voxels();
     Array<float> cell_rel_density(n_vox, 0.0f);
-    const float ref_ppc = std::max(1.0f, float(settings.target_particles_per_cell));
+    const float dp = settings.effective_particle_spacing();
+    const float gs = (dp > 1.0e-6f) ? (grid.dx / dp) : std::max(settings.grid_scale, 1.0f);
+    const float nat_ppc = std::max(1.0f, gs * gs * gs);
+    const float ref_ppc = settings.reseeding ?
+                              std::min(std::max(1.0f, float(settings.target_particles_per_cell)),
+                                       nat_ppc) :
+                              nat_ppc;
+    const float norm_3x3x3 = 6.0f * ref_ppc;
 
-    threading::parallel_for(IndexRange(n_vox), 4096, [&](const IndexRange range) {
-      for (const int64_t v : range) {
-        if (bins.cell_counts[v] == 0) {
-          continue;
-        }
-        int non_drop = 0;
-        for (const int32_t p : bins.particles_in_cell(int(v))) {
-          if (particles.droplets[p] < 0.5f) {
-            ++non_drop;
+    threading::parallel_for(IndexRange(grid.num_tiles), 64, [&](const IndexRange t_range) {
+      for (const int64_t tid_i : t_range) {
+        const int tid = int(tid_i);
+        const int base = tid * 512;
+        for (int loc = 0; loc < 512; ++loc) {
+          const int v = base + loc;
+          int sum_27 = 0;
+          for (int dk = -1; dk <= 1; ++dk) {
+            for (int dj = -1; dj <= 1; ++dj) {
+              for (int di = -1; di <= 1; ++di) {
+                const int nv = (di == 0 && dj == 0 && dk == 0) ?
+                                   v :
+                                   grid.neighbor_voxel(tid, loc, di, dj, dk);
+                if (nv >= 0) {
+                  sum_27 += bins.cell_counts[nv];
+                }
+              }
+            }
           }
+          cell_rel_density[v] = float(sum_27) / norm_3x3x3;
         }
-        cell_rel_density[v] = float(non_drop) / ref_ppc;
       }
     });
 
@@ -2235,8 +2280,12 @@ void flip_g2p_and_attributes(const FlipSparseMacGrid &grid,
       int64_t local_drop = 0;
       for (const int64_t p : range) {
         const float prev_d = particles.droplets[p];
-        const float rel_dens = grid.sample_cell_scalar(
-            cell_rel_density, particles.positions[p], 0.0f);
+        const float3 &pos = particles.positions[p];
+        const int cx = int(std::floor((pos.x - grid.origin.x) * grid.inv_dx));
+        const int cy = int(std::floor((pos.y - grid.origin.y) * grid.inv_dx));
+        const int cz = int(std::floor((pos.z - grid.origin.z) * grid.inv_dx));
+        const int v_own = grid.find_voxel(cx, cy, cz);
+        const float rel_dens = (v_own >= 0) ? cell_rel_density[v_own] : 0.0f;
         const float new_d = 1.0f - smoothstep_f(
                                        settings.droplet_min_density, settings.droplet_max_density, rel_dens);
 

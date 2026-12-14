@@ -438,6 +438,11 @@ set(GLSL_SRC
   shaders/compositor_mac_vorticity.glsl
   shaders/compositor_mg_coarsen_weights.glsl
   shaders/compositor_mg_init_weights.glsl
+  shaders/compositor_mg_pcg_apply_a.glsl
+  shaders/compositor_mg_pcg_dot.glsl
+  shaders/compositor_mg_pcg_init.glsl
+  shaders/compositor_mg_pcg_update_p.glsl
+  shaders/compositor_mg_pcg_update_xr.glsl
   shaders/compositor_non_divergent_div.glsl
   shaders/compositor_non_divergent_grad.glsl
   shaders/compositor_non_divergent_jacobi.glsl
@@ -462,11 +467,16 @@ set(GLSL_SRC
   shaders/compositor_pyro_project_jacobi.glsl
   shaders/compositor_pyro_turbulence.glsl
   shaders/compositor_pyro3d_advect_maccormack.glsl
+  shaders/compositor_pyro3d_advect_maccormack_scalar.glsl
   shaders/compositor_pyro3d_advect_pack4.glsl
   shaders/compositor_pyro3d_advect_sl.glsl
+  shaders/compositor_pyro3d_advect_sl_scalar.glsl
   shaders/compositor_pyro3d_advect_unpack4.glsl
+  shaders/compositor_pyro3d_bounds_reduce.glsl
+  shaders/compositor_pyro3d_brick_max.glsl
   shaders/compositor_pyro3d_buoyancy.glsl
   shaders/compositor_pyro3d_combustion.glsl
+  shaders/compositor_pyro3d_cool.glsl
   shaders/compositor_pyro3d_dissipate.glsl
   shaders/compositor_pyro3d_disturbance.glsl
   shaders/compositor_pyro3d_emit.glsl
@@ -475,12 +485,18 @@ set(GLSL_SRC
   shaders/compositor_pyro3d_light_shadow.glsl
   shaders/compositor_pyro3d_mg_div.glsl
   shaders/compositor_pyro3d_mg_grad.glsl
+  shaders/compositor_pyro3d_mg_pcg_apply_a.glsl
+  shaders/compositor_pyro3d_mg_pcg_dot.glsl
+  shaders/compositor_pyro3d_mg_pcg_update_p.glsl
+  shaders/compositor_pyro3d_mg_pcg_update_xr.glsl
   shaders/compositor_pyro3d_mg_prolong.glsl
   shaders/compositor_pyro3d_mg_rbgs.glsl
   shaders/compositor_pyro3d_mg_residual.glsl
   shaders/compositor_pyro3d_mg_restrict.glsl
   shaders/compositor_pyro3d_preview_slice.glsl
   shaders/compositor_pyro3d_raymarch.glsl
+  shaders/compositor_pyro3d_resize_copy_scalar.glsl
+  shaders/compositor_pyro3d_resize_copy_vec4.glsl
   shaders/compositor_pyro3d_turbulence.glsl
   shaders/compositor_pyro3d_vorticity_confine.glsl
   shaders/compositor_pyro3d_vorticity_curl.glsl

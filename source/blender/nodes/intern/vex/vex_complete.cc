@@ -56,6 +56,8 @@ StringRef function_param_types(const StringRef name)
       {"dot", "vec,vec"},
       {"cross", "vec,vec"},
       {"normalize", "vec"},
+      {"reflect", "vec,vec"},
+      {"refract", "vec,vec,float"},
       {"vec3", "num,num,num,num"},
       {"vector", "num,num,num,num"},
       {"set", "num,num,num,num"},
@@ -361,6 +363,8 @@ void gather_completions(Vector<std::string> &r_owned_names,
   add("dot", "Vector", C::Vector, K::Function, "dot", "dot(a, b)", true);
   add("cross", "Vector", C::Vector, K::Function, "cross", "cross(a, b)  2D→float  3D→vector", true);
   add("normalize", "Vector", C::Vector, K::Function, "normalize", "normalize(v)", true);
+  add("reflect", "Vector", C::Vector, K::Function, "reflect", "reflect(I, N)", true);
+  add("refract", "Vector", C::Vector, K::Function, "refract", "refract(I, N, eta)", true);
   add("vec3", "Vector", C::Vector, K::Function, "vec3", "vec3(x, y, z)", true);
   add("vector", "Vector", C::Vector, K::Function, "vector", "vector(x, y, z)", true);
   add("set", "Vector", C::Vector, K::Function, "set", "set(x, y, z) / set(vector2, z)", true);

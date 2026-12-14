@@ -77,6 +77,7 @@ set(SRC
   intern/mix_geometries.cc
   intern/point_merge.cc
   intern/points_to_volume.cc
+  intern/pyro_solver.cc
   intern/randomize.cc
   intern/realize_instances.cc
   intern/reorder.cc
@@ -114,6 +115,9 @@ set(SRC
   intern/flip_cuda.hh
   intern/flip_solver_private.hh
   intern/flip_sparse_grid.hh
+  GEO_pyro_solver.hh
+  intern/pyro_cuda.hh
+  intern/pyro_sparse_grid.hh
   GEO_foreach_geometry.hh
   GEO_grid_samplers.hh
   GEO_interpolate_curves.hh
@@ -211,14 +215,39 @@ set(LIB
 )
 
 if(WIN32 AND CUDA_NVCC_EXECUTABLE)
+  # These objects are built directly by nvcc, independently of Cycles.
+  execute_process(
+    COMMAND "${CUDA_NVCC_EXECUTABLE}" --list-gpu-code
+    OUTPUT_VARIABLE solver_gpu_codes
+    COMMAND_ERROR_IS_FATAL ANY
+  )
+  string(REGEX MATCHALL "sm_[0-9]+[af]?" solver_gpu_codes "${solver_gpu_codes}")
+  set(solver_cuda_flags --threads=2)
+  foreach(arch 60 61 70 75 80 86 89 90 120)
+    if("sm_${arch}" IN_LIST solver_gpu_codes)
+      list(APPEND solver_cuda_flags "-gencode=arch=compute_${arch},code=sm_${arch}")
+      if(arch LESS_EQUAL 89)
+        set(solver_ptx_arch ${arch})
+      endif()
+    endif()
+  endforeach()
+  if(NOT DEFINED solver_ptx_arch)
+    message(FATAL_ERROR "No supported CUDA architecture for FLIP and Pyro")
+  endif()
+  list(APPEND solver_cuda_flags
+    "-gencode=arch=compute_${solver_ptx_arch},code=compute_${solver_ptx_arch}"
+  )
+  message(STATUS "FLIP and Pyro CUDA targets: ${solver_cuda_flags}")
+
   set(FLIP_CUDA_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/flip_solver_cuda.obj")
   add_custom_command(
     OUTPUT "${FLIP_CUDA_OBJECT}"
-    COMMAND "${CUDA_NVCC_EXECUTABLE}" -std=c++17 -O3 -arch=sm_89 -cudart static
+    COMMAND "${CUDA_NVCC_EXECUTABLE}" -std=c++17 -O3 ${solver_cuda_flags} -use_fast_math -cudart static
             -Xcompiler=/MD
             -c "${CMAKE_CURRENT_SOURCE_DIR}/intern/flip_solver_cuda.cu"
             -o "${FLIP_CUDA_OBJECT}"
     DEPENDS
+      "${CMAKE_CURRENT_LIST_FILE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/intern/flip_solver_cuda.cu"
       "${CMAKE_CURRENT_SOURCE_DIR}/intern/flip_solver_cuda_kernels.cuh"
       "${CMAKE_CURRENT_SOURCE_DIR}/intern/flip_cuda.hh"
@@ -228,6 +257,25 @@ if(WIN32 AND CUDA_NVCC_EXECUTABLE)
   )
   set_source_files_properties("${FLIP_CUDA_OBJECT}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
   list(APPEND SRC "${FLIP_CUDA_OBJECT}")
+
+  set(PYRO_CUDA_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/pyro_solver_cuda.obj")
+  add_custom_command(
+    OUTPUT "${PYRO_CUDA_OBJECT}"
+    COMMAND "${CUDA_NVCC_EXECUTABLE}" -std=c++17 -O3 ${solver_cuda_flags} -use_fast_math -cudart static
+            -Xcompiler=/MD
+            -c "${CMAKE_CURRENT_SOURCE_DIR}/intern/pyro_solver_cuda.cu"
+            -o "${PYRO_CUDA_OBJECT}"
+    DEPENDS
+      "${CMAKE_CURRENT_LIST_FILE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/intern/pyro_solver_cuda.cu"
+      "${CMAKE_CURRENT_SOURCE_DIR}/intern/pyro_solver_cuda_kernels.cuh"
+      "${CMAKE_CURRENT_SOURCE_DIR}/intern/pyro_cuda.hh"
+      "${CMAKE_CURRENT_SOURCE_DIR}/intern/pyro_sparse_grid.hh"
+      "${CMAKE_CURRENT_SOURCE_DIR}/GEO_pyro_solver.hh"
+    VERBATIM
+  )
+  set_source_files_properties("${PYRO_CUDA_OBJECT}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
+  list(APPEND SRC "${PYRO_CUDA_OBJECT}")
   list(APPEND LIB "${CUDA_TOOLKIT_ROOT_DIR}/lib/x64/cudart_static.lib")
   add_definitions(-DWITH_FLIP_CUDA)
 endif()

@@ -70,17 +70,25 @@ static VKResourceWithHandle<VkImage> create_and_bind_vk_image(const VKImageInfo 
   VKDevice &device = VKBackend::get().device;
 
   /* Create VkImage handle from provided VkImageCreateInfo */
-  VkImage image;
+  if (info.allocation == VK_NULL_HANDLE) {
+    return {};
+  }
+  VkImage image = VK_NULL_HANDLE;
   VkResult create_result = device.functions.vkCreateImage(
       device.vk_handle(), &info.create_info, nullptr, &image);
-  UNUSED_VARS_NDEBUG(create_result);
-  BLI_assert(create_result == VK_SUCCESS);
+  if (create_result != VK_SUCCESS || image == VK_NULL_HANDLE) {
+    CLOG_ERROR(&LOG, "VKImageCache vkCreateImage failed (VkResult=%d)", int(create_result));
+    return {};
+  }
 
   /* Bind VkImage handle to provided VmaAllocation. */
   VkResult bind_result = vmaBindImageMemory2(
       device.mem_allocator_get(), info.allocation, info.segment.offset, image, nullptr);
-  UNUSED_VARS_NDEBUG(bind_result);
-  BLI_assert(bind_result == VK_SUCCESS);
+  if (bind_result != VK_SUCCESS) {
+    CLOG_ERROR(&LOG, "VKImageCache vmaBindImageMemory2 failed (VkResult=%d)", int(bind_result));
+    device.functions.vkDestroyImage(device.vk_handle(), image, nullptr);
+    return {};
+  }
 
   /* Register VkImage handle as resource for synchronization. */
   bool use_subresource_tracking = info.create_info.arrayLayers > 1 ||
@@ -214,6 +222,9 @@ void VKImageCache::discard_all_of(VmaAllocation allocation)
 std::optional<VKMemorySegment> VKTexturePool::AllocationHandle::acquire(
     VkMemoryRequirements requirements)
 {
+  if (allocation == VK_NULL_HANDLE) {
+    return {};
+  }
   /* `memoryType` uses 0 as special value to indicate no memory type restrictions.
    * If there are restrictions, we check as a mask against `memoryTypeBits`. */
   uint32_t memory_type_bit = 1u << allocation_info.memoryType;
@@ -322,8 +333,15 @@ void VKTexturePool::AllocationHandle::alloc(VkMemoryRequirements requirements)
 
   VkResult result = vmaAllocateMemory(
       device.mem_allocator_get(), &requirements, &create_info, &allocation, &allocation_info);
-  UNUSED_VARS_NDEBUG(result);
-  BLI_assert(result == VK_SUCCESS);
+  if (result != VK_SUCCESS) {
+    CLOG_ERROR(&LOG, "VKTexturePool vmaAllocateMemory failed (size=%llu, VkResult=%d)",
+               (unsigned long long)requirements.size,
+               int(result));
+    allocation = VK_NULL_HANDLE;
+    allocation_info = {};
+    segments.clear();
+    return;
+  }
 
   /* Start with a single segment, sized to the full range of the allocation. */
   segments = {{.offset = allocation_info.offset, .size = allocation_info.size}};
@@ -434,6 +452,11 @@ Texture *VKTexturePool::acquire_texture_impl(int3 extent,
 
     AllocationHandle handle;
     handle.alloc(allocation_requirements);
+    if (handle.allocation == VK_NULL_HANDLE) {
+      this->reset(true);
+      VKBackend::get().device.wait_queue_idle();
+      handle.alloc(allocation_requirements);
+    }
 
     std::optional<VKMemorySegment> segment_opt = handle.acquire(requirements);
     if (segment_opt) {
@@ -442,7 +465,9 @@ Texture *VKTexturePool::acquire_texture_impl(int3 extent,
       allocations_.add(handle);
     }
     else {
-      BLI_assert_unreachable();
+      CLOG_ERROR(&LOG, "VKTexturePool failed to acquire VMA memory segment; returning null texture.");
+      delete texture;
+      return nullptr;
     }
   }
 
@@ -455,11 +480,19 @@ Texture *VKTexturePool::acquire_texture_impl(int3 extent,
   /* Get or create a VkImage handle and assign it to the texture. */
   if (image_cache_) {
     texture->resource_ = image_cache_->get_or_create(image_info);
+    if (texture->resource_.vk_handle == VK_NULL_HANDLE) {
+      delete texture;
+      return nullptr;
+    }
     /* Reuse views of the cached image, as they are only destroyed together with the image. */
     texture->image_views_ = image_cache_->take_image_views(image_info);
   }
   else {
     texture->resource_ = create_and_bind_vk_image(image_info, name_str);
+    if (texture->resource_.vk_handle == VK_NULL_HANDLE) {
+      delete texture;
+      return nullptr;
+    }
   }
   texture->vk_image_usage_ = create_info.usage;
   debug::object_label(texture->resource_.vk_handle, name_str);

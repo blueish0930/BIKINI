@@ -190547,3 +190547,6 @@ msgstr "要进行平流的 3D 场"
 
 msgid "Z depth [0..1] for 2D slice preview, or < 0 for max depth projection"
 msgstr "二维切片预览的 Z 深度 [0..1]，小于 0 时执行最大深度投影"
+
+msgid "Number of Multigrid-PCG iterations per projection step"
+msgstr "每次投影步的多重网格预处理共轭梯度（MG-PCG）迭代次数"

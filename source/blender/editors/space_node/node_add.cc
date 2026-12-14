@@ -1731,10 +1731,10 @@ static wmOperatorStatus new_node_tree_exec(bContext *C, wmOperator *op)
     if (snode) {
       snode->flag |= SNODE_BACKDRAW;
       if (snode->image_resolution[0] < 1) {
-        snode->image_resolution[0] = 1024;
+        snode->image_resolution[0] = 512;
       }
       if (snode->image_resolution[1] < 1) {
-        snode->image_resolution[1] = 1024;
+        snode->image_resolution[1] = 512;
       }
     }
   }

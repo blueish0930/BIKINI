@@ -4,7 +4,11 @@
 
 #include "infos/compositor_pyro3d_infos.hh"
 
+#ifdef PYRO_VEL_F32
+COMPUTE_SHADER_CREATE_INFO(compositor_pyro3d_buoyancy_f32)
+#else
 COMPUTE_SHADER_CREATE_INFO(compositor_pyro3d_buoyancy)
+#endif
 
 void main()
 {

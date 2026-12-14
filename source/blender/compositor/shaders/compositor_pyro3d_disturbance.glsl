@@ -4,54 +4,171 @@
 
 #include "infos/compositor_pyro3d_infos.hh"
 
+#ifdef PYRO_VEL_F32
+COMPUTE_SHADER_CREATE_INFO(compositor_pyro3d_disturbance_f32)
+#else
 COMPUTE_SHADER_CREATE_INFO(compositor_pyro3d_disturbance)
+#endif
 
-float dist_hash31(int3 p, float seed)
+float dist_to_hat(float u)
 {
-  uint n = uint(p.x) * 374761393u + uint(p.y) * 668265263u + uint(p.z) * 2147483647u +
-           uint(int(seed * 113.0f)) * 1597334677u;
-  n = (n ^ (n >> 13u)) * 1274126177u;
-  n = n ^ (n >> 16u);
-  return float(n & 0x00FFFFFFu) / 16777215.0f;
+  u = clamp(u, 0.0f, 1.0f);
+  return (u <= 0.5f) ? (sqrt(2.0f * u) - 1.0f) : (1.0f - sqrt(2.0f - 2.0f * u));
 }
 
-float dist_noise(float3 p, float seed)
+float3 dist_rand3(int3 g, uint s)
+{
+  uint n = uint(g.x) * 374761393u + uint(g.y) * 668265263u + uint(g.z) * 2147483647u +
+           s * 1597334677u;
+  n = (n ^ (n >> 13u)) * 1274126177u;
+  n = n ^ (n >> 16u);
+  uint n2 = n * 2246822519u + 3266489917u;
+  n2 = (n2 ^ (n2 >> 13u)) * 1274126177u;
+  n2 = n2 ^ (n2 >> 16u);
+  uint n3 = n2 * 668265263u + 374761393u;
+  n3 = (n3 ^ (n3 >> 13u)) * 1274126177u;
+  n3 = n3 ^ (n3 >> 16u);
+  return float3(float(n & 0x00FFFFFFu), float(n2 & 0x00FFFFFFu), float(n3 & 0x00FFFFFFu)) /
+         16777215.0f;
+}
+
+float3 dist_hat3(int3 g, uint s)
+{
+  float3 r = dist_rand3(g, s);
+  return float3(dist_to_hat(r.x), dist_to_hat(r.y), dist_to_hat(r.z));
+}
+
+float3 dist_hash_grad(int3 p, float seed_off)
+{
+  uint n = uint(p.x) * 374761393u + uint(p.y) * 668265263u + uint(p.z) * 2147483647u +
+           uint(int(round(seed_off * 131.0f))) * 1597334677u;
+  n = (n ^ (n >> 13u)) * 1274126177u;
+  n = n ^ (n >> 16u);
+  uint h = n & 15u;
+  float s0 = ((h & 1u) == 0u) ? 1.0f : -1.0f;
+  float s1 = ((h & 2u) == 0u) ? 1.0f : -1.0f;
+  if (h < 4u) {
+    return float3(s0, s1, 0.0f);
+  }
+  if (h < 8u) {
+    return float3(s0, 0.0f, s1);
+  }
+  if (h < 12u) {
+    return float3(0.0f, s0, s1);
+  }
+  return float3((h == 12u) ? 1.0f : -1.0f, (h < 14u) ? 1.0f : -1.0f, 0.0f);
+}
+
+float3 dist_noise_grad(float3 p, float seed_off)
+{
+  int3 i = int3(floor(p));
+  float3 f = fract(p);
+  float3 f2 = f * f;
+  float3 u = f2 * f * (f * (f * 6.0f - 15.0f) + 10.0f);
+  float3 du = 30.0f * f2 * (f * (f - 2.0f) + 1.0f);
+
+  float3 g000 = dist_hash_grad(i + int3(0, 0, 0), seed_off);
+  float3 g100 = dist_hash_grad(i + int3(1, 0, 0), seed_off);
+  float3 g010 = dist_hash_grad(i + int3(0, 1, 0), seed_off);
+  float3 g110 = dist_hash_grad(i + int3(1, 1, 0), seed_off);
+  float3 g001 = dist_hash_grad(i + int3(0, 0, 1), seed_off);
+  float3 g101 = dist_hash_grad(i + int3(1, 0, 1), seed_off);
+  float3 g011 = dist_hash_grad(i + int3(0, 1, 1), seed_off);
+  float3 g111 = dist_hash_grad(i + int3(1, 1, 1), seed_off);
+
+  float v000 = dot(g000, f - float3(0.0f, 0.0f, 0.0f));
+  float v100 = dot(g100, f - float3(1.0f, 0.0f, 0.0f));
+  float v010 = dot(g010, f - float3(0.0f, 1.0f, 0.0f));
+  float v110 = dot(g110, f - float3(1.0f, 1.0f, 0.0f));
+  float v001 = dot(g001, f - float3(0.0f, 0.0f, 1.0f));
+  float v101 = dot(g101, f - float3(1.0f, 0.0f, 1.0f));
+  float v011 = dot(g011, f - float3(0.0f, 1.0f, 1.0f));
+  float v111 = dot(g111, f - float3(1.0f, 1.0f, 1.0f));
+
+  float3 gx00 = mix(g000, g100, u.x);
+  float3 gx10 = mix(g010, g110, u.x);
+  float3 gx01 = mix(g001, g101, u.x);
+  float3 gx11 = mix(g011, g111, u.x);
+  float3 grad_g = mix(mix(gx00, gx10, u.y), mix(gx01, gx11, u.y), u.z);
+
+  float k0 = v100 - v000;
+  float k1 = v010 - v000;
+  float k2 = v001 - v000;
+  float k3 = v000 - v100 - v010 + v110;
+  float k4 = v000 - v010 - v001 + v011;
+  float k5 = v000 - v100 - v001 + v101;
+  float k6 = -v000 + v100 + v010 - v110 + v001 - v101 - v011 + v111;
+
+  float dfdx = (k0 + u.y * k3 + u.z * k5 + u.y * u.z * k6) * du.x;
+  float dfdy = (k1 + u.x * k3 + u.z * k4 + u.x * u.z * k6) * du.y;
+  float dfdz = (k2 + u.y * k4 + u.x * k5 + u.x * u.y * k6) * du.z;
+  return grad_g + float3(dfdx, dfdy, dfdz);
+}
+
+float3 dist_rot_oct(float3 p)
+{
+  const float inv49 = 1.0f / 49.0f;
+  return float3(dot(float3(9.0f, -36.0f, 32.0f), p),
+                dot(float3(-4.0f, -33.0f, -36.0f), p),
+                dot(float3(48.0f, 4.0f, -9.0f), p)) *
+         inv49;
+}
+
+float3 dist_rot_oct_inv(float3 c)
+{
+  const float inv49 = 1.0f / 49.0f;
+  return float3(dot(float3(9.0f, -4.0f, 48.0f), c),
+                dot(float3(-36.0f, -33.0f, 4.0f), c),
+                dot(float3(32.0f, -36.0f, -9.0f), c)) *
+         inv49;
+}
+
+float3 dist_curl(float3 p, float seed)
+{
+  float3 dPx = dist_noise_grad(p + float3(17.3f, 0.0f, 0.0f), seed + 1.0f);
+  float3 dPy = dist_noise_grad(p + float3(0.0f, 43.1f, 0.0f), seed + 7.0f);
+  float3 dPz = dist_noise_grad(p + float3(0.0f, 0.0f, 71.7f), seed + 13.0f);
+  return float3(dPz.y - dPy.z, dPx.z - dPz.x, dPy.x - dPx.y);
+}
+
+float3 dist_rotate_to(float3 v, float3 d, float strength)
+{
+  float L = length(v);
+  if (L < 1e-5f) {
+    return v;
+  }
+  float3 vn = v / L;
+  /* Pure tangential streamline deflection (never flips v backward 180 deg into colliding flow). */
+  float3 d_perp = d - vn * dot(d, vn);
+  float plen = length(d_perp);
+  if (plen < 1e-5f) {
+    return v;
+  }
+  float3 tn = d_perp / plen;
+  float theta = clamp(strength * min(plen, 1.15f), 0.0f, 0.45f);
+  return normalize(vn * cos(theta) + tn * sin(theta)) * L;
+}
+
+float3 dist_smooth_hat3(float3 p, uint s0, uint s1, float tb)
 {
   int3 i = int3(floor(p));
   float3 f = fract(p);
   float3 u = f * f * (3.0f - 2.0f * f);
 
-  float n000 = dist_hash31(i + int3(0, 0, 0), seed);
-  float n100 = dist_hash31(i + int3(1, 0, 0), seed);
-  float n010 = dist_hash31(i + int3(0, 1, 0), seed);
-  float n110 = dist_hash31(i + int3(1, 1, 0), seed);
-  float n001 = dist_hash31(i + int3(0, 0, 1), seed);
-  float n101 = dist_hash31(i + int3(1, 0, 1), seed);
-  float n011 = dist_hash31(i + int3(0, 1, 1), seed);
-  float n111 = dist_hash31(i + int3(1, 1, 1), seed);
+  float3 c000 = mix(dist_hat3(i + int3(0, 0, 0), s0), dist_hat3(i + int3(0, 0, 0), s1), tb);
+  float3 c100 = mix(dist_hat3(i + int3(1, 0, 0), s0), dist_hat3(i + int3(1, 0, 0), s1), tb);
+  float3 c010 = mix(dist_hat3(i + int3(0, 1, 0), s0), dist_hat3(i + int3(0, 1, 0), s1), tb);
+  float3 c110 = mix(dist_hat3(i + int3(1, 1, 0), s0), dist_hat3(i + int3(1, 1, 0), s1), tb);
+  float3 c001 = mix(dist_hat3(i + int3(0, 0, 1), s0), dist_hat3(i + int3(0, 0, 1), s1), tb);
+  float3 c101 = mix(dist_hat3(i + int3(1, 0, 1), s0), dist_hat3(i + int3(1, 0, 1), s1), tb);
+  float3 c011 = mix(dist_hat3(i + int3(0, 1, 1), s0), dist_hat3(i + int3(0, 1, 1), s1), tb);
+  float3 c111 = mix(dist_hat3(i + int3(1, 1, 1), s0), dist_hat3(i + int3(1, 1, 1), s1), tb);
 
-  float nx00 = mix(n000, n100, u.x);
-  float nx10 = mix(n010, n110, u.x);
-  float nx01 = mix(n001, n101, u.x);
-  float nx11 = mix(n011, n111, u.x);
-  return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z) * 2.0f - 1.0f;
-}
-
-float3 dist_jitter_hat(float3 p, float seed)
-{
-  float3 p1 = p * 2.09f + float3(19.7f, 37.3f, 61.1f);
-  float3 j0 = float3(dist_noise(p + float3(13.1f, 0.0f, 0.0f), seed),
-                     dist_noise(p + float3(0.0f, 29.7f, 0.0f), seed + 5.3f),
-                     dist_noise(p + float3(0.0f, 0.0f, 53.9f), seed + 11.7f));
-  float3 j1 = float3(dist_noise(p1 + float3(13.1f, 0.0f, 0.0f), seed + 17.0f),
-                     dist_noise(p1 + float3(0.0f, 29.7f, 0.0f), seed + 23.3f),
-                     dist_noise(p1 + float3(0.0f, 0.0f, 53.9f), seed + 31.7f));
-  float3 j = 0.68f * j0 + 0.32f * j1;
-  float l2 = dot(j, j);
-  if (l2 > 1e-8f) {
-    return j * inversesqrt(l2);
-  }
-  return float3(0.0f, 1.0f, 0.0f);
+  float3 cx00 = mix(c000, c100, u.x);
+  float3 cx10 = mix(c010, c110, u.x);
+  float3 cx01 = mix(c001, c101, u.x);
+  float3 cx11 = mix(c011, c111, u.x);
+  return mix(mix(cx00, cx10, u.y), mix(cx01, cx11, u.y), u.z) * 1.45f;
 }
 
 void main()
@@ -70,31 +187,53 @@ void main()
 
   float ctrl = 1.0f;
   if (control_mode != 0) {
-    ctrl = clamp(texelFetch(control_tx, texel, 0).x, 0.0f, 2.0f);
+    float cC = texelFetch(control_tx, texel, 0).x;
+    /* Smooth density/temperature gate: outer thin wisps receive full tearing power. */
+    ctrl = smoothstep(0.003f, 0.14f, cC) * (0.90f + 0.20f * smoothstep(0.14f, 2.0f, cC));
   }
   if (ctrl <= 1e-4f || abs(strength) <= 1e-7f || dt <= 0.0f) {
     imageStore(velocity_img, texel, float4(v, 0.0f));
     return;
   }
 
-  float3 pos = (float3(texel) + 0.5f) / float3(size);
-  float3 hat = dist_jitter_hat(pos * scale, seed);
+  float inv_vres = max(origin_inv_vres.w, 1e-5f);
+  float vres = 1.0f / inv_vres;
+  float3 pos = origin_inv_vres.xyz + (float3(texel) + 0.5f) * inv_vres;
+
+  float s0f = floor(seed);
+  uint s0 = uint(int(s0f) + 4096);
+  uint s1 = s0 + 1u;
+  float tb = smoothstep(0.0f, 1.0f, fract(seed));
+
+  /* Physical Houdini gasDisturb2.cl blocksize scale (4-8 voxel coherent blocks + curl,
+   * zero 1-voxel white-noise injection so MG-PCG turns kicks into rolling coherent vortices). */
+  float f_blk0 = min(scale * 0.65f, vres * 0.14f);
+  float f_blk1 = min(scale * 1.35f, vres * 0.24f);
+  float3 blk0_p = dist_rot_oct(pos) * f_blk0 + float3(17.3f, 31.7f, 47.1f);
+  float3 blk1_p = dist_rot_oct(dist_rot_oct(pos)) * f_blk1 + float3(61.1f, 19.7f, 83.3f);
+  float3 block0 = dist_smooth_hat3(blk0_p, s0 + 17u, s1 + 17u, tb);
+  float3 block1 = dist_smooth_hat3(blk1_p, s0 + 53u, s1 + 53u, tb);
+
+  float3 p0 = pos * min(scale * 0.75f, vres * 0.16f);
+  float3 p1 = dist_rot_oct(pos) * min(scale * 1.55f, vres * 0.28f) + float3(29.1f, 53.3f, 71.7f);
+  float3 curl_a = 0.52f * dist_curl(p0, s0f) + 0.48f * dist_rot_oct_inv(dist_curl(p1, s0f + 19.0f));
+  float3 curl_b = 0.52f * dist_curl(p0, s0f + 1.0f) +
+                  0.48f * dist_rot_oct_inv(dist_curl(p1, s0f + 20.0f));
+  float3 curl_divfree = mix(curl_a, curl_b, tb);
+  float3 curl_j = curl_divfree * inversesqrt(dot(curl_divfree, curl_divfree) + 0.35f);
+
+  float3 jitter = 0.24f * block0 + 0.16f * block1 + 0.60f * curl_j;
+  float eff_strength = strength / (1.0f + 0.025f * abs(strength));
+  float amp = eff_strength * ctrl * dt;
 
   if (rotate_only != 0) {
-    /* Houdini gasDisturb2.cl rotateTo(): conserve speed, rotate direction toward 3D disturbance. */
-    float speed = length(v);
-    if (speed > 1e-5f) {
-      float blend = clamp(strength * ctrl * dt * 0.45f, 0.0f, 0.85f);
-      float3 dir = v / speed;
-      float3 rotated = mix(dir, hat, blend);
-      float rlen = length(rotated);
-      if (rlen > 1e-5f) {
-        v = (rotated / rlen) * speed;
-      }
-    }
+    v = dist_rotate_to(v, jitter, amp * 0.72f);
+    v += curl_divfree * (amp * 0.14f);
   }
   else {
-    v += hat * (strength * ctrl * dt);
+    float spd_gate = 0.22f + 0.78f * smoothstep(0.015f, 0.18f, length(v));
+    float3 curl_only = 0.75f * curl_j + 0.25f * block0;
+    v += curl_only * (amp * 0.36f * spd_gate);
   }
 
   imageStore(velocity_img, texel, float4(v, 0.0f));

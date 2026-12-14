@@ -67,9 +67,20 @@ void VKDescriptorSetTracker::update_resource_access_info_binding_uniform_buffer(
     const VKResourceBinding &resource_binding,
     render_graph::VKResourceAccessInfo &access_info)
 {
-  VKUniformBuffer &uniform_buffer = *state_manager.uniform_buffers_.get(resource_binding.binding);
-  uniform_buffer.ensure_updated();
-  access_info.buffers.append({uniform_buffer.resource(), resource_binding.access_mask});
+  VKUniformBuffer *uniform_buffer = state_manager.uniform_buffers_.get(resource_binding.binding);
+  if (uniform_buffer == nullptr) {
+    if (bool(G.debug & G_DEBUG_GPU)) {
+      VKContext &context = *VKContext::get();
+      const VKShader &shader = *static_cast<const VKShader *>(context.shader);
+      CLOG_ERROR(&LOG,
+                 "Missing UniformBuffer bind at slot %d : %s",
+                 resource_binding.binding,
+                 shader.name_get().c_str());
+    }
+    return;
+  }
+  uniform_buffer->ensure_updated();
+  access_info.buffers.append({uniform_buffer->resource(), resource_binding.access_mask});
 }
 
 void VKDescriptorSetTracker::update_resource_access_info_binding_storage_buffer(
@@ -150,6 +161,9 @@ void VKDescriptorSetTracker::update_resource_access_info_binding_sampler(
     }
     case BindSpaceTextures::Type::Texture: {
       VKTexture *texture = static_cast<VKTexture *>(elem.resource);
+      if (texture->vk_image_handle() == VK_NULL_HANDLE) {
+        break;
+      }
       if (texture->type_ == GPU_TEXTURE_BUFFER) {
         VKVertexBuffer &vertex_buffer = *texture->source_buffer_;
         vertex_buffer.ensure_updated();
@@ -183,7 +197,11 @@ void VKDescriptorSetTracker::update_resource_access_info_binding_image(
     const VKResourceBinding &resource_binding,
     render_graph::VKResourceAccessInfo &access_info)
 {
-  VKTexture &texture = *state_manager.images_.get(resource_binding.binding);
+  VKTexture *texture_ptr = state_manager.images_.get(resource_binding.binding);
+  if (texture_ptr == nullptr || texture_ptr->vk_image_handle() == VK_NULL_HANDLE) {
+    return;
+  }
+  VKTexture &texture = *texture_ptr;
   VKSubImageRange subimage = {};
   if (texture.is_texture_view()) {
     IndexRange layer_range = texture.layer_range();
@@ -327,10 +345,17 @@ void VKDescriptorSetTracker::upload_descriptor_sets()
 void VKDescriptorSetUpdator::bind_image_resource(const VKStateManager &state_manager,
                                                  const VKResourceBinding &resource_binding)
 {
-  VKTexture &texture = *state_manager.images_.get(resource_binding.binding);
+  VKTexture *texture_ptr = state_manager.images_.get(resource_binding.binding);
+  if (texture_ptr == nullptr || texture_ptr->vk_image_handle() == VK_NULL_HANDLE) {
+    return;
+  }
+  VKTexture &texture = *texture_ptr;
   const VKImageView &view = texture.image_view_get(resource_binding.arrayed,
                                                    VKImageViewFlags::NO_SWIZZLING |
                                                        VKImageViewFlags::FOR_STORAGE_IMAGE);
+  if (view.vk_handle() == VK_NULL_HANDLE) {
+    return;
+  }
   bind_image(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
              VK_NULL_HANDLE,
              view.vk_handle(),
@@ -356,6 +381,9 @@ void VKDescriptorSetUpdator::bind_texture_resource(const VKDevice &device,
     }
     case BindSpaceTextures::Type::Texture: {
       VKTexture *texture = static_cast<VKTexture *>(elem.resource);
+      if (texture->vk_image_handle() == VK_NULL_HANDLE) {
+        break;
+      }
       if (texture->type_ == GPU_TEXTURE_BUFFER) {
         /* Texture buffers are no textures, but wrap around vertex buffers and need to be
          * bound as texel buffers. */
@@ -483,11 +511,14 @@ void VKDescriptorSetUpdator::bind_acceleration_structure_resource(
 void VKDescriptorSetUpdator::bind_uniform_buffer_resource(
     const VKStateManager &state_manager, const VKResourceBinding &resource_binding)
 {
-  VKUniformBuffer &uniform_buffer = *state_manager.uniform_buffers_.get(resource_binding.binding);
+  VKUniformBuffer *uniform_buffer = state_manager.uniform_buffers_.get(resource_binding.binding);
+  if (uniform_buffer == nullptr) {
+    return;
+  }
   bind_buffer(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-              uniform_buffer.vk_handle(),
+              uniform_buffer->vk_handle(),
               0,
-              uniform_buffer.size_in_bytes(),
+              uniform_buffer->size_in_bytes(),
               resource_binding.location);
 }
 

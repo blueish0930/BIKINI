@@ -3145,12 +3145,24 @@ void RNA_def_nodes_geometry(BlenderRNA *brna)
   define("GeometryNode", "GeometryNodeJoltFollowAnimation");
   define("GeometryNode", "GeometryNodeJoltSetRigidBody");
   define("GeometryNode", "GeometryNodeJoltSetConstraint");
-  define("GeometryNode", "GeometryNodeFlipContainer");
   define("GeometryNode", "GeometryNodeFlipSource");
   define("GeometryNode", "GeometryNodeFlipBoundary");
   define("GeometryNode", "GeometryNodeFlipCollide");
   define("GeometryNode", "GeometryNodeFlipSolver");
+  define("GeometryNode", "GeometryNodeFlipDomain");
+  define("GeometryNode", "GeometryNodeFlipForce");
+  define("GeometryNode", "GeometryNodeFlipViscosity");
+  define("GeometryNode", "GeometryNodeFlipSurfaceTension");
+  define("GeometryNode", "GeometryNodeFlipParticleControl");
+  define("GeometryNode", "GeometryNodeFlipExtractFluid");
   define("GeometryNode", "GeometryNodeFlipSurface");
+  define("GeometryNode", "GeometryNodePyroDomain");
+  define("GeometryNode", "GeometryNodePyroSource");
+  define("GeometryNode", "GeometryNodePyroCombustion");
+  define("GeometryNode", "GeometryNodePyroShaping");
+  define("GeometryNode", "GeometryNodePyroCollider");
+  define("GeometryNode", "GeometryNodePyroSolver");
+  define("GeometryNode", "GeometryNodePyroExtractVolume");
   define("GeometryNode", "GeometryNodeGroup", def_group);
 
   /* BIKINI: Image (GPU Texture Editor) and Object node types defined in this file. */

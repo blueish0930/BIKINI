@@ -2,14 +2,23 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-#include <algorithm>
-#include <cmath>
-#include <string>
+#include "BKE_lib_id.hh"
+#include "BKE_mesh.hh"
+#include "BKE_pointcloud.hh"
+#include "BKE_volume.hh"
 
-#include "GEO_flip_solver.hh"
+#include "DNA_pointcloud_types.h"
+#include "DNA_volume_types.h"
+
 #include "GEO_flip_surface.hh"
+#include "GEO_join_geometries.hh"
+
+#include "NOD_geometry_nodes_flip_bundles.hh"
+
+#include "RNA_enum_types.hh"
 
 #include "node_geo_flip_common.hh"
+#include "node_geo_flip_world.hh"
 #include "node_geometry_util.hh"
 
 namespace blender::nodes::node_geo_flip_surface_cc {
@@ -18,266 +27,273 @@ static const EnumPropertyItem surface_method_items[] = {
     {int(geometry::FlipSurfaceMethod::AveragePosition),
      "AVERAGE_POSITION",
      0,
-     N_("Average Position"),
-     N_("Zhu-Bridson weighted average particle positions for smooth liquid sheets")},
+     "Average Position",
+     "Weighted average position smoothing (smooth fluid sheets and droplets)"},
     {int(geometry::FlipSurfaceMethod::Spherical),
      "SPHERICAL",
      0,
-     N_("Spherical"),
-     N_("Union of particle spheres rasterized directly into a level set")},
+     "Particle Spheres",
+     "Union of particle spheres (sharpest droplets and spray)"},
     {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem surface_output_mode_items[] = {
     {int(geometry::FlipSurfaceOutputMode::SurfaceMesh),
-     "SURFACE_MESH",
+     "MESH",
      0,
-     N_("Surface Mesh"),
-     N_("Output polygonized liquid surface mesh")},
+     "Surface Mesh",
+     "Extract a smooth watertight polygon mesh surface"},
     {int(geometry::FlipSurfaceOutputMode::SurfaceVDB),
-     "SURFACE_VDB",
+     "VDB",
      0,
-     N_("Surface VDB"),
-     N_("Output filtered OpenVDB surface level-set volume")},
+     "Surface VDB",
+     "Output a sparse OpenVDB level-set volume"},
     {int(geometry::FlipSurfaceOutputMode::MeshAndVDB),
-     "MESH_AND_VDB",
+     "BOTH",
      0,
-     N_("Mesh and VDB"),
-     N_("Output both polygonized mesh and OpenVDB volume")},
+     "Mesh & Surface VDB",
+     "Output both polygon mesh and OpenVDB level-set volume"},
     {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
-
+  b.add_input<decl::Bundle>("World"_ustr).bundle_type(flip_bundles::flip_world_bundle_type());
   b.add_input<decl::Geometry>("Particles"_ustr)
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Volume})
-      .description("FLIP particles and optional narrow-band surface/vel VDBs (Stream 0)");
-  b.add_output<decl::Geometry>("Surface"_ustr).align_with_previous();
-
-  b.add_input<decl::Geometry>("Container"_ustr)
-      .description("Optional FLIP Container stream (Stream 1)");
-  b.add_input<decl::Geometry>("Collisions"_ustr)
-      .description("Optional FLIP Collisions stream for CSG subtraction (Stream 2)");
+      .description("Optional direct particle override (if empty, read from World)");
+  b.add_input<decl::Geometry>("Colliders"_ustr)
+      .supported_type({GeometryComponent::Type::Mesh, GeometryComponent::Type::Volume})
+      .description("Optional direct collider override for subtraction (if empty, read from World)");
+  b.add_input<decl::Menu>("Method"_ustr)
+      .static_items(surface_method_items)
+      .default_value(MenuValue(int(geometry::FlipSurfaceMethod::AveragePosition)));
+  b.add_input<decl::Float>("Voxel Scale"_ustr)
+      .default_value(0.75f)
+      .min(0.2f)
+      .max(4.0f)
+      .description("Surface grid voxel size relative to Particle Separation (smaller = sharper)");
+  b.add_input<decl::Float>("Radius Scale"_ustr)
+      .default_value(1.2f)
+      .min(0.25f)
+      .max(4.0f)
+      .description("Particle kernel radius multiplier");
+  b.add_input<decl::Bool>("Smooth Shading"_ustr).default_value(true);
+  b.add_input<decl::Bool>("Filtering"_ustr)
+      .default_value(false)
+      .description("Apply CPU OpenVDB morphological dilate/smooth/erode filtering");
+  b.add_input<decl::Bool>("Subtract Colliders"_ustr)
+      .default_value(true)
+      .description("Trim liquid surface penetration against solid colliders");
+  b.add_input<decl::Bool>("Use GPU"_ustr)
+      .default_value(true)
+      .description("Use CUDA GPU sparse SDF & Surface Nets mesh extraction");
 
   {
-    auto &panel = b.add_panel("Reconstruction"_ustr).default_closed(false);
-    panel.add_input<decl::Menu>("Method"_ustr)
-        .static_items(surface_method_items)
-        .default_value(MenuValue(geometry::FlipSurfaceMethod::AveragePosition))
-        .optional_label();
+    auto &panel = b.add_panel("Advanced"_ustr).default_closed(true);
     panel.add_input<decl::Float>("Particle Separation"_ustr)
-        .default_value(0.05f)
-        .min(1.0e-4f)
-        .subtype(PROP_DISTANCE)
-        .description("Fallback when Container is unlinked");
-    panel.add_input<decl::Float>("Voxel Scale"_ustr)
-        .default_value(0.75f)
-        .min(0.1f)
-        .max(4.0f)
-        .description("Mesh SDF voxel size = Particle Separation * Voxel Scale");
-    panel.add_input<decl::Float>("Influence Radius"_ustr)
-        .default_value(3.0f)
-        .min(1.0f)
-        .max(8.0f)
-        .usage_by_menu("Method"_ustr, int(geometry::FlipSurfaceMethod::AveragePosition));
-    panel.add_input<decl::Float>("Surface Distance"_ustr)
-        .default_value(1.0f)
-        .min(0.25f)
-        .max(4.0f)
-        .usage_by_menu("Method"_ustr, int(geometry::FlipSurfaceMethod::AveragePosition));
-    panel.add_input<decl::Float>("Droplet Scale"_ustr)
-        .default_value(0.85f)
-        .min(0.1f)
-        .max(2.0f)
-        .description("Radius multiplier for isolated droplets");
-    panel.add_input<decl::Float>("Min Voxel Radius"_ustr)
-        .default_value(1.5f)
-        .min(0.5f)
-        .max(6.0f)
-        .usage_by_menu("Method"_ustr, int(geometry::FlipSurfaceMethod::Spherical));
-    panel.add_input<decl::Bool>("Union Narrow-Band Surface"_ustr)
-        .default_value(true)
-        .description("CSG-union eroded simulation surface VDB to fill narrow-band interior");
-    panel.add_input<decl::Float>("Surface Erosion"_ustr)
-        .default_value(0.8f)
+        .default_value(0.0f)
         .min(0.0f)
-        .max(4.0f)
-        .usage_by_bool("Union Narrow-Band Surface"_ustr, true);
-    panel.add_input<decl::Bool>("Preserve Bubbles"_ustr).default_value(false);
-  }
-  {
-    auto &panel = b.add_panel("Filtering"_ustr).default_closed(false);
-    panel.add_input<decl::Bool>("Enable Filtering"_ustr).default_value(true);
-    panel.add_input<decl::Float>("Dilate"_ustr)
-        .default_value(2.0f)
-        .min(0.0f)
-        .max(8.0f)
-        .description("Dilation in mesh SDF voxels")
-        .usage_by_bool("Enable Filtering"_ustr, true);
-    panel.add_input<decl::Int>("Mean Curvature Iterations"_ustr)
-        .default_value(2)
-        .min(0)
-        .max(32)
-        .usage_by_bool("Enable Filtering"_ustr, true);
-    panel.add_input<decl::Float>("Erode"_ustr)
-        .default_value(2.0f)
-        .min(0.0f)
-        .max(8.0f)
-        .description("Erosion in mesh SDF voxels")
-        .usage_by_bool("Enable Filtering"_ustr, true);
-    panel.add_input<decl::Int>("Final Smooth Iterations"_ustr)
-        .default_value(2)
-        .min(0)
-        .max(32)
-        .description("Mean-value smoothing passes")
-        .usage_by_bool("Enable Filtering"_ustr, true);
-  }
-  {
-    auto &panel = b.add_panel("Collisions & Clipping"_ustr).default_closed(true);
-    panel.add_input<decl::Bool>("Subtract Collisions"_ustr).default_value(true);
-    panel.add_input<decl::Float>("Collision Offset"_ustr)
-        .default_value(0.001f)
-        .subtype(PROP_DISTANCE)
-        .usage_by_bool("Subtract Collisions"_ustr, true);
-    panel.add_input<decl::Bool>("Clip to Domain"_ustr).default_value(false);
-    panel.add_input<decl::Bool>("Clip to Bounding Box"_ustr).default_value(false);
-    panel.add_input<decl::Vector>("BBox Min"_ustr)
-        .default_value(float3(-10.0f))
-        .usage_by_bool("Clip to Bounding Box"_ustr, true);
-    panel.add_input<decl::Vector>("BBox Max"_ustr)
-        .default_value(float3(10.0f))
-        .usage_by_bool("Clip to Bounding Box"_ustr, true);
-  }
-  {
-    auto &panel = b.add_panel("Conversion & Attributes"_ustr).default_closed(true);
+        .max(10.0f)
+        .step(0.005f)
+        .description("0 = inherit Particle Separation from World Domain or estimate from particles");
+    panel.add_input<decl::Float>("Grid Scale"_ustr).default_value(2.0f).min(0.5f).max(8.0f);
     panel.add_input<decl::Menu>("Output Mode"_ustr)
         .static_items(surface_output_mode_items)
-        .default_value(MenuValue(geometry::FlipSurfaceOutputMode::SurfaceMesh))
-        .optional_label();
-    panel.add_input<decl::Float>("Iso Value"_ustr).default_value(0.0f);
-    panel.add_input<decl::Float>("Adaptivity"_ustr)
-        .default_value(0.005f)
-        .min(0.0f)
-        .max(1.0f)
-        .subtype(PROP_FACTOR);
+        .default_value(MenuValue(int(geometry::FlipSurfaceOutputMode::SurfaceMesh)));
+    panel.add_input<decl::Int>("Smooth Iterations"_ustr).default_value(1).min(0).max(16);
+    panel.add_input<decl::Float>("Adaptivity"_ustr).default_value(0.0f).min(0.0f).max(1.0f);
+    panel.add_input<decl::Float>("Collision Offset"_ustr).default_value(0.0f).min(-0.5f).max(0.5f);
+    panel.add_input<decl::Bool>("Clip to Domain"_ustr).default_value(false);
+    panel.add_input<decl::Bool>("Union Narrow Band"_ustr).default_value(false);
     panel.add_input<decl::Bool>("Transfer Attributes"_ustr).default_value(true);
     panel.add_input<decl::String>("Attributes"_ustr)
-        .default_value("velocity vorticity age viscosity rest rest2")
-        .usage_by_bool("Transfer Attributes"_ustr, true);
-    panel.add_input<decl::Float>("Transfer Radius Scale"_ustr)
-        .default_value(2.0f)
-        .min(0.5f)
-        .max(8.0f)
-        .description("Search radius = scale * Particle Separation")
-        .usage_by_bool("Transfer Attributes"_ustr, true);
-    panel.add_input<decl::Int>("Max Samples"_ustr)
-        .default_value(10)
-        .min(1)
-        .max(64)
-        .usage_by_bool("Transfer Attributes"_ustr, true);
+        .default_value("velocity vorticity age viscosity");
   }
+
+  b.add_output<decl::Geometry>("Surface"_ustr);
 }
 
 static void node_geo_exec(GeoNodeExecParams params)
 {
-  const bke::GeometrySet fluid_input = params.extract_input<bke::GeometrySet>("Particles"_ustr);
-  const bke::GeometrySet container_stream = params.extract_input<bke::GeometrySet>(
-      "Container"_ustr);
-  const bke::GeometrySet collisions_stream = params.extract_input<bke::GeometrySet>(
-      "Collisions"_ustr);
-
-  geometry::FlipSurfaceMeshParams surf_params;
-  surf_params.method = params.extract_input<geometry::FlipSurfaceMethod>("Method"_ustr);
-
-  const float fallback_sep = std::max(1.0e-4f,
-                                      params.extract_input<float>("Particle Separation"_ustr));
-  geometry::FlipContainerDescriptor container_desc;
-  if (flip_node_common::read_container_bundle(container_stream, container_desc)) {
-    surf_params.particle_separation = std::max(1.0e-4f, container_desc.particle_separation);
-    surf_params.grid_scale = container_desc.grid_scale;
-    surf_params.radius_scale = container_desc.radius_scale;
-    surf_params.implicit_box_domain = (container_desc.domain_shape ==
-                                       geometry::FlipDomainShape::ImplicitBox);
-    surf_params.domain_min = container_desc.domain_min;
-    surf_params.domain_max = container_desc.domain_max;
-  }
-  else {
-    surf_params.particle_separation = fallback_sep;
+  if (!params.output_is_required("Surface"_ustr)) {
+    params.set_default_remaining_outputs();
+    return;
   }
 
-  surf_params.voxel_scale = std::clamp(
-      params.extract_input<float>("Voxel Scale"_ustr), 0.1f, 4.0f);
-  surf_params.influence_radius = std::clamp(
-      params.extract_input<float>("Influence Radius"_ustr), 1.0f, 8.0f);
-  surf_params.surface_distance = std::clamp(
-      params.extract_input<float>("Surface Distance"_ustr), 0.25f, 4.0f);
-  surf_params.droplet_scale = std::clamp(
-      params.extract_input<float>("Droplet Scale"_ustr), 0.1f, 2.0f);
-  surf_params.min_voxel_radius = std::clamp(
-      params.extract_input<float>("Min Voxel Radius"_ustr), 0.5f, 6.0f);
-  surf_params.union_narrow_band_surface = params.extract_input<bool>(
-      "Union Narrow-Band Surface"_ustr);
-  surf_params.surface_erosion = std::clamp(
-      params.extract_input<float>("Surface Erosion"_ustr), 0.0f, 4.0f);
-  surf_params.preserve_bubbles = params.extract_input<bool>("Preserve Bubbles"_ustr);
+  BundlePtr world = params.extract_input<BundlePtr>("World"_ustr);
+  GeometrySet direct_particles = params.extract_input<GeometrySet>("Particles"_ustr);
+  GeometrySet direct_colliders = params.extract_input<GeometrySet>("Colliders"_ustr);
 
-  surf_params.enable_filtering = params.extract_input<bool>("Enable Filtering"_ustr);
-  surf_params.dilate = std::clamp(params.extract_input<float>("Dilate"_ustr), 0.0f, 8.0f);
-  surf_params.mean_curvature_iterations = std::clamp(
-      params.extract_input<int>("Mean Curvature Iterations"_ustr), 0, 32);
-  surf_params.erode = std::clamp(params.extract_input<float>("Erode"_ustr), 0.0f, 8.0f);
-  surf_params.final_smooth_iterations = std::clamp(
-      params.extract_input<int>("Final Smooth Iterations"_ustr), 0, 32);
+  const int method_val = params.extract_input<MenuValue>("Method"_ustr).value;
+  const float voxel_scale = std::clamp(params.extract_input<float>("Voxel Scale"_ustr), 0.1f, 4.0f);
+  const float radius_scale = std::clamp(params.extract_input<float>("Radius Scale"_ustr), 0.2f, 4.0f);
+  const bool smooth_shading = params.extract_input<bool>("Smooth Shading"_ustr);
+  const bool filtering = params.extract_input<bool>("Filtering"_ustr);
+  const bool subtract_colliders = params.extract_input<bool>("Subtract Colliders"_ustr);
+  const bool use_gpu = params.extract_input<bool>("Use GPU"_ustr);
 
-  surf_params.subtract_collisions = params.extract_input<bool>("Subtract Collisions"_ustr);
-  surf_params.collision_offset = params.extract_input<float>("Collision Offset"_ustr);
-  surf_params.clip_to_domain = params.extract_input<bool>("Clip to Domain"_ustr);
-  surf_params.clip_to_bbox = params.extract_input<bool>("Clip to Bounding Box"_ustr);
-  surf_params.bbox_min = params.extract_input<float3>("BBox Min"_ustr);
-  surf_params.bbox_max = params.extract_input<float3>("BBox Max"_ustr);
+  const float sep_input = std::max(params.extract_input<float>("Particle Separation"_ustr), 0.0f);
+  const float grid_scale_in = std::max(params.extract_input<float>("Grid Scale"_ustr), 0.5f);
+  const int out_mode_val = params.extract_input<MenuValue>("Output Mode"_ustr).value;
+  const int smooth_iters = std::clamp(params.extract_input<int>("Smooth Iterations"_ustr), 0, 16);
+  const float adaptivity = std::clamp(params.extract_input<float>("Adaptivity"_ustr), 0.0f, 1.0f);
+  const float col_offset = params.extract_input<float>("Collision Offset"_ustr);
+  const bool clip_domain = params.extract_input<bool>("Clip to Domain"_ustr);
+  const bool union_nb = params.extract_input<bool>("Union Narrow Band"_ustr);
+  const bool transfer_attrs = params.extract_input<bool>("Transfer Attributes"_ustr);
+  const std::string attr_names = params.extract_input<std::string>("Attributes"_ustr);
 
-  surf_params.output_mode = params.extract_input<geometry::FlipSurfaceOutputMode>(
-      "Output Mode"_ustr);
-  surf_params.iso_value = params.extract_input<float>("Iso Value"_ustr);
-  surf_params.adaptivity = std::clamp(params.extract_input<float>("Adaptivity"_ustr), 0.0f, 1.0f);
-  surf_params.transfer_attributes = params.extract_input<bool>("Transfer Attributes"_ustr);
-  surf_params.attribute_names = params.extract_input<std::string>("Attributes"_ustr);
-  surf_params.transfer_radius_scale = std::clamp(
-      params.extract_input<float>("Transfer Radius Scale"_ustr), 0.5f, 8.0f);
-  surf_params.max_samples = std::clamp(params.extract_input<int>("Max Samples"_ustr), 1, 64);
+  flip_world::FlipWorldExtracted world_ext = flip_world::extract_flip_world(world.get());
 
-  bke::GeometrySet surface_output;
+  std::shared_ptr<const geometry::FlipResidentFluidHandle> direct_res =
+      flip_node_common::read_resident_fluid_bundle(direct_particles);
+  std::shared_ptr<const geometry::FlipResidentFluidHandle> world_res =
+      flip_node_common::read_resident_fluid_bundle(world_ext.fluid);
+  const bool use_direct = !direct_particles.is_empty() || (direct_res != nullptr);
+  GeometrySet fluid_input = use_direct ? std::move(direct_particles) : std::move(world_ext.fluid);
+  std::shared_ptr<const geometry::FlipResidentFluidHandle> resident_handle =
+      use_direct ? std::move(direct_res) : std::move(world_res);
+  if (fluid_input.is_empty() && resident_handle == nullptr) {
+    params.set_output("Surface"_ustr, GeometrySet());
+    return;
+  }
+
+  float effective_sep = sep_input;
+  float effective_grid_scale = grid_scale_in;
+  if (effective_sep <= 1.0e-5f) {
+    if (world_ext.domain.present) {
+      effective_sep = world_ext.domain.particle_separation;
+      effective_grid_scale = world_ext.domain.grid_scale;
+    }
+    else if (const PointCloud *pc = fluid_input.get_pointcloud()) {
+      effective_sep = flip_world::estimate_mean_nn_separation(*pc);
+    }
+    else if (resident_handle != nullptr) {
+      const geometry::FlipResidentFluidInfo rinfo = geometry::flip_resident_fluid_get_info(
+          *resident_handle);
+      effective_sep = std::max(1.0e-4f, rinfo.dx / std::max(0.5f, effective_grid_scale));
+    }
+    else {
+      effective_sep = 0.03f;
+    }
+  }
+
+  GeometrySet colliders_geo;
+  if (subtract_colliders) {
+    if (!direct_colliders.is_empty()) {
+      colliders_geo = flip_node_common::realize_geometry_for_flip(direct_colliders);
+    }
+    else if (!world_ext.colliders.is_empty()) {
+      Vector<GeometrySet> enabled_cols;
+      for (const flip_world::FlipColliderData &c : world_ext.colliders) {
+        if (c.enable && !c.geometry.is_empty()) {
+          enabled_cols.append(c.geometry);
+        }
+      }
+      if (enabled_cols.size() == 1) {
+        colliders_geo = std::move(enabled_cols[0]);
+      }
+      else if (enabled_cols.size() > 1) {
+        colliders_geo = geometry::join_geometries(enabled_cols, {});
+      }
+    }
+  }
+
+  const Volume *domain_vol = world_ext.domain.present ? world_ext.domain.geometry.get_volume() :
+                                                        nullptr;
+  const Volume *col_vol = colliders_geo.get_volume();
+  GeometrySet tmp_col_vdb_holder;
+
+  geometry::FlipSurfaceMeshParams sp;
+  sp.method = geometry::FlipSurfaceMethod(method_val);
+  sp.particle_separation = effective_sep;
+  sp.grid_scale = effective_grid_scale;
+  sp.radius_scale = radius_scale;
+  sp.voxel_scale = voxel_scale;
+  sp.influence_radius = 3.0f;
+  sp.surface_distance = 1.0f;
+  sp.droplet_scale = 0.85f;
+  sp.min_voxel_radius = 1.5f;
+  sp.union_narrow_band_surface = union_nb;
+  sp.surface_erosion = 0.8f;
+  sp.preserve_bubbles = false;
+  sp.enable_filtering = filtering;
+  sp.dilate = 2.0f;
+  sp.mean_curvature_iterations = std::max(1, smooth_iters);
+  sp.erode = 2.0f;
+  sp.final_smooth_iterations = smooth_iters;
+  sp.subtract_collisions = subtract_colliders && !colliders_geo.is_empty();
+  sp.collision_offset = col_offset;
+  sp.clip_to_domain = clip_domain && world_ext.domain.present;
+  if (sp.clip_to_domain) {
+    flip_world::resolve_domain_bounds(world_ext.domain, sp.domain_min, sp.domain_max);
+  }
+  sp.output_mode = geometry::FlipSurfaceOutputMode(out_mode_val);
+  sp.iso_value = 0.0f;
+  sp.adaptivity = adaptivity;
+  sp.transfer_attributes = transfer_attrs;
+  sp.attribute_names = attr_names;
+  sp.transfer_radius_scale = 2.0f;
+  sp.max_samples = 10;
+  sp.use_gpu = use_gpu;
+  sp.smooth_shading = smooth_shading;
+  sp.gpu_surface_smooth = smooth_iters;
+  sp.resident_handle = std::move(resident_handle);
+
+  /* Only rasterize mesh colliders to a CPU OpenVDB collision Volume if we actually need the CPU
+   * OpenVDB path (filtering / VDB output / GPU disabled / adaptivity > 0 / custom domain volume).
+   * In the GPU Surface Nets path (including GPU Narrow Band Union), colliders are subtracted
+   * directly on the GPU without touching CPU OpenVDB. */
+  const bool need_cpu_col_vdb = sp.subtract_collisions && col_vol == nullptr &&
+                                colliders_geo.get_mesh() != nullptr &&
+                                (!sp.use_gpu || sp.enable_filtering ||
+                                 sp.output_mode != geometry::FlipSurfaceOutputMode::SurfaceMesh ||
+                                 sp.adaptivity > 1.0e-5f || domain_vol != nullptr);
+  if (need_cpu_col_vdb) {
+    geometry::FlipCollideParams cp;
+    cp.enable = true;
+    cp.motion_mode = geometry::FlipCollisionMode::Static;
+    cp.volume_collide = true;
+    cp.voxel_size = std::max(1.0e-4f, effective_sep * voxel_scale);
+    cp.surface_collide = false;
+    std::string col_err;
+    if (geometry::flip_append_collider(cp, colliders_geo, nullptr, tmp_col_vdb_holder, col_err)) {
+      col_vol = tmp_col_vdb_holder.get_volume();
+    }
+  }
+
+  GeometrySet surface_out;
   std::string error;
-  if (!geometry::flip_reconstruct_particle_surface(surf_params,
-                                                   fluid_input,
-                                                   container_stream.get_volume(),
-                                                   collisions_stream.get_volume(),
-                                                   surface_output,
-                                                   error))
+  if (!geometry::flip_reconstruct_particle_surface(
+          sp,
+          fluid_input,
+          domain_vol,
+          col_vol,
+          surface_out,
+          error,
+          sp.subtract_collisions ? &colliders_geo : nullptr))
   {
     if (!error.empty()) {
       params.error_message_add(NodeWarningType::Warning, error.c_str());
     }
+    params.set_output("Surface"_ustr, GeometrySet());
+    return;
   }
 
-  params.set_output("Surface"_ustr, std::move(surface_output));
+  params.set_output("Surface"_ustr, std::move(surface_out));
 }
 
 static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeFlipSurface"_ustr, GEO_NODE_FLIP_SURFACE);
-  ntype.ui_name = "Particle Fluid Surface";
-  ntype.ui_description =
-      "Reconstruct a smoothed liquid surface mesh or OpenVDB level set from FLIP particles and "
-      "narrow-band volumes";
+  ntype.ui_name = "FLIP Surface";
+  ntype.ui_description = "Reconstruct a smooth polygon liquid surface or SDF VDB from FLIP particles";
   ntype.enum_name_legacy = "FLIP_SURFACE";
   ntype.nclass = NODE_CLASS_GEOMETRY;
-  ntype.declare = node_declare;
   ntype.geometry_node_execute = node_geo_exec;
+  ntype.declare = node_declare;
   bke::node_register_type(ntype);
 }
 NOD_REGISTER_NODE(node_register)

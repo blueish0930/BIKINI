@@ -3823,6 +3823,52 @@ Value call_builtin(const Builtin id,
         return Value::from_vec4(math::normalize(arg(0).as_vec4()), Type::Vector4);
       }
       return Value::from_vec(math::normalize(arg(0).as_vec()));
+    case Builtin::Reflect: {
+      if (arg(0).type == Type::Vector2 || arg(1).type == Type::Vector2) {
+        const float2 I = arg(0).as_vec2();
+        const float2 N = arg(1).as_vec2();
+        return Value::from_vec2(I - 2.0f * math::dot(N, I) * N);
+      }
+      if (arg(0).type == Type::Vector4 || arg(1).type == Type::Vector4) {
+        const float4 I = arg(0).as_vec4();
+        const float4 N = arg(1).as_vec4();
+        return Value::from_vec4(I - 2.0f * math::dot(N, I) * N, Type::Vector4);
+      }
+      const float3 I = arg(0).as_vec();
+      const float3 N = arg(1).as_vec();
+      return Value::from_vec(I - 2.0f * math::dot(N, I) * N);
+    }
+    case Builtin::Refract: {
+      const float eta = arg(2).as_float();
+      if (arg(0).type == Type::Vector2 || arg(1).type == Type::Vector2) {
+        const float2 I = arg(0).as_vec2();
+        const float2 N = arg(1).as_vec2();
+        const float d = math::dot(N, I);
+        const float k = 1.0f - eta * eta * (1.0f - d * d);
+        if (k < 0.0f) {
+          return Value::from_vec2(float2(0.0f));
+        }
+        return Value::from_vec2(eta * I - (eta * d + sqrtf(k)) * N);
+      }
+      if (arg(0).type == Type::Vector4 || arg(1).type == Type::Vector4) {
+        const float4 I = arg(0).as_vec4();
+        const float4 N = arg(1).as_vec4();
+        const float d = math::dot(N, I);
+        const float k = 1.0f - eta * eta * (1.0f - d * d);
+        if (k < 0.0f) {
+          return Value::from_vec4(float4(0.0f), Type::Vector4);
+        }
+        return Value::from_vec4(eta * I - (eta * d + sqrtf(k)) * N, Type::Vector4);
+      }
+      const float3 I = arg(0).as_vec();
+      const float3 N = arg(1).as_vec();
+      const float d = math::dot(N, I);
+      const float k = 1.0f - eta * eta * (1.0f - d * d);
+      if (k < 0.0f) {
+        return Value::from_vec(float3(0.0f));
+      }
+      return Value::from_vec(eta * I - (eta * d + sqrtf(k)) * N);
+    }
     case Builtin::Radians:
       return map_unary(arg(0), [](const float x) { return x * float(M_PI / 180.0); });
     case Builtin::Degrees:

@@ -122,6 +122,7 @@ struct SimFieldPayload {
 struct SimZoneCache {
   int last_solved = INT_MIN;
   int input_frame = INT_MIN;
+  int2 eval_resolution = int2(0);
   Set<int> solved_frames;
   Map<std::string, SimFieldPayload> input_snapshot;
   Map<std::string, SimFieldPayload> feedback;
@@ -144,13 +145,17 @@ inline uint64_t zone_mg_cache_key(const uint session_uid, const int32_t output_n
 }
 
 /** Return earliest frame that needs to be cooked before `target_frame` for scrub fill. */
-int sim_resume_frame(const bNodeTree &ntree, const Scene &scene, int target_frame);
+int sim_resume_frame(const bNodeTree &ntree,
+                     const Scene &scene,
+                     int target_frame,
+                     int2 expected_resolution = int2(0));
 
 /** True if this zone already solved `frame` (> start_frame) and should hold its cached output. */
 bool should_hold_solved_frame(uint session_uid,
                               int32_t output_node_id,
                               int frame,
-                              const Scene &scene);
+                              const Scene &scene,
+                              int2 expected_resolution = int2(0));
 
 /** Emit a cached feedback field directly onto a zone Output socket when holding the same frame. */
 bool emit_cached_feedback_socket(compositor::NodeOperation &op,

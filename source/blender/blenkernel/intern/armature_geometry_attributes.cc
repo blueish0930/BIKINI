@@ -8,6 +8,7 @@
 
 #include "BKE_armature_geometry.hh"
 
+#include "BLI_math_matrix.hh"
 #include "BLI_string.hh"
 #include "DNA_meshdata_types.h"
 
@@ -64,6 +65,12 @@ static const auto &builtin_attributes() {
         GPointer(CPPType::get<float4x4>(), &default_transform);
     world_transform.deletable = false;
     map.add_new("world_transform", std::move(world_transform));
+
+    AttrBuiltinInfo local_transform(AttrDomain::Bone, AttrType::Float4x4);
+    local_transform.default_value =
+        GPointer(CPPType::get<float4x4>(), &default_transform);
+    local_transform.deletable = false;
+    map.add_new("local_transform", std::move(local_transform));
 
     static constexpr bool default_connected = false;
     AttrBuiltinInfo connected(AttrDomain::Bone, AttrType::Bool);
@@ -173,6 +180,9 @@ static constexpr AttributeAccessorFunctions get_armature_accessor_functions() {
     if (name == "position") {
       return AttributeMetaData{AttrDomain::Bone, AttrType::Float3};
     }
+    if (name == "local_transform") {
+      return AttributeMetaData{AttrDomain::Bone, AttrType::Float4x4};
+    }
     const ArmatureGeometry &armature =
         *static_cast<const ArmatureGeometry *>(owner);
     const AttributeStorage &storage = armature.attribute_storage();
@@ -203,6 +213,25 @@ static constexpr AttributeAccessorFunctions get_armature_accessor_functions() {
       VArray<float3> varray = VArray<float3>::from_func(
           armature.bones_num(), [transforms](const int64_t i) {
             return (i >= 0 && i < transforms.size()) ? transforms[i].location() : float3(0.0f);
+          });
+      return {std::move(varray), AttrDomain::Bone, nullptr};
+    }
+    if (name == "local_transform") {
+      const int n = armature.bones_num();
+      const Span<float4x4> worlds = armature.world_transforms();
+      const Span<int> parents = armature.parent_indices();
+      VArray<float4x4> varray = VArray<float4x4>::from_func(
+          n, [worlds, parents, n](const int64_t i) -> float4x4 {
+            if (i < 0 || i >= n) {
+              return float4x4::identity();
+            }
+            const int p = parents[i];
+            if (p >= 0 && p < n && p != i) {
+              bool ok = false;
+              const float4x4 inv_p = math::invert(worlds[p], ok);
+              return ok ? (inv_p * worlds[i]) : worlds[i];
+            }
+            return worlds[i];
           });
       return {std::move(varray), AttrDomain::Bone, nullptr};
     }
@@ -266,6 +295,34 @@ static constexpr AttributeAccessorFunctions get_armature_accessor_functions() {
         return;
       }
     }
+    {
+      const auto get_local_fn = [&]() {
+        const int n = armature.bones_num();
+        const Span<float4x4> worlds = armature.world_transforms();
+        const Span<int> parents = armature.parent_indices();
+        VArray<float4x4> varray = VArray<float4x4>::from_func(
+            n, [worlds, parents, n](const int64_t i) -> float4x4 {
+              if (i < 0 || i >= n) {
+                return float4x4::identity();
+              }
+              const int p = parents[i];
+              if (p >= 0 && p < n && p != i) {
+                bool ok = false;
+                const float4x4 inv_p = math::invert(worlds[p], ok);
+                return ok ? (inv_p * worlds[i]) : worlds[i];
+              }
+              return worlds[i];
+            });
+        return GAttributeReader{std::move(varray), AttrDomain::Bone, nullptr};
+      };
+      AttributeIter local_iter("local_transform", AttrDomain::Bone, AttrType::Float4x4, get_local_fn);
+      local_iter.is_builtin = true;
+      local_iter.accessor = &accessor;
+      fn(local_iter);
+      if (local_iter.is_stopped()) {
+        return;
+      }
+    }
     const AttributeStorage &storage = armature.attribute_storage();
     for (const Attribute &attribute : storage) {
       const auto get_fn = [&]() {
@@ -294,6 +351,45 @@ static constexpr AttributeAccessorFunctions get_armature_accessor_functions() {
   fn.lookup_for_write = [](void *owner,
                            const StringRef name) -> GAttributeWriter {
     ArmatureGeometry &armature = *static_cast<ArmatureGeometry *>(owner);
+    if (name == "local_transform") {
+      const int n = armature.bones_num();
+      auto local_buf = std::make_shared<Array<float4x4>>(n, float4x4::identity());
+      const Span<float4x4> worlds = armature.world_transforms();
+      const Span<int> parents = armature.parent_indices();
+      for (int i = 0; i < n; i++) {
+        const int p = parents[i];
+        if (p >= 0 && p < n && p != i) {
+          bool ok = false;
+          const float4x4 inv_p = math::invert(worlds[p], ok);
+          (*local_buf)[i] = ok ? (inv_p * worlds[i]) : worlds[i];
+        }
+        else {
+          (*local_buf)[i] = worlds[i];
+        }
+      }
+      VMutableArray<float4x4> varray = VMutableArray<float4x4>::from_span(
+          local_buf->as_mutable_span());
+      ArmatureGeometry *arm_ptr = &armature;
+      auto finish_fn = [arm_ptr, local_buf]() {
+        const int count = arm_ptr->bones_num();
+        const Span<int> p_indices = arm_ptr->parent_indices();
+        const Span<int> topo = arm_ptr->topological_order();
+        MutableSpan<float4x4> out_worlds = arm_ptr->world_transforms_for_write();
+        for (const int i : topo) {
+          if (i < 0 || i >= count) {
+            continue;
+          }
+          const int p = p_indices[i];
+          if (p >= 0 && p < count && p != i) {
+            out_worlds[i] = out_worlds[p] * (*local_buf)[i];
+          }
+          else {
+            out_worlds[i] = (*local_buf)[i];
+          }
+        }
+      };
+      return GAttributeWriter{std::move(varray), AttrDomain::Bone, std::move(finish_fn)};
+    }
     AttributeStorage &storage = armature.attribute_storage();
     Attribute *attribute = storage.lookup(name);
     if (!attribute) {
@@ -323,6 +419,9 @@ static constexpr AttributeAccessorFunctions get_armature_accessor_functions() {
   };
   fn.add = [](void *owner, const StringRef name, const AttrDomain domain,
               const AttrType type, const AttributeInit &initializer) {
+    if (ELEM(name, "name", "position", "local_transform")) {
+      return false;
+    }
     ArmatureGeometry &armature = *static_cast<ArmatureGeometry *>(owner);
     const int domain_size = armature.bones_num();
     AttributeStorage &storage = armature.attribute_storage();

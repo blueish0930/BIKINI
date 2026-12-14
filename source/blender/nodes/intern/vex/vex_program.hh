@@ -544,6 +544,8 @@ enum class Builtin : uint16_t {
   Dot,
   Cross,
   Normalize,
+  Reflect,
+  Refract,
   Radians,
   Degrees,
   Sign,

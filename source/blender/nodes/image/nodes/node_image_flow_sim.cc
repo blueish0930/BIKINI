@@ -239,11 +239,11 @@ static void declare_flow_zone_sockets(NodeDeclarationBuilder &b, const bool is_i
         .description("Vorticity confinement strength amplifying crisp swirling curl eddies "
                      "before divergence-free projection");
     proj.add_input<decl::Int>("Iterations"_ustr)
-        .default_value(2)
+        .default_value(4)
         .min(1)
         .max(64)
         .structure_type(StructureType::Single)
-        .description("Number of Multigrid V-cycles per projection step");
+        .description("Number of Multigrid-PCG iterations per projection step");
     proj.add_input<decl::Menu>("Boundary"_ustr)
         .default_value(FlowBoundaryMode::Open)
         .static_items(boundary_items)
@@ -301,8 +301,11 @@ class FlowSimOutputOperation : public NodeOperation {
     const uint session_uid = sim_zone::node_tree_session_uid(this->node());
     const int32_t output_id = this->node().identifier;
 
-    if (sim_zone::should_hold_solved_frame(
-            session_uid, output_id, frame, this->context().get_scene()))
+    if (sim_zone::should_hold_solved_frame(session_uid,
+                                           output_id,
+                                           frame,
+                                           this->context().get_scene(),
+                                           this->context().get_compositing_domain().data_size))
     {
       if (!sim_zone::emit_cached_feedback_socket(*this, session_uid, output_id, "Dye") &&
           this->has_result("Dye") && this->get_result("Dye").should_compute())
@@ -358,7 +361,7 @@ class FlowSimOutputOperation : public NodeOperation {
     const int proj_iters =
         this->has_input("Iterations") ?
             math::clamp(this->get_input("Iterations").get_single_value_default<int>(), 1, 64) :
-            2;
+            4;
     const int boundary_mode =
         this->has_input("Boundary") ?
             this->get_input("Boundary").get_single_value_default<MenuValue>().value :
@@ -551,8 +554,30 @@ class FlowSimOutputOperation : public NodeOperation {
           const float sub_dt = dt / float(substeps);
           bool all_ok = true;
           for (int s = 0; s < substeps; s++) {
-            /* Standard Helmholtz-Hodge / Pavel step order (1 projection per substep):
-             * 1. Vorticity confinement. */
+            /* Exact Divergence-Free Helmholtz-Hodge step order (1 MG-PCG projection per substep):
+             * 1. Self-advect staggered MAC velocity (TVD MacCormack / RK2). */
+            {
+              Result &dst_u = next_slot(final_u, u_ping, u_pong);
+              Result &dst_v = next_slot(final_v, v_ping, v_pong);
+              if (!sim_zone::advect_velocity_mac_gpu(this->context(),
+                                                     sim_domain,
+                                                     *final_u,
+                                                     *final_v,
+                                                     sub_dt,
+                                                     vel_diss,
+                                                     use_maccormack,
+                                                     boundary_mode,
+                                                     dst_u,
+                                                     dst_v))
+              {
+                all_ok = false;
+                break;
+              }
+              commit_slot(final_u, u_ping, u_pong, dst_u);
+              commit_slot(final_v, v_ping, v_pong, dst_v);
+            }
+
+            /* 2. Vorticity confinement. */
             if (vorticity > 1e-5f) {
               Result &dst_u = next_slot(final_u, u_ping, u_pong);
               Result &dst_v = next_slot(final_v, v_ping, v_pong);
@@ -572,7 +597,7 @@ class FlowSimOutputOperation : public NodeOperation {
               }
             }
 
-            /* 2. Viscous momentum diffusion when Viscosity > 0. */
+            /* 3. Viscous momentum diffusion when Viscosity > 0. */
             if (viscosity > 1e-6f) {
               Result &dst_u = next_slot(final_u, u_ping, u_pong);
               Result &dst_v = next_slot(final_v, v_ping, v_pong);
@@ -593,8 +618,8 @@ class FlowSimOutputOperation : public NodeOperation {
               }
             }
 
-            /* 3. Single warm-started Galerkin Multigrid V-cycle projection ensures velocity is
-             *    strictly divergence-free and obstacle-deflected BEFORE Dye & Velocity advect. */
+            /* 4. Single warm-started FP32 SPD MG-PCG projection: leaves BOTH the velocity
+             *    advecting Dye AND the output Velocity strictly divergence-free! */
             if (need_project) {
               Result &dst_u = next_slot(final_u, u_ping, u_pong);
               Result &dst_v = next_slot(final_v, v_ping, v_pong);
@@ -627,7 +652,7 @@ class FlowSimOutputOperation : public NodeOperation {
               }
             }
 
-            /* 4. Advect full-resolution Dye with the strictly divergence-free projected velocity. */
+            /* 5. Advect full-resolution Dye with the strictly divergence-free projected velocity. */
             {
               Result &dst_d = next_slot(final_dye, dye_ping, dye_pong);
               if (!sim_zone::advect_field_mac_gpu(this->context(),
@@ -645,28 +670,6 @@ class FlowSimOutputOperation : public NodeOperation {
                 break;
               }
               commit_slot(final_dye, dye_ping, dye_pong, dst_d);
-            }
-
-            /* 5. Self-advect staggered MAC velocity using that divergence-free velocity. */
-            {
-              Result &dst_u = next_slot(final_u, u_ping, u_pong);
-              Result &dst_v = next_slot(final_v, v_ping, v_pong);
-              if (!sim_zone::advect_velocity_mac_gpu(this->context(),
-                                                     sim_domain,
-                                                     *final_u,
-                                                     *final_v,
-                                                     sub_dt,
-                                                     vel_diss,
-                                                     use_maccormack,
-                                                     boundary_mode,
-                                                     dst_u,
-                                                     dst_v))
-              {
-                all_ok = false;
-                break;
-              }
-              commit_slot(final_u, u_ping, u_pong, dst_u);
-              commit_slot(final_v, v_ping, v_pong, dst_v);
             }
           }
 
@@ -809,6 +812,23 @@ class FlowSimOutputOperation : public NodeOperation {
         final_v = &v_ping;
         const float sub_dt = dt / float(substeps);
         for (int s = 0; s < substeps; s++) {
+          {
+            Result &dst_u = next_slot(final_u, u_ping, u_pong);
+            Result &dst_v = next_slot(final_v, v_ping, v_pong);
+            sim_zone::advect_velocity_mac_cpu(this->context(),
+                                              sim_domain,
+                                              *final_u,
+                                              *final_v,
+                                              sub_dt,
+                                              vel_diss,
+                                              use_maccormack,
+                                              boundary_mode,
+                                              dst_u,
+                                              dst_v);
+            commit_slot(final_u, u_ping, u_pong, dst_u);
+            commit_slot(final_v, v_ping, v_pong, dst_v);
+          }
+
           if (vorticity > 1e-5f) {
             Result &dst_u = next_slot(final_u, u_ping, u_pong);
             Result &dst_v = next_slot(final_v, v_ping, v_pong);
@@ -883,23 +903,6 @@ class FlowSimOutputOperation : public NodeOperation {
                                            dst_d,
                                            boundary_mode);
             commit_slot(final_dye, dye_ping, dye_pong, dst_d);
-          }
-
-          {
-            Result &dst_u = next_slot(final_u, u_ping, u_pong);
-            Result &dst_v = next_slot(final_v, v_ping, v_pong);
-            sim_zone::advect_velocity_mac_cpu(this->context(),
-                                              sim_domain,
-                                              *final_u,
-                                              *final_v,
-                                              sub_dt,
-                                              vel_diss,
-                                              use_maccormack,
-                                              boundary_mode,
-                                              dst_u,
-                                              dst_v);
-            commit_slot(final_u, u_ping, u_pong, dst_u);
-            commit_slot(final_v, v_ping, v_pong, dst_v);
           }
         }
 

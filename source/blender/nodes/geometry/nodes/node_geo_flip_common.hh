@@ -5,9 +5,9 @@
 /** \file
  * \ingroup nodes
  *
- * Shared GeometrySet Bundle schemas (`Blender.FlipContainer`, `Blender.FlipState`),
- * dual-alias PointCloud attribute helpers, and common utilities for the 6-node
- * Houdini-aligned SOP FLIP Geometry Nodes suite.
+ * Shared utilities, PointCloud dual-attribute helpers, and internal runtime state bundle
+ * helpers for the native Option A FLIP Geometry Nodes suite (`FLIP Solver`, `FLIP Source`,
+ * `FLIP Emit / Sink`, `FLIP Collider`, `FLIP Surface`).
  */
 
 #pragma once
@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -26,10 +27,11 @@
 #include "BKE_attribute.hh"
 #include "BKE_geometry_set.hh"
 
-#include "NOD_geometry_nodes_bundle.hh"
-
 #include "GEO_flip_solver.hh"
 #include "GEO_flip_surface.hh"
+#include "GEO_realize_instances.hh"
+
+#include "NOD_geometry_nodes_bundle.hh"
 
 namespace blender::nodes::flip_node_common {
 
@@ -84,131 +86,12 @@ inline std::optional<T> bundle_get(const Bundle &bundle, const StringRef key_str
   return std::nullopt;
 }
 
-inline void write_container_bundle(bke::GeometrySet &container_geo,
-                                   const geometry::FlipContainerDescriptor &desc)
-{
-  Bundle &bundle = container_geo.bundle_for_write();
-  bundle_set(bundle, "Type", std::string("Blender.FlipContainer"));
-  bundle_set(bundle, "particle_separation", float(desc.particle_separation));
-  bundle_set(bundle, "grid_scale", float(desc.grid_scale));
-  bundle_set(bundle, "radius_scale", float(desc.radius_scale));
-  bundle_set(bundle, "implicit_box", bool(desc.domain_shape == geometry::FlipDomainShape::ImplicitBox));
-  bundle_set(bundle, "domain_min", float3(desc.domain_min));
-  bundle_set(bundle, "domain_max", float3(desc.domain_max));
-  bundle_set(bundle, "closed_bounds_mask", int(desc.closed_bounds_mask));
-  bundle_set(bundle, "density", float(desc.density));
-  bundle_set(bundle, "varying_density", bool(desc.varying_density));
-  bundle_set(bundle, "gravity", float3(desc.gravity));
-  bundle_set(bundle, "viscosity", float(desc.viscosity));
-  bundle_set(bundle, "varying_viscosity", bool(desc.varying_viscosity));
-  bundle_set(bundle, "enable_slip", bool(desc.enable_slip));
-  bundle_set(bundle, "slip_scale", float(desc.slip_scale));
-  bundle_set(bundle, "surface_tension", float(desc.surface_tension));
-  bundle_set(bundle, "curvature_blur", bool(desc.curvature_blur));
-  bundle_set(bundle, "curvature_blur_radius", float(desc.curvature_blur_radius));
-  bundle_set(bundle, "enable_id", bool(desc.enable_id));
-  bundle_set(bundle, "enable_age", bool(desc.enable_age));
-  bundle_set(bundle, "enable_vorticity", bool(desc.enable_vorticity));
-  bundle_set(bundle, "enable_rest", bool(desc.enable_rest));
-  bundle_set(bundle, "dual_rest", bool(desc.dual_rest));
-  bundle_set(bundle, "rest_frame_delay", float(desc.rest_frame_delay));
-  bundle_set(bundle, "paired_attributes", std::string(desc.paired_attributes));
-}
-
-inline bool read_container_bundle(const bke::GeometrySet &container_geo,
-                                  geometry::FlipContainerDescriptor &r_desc)
-{
-  const Bundle *bundle = container_geo.bundle();
-  if (bundle == nullptr) {
-    return false;
-  }
-  const std::optional<std::string> type_str = bundle_get<std::string>(*bundle, "Type");
-  if (!type_str || *type_str != "Blender.FlipContainer") {
-    return false;
-  }
-
-  if (auto v = bundle_get<float>(*bundle, "particle_separation")) {
-    r_desc.particle_separation = *v;
-  }
-  if (auto v = bundle_get<float>(*bundle, "grid_scale")) {
-    r_desc.grid_scale = *v;
-  }
-  if (auto v = bundle_get<float>(*bundle, "radius_scale")) {
-    r_desc.radius_scale = *v;
-  }
-  if (auto v = bundle_get<bool>(*bundle, "implicit_box")) {
-    r_desc.domain_shape = (*v) ? geometry::FlipDomainShape::ImplicitBox :
-                                 geometry::FlipDomainShape::CustomGeometry;
-  }
-  if (auto v = bundle_get<float3>(*bundle, "domain_min")) {
-    r_desc.domain_min = *v;
-  }
-  if (auto v = bundle_get<float3>(*bundle, "domain_max")) {
-    r_desc.domain_max = *v;
-  }
-  if (auto v = bundle_get<int>(*bundle, "closed_bounds_mask")) {
-    r_desc.closed_bounds_mask = uint8_t((*v) & 0x3F);
-  }
-  if (auto v = bundle_get<float>(*bundle, "density")) {
-    r_desc.density = *v;
-  }
-  if (auto v = bundle_get<bool>(*bundle, "varying_density")) {
-    r_desc.varying_density = *v;
-  }
-  if (auto v = bundle_get<float3>(*bundle, "gravity")) {
-    r_desc.gravity = *v;
-  }
-  if (auto v = bundle_get<float>(*bundle, "viscosity")) {
-    r_desc.viscosity = *v;
-  }
-  if (auto v = bundle_get<bool>(*bundle, "varying_viscosity")) {
-    r_desc.varying_viscosity = *v;
-  }
-  if (auto v = bundle_get<bool>(*bundle, "enable_slip")) {
-    r_desc.enable_slip = *v;
-  }
-  if (auto v = bundle_get<float>(*bundle, "slip_scale")) {
-    r_desc.slip_scale = *v;
-  }
-  if (auto v = bundle_get<float>(*bundle, "surface_tension")) {
-    r_desc.surface_tension = *v;
-  }
-  if (auto v = bundle_get<bool>(*bundle, "curvature_blur")) {
-    r_desc.curvature_blur = *v;
-  }
-  if (auto v = bundle_get<float>(*bundle, "curvature_blur_radius")) {
-    r_desc.curvature_blur_radius = *v;
-  }
-  if (auto v = bundle_get<bool>(*bundle, "enable_id")) {
-    r_desc.enable_id = *v;
-  }
-  if (auto v = bundle_get<bool>(*bundle, "enable_age")) {
-    r_desc.enable_age = *v;
-  }
-  if (auto v = bundle_get<bool>(*bundle, "enable_vorticity")) {
-    r_desc.enable_vorticity = *v;
-  }
-  if (auto v = bundle_get<bool>(*bundle, "enable_rest")) {
-    r_desc.enable_rest = *v;
-  }
-  if (auto v = bundle_get<bool>(*bundle, "dual_rest")) {
-    r_desc.dual_rest = *v;
-  }
-  if (auto v = bundle_get<float>(*bundle, "rest_frame_delay")) {
-    r_desc.rest_frame_delay = *v;
-  }
-  if (auto v = bundle_get<std::string>(*bundle, "paired_attributes")) {
-    r_desc.paired_attributes = *v;
-  }
-  return true;
-}
-
 inline void write_state_bundle(bke::GeometrySet &particles_geo, const FlipStateMetadata &state)
 {
   Bundle &bundle = particles_geo.bundle_for_write();
   bundle_set(bundle, "Type", std::string("Blender.FlipState"));
-  const int next_id_i32 = int(std::clamp<int64_t>(
-      state.next_id, 0, std::numeric_limits<int>::max()));
+  const int next_id_i32 = int(
+      std::clamp<int64_t>(state.next_id, 0, std::numeric_limits<int>::max()));
   bundle_set(bundle, "next_id", next_id_i32);
   bundle_set(bundle, "initialized", bool(state.initialized));
   bundle_set(bundle, "sim_frame", int(state.sim_frame));
@@ -244,6 +127,63 @@ inline bool read_state_bundle(const bke::GeometrySet &particles_geo, FlipStateMe
   return true;
 }
 
+class FlipResidentFluidBundleItem : public BundleItemInternalValueMixin {
+ public:
+  std::shared_ptr<const geometry::FlipResidentFluidHandle> handle;
+
+  explicit FlipResidentFluidBundleItem(
+      std::shared_ptr<const geometry::FlipResidentFluidHandle> handle_in)
+      : handle(std::move(handle_in))
+  {
+  }
+
+  StringRefNull type_name() const override
+  {
+    return "FLIP CUDA Resident Fluid";
+  }
+
+ private:
+  void delete_self() override
+  {
+    delete this;
+  }
+};
+
+inline void write_resident_fluid_bundle(
+    bke::GeometrySet &fluid_geo,
+    std::shared_ptr<const geometry::FlipResidentFluidHandle> handle)
+{
+  if (!handle) {
+    if (fluid_geo.has_bundle()) {
+      if (const std::optional<BundleKey> key = BundleKey::from_str("__flip_cuda_resident")) {
+        fluid_geo.bundle_for_write().remove(*key);
+      }
+    }
+    return;
+  }
+  Bundle &bundle = fluid_geo.bundle_for_write();
+  auto *item = new FlipResidentFluidBundleItem(std::move(handle));
+  ImplicitSharingPtr<FlipResidentFluidBundleItem> ptr{item};
+  bundle_set(bundle, "__flip_cuda_resident", std::move(ptr));
+}
+
+inline std::shared_ptr<const geometry::FlipResidentFluidHandle> read_resident_fluid_bundle(
+    const bke::GeometrySet &fluid_geo)
+{
+  const Bundle *bundle = fluid_geo.bundle();
+  if (bundle == nullptr) {
+    return nullptr;
+  }
+  if (const auto item_opt =
+          bundle_get<ImplicitSharingPtr<FlipResidentFluidBundleItem>>(*bundle, "__flip_cuda_resident"))
+  {
+    if (*item_opt) {
+      return (*item_opt)->handle;
+    }
+  }
+  return nullptr;
+}
+
 template<typename T>
 inline bke::AttributeReader<T> lookup_point_attr_dual(const bke::AttributeAccessor &attrs,
                                                       const StringRef canonical,
@@ -256,6 +196,17 @@ inline bke::AttributeReader<T> lookup_point_attr_dual(const bke::AttributeAccess
     return attrs.lookup<T>(alias, bke::AttrDomain::Point);
   }
   return {};
+}
+
+inline bke::GeometrySet realize_geometry_for_flip(const bke::GeometrySet &geo)
+{
+  if (!geo.has_instances()) {
+    return geo;
+  }
+  geometry::RealizeInstancesOptions opts;
+  opts.keep_original_ids = true;
+  opts.realize_instance_attributes = true;
+  return geometry::realize_instances(geo, opts).geometry;
 }
 
 }  // namespace blender::nodes::flip_node_common

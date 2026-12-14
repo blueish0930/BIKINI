@@ -14,6 +14,28 @@ float sample_dens_bounded(float3 p)
   return max(texture(density_tx, p).x, 0.0f);
 }
 
+/* Tetrahedral 4-tap prefilter spanning the 2x2x2 half-res cell prevents sub-Nyquist surface
+ * aliasing against sharp full-res density cliffs. */
+float sample_dens_prefiltered(float3 p, float3 dens_inv_sz)
+{
+  if (any(lessThan(p, float3(0.0f))) || any(greaterThan(p, float3(1.0f)))) {
+    return 0.0f;
+  }
+  float3 e = 0.5f * dens_inv_sz;
+  float d = 0.0f;
+  d += sample_dens_bounded(p + float3(-e.x, -e.y, -e.z));
+  d += sample_dens_bounded(p + float3( e.x,  e.y, -e.z));
+  d += sample_dens_bounded(p + float3( e.x, -e.y,  e.z));
+  d += sample_dens_bounded(p + float3(-e.x,  e.y,  e.z));
+  return 0.25f * d;
+}
+
+float shadow_ign(int3 p)
+{
+  float2 q = float2(p.xy) + float2(float(p.z) * 5.588238f, float(p.z) * 3.17821f);
+  return fract(52.9829189f * fract(dot(q, float2(0.06711056f, 0.00583715f))));
+}
+
 void main()
 {
   int3 texel = int3(gl_GlobalInvocationID.xyz);
@@ -22,56 +44,73 @@ void main()
     return;
   }
 
-  float3 pos = (float3(texel) + 0.5f) / float3(size);
+  float3 uvw = (float3(texel) + 0.5f) / float3(size);
   float3 ldir = normalize(sun_dir_dens.xyz);
   float shadow_dens = max(sun_dir_dens.w, 0.0f);
+  int3 dens_sz_i = max(textureSize(density_tx, 0), int3(1));
+  float3 dens_inv_sz = 1.0f / float3(dens_sz_i);
+  bool is_full_res = (size.x == dens_sz_i.x && size.y == dens_sz_i.y && size.z == dens_sz_i.z);
 
-  /* Skip shadow raymarch in completely empty outer voxels to stay ultra fast. */
-  float center_d = sample_dens_bounded(pos);
-  float sun_vis = 1.0f;
-  float ao = 1.0f;
+  float inv_vres = max(bounds_min_inv_vres.w, 1e-5f);
+  float3 bsize = max(bounds_size_ao.xyz, float3(1e-5f));
+  float3 inv_bsize = 1.0f / bsize;
+  float3 ldir_local = ldir * inv_bsize;
 
-  /* Directional key shadow raymarch (16 non-uniform steps through full-res 3D density). */
+  float center_d = is_full_res ? sample_dens_bounded(uvw) :
+                                 sample_dens_prefiltered(uvw, dens_inv_sz);
+
+  /* Directional key shadow raymarch: store smooth linear optical depth so raymarch applies
+   * Beer-Lambert exp() AFTER C2 tricubic interpolation (eliminates Jensen / half-res rings). */
   float optical = 0.0f;
   float prev_t = 0.0f;
   const float max_dist = 0.85f;
-  for (int i = 1; i <= 16; i++) {
-    float u = float(i) / 16.0f;
+  float jit = is_full_res ? 0.0f : (shadow_ign(texel) - 0.5f) * 0.25f;
+  const int n_shad = 48;
+  for (int i = 1; i <= n_shad; i++) {
+    float u = clamp((float(i) + jit) / float(n_shad), 0.0f, 1.0f);
     float cur_t = u * u * max_dist;
-    float ds = cur_t - prev_t;
+    float ds = max(cur_t - prev_t, 0.0f);
     float mid_t = 0.5f * (prev_t + cur_t);
-    float3 sp = pos + ldir * mid_t;
+    float3 sp = uvw + ldir_local * mid_t;
     if (any(lessThan(sp, float3(0.0f))) || any(greaterThan(sp, float3(1.0f)))) {
       break;
     }
-    optical += sample_dens_bounded(sp) * ds;
+    float d_sp = sample_dens_bounded(sp);
+    optical += d_sp * ds;
     prev_t = cur_t;
   }
-  sun_vis = exp(-optical * shadow_dens * 0.25f);
+  float sun_opt = optical * shadow_dens * 0.52f;
 
-  /* Multi-scale 3D Volumetric Ambient Occlusion across 6 cardinal + 4 upper directions. */
-  float ao_occ = 0.0f;
-  const float r1 = 0.045f;
-  const float r2 = 0.115f;
-  ao_occ += sample_dens_bounded(pos + float3(r1, 0.0f, 0.0f));
-  ao_occ += sample_dens_bounded(pos - float3(r1, 0.0f, 0.0f));
-  ao_occ += sample_dens_bounded(pos + float3(0.0f, r1, 0.0f));
-  ao_occ += sample_dens_bounded(pos - float3(0.0f, r1, 0.0f));
-  ao_occ += sample_dens_bounded(pos + float3(0.0f, 0.0f, r1));
-  ao_occ += sample_dens_bounded(pos - float3(0.0f, 0.0f, r1));
-  ao_occ += 0.75f * sample_dens_bounded(pos + float3(r2, r2, 0.0f) * 0.7071f);
-  ao_occ += 0.75f * sample_dens_bounded(pos + float3(-r2, r2, 0.0f) * 0.7071f);
-  ao_occ += 0.75f * sample_dens_bounded(pos + float3(0.0f, r2, r2) * 0.7071f);
-  ao_occ += 0.75f * sample_dens_bounded(pos + float3(0.0f, r2, -r2) * 0.7071f);
-  ao_occ /= 9.0f;
+  /* World-space 3D Volumetric Crevice AO (using full-res virtual voxel spacing inv_vres). */
+  float3 r0 = (2.0f * inv_vres) * inv_bsize;
+  float3 r1 = (4.2f * inv_vres) * inv_bsize;
+  float3 r2 = (8.8f * inv_vres) * inv_bsize;
 
-  float raw_ao = exp(-ao_occ * shadow_dens * 0.022f);
-  ao = mix(1.0f, raw_ao, clamp(ao_strength, 0.0f, 1.5f));
-  ao = max(ao, 0.06f);
+  float ao_fine = 0.0f;
+  ao_fine += sample_dens_bounded(uvw + float3(r0.x, 0.0f, 0.0f));
+  ao_fine += sample_dens_bounded(uvw - float3(r0.x, 0.0f, 0.0f));
+  ao_fine += sample_dens_bounded(uvw + float3(0.0f, r0.y, 0.0f));
+  ao_fine += sample_dens_bounded(uvw - float3(0.0f, r0.y, 0.0f));
+  ao_fine += sample_dens_bounded(uvw + float3(0.0f, 0.0f, r0.z));
+  ao_fine += sample_dens_bounded(uvw - float3(0.0f, 0.0f, r0.z));
+  ao_fine /= 6.0f;
 
-  float3 sun_lit = sun_col_int.rgb * (sun_col_int.w * sun_vis);
-  float3 amb_lit = amb_col_int.rgb * (amb_col_int.w * ao);
-  float3 total_lit = sun_lit + amb_lit + float3(center_d * 0.0f);
+  float ao_mid = 0.0f;
+  ao_mid += sample_dens_bounded(uvw + float3(r1.x, 0.0f, 0.0f));
+  ao_mid += sample_dens_bounded(uvw - float3(r1.x, 0.0f, 0.0f));
+  ao_mid += sample_dens_bounded(uvw + float3(0.0f, r1.y, 0.0f));
+  ao_mid += sample_dens_bounded(uvw - float3(0.0f, r1.y, 0.0f));
+  ao_mid += sample_dens_bounded(uvw + float3(0.0f, 0.0f, r1.z));
+  ao_mid += sample_dens_bounded(uvw - float3(0.0f, 0.0f, r1.z));
+  ao_mid += 0.75f * sample_dens_bounded(uvw + float3(r2.x, r2.y, 0.0f) * 0.7071f);
+  ao_mid += 0.75f * sample_dens_bounded(uvw + float3(-r2.x, r2.y, 0.0f) * 0.7071f);
+  ao_mid += 0.75f * sample_dens_bounded(uvw + float3(0.0f, r2.y, r2.z) * 0.7071f);
+  ao_mid += 0.75f * sample_dens_bounded(uvw + float3(0.0f, r2.y, -r2.z) * 0.7071f);
+  ao_mid /= 9.0f;
 
-  imageStore(light_shadow_img, texel, float4(total_lit, ao));
+  float crevice = max(ao_fine - center_d * 0.55f, 0.0f);
+  float ao_occ = 0.55f * ao_mid + 0.75f * crevice;
+  float ao_opt = ao_occ * shadow_dens * 0.018f;
+
+  imageStore(light_shadow_img, texel, float4(sun_opt, ao_opt, 0.0f, 1.0f));
 }

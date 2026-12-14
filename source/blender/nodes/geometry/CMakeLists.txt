@@ -325,10 +325,24 @@ set(SRC
   nodes/node_geo_flip_boundary.cc
   nodes/node_geo_flip_collide.cc
   nodes/node_geo_flip_common.hh
-  nodes/node_geo_flip_container.cc
   nodes/node_geo_flip_solver.cc
   nodes/node_geo_flip_source.cc
+  nodes/node_geo_flip_domain.cc
+  nodes/node_geo_flip_extract_fluid.cc
+  nodes/node_geo_flip_force.cc
+  nodes/node_geo_flip_particle_control.cc
   nodes/node_geo_flip_surface.cc
+  nodes/node_geo_pyro_collider.cc
+  nodes/node_geo_pyro_combustion.cc
+  nodes/node_geo_pyro_domain.cc
+  nodes/node_geo_pyro_extract_volume.cc
+  nodes/node_geo_pyro_shaping.cc
+  nodes/node_geo_pyro_solver.cc
+  nodes/node_geo_pyro_source.cc
+  nodes/node_geo_flip_surface_tension.cc
+  nodes/node_geo_flip_viscosity.cc
+  nodes/node_geo_flip_world.hh
+  nodes/node_geo_pyro_world.hh
   nodes/node_geo_flip_faces.cc
   nodes/node_geo_force_field.cc
   nodes/node_geo_foreach_geometry_element.cc

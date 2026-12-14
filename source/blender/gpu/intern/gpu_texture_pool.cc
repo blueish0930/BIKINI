@@ -9,6 +9,7 @@
 #include "BKE_global.hh"
 #include "BLI_string.hh"
 
+#include "GPU_context.hh"
 #include "GPU_texture.hh"
 #include "GPU_texture_pool.hh"
 
@@ -117,8 +118,36 @@ Texture *TexturePoolImpl::acquire_texture_impl(int3 extent,
       BLI_assert_unreachable();
       break;
   }
-  UNUSED_VARS_NDEBUG(init_result);
-  BLI_assert(init_result);
+  if (!init_result) {
+    delete handle.texture;
+    this->reset(true);
+    GPU_finish();
+    handle.texture = GPUBackend::get()->texture_alloc(name_str.c_str());
+    handle.texture->usage_set(usage);
+    switch (type) {
+      case GPU_TEXTURE_1D:
+      case GPU_TEXTURE_1D_ARRAY:
+        init_result = handle.texture->init_1D(extent.x, extent.y, mip_len, format);
+        break;
+      case GPU_TEXTURE_2D:
+      case GPU_TEXTURE_2D_ARRAY:
+        init_result = handle.texture->init_2D(extent.x, extent.y, extent.z, mip_len, format);
+        break;
+      case GPU_TEXTURE_3D:
+        init_result = handle.texture->init_3D(extent.x, extent.y, extent.z, mip_len, format);
+        break;
+      case GPU_TEXTURE_CUBE:
+      case GPU_TEXTURE_CUBE_ARRAY:
+        init_result = handle.texture->init_cubemap(extent.x, extent.y, mip_len, format);
+        break;
+      default:
+        break;
+    }
+    if (!init_result) {
+      delete handle.texture;
+      return nullptr;
+    }
+  }
 
   acquired_.add(handle);
   return handle.texture;

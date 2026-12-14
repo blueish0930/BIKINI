@@ -623,8 +623,11 @@ class ReactionDiffusionZoneOutputOperation : public NodeOperation {
     Result &out_a = this->get_result("A");
     Result &out_b = this->get_result("B");
 
-    if (sim_zone::should_hold_solved_frame(
-            session_uid, output_id, frame, this->context().get_scene()))
+    if (sim_zone::should_hold_solved_frame(session_uid,
+                                           output_id,
+                                           frame,
+                                           this->context().get_scene(),
+                                           this->context().get_compositing_domain().data_size))
     {
       const sim_zone::SimZoneCache *c = sim_zone::lookup_cache_ptr(session_uid, output_id);
       auto has_fb = [&](const char *id) {

@@ -24,6 +24,7 @@
 #include "DNA_node_types.h"
 #include "DNA_node_tree_interface_types.h"
 #include "DNA_object_types.h"
+#include "DNA_volume_types.h"
 
 #include "BKE_attribute.hh"
 #include "BKE_attribute_math.hh"
@@ -1267,6 +1268,11 @@ bke::GeometrySet extract_object_geometry_set(const Object &object,
   else if (eval_ob->type == OB_POINTCLOUD && eval_ob->data) {
     geometry = bke::GeometrySet::from_pointcloud(
         const_cast<PointCloud *>(id_cast<const PointCloud *>(eval_ob->data)),
+        bke::GeometryOwnershipType::ReadOnly);
+  }
+  else if (eval_ob->type == OB_VOLUME && eval_ob->data) {
+    geometry = bke::GeometrySet::from_volume(
+        const_cast<Volume *>(id_cast<const Volume *>(eval_ob->data)),
         bke::GeometryOwnershipType::ReadOnly);
   }
 

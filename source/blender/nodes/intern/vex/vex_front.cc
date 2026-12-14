@@ -3129,6 +3129,8 @@ struct Compiler {
       m.add("dot", int(Builtin::Dot));
       m.add("cross", int(Builtin::Cross));
       m.add("normalize", int(Builtin::Normalize));
+      m.add("reflect", int(Builtin::Reflect));
+      m.add("refract", int(Builtin::Refract));
       m.add("radians", int(Builtin::Radians));
       m.add("degrees", int(Builtin::Degrees));
       m.add("sign", int(Builtin::Sign));
@@ -4503,6 +4505,7 @@ Type Compiler::compile_expr(Expr *e, const bool as_stmt, const Type hint)
           case Builtin::Distance:
           case Builtin::Dot:
           case Builtin::Cross:
+          case Builtin::Reflect:
             min_args = max_args = 2;
             break;
           case Builtin::Min:
@@ -4511,6 +4514,7 @@ Type Compiler::compile_expr(Expr *e, const bool as_stmt, const Type hint)
             max_args = 2;
             break;
           case Builtin::Mix:
+          case Builtin::Refract:
             min_args = max_args = 3;
             break;
           case Builtin::Clamp:
@@ -5127,6 +5131,12 @@ Type Compiler::compile_expr(Expr *e, const bool as_stmt, const Type hint)
             e->type = Type::Vector;
           }
           break;
+        case Builtin::Reflect:
+        case Builtin::Refract: {
+          Type vt = dominant_vec_type(expr_arg_type(e, 0), expr_arg_type(e, 1));
+          e->type = (vt != Type::Void) ? vt : Type::Vector;
+          break;
+        }
         case Builtin::Set: {
           Vector<Type, 4> arg_types;
           for (Expr *arg : e->args) {
@@ -6656,7 +6666,7 @@ static bool gpu_builtin_ok(const StringRef name)
       "sin",     "cos",        "tan",      "asin",     "acos",     "atan",     "atan2",
       "abs",     "floor",      "ceil",     "round",    "trunc",    "sqrt",     "exp",
       "log",     "pow",        "min",      "max",      "clamp",    "length",   "distance",
-      "dot",     "cross",      "normalize","radians",  "degrees",  "sign",     "frac",
+      "dot",     "cross",      "normalize","reflect",  "refract",  "radians",  "degrees",  "sign",     "frac",
       "fract",   "mix",     "lerp",       "map",      "smooth",   "smoothstep", "noise",    "hash",
       "ddx",     "ddy",        "fwidth",   "dFdx",     "dFdy",
       "hsvtorgb", "rgbtohsv",
@@ -9071,6 +9081,30 @@ static void gpu_emit_program(const Vector<Stmt *> &stmts,
           }
           r.s = "dot(" + cast_to(a0, vt) + ", " + cast_to(a1, vt) + ")";
           r.type = Type::Float;
+          return r;
+        }
+        if (fn == "reflect") {
+          const GpuVal a0 = arg(0);
+          const GpuVal a1 = arg(1);
+          Type vt = dominant_vec_type(a0.type, a1.type);
+          if (vt == Type::Void) {
+            vt = Type::Vector;
+          }
+          r.s = "reflect(" + cast_to(a0, vt) + ", " + cast_to(a1, vt) + ")";
+          r.type = vt;
+          return r;
+        }
+        if (fn == "refract") {
+          const GpuVal a0 = arg(0);
+          const GpuVal a1 = arg(1);
+          const GpuVal a2 = arg(2);
+          Type vt = dominant_vec_type(a0.type, a1.type);
+          if (vt == Type::Void) {
+            vt = Type::Vector;
+          }
+          r.s = "refract(" + cast_to(a0, vt) + ", " + cast_to(a1, vt) + ", " +
+                cast_to(a2, Type::Float) + ")";
+          r.type = vt;
           return r;
         }
         if (fn == "distance") {

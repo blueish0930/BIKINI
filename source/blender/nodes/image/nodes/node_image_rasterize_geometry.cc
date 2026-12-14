@@ -484,11 +484,21 @@ struct RasterBuffers {
 
   int64_t idx(int x, int y) const { return int64_t(y) * int64_t(size.x) + int64_t(x); }
 
+  bool additive = false;
+
   void write(int x, int y, float z, const float3 &pos, const float3 &nor,
              const Span<float4> av)
   {
     if (x < 0 || y < 0 || x >= size.x || y >= size.y) { return; }
     const int64_t i = idx(x, y);
+    if (additive) {
+      if (z < 0.0f) { return; }
+      position[i] += pos;
+      normal[i] += math::normalize(nor);
+      alpha[i] += 1.0f;
+      for (int a = 0; a < av.size(); a++) { attrs[a][i] += av[a]; }
+      return;
+    }
     if (z < 0.0f || !(z < depth[i])) { return; }
     depth[i] = z;
     position[i] = pos;
@@ -1661,6 +1671,7 @@ class RasterizeGeometryOperation : public NodeOperation {
     const Object *camera_ob = setup.camera;
     const FaceCullMode face_cull = FaceCullMode(int(setup.face_cull));
     const DepthMode depth_mode = DepthMode(int(setup.depth_mode));
+    const RasterizeBlendMode blend_mode = setup.blend_mode;
 
     const Mesh *mesh = imported ? imported->get_mesh() : nullptr;
     const float4x4 object_to_world = float4x4::identity();
@@ -1701,6 +1712,7 @@ class RasterizeGeometryOperation : public NodeOperation {
                               false,
                               face_cull,
                               depth_mode,
+                              blend_mode,
                               res,
                               attr_names))
         {
@@ -1717,6 +1729,7 @@ class RasterizeGeometryOperation : public NodeOperation {
                       plane_dir,
                       plane_size,
                       uv_map,
+                      blend_mode,
                       res,
                       attr_names);
   }
@@ -1815,6 +1828,7 @@ class RasterizeGeometryOperation : public NodeOperation {
                    const bool auto_normals,
                    const FaceCullMode face_cull,
                    const DepthMode depth_mode,
+                   const RasterizeBlendMode blend_mode,
                    const int2 res,
                    const Span<std::string> attr_names)
   {
@@ -1926,6 +1940,7 @@ class RasterizeGeometryOperation : public NodeOperation {
     uint64_t gkey = get_default_hash(mesh_hash, int(mode), res.x, res.y);
     gkey = get_default_hash(gkey, flatten_uv_z, int(up_axis), int(fit_mode));
     gkey = get_default_hash(gkey, auto_normals, int(face_cull), int(depth_mode));
+    gkey = get_default_hash(gkey, int(blend_mode));
     gkey = get_default_hash(gkey, uv_map, clip_behind_plane);
     for (int col = 0; col < 4; col++) {
       gkey = get_default_hash(gkey,
@@ -2038,11 +2053,15 @@ class RasterizeGeometryOperation : public NodeOperation {
       const GPUFaceCullTest prev_cull = GPU_face_culling_get();
       const GPUBlend prev_blend = GPU_blend_get();
 
+      const bool is_additive = (blend_mode == RasterizeBlendMode::Additive);
       const GPUFaceCullTest hw_cull = (face_cull == FaceCullMode::Back) ? GPU_CULL_BACK :
                                       (face_cull == FaceCullMode::Front) ? GPU_CULL_FRONT :
                                                                            GPU_CULL_NONE;
-      const GPUDepthTest pass0_depth = (depth_mode == DepthMode::Farthest) ? GPU_DEPTH_GREATER_EQUAL :
-                                                                             GPU_DEPTH_LESS_EQUAL;
+      const GPUDepthTest pass0_depth = is_additive ? GPU_DEPTH_NONE :
+                                       (depth_mode == DepthMode::Farthest) ?
+                                                     GPU_DEPTH_GREATER_EQUAL :
+                                                     GPU_DEPTH_LESS_EQUAL;
+      const GPUBlend hw_blend = is_additive ? GPU_BLEND_ADDITIVE_PREMULT : GPU_BLEND_NONE;
       const float depth_clear = (depth_mode == DepthMode::Farthest) ? 0.0f : 1.0f;
 
       /* --- Pass 0: Depth + Position + Normal + R-channel Alpha + first 4 attributes --- */
@@ -2083,8 +2102,9 @@ class RasterizeGeometryOperation : public NodeOperation {
         GPU_framebuffer_clear_color_depth(fb, double4(0.0, 0.0, 0.0, 0.0), depth_clear);
 
         GPU_depth_test(pass0_depth);
+        GPU_depth_mask(!is_additive);
         GPU_face_culling(hw_cull);
-        GPU_blend(GPU_BLEND_NONE);
+        GPU_blend(hw_blend);
 
         GPU_shader_bind(shader);
         GPU_batch_set_shader(batch, shader);
@@ -2143,10 +2163,10 @@ class RasterizeGeometryOperation : public NodeOperation {
             /* Clear ONLY color attachments; preserve Pass 0 depth buffer! */
             GPU_framebuffer_clear_color(fb, double4(0.0, 0.0, 0.0, 0.0));
 
-            GPU_depth_test(GPU_DEPTH_EQUAL);
+            GPU_depth_test(is_additive ? GPU_DEPTH_NONE : GPU_DEPTH_EQUAL);
             GPU_depth_mask(false);
             GPU_face_culling(hw_cull);
-            GPU_blend(GPU_BLEND_NONE);
+            GPU_blend(hw_blend);
 
             GPU_shader_bind(attr_shader);
             GPU_batch_set_shader(batch, attr_shader);
@@ -2344,29 +2364,32 @@ class RasterizeGeometryOperation : public NodeOperation {
                    const float3 plane_dir,
                    float plane_size,
                    const StringRef uv_map,
+                   const RasterizeBlendMode blend_mode,
                    const int2 res,
                    const Span<std::string> attr_names)
   {
     const bool need_bundle = this->should_compute_out("Attributes");
     const Vector<std::string> active_attrs = this->requested_attributes(attr_names, need_bundle);
 
-    const uint64_t cache_key = rasterize_cache_key(object,
-                                                   mesh,
-                                                   object_to_world,
-                                                   dg,
-                                                   mode,
-                                                   plane_pos,
-                                                   plane_dir,
-                                                   plane_size,
-                                                   uv_map,
-                                                   res,
-                                                   active_attrs);
+    const uint64_t cache_key = get_default_hash(rasterize_cache_key(object,
+                                                                    mesh,
+                                                                    object_to_world,
+                                                                    dg,
+                                                                    mode,
+                                                                    plane_pos,
+                                                                    plane_dir,
+                                                                    plane_size,
+                                                                    uv_map,
+                                                                    res,
+                                                                    active_attrs),
+                                                int(blend_mode));
     RasterizeResultCache &r_cache = rasterize_result_caches().lookup_or_add_default(
         this->node().identifier);
 
     const bool cache_hit = (r_cache.key == cache_key && r_cache.buf.size == res &&
                             !r_cache.buf.alpha.is_empty());
     if (!cache_hit) {
+      r_cache.buf.additive = (blend_mode == RasterizeBlendMode::Additive);
       rasterize_geometry(mesh,
                          object_to_world,
                          mode,

@@ -1457,14 +1457,41 @@ class NODE_MT_gn_bikini_simulation_flip_base(node_add_menu.NodeMenu):
 
     def draw(self, _context):
         layout = self.layout
-        self.node_operator(layout, "GeometryNodeFlipContainer")
+        self.node_operator(layout, "GeometryNodeFlipDomain")
         self.node_operator(layout, "GeometryNodeFlipSource")
-        self.node_operator(layout, "GeometryNodeFlipBoundary")
+        self.node_operator(layout, "GeometryNodeFlipForce")
+        layout.separator()
+        self.node_operator(layout, "GeometryNodeFlipViscosity")
+        self.node_operator(layout, "GeometryNodeFlipSurfaceTension")
+        self.node_operator(layout, "GeometryNodeFlipParticleControl")
+        layout.separator()
         self.node_operator(layout, "GeometryNodeFlipCollide")
         layout.separator()
         self.node_operator(layout, "GeometryNodeFlipSolver")
         layout.separator()
+        self.node_operator(layout, "GeometryNodeFlipExtractFluid")
         self.node_operator(layout, "GeometryNodeFlipSurface")
+        layout.separator()
+        self.node_operator(layout, "GeometryNodeFlipBoundary")
+        self.node_operator(layout, "NodeJoinBundle")
+        self.draw_assets_for_catalog(layout, self.menu_path)
+
+
+class NODE_MT_gn_bikini_simulation_pyro_base(node_add_menu.NodeMenu):
+    bl_label = "Pyro"
+    menu_path = "Bikini/Simulation/Pyro"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.node_operator(layout, "GeometryNodePyroDomain")
+        self.node_operator(layout, "GeometryNodePyroSource")
+        self.node_operator(layout, "GeometryNodePyroCombustion")
+        self.node_operator(layout, "GeometryNodePyroShaping")
+        self.node_operator(layout, "GeometryNodePyroCollider")
+        self.node_operator(layout, "GeometryNodePyroSolver")
+        self.node_operator(layout, "GeometryNodePyroExtractVolume")
+        layout.separator()
+        self.node_operator(layout, "NodeJoinBundle")
         self.draw_assets_for_catalog(layout, self.menu_path)
 
 
@@ -1477,7 +1504,9 @@ class NODE_MT_gn_bikini_simulation_base(node_add_menu.NodeMenu):
         self.node_operator(layout, "GeometryNodeTimeShift")
         layout.separator()
         self.draw_menu(layout, path="Bikini/Simulation/FLIP")
+        self.draw_menu(layout, path="Bikini/Simulation/Pyro")
         self.node_operator(layout, "GeometryNodeFlipSolver")
+        self.node_operator(layout, "GeometryNodePyroSolver")
         self.node_operator(layout, "GeometryNodeMakeItStand")
         self.node_operator(layout, "GeometryNodeRestingBodies")
         self.draw_assets_for_catalog(layout, self.menu_path)
@@ -2001,6 +2030,7 @@ add_menus = {
     "NODE_MT_geometry_node_bikini_mesh_operations": NODE_MT_gn_bikini_mesh_operations_base,
     "NODE_MT_geometry_node_bikini_simulation": NODE_MT_gn_bikini_simulation_base,
     "NODE_MT_geometry_node_bikini_simulation_flip": NODE_MT_gn_bikini_simulation_flip_base,
+    "NODE_MT_geometry_node_bikini_simulation_pyro": NODE_MT_gn_bikini_simulation_pyro_base,
     "NODE_MT_geometry_node_bikini_utilities": NODE_MT_gn_bikini_utilities_base,
     "NODE_MT_geometry_node_bikini_utilities_field": NODE_MT_gn_bikini_utilities_field_base,
     "NODE_MT_geometry_node_bikini_utilities_vector": NODE_MT_gn_bikini_utilities_vector_base,
@@ -2119,6 +2149,7 @@ swap_menus = {
     "NODE_MT_geometry_node_bikini_mesh_operations_swap": NODE_MT_gn_bikini_mesh_operations_base,
     "NODE_MT_geometry_node_bikini_simulation_swap": NODE_MT_gn_bikini_simulation_base,
     "NODE_MT_geometry_node_bikini_simulation_flip_swap": NODE_MT_gn_bikini_simulation_flip_base,
+    "NODE_MT_geometry_node_bikini_simulation_pyro_swap": NODE_MT_gn_bikini_simulation_pyro_base,
     "NODE_MT_geometry_node_bikini_utilities_swap": NODE_MT_gn_bikini_utilities_base,
     "NODE_MT_geometry_node_bikini_utilities_field_swap": NODE_MT_gn_bikini_utilities_field_base,
     "NODE_MT_geometry_node_bikini_utilities_vector_swap": NODE_MT_gn_bikini_utilities_vector_base,

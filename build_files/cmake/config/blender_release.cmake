@@ -112,6 +112,11 @@ if(NOT APPLE)
     set(CYCLES_CUDA_BINARIES_ARCH   sm_121 compute_75 CACHE STRING "" FORCE)
   else()
     if(WIN32)
+      # Discard a previous local single-GPU build's architecture selection.
+      # The top-level CMakeLists.txt supplies the complete Windows x64 list.
+      unset(CYCLES_CUDA_BINARIES_ARCH CACHE)
+      set(WITH_CYCLES_DEVICE_CUDA       ON CACHE BOOL "" FORCE)
+      set(WITH_CYCLES_CUDA_BUILD_SERIAL ON CACHE BOOL "" FORCE)
       set(WITH_TBB_MALLOC_PROXY     ON  CACHE BOOL "" FORCE)
     endif()
     set(WITH_CYCLES_DEVICE_HIPRT    ON  CACHE BOOL "" FORCE)

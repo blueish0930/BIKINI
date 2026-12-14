@@ -6,25 +6,122 @@
 
 COMPUTE_SHADER_CREATE_INFO(compositor_pyro3d_mg_restrict)
 
+bool is_open_buf(int3 c, int3 size, int obmask)
+{
+  return obmask != 0 &&
+         (((obmask & 1) != 0 && c.x == size.x - 1) || ((obmask & 2) != 0 && c.y == size.y - 1) ||
+          ((obmask & 4) != 0 && c.z == size.z - 1) || ((obmask & 8) != 0 && c.x == 0) ||
+          ((obmask & 16) != 0 && c.y == 0) || ((obmask & 32) != 0 && c.z == 0));
+}
+
 void main()
 {
   int3 texel = int3(gl_GlobalInvocationID.xyz);
-  int3 size_c = imageSize(coarse_img);
-  if (any(greaterThanEqual(texel, size_c))) {
+  int3 coarse_sz = imageSize(coarse_img);
+  if (any(greaterThanEqual(texel, coarse_sz))) {
     return;
   }
 
-  int3 size_f = textureSize(fine_tx, 0);
-  int3 base = texel * 2;
-  float acc = 0.0f;
-  for (int dz = 0; dz < 2; dz++) {
-    for (int dy = 0; dy < 2; dy++) {
-      for (int dx = 0; dx < 2; dx++) {
-        int3 fc = clamp(base + int3(dx, dy, dz), int3(0), size_f - 1);
-        acc += texelFetch(fine_tx, fc, 0).x;
+  if (coarse_gv > 0 && texel.y < coarse_gv) {
+    imageStore(coarse_img, texel, float4(0.0f));
+    return;
+  }
+
+  int3 fine_sz = textureSize(fine_tx, 0);
+  /* Exact transpose R = P^T of Dirichlet-aware clamped cell-centered trilinear prolongation
+   * (handles even/odd dimensions, solid ground floor, open-buffer cells, and 0.5 scaling). */
+  bool open_neg_x = (boundary_mode == 0 || (wall_mask & 1) == 0);
+  bool open_pos_x = (boundary_mode == 0 || (wall_mask & 2) == 0);
+  bool open_neg_y = (ground_voxels <= 0) && (boundary_mode == 0 || (wall_mask & 4) == 0);
+  bool open_pos_y = (boundary_mode == 0 || (wall_mask & 8) == 0);
+  bool open_neg_z = (boundary_mode == 0 || (wall_mask & 16) == 0);
+  bool open_pos_z = (boundary_mode == 0 || (wall_mask & 32) == 0);
+
+  int nx_b = ((open_buf_mask & 8) != 0) ? 1 : 0;
+  int px_b = ((open_buf_mask & 1) != 0) ? (fine_sz.x - 2) : (fine_sz.x - 1);
+  int ny_b = ((open_buf_mask & 16) != 0) ? 1 : 0;
+  int py_b = ((open_buf_mask & 2) != 0) ? (fine_sz.y - 2) : (fine_sz.y - 1);
+  int nz_b = ((open_buf_mask & 32) != 0) ? 1 : 0;
+  int pz_b = ((open_buf_mask & 4) != 0) ? (fine_sz.z - 2) : (fine_sz.z - 1);
+  int fy_min = max(ground_voxels, 0);
+
+  float w1d[4];
+  w1d[0] = 0.25f;
+  w1d[1] = 0.75f;
+  w1d[2] = 0.75f;
+  w1d[3] = 0.25f;
+
+  float sum_v = 0.0f;
+  for (int dk = 0; dk < 4; dk++) {
+    int dz = dk - 1;
+    int fz = texel.z * 2 + dz;
+    if (fz < 0 || fz >= fine_sz.z ||
+        ((open_buf_mask & 4) != 0 && fz == fine_sz.z - 1) ||
+        ((open_buf_mask & 32) != 0 && fz == 0))
+    {
+      continue;
+    }
+    float wz = w1d[dk];
+    if (dz == 0 && texel.z == 0) {
+      wz = 1.0f;
+    }
+    else if (dz == 1 && texel.z == coarse_sz.z - 1) {
+      wz = 1.0f;
+    }
+    if (fz == nz_b && open_neg_z) {
+      wz *= 0.5f;
+    }
+    if (fz == pz_b && open_pos_z) {
+      wz *= 0.5f;
+    }
+    for (int dj = 0; dj < 4; dj++) {
+      int dy = dj - 1;
+      int fy = texel.y * 2 + dy;
+      if (fy < fy_min || fy >= fine_sz.y ||
+          ((open_buf_mask & 2) != 0 && fy == fine_sz.y - 1) ||
+          ((open_buf_mask & 16) != 0 && fy == 0))
+      {
+        continue;
+      }
+      float wy = w1d[dj];
+      if (dy == 0 && texel.y == coarse_gv) {
+        wy = 1.0f;
+      }
+      else if (dy == 1 && texel.y == coarse_sz.y - 1) {
+        wy = 1.0f;
+      }
+      if (fy == ny_b && open_neg_y) {
+        wy *= 0.5f;
+      }
+      if (fy == py_b && open_pos_y) {
+        wy *= 0.5f;
+      }
+      for (int di = 0; di < 4; di++) {
+        int dx = di - 1;
+        int fx = texel.x * 2 + dx;
+        if (fx < 0 || fx >= fine_sz.x ||
+            ((open_buf_mask & 1) != 0 && fx == fine_sz.x - 1) ||
+            ((open_buf_mask & 8) != 0 && fx == 0))
+        {
+          continue;
+        }
+        float wx = w1d[di];
+        if (dx == 0 && texel.x == 0) {
+          wx = 1.0f;
+        }
+        else if (dx == 1 && texel.x == coarse_sz.x - 1) {
+          wx = 1.0f;
+        }
+        if (fx == nx_b && open_neg_x) {
+          wx *= 0.5f;
+        }
+        if (fx == px_b && open_pos_x) {
+          wx *= 0.5f;
+        }
+        sum_v += (wx * wy * wz) * texelFetch(fine_tx, int3(fx, fy, fz), 0).x;
       }
     }
   }
-  float res = (acc * 0.125f) * rhs_scale;
-  imageStore(coarse_img, texel, float4(res, 0.0f, 0.0f, 1.0f));
+
+  imageStore(coarse_img, texel, float4(sum_v * rhs_scale, 0.0f, 0.0f, 1.0f));
 }

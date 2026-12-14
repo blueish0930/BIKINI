@@ -517,6 +517,17 @@ static void wm_gpu_backend_override_from_userdef()
     return;
   }
 
+#if defined(_WIN32) && defined(WITH_OPENGL_BACKEND) && defined(WITH_VULKAN_BACKEND)
+  /* Some NVIDIA Windows drivers crash inside vkCreateDevice when CUDA is
+   * explicitly hidden. Keep this session-only and honor command line overrides. */
+  if (U.gpu_backend == GPU_BACKEND_VULKAN) {
+    const char *visible = BLI_getenv("CUDA_VISIBLE_DEVICES");
+    if (visible && STREQ(visible, "-1")) {
+      GPU_backend_type_selection_set_override(GPU_BACKEND_OPENGL);
+      return;
+    }
+  }
+#endif
   GPU_backend_type_selection_set_override(GPUBackendType(U.gpu_backend));
 }
 
@@ -864,6 +875,7 @@ static void wm_file_read_post(bContext *C,
 
 static void wm_read_callback_pre_wrapper(bContext *C, const char *filepath)
 {
+  WM_flip_session_caches_free();
   Main *bmain = CTX_data_main(C);
   /* NOTE: either #BKE_CB_EVT_LOAD_POST or #BKE_CB_EVT_LOAD_POST_FAIL must run.
    * Runs at the end of this function, don't return beforehand. */

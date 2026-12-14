@@ -949,12 +949,12 @@ static void resolution_declare(NodeDeclarationBuilder &b)
       .structure_type(StructureType::Dynamic)
       .description("Input image to resize or zero-pad");
   b.add_input<decl::Int>("Width"_ustr)
-      .default_value(256)
+      .default_value(512)
       .min(1)
       .max(16384)
       .description("Target raster width in pixels");
   b.add_input<decl::Int>("Height"_ustr)
-      .default_value(256)
+      .default_value(512)
       .min(1)
       .max(16384)
       .description("Target raster height in pixels");

@@ -120,7 +120,7 @@ struct FlipSourceParams {
   float oversampling = 1.0f;
   float surface_oversampling = 1.5f;
   float oversampling_band = 1.0f;
-  bool narrow_band_shell = true;
+  bool narrow_band_shell = false;
   float narrow_band_width = 3.0f;
   uint32_t seed = 0;
 
@@ -199,7 +199,7 @@ struct FlipSurfaceMeshParams {
   bool preserve_bubbles = false;
 
   /* Level-set smoothing & morphological filtering. */
-  bool enable_filtering = true;
+  bool enable_filtering = false;
   float dilate = 2.0f;
   int mean_curvature_iterations = 2;
   float erode = 2.0f;
@@ -224,6 +224,11 @@ struct FlipSurfaceMeshParams {
   std::string attribute_names = "velocity vorticity age viscosity rest rest2";
   float transfer_radius_scale = 2.0f;
   int max_samples = 10;
+  bool use_gpu = true;
+  bool smooth_shading = true;
+  int gpu_surface_smooth = 1;
+  /** Optional GPU-resident fluid snapshot + fence allowing zero-D2H/H2D meshing. */
+  std::shared_ptr<const FlipResidentFluidHandle> resident_handle;
 };
 
 /**
@@ -258,6 +263,14 @@ bool flip_merge_boundary_volumes(const FlipBoundaryParams &params,
                                  std::string &r_error);
 
 /**
+ * Combine and strength-scale one or more external Force Volumes (`force` / `vel` VDB grids)
+ * into `dst_volume` as a single scaled `force` Vec3SGrid.
+ */
+bool flip_combine_force_volumes(Span<const Volume *> src_volumes,
+                                Span<float> strengths,
+                                Volume &dst_volume);
+
+/**
  * Rasterize/merge a `FLIP Collide` object (`collision` SDF + `collisionvel` VDB and/or
  * attribute-tagged `Surface Collide` triangle mesh) onto Stream 2 `io_collisions_stream`.
  */
@@ -277,6 +290,7 @@ bool flip_reconstruct_particle_surface(const FlipSurfaceMeshParams &params,
                                        const Volume *domain_volume,
                                        const Volume *collision_volume,
                                        bke::GeometrySet &r_surface_output,
-                                       std::string &r_error);
+                                       std::string &r_error,
+                                       const bke::GeometrySet *collider_meshes = nullptr);
 
 }  // namespace blender::geometry

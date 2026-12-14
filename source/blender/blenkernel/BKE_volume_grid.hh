@@ -42,6 +42,24 @@ struct LazyLoadedGrid {
   ImplicitSharingPtr<> tree_sharing_info;
 };
 
+struct VolumeGpuDisplayDesc {
+  int resolution[3] = {0, 0, 0};
+  int channels = 1;
+  float texture_to_object[4][4] = {};
+  float bounds_min[3] = {0.0f, 0.0f, 0.0f};
+  float bounds_max[3] = {0.0f, 0.0f, 0.0f};
+  uint64_t snapshot_id = 0;
+  bool is_empty = false;
+};
+
+class VolumeGpuDisplaySource {
+ public:
+  virtual ~VolumeGpuDisplaySource() = default;
+  virtual bool get_desc(VolumeGpuDisplayDesc &r_desc) const = 0;
+  virtual bool copy_to_gl_pbo(int64_t gl_pbo_handle, size_t byte_size) const = 0;
+  virtual bool copy_to_mapped_pbo(void *mapped_ptr, size_t byte_size) const = 0;
+};
+
 /**
  * Main volume grid data structure. It wraps an OpenVDB grid and adds some features on top of it.
  *
@@ -138,6 +156,9 @@ class VolumeGridData : public ImplicitSharingMixin {
    * much boilerplate.
    */
   std::shared_ptr<AccessToken> tree_access_token_;
+
+  /** Optional GPU-resident display handle so viewport display bypasses CPU OpenVDB materialization. */
+  mutable std::shared_ptr<const VolumeGpuDisplaySource> gpu_display_source_;
 
   friend class VolumeTreeAccessToken;
 
@@ -266,6 +287,9 @@ class VolumeGridData : public ImplicitSharingMixin {
   bool is_reloadable() const;
 
   void tag_tree_modified() const;
+
+  void set_gpu_display_source(std::shared_ptr<const VolumeGpuDisplaySource> source) const;
+  std::shared_ptr<const VolumeGpuDisplaySource> gpu_display_source() const;
 
   int64_t active_voxels() const;
   int64_t active_leaf_voxels() const;

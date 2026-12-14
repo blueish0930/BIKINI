@@ -11,6 +11,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 
 #include "BLI_math_vector_types.hh"
@@ -19,8 +20,13 @@
 
 namespace blender {
 struct Mesh;
+struct PointCloud;
 struct Volume;
 }  // namespace blender
+
+namespace blender::geometry::cuda {
+struct FlipCudaResidentFluidHandle;
+}  // namespace blender::geometry::cuda
 
 namespace blender::geometry {
 
@@ -234,7 +240,7 @@ struct FlipSolverSettings {
   bool varying_density = false;
   int pressure_max_iterations = 500;
   float pressure_tolerance = 1.0e-5f;
-  bool use_multigrid_preconditioner = false;
+  bool use_multigrid_preconditioner = true;
   bool warm_start_pressure = true;
   bool wall_separation = true;
   float surface_extrapolation = 0.5f;
@@ -247,7 +253,7 @@ struct FlipSolverSettings {
   /* Variational Viscosity & Wall Slip. */
   float viscosity = 0.0f;
   bool varying_viscosity = false;
-  bool pre_project_viscosity = true;
+  bool pre_project_viscosity = false;
   int viscosity_max_iterations = 200;
   float viscosity_tolerance = 1.0e-5f;
   bool enable_slip = false;
@@ -290,9 +296,27 @@ struct FlipSolverSettings {
   bool output_surface_vdb = false;
   bool output_velocity_vdb = false;
   bool output_pressure_vdb = false;
-  bool use_gpu = false;
+  bool use_gpu = true;
   int max_particles_cap = 25000000;
   uint32_t random_seed = 0;
+
+  /* Persistent cross-frame cache metadata (runtime only, excluded from physics cache key). */
+  uint64_t solver_cache_key = 0;
+  uint64_t eval_instance_key = 0;
+  float sim_frame = 0.0f;
+  bool use_persistent_cache = true;
+  /**
+   * When false (default in persistent VRAM mode), keep internal solver channels
+   * (`apic_cx/cy/cz`, `rest`, `underresolved`, `ballistic`, `divergence`) resident in CUDA VRAM
+   * without downloading them to the host every frame.
+   */
+  bool export_internal_attributes = false;
+  /**
+   * When false (e.g. Solver feeds only GPU `FLIP Surface` with no CPU geometry/bake consumer),
+   * skip downloading particles to host / building a CPU `PointCloud` altogether.
+   */
+  bool export_cpu_pointcloud = true;
+  bool export_source_indices = false;
 
   float effective_cell_size() const
   {
@@ -348,6 +372,8 @@ struct FlipParticleData {
   Vector<float> ballistics;
   Vector<float3> rest;
   Vector<float3> rest2;
+  /** Input-only external per-particle acceleration (`m/s^2`, not exported/cached). */
+  Vector<float3> custom_forces;
 
   /** Optional user-declared Narrow-Band attribute-field paired channels. */
   Vector<FlipCustomFloatChannel> paired_float_channels;
@@ -359,6 +385,13 @@ struct FlipParticleData {
   float rest_ratio = 0.0f;
   float rest2_ratio = 0.5f;
   bool initialized = false;
+
+  /**
+   * Immutable CoW CUDA VRAM snapshot + fence carried across Simulation Zone and into
+   * GPU consumers without rebuilding host PointClouds/OpenVDB grids.
+   */
+  std::shared_ptr<const cuda::FlipCudaResidentFluidHandle> resident_handle;
+  bool input_pc_matches_resident = false;
 };
 
 struct FlipPerformanceStats {
@@ -429,6 +462,7 @@ struct FlipSolverStats {
   bool gpu_used = false;
   bool gpu_fallback = false;
   bool viscosity_breakdown = false;
+  std::shared_ptr<const cuda::FlipCudaResidentFluidHandle> resident_handle;
 
   int grid_x = 0;
   int grid_y = 0;
@@ -469,5 +503,93 @@ bool flip_solver_step(const FlipSolverSettings &settings,
                       const FlipColliderInput *collider,
                       FlipSolverStats *stats,
                       std::string &r_error);
+
+/** Free all cross-frame persistent GPU/CPU FLIP solver caches before GPU/process shutdown. */
+void flip_solver_free_session_caches();
+
+using FlipResidentFluidHandle = cuda::FlipCudaResidentFluidHandle;
+
+struct FlipResidentFluidInfo {
+  int32_t device_id = 0;
+  uint64_t solver_cache_key = 0;
+  uint64_t eval_instance_key = 0;
+  int32_t sim_frame = 0;
+  uint64_t version = 0;
+  int32_t particle_count = 0;
+  int64_t next_id = 0;
+  float max_particle_radius = 0.0f;
+  float rest_ratio = 0.0f;
+  float rest2_ratio = 0.5f;
+  bool has_custom_radius = false;
+  bool has_velocity = true;
+  bool has_apic = false;
+  bool has_vorticity = false;
+  bool has_viscosity = false;
+  bool has_density = false;
+  bool has_divergence = false;
+  bool has_droplet = false;
+  bool has_underresolved = false;
+  bool has_ballistic = false;
+  bool has_age_life = false;
+  bool has_rest = false;
+  bool has_rest2 = false;
+  bool has_nb_surface = false;
+  bool has_nb_velocity = false;
+  float dx = 0.05f;
+  float3 origin = float3(0.0f);
+  float3 domain_min = float3(0.0f);
+  float3 domain_max = float3(0.0f);
+  float nb_bg = 0.15f;
+  int32_t nb_num_tiles = 0;
+
+  const void *pc_ptr = nullptr;
+  const void *pos_sharing = nullptr;
+  uint64_t pos_version = 0;
+  const void *vel_sharing = nullptr;
+  uint64_t vel_version = 0;
+  const void *rad_sharing = nullptr;
+  uint64_t rad_version = 0;
+  const void *id_sharing = nullptr;
+  uint64_t id_version = 0;
+  size_t custom_float_count = 0;
+  size_t custom_vec3_count = 0;
+};
+
+FlipResidentFluidInfo flip_resident_fluid_get_info(const FlipResidentFluidHandle &handle);
+
+void flip_resident_fluid_record_pc_tokens(const FlipResidentFluidHandle &handle,
+                                          const void *pc_ptr,
+                                          const void *pos_sharing,
+                                          uint64_t pos_version,
+                                          const void *vel_sharing,
+                                          uint64_t vel_version,
+                                          const void *rad_sharing,
+                                          uint64_t rad_version,
+                                          const void *id_sharing,
+                                          uint64_t id_version,
+                                          size_t custom_float_count,
+                                          size_t custom_vec3_count);
+
+bool flip_resident_fluid_materialize_particles(const FlipResidentFluidHandle &handle,
+                                               bool include_internal_attrs,
+                                               FlipParticleData &r_particles,
+                                               std::string &r_error);
+
+bool flip_resident_fluid_materialize_point_attr_float(const FlipResidentFluidHandle &handle,
+                                                      const char *attr_name,
+                                                      Vector<float> &r_out,
+                                                      std::string &r_error);
+
+bool flip_resident_fluid_materialize_point_attr_vec3(const FlipResidentFluidHandle &handle,
+                                                     const char *attr_name,
+                                                     Vector<float3> &r_out,
+                                                     std::string &r_error);
+
+bool flip_resident_fluid_materialize_volume(const FlipResidentFluidHandle &handle,
+                                            Volume *output_volume,
+                                            bool want_surface,
+                                            bool want_vel,
+                                            bool want_pressure,
+                                            std::string &r_error);
 
 }  // namespace blender::geometry

@@ -134,6 +134,30 @@ static bool has_file_output_recursive(const bNodeTree &node_group)
   return false;
 }
 
+static bool has_cache_bake_target_recursive(const bNodeTree &node_group)
+{
+  if (!image_process_cache_bake_active()) {
+    return false;
+  }
+  node_group.ensure_topology_cache();
+  if (node_group.id.session_uid == image_process_cache_bake_tree_session_uid()) {
+    const int target_id = image_process_cache_bake_node_identifier();
+    for (const bNode *node : node_group.nodes_by_type("ImageNodeCache"_ustr)) {
+      if (!node->is_muted() && node->identifier == target_id) {
+        return true;
+      }
+    }
+  }
+  for (const bNode *group_node : node_group.group_nodes()) {
+    if (!group_node->is_muted() && group_node->id) {
+      if (has_cache_bake_target_recursive(*reinterpret_cast<const bNodeTree *>(group_node->id))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /* Returns the value of the given input if it can be determined statically, otherwise nullopt is
  * returned. The value is only known statically if the socket_result_fn returns an allocated result
  * for it or the input is connected to a context-based nodes like the Is Viewport node. */
@@ -424,6 +448,44 @@ static Stack<const bNode *> get_output_nodes(const Context &context,
       node_stack.push(zones.get_zones_to_enter(zone, node_zone)[0]->output_node());
     }
   };
+
+  /* Cache Bake isolation: evaluate ONLY the target ImageNodeCache chain (skipping unrelated
+   * Viewers, File Outputs, and disconnected Pyro branches). */
+  if (!zone && node_group.type == NTREE_IMAGE && image_process_cache_bake_active()) {
+    for (const bNode *group_node : node_group.group_nodes()) {
+      if (!group_node->is_muted() && group_node->id) {
+        const bNodeTree &child_tree = *reinterpret_cast<const bNodeTree *>(group_node->id);
+        if (has_cache_bake_target_recursive(child_tree)) {
+          push_node_to_stack(*group_node);
+        }
+      }
+    }
+    if (node_group.id.session_uid == image_process_cache_bake_tree_session_uid()) {
+      const int target_id = image_process_cache_bake_node_identifier();
+      for (const bNode *node : node_group.nodes_by_type("ImageNodeCache"_ustr)) {
+        if (!node->is_muted() && node->identifier == target_id) {
+          node_stack.push(node);
+        }
+      }
+      return node_stack;
+    }
+    if (!compute_context.parent()) {
+      return node_stack;
+    }
+    /* Helper group without the Cache target itself: schedule Group Output if demanded. */
+    const bNode *output_node = node_group.group_output_node();
+    if (output_node && !output_node->is_muted()) {
+      for (const bNodeSocket *input : output_node->input_sockets()) {
+        if (is_socket_available(input) &&
+            is_input_needed(context, *output_node, *input, socket_result_fn))
+        {
+          node_stack.push(output_node);
+          break;
+        }
+      }
+    }
+    return node_stack;
+  }
 
   /* Add group nodes that contain File Output and Viewer nodes. */
   for (const bNode *group_node : node_group.group_nodes()) {

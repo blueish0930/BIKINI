@@ -2,229 +2,221 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-#include <algorithm>
-#include <cmath>
-#include <string>
+#include "BKE_lib_id.hh"
+#include "BKE_mesh.h"
+#include "BKE_mesh.hh"
+#include "BKE_volume.hh"
 
-#include "DNA_pointcloud_types.h"
+#include "RNA_enum_types.hh"
 
-#include "GEO_flip_solver.hh"
 #include "GEO_flip_surface.hh"
 
-#include "node_geo_flip_common.hh"
 #include "node_geometry_util.hh"
+#include "node_geo_flip_common.hh"
+#include "node_geo_flip_world.hh"
 
 namespace blender::nodes::node_geo_flip_source_cc {
 
-static const EnumPropertyItem source_mode_items[] = {
-    {int(geometry::FlipSourceMode::Geometry),
-     "GEOMETRY",
-     0,
-     N_("Geometry"),
-     N_("Seed initial liquid particles and SDF from Source Geometry")},
-    {int(geometry::FlipSourceMode::WaterTank),
-     "WATER_TANK",
-     0,
-     N_("Water Tank"),
-     N_("Fill the FLIP Container up to Water Level")},
+static const EnumPropertyItem flip_emit_mode_items[] = {
+    {0, "INITIAL_FILL", 0, "Initial Fill", "Seed particles once on frame 1 inside the source geometry"},
+    {1, "CONTINUOUS", 0, "Continuous Emitter", "Emit particles and/or apply velocity/pressure inflow every frame"},
+    {2, "DRAIN", 0, "Drain (Sink)", "Remove fluid particles entering the sink geometry every frame"},
+    {3, "WATER_TANK", 0, "Water Tank", "Fill domain bounds below Water Level once on frame 1"},
     {0, nullptr, 0, nullptr, nullptr},
 };
 
-static const EnumPropertyItem packing_mode_items[] = {
-    {int(geometry::FlipPackingMode::JitteredGrid),
-     "JITTERED_GRID",
-     0,
-     N_("Jittered Grid"),
-     N_("Uniform cubic lattice with deterministic jitter")},
-    {int(geometry::FlipPackingMode::Tetrahedral),
-     "TETRAHEDRAL",
-     0,
-     N_("Tetrahedral"),
-     N_("Close-packed tetrahedral lattice for isotropic spacing")},
+static const EnumPropertyItem flip_boundary_type_items[] = {
+    {0, "NONE", 0, "None", "Seed particle geometry without stamping grid boundary VDB"},
+    {1, "VELOCITY", 0, "Velocity", "Enforce inflow/boundary velocity inside the source volume"},
+    {2, "PRESSURE", 0, "Pressure", "Dirichlet pressure boundary condition inside the source volume"},
+    {3, "WATERLINE", 0, "Waterline", "Hydrostatic pressure boundary condition anchored at Water Level"},
+    {0, nullptr, 0, nullptr, nullptr},
+};
+
+static const EnumPropertyItem flip_fill_method_items[] = {
+    {0, "VOLUME", 0, "Volume", "Fill the interior volume uniformly with particles"},
+    {1, "SURFACE", 0, "Surface", "Seed a thin shell of particles along the surface"},
+    {0, nullptr, 0, nullptr, nullptr},
+};
+
+static const EnumPropertyItem flip_packing_items[] = {
+    {int(geometry::FlipPackingMode::JitteredGrid), "JITTERED_GRID", 0, "Jittered Grid", "BCC/jittered grid packing"},
+    {int(geometry::FlipPackingMode::Tetrahedral), "TETRAHEDRAL", 0, "Tetrahedral", "Dense tetrahedral lattice packing"},
     {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
-
-  b.add_input<decl::Geometry>("Particles"_ustr)
-      .description("Upstream FLIP particles/volume stream (Stream 0)");
-  b.add_output<decl::Geometry>("Particles"_ustr).align_with_previous();
-
-  b.add_input<decl::Geometry>("Container"_ustr)
-      .description("FLIP Container stream (Stream 1)");
-  b.add_output<decl::Geometry>("Container"_ustr).align_with_previous();
-
-  b.add_input<decl::Geometry>("Collisions"_ustr)
-      .description("FLIP Collisions stream (Stream 2)");
-  b.add_output<decl::Geometry>("Collisions"_ustr).align_with_previous();
-
-  b.add_input<decl::Geometry>("Source Geometry"_ustr)
-      .supported_type({GeometryComponent::Type::Mesh, GeometryComponent::Type::Volume})
-      .description("Closed mesh or SDF volume to seed initial liquid from");
+  b.add_input<decl::Geometry>("Geometry"_ustr)
+      .supported_type({GeometryComponent::Type::Mesh,
+                       GeometryComponent::Type::PointCloud,
+                       GeometryComponent::Type::Volume})
+      .description("Mesh, point cloud, or SDF volume defining the fluid source or drain");
+  b.add_input<decl::Menu>("Emit Mode"_ustr)
+      .static_items(flip_emit_mode_items)
+      .default_value(MenuValue(0));
+  b.add_input<decl::Menu>("Boundary Type"_ustr)
+      .static_items(flip_boundary_type_items)
+      .default_value(MenuValue(0));
+  b.add_input<decl::Vector>("Velocity"_ustr).default_value(float3(0.0f));
+  b.add_input<decl::Float>("Particle Separation"_ustr)
+      .default_value(0.0f)
+      .min(0.0f)
+      .max(10.0f)
+      .step(0.005f)
+      .description("Particle spacing override (0 = inherit Particle Separation from FLIP Domain)");
+  b.add_input<decl::Float>("Jitter"_ustr).default_value(0.25f).min(0.0f).max(1.0f).subtype(PROP_FACTOR);
+  b.add_input<decl::Float>("Water Level"_ustr).default_value(1.0f);
 
   {
-    auto &panel = b.add_panel("Source"_ustr).default_closed(false);
-    panel.add_input<decl::Menu>("Source Mode"_ustr)
-        .static_items(source_mode_items)
-        .default_value(MenuValue(geometry::FlipSourceMode::Geometry))
-        .optional_label();
-    panel.add_input<decl::Float>("Water Level"_ustr)
-        .default_value(1.0f)
-        .subtype(PROP_DISTANCE)
-        .usage_by_menu("Source Mode"_ustr, int(geometry::FlipSourceMode::WaterTank));
-    panel.add_input<decl::Float>("Tank Padding"_ustr)
-        .default_value(0.0f)
-        .min(0.0f)
-        .subtype(PROP_DISTANCE)
-        .usage_by_menu("Source Mode"_ustr, int(geometry::FlipSourceMode::WaterTank));
-    panel.add_input<decl::Float>("Particle Separation"_ustr)
-        .default_value(0.05f)
-        .min(1.0e-4f)
-        .subtype(PROP_DISTANCE)
-        .description("Used when Container is unlinked");
-    panel.add_input<decl::Bool>("Subtract Collisions"_ustr)
-        .default_value(true)
-        .description("Carve active Collisions out of initial seeded particles and surface SDF");
-  }
-  {
-    auto &panel = b.add_panel("Sampling & Narrow Band"_ustr).default_closed(true);
-    panel.add_input<decl::Menu>("Packing"_ustr)
-        .static_items(packing_mode_items)
-        .default_value(MenuValue(geometry::FlipPackingMode::JitteredGrid))
-        .optional_label();
-    panel.add_input<decl::Float>("Jitter"_ustr)
-        .default_value(0.5f)
-        .min(0.0f)
-        .max(1.0f)
-        .subtype(PROP_FACTOR);
-    panel.add_input<decl::Float>("Oversampling"_ustr).default_value(1.0f).min(0.25f).max(4.0f);
-    panel.add_input<decl::Float>("Surface Oversampling"_ustr)
-        .default_value(1.5f)
-        .min(1.0f)
-        .max(4.0f);
-    panel.add_input<decl::Float>("Oversampling Band"_ustr)
-        .default_value(1.0f)
-        .min(0.0f)
-        .max(8.0f);
-    panel.add_input<decl::Bool>("Narrow Band Shell"_ustr)
-        .default_value(true)
-        .description(
-            "Seed particles only inside the narrow-band shell while storing the full interior in "
-            "the surface SDF VDB");
+    auto &panel = b.add_panel("Advanced"_ustr).default_closed(true);
+    panel.add_input<decl::Menu>("Fill Method"_ustr)
+        .static_items(flip_fill_method_items)
+        .default_value(MenuValue(0));
+    panel.add_input<decl::Bool>("Enable Narrow Band"_ustr).default_value(false);
     panel.add_input<decl::Float>("Narrow Band Width"_ustr)
         .default_value(3.0f)
-        .min(1.0f)
+        .min(0.5f)
         .max(16.0f)
-        .usage_by_bool("Narrow Band Shell"_ustr, true);
-    panel.add_input<decl::Int>("Seed"_ustr).default_value(0);
-  }
-  {
-    auto &panel = b.add_panel("Initial Attributes"_ustr).default_closed(true);
-    panel.add_input<decl::Vector>("Velocity"_ustr).default_value(float3(0.0f));
+        .usage_by_bool("Enable Narrow Band"_ustr, true);
     panel.add_input<decl::Bool>("Override Viscosity"_ustr).default_value(false);
     panel.add_input<decl::Float>("Viscosity"_ustr)
         .default_value(0.0f)
         .min(0.0f)
         .usage_by_bool("Override Viscosity"_ustr, true);
-    panel.add_input<decl::Bool>("Override Density"_ustr).default_value(false);
-    panel.add_input<decl::Float>("Density"_ustr)
-        .default_value(1000.0f)
-        .min(1.0e-3f)
-        .usage_by_bool("Override Density"_ustr, true);
+    panel.add_input<decl::Menu>("Packing"_ustr)
+        .static_items(flip_packing_items)
+        .default_value(MenuValue(int(geometry::FlipPackingMode::JitteredGrid)));
+    panel.add_input<decl::Int>("Seed"_ustr).default_value(0);
+    panel.add_input<decl::Vector>("Domain Min"_ustr)
+        .default_value(float3(-1.0f, -1.0f, 0.0f))
+        .usage_by_menu("Emit Mode"_ustr, 3);
+    panel.add_input<decl::Vector>("Domain Max"_ustr)
+        .default_value(float3(1.0f, 1.0f, 2.0f))
+        .usage_by_menu("Emit Mode"_ustr, 3);
   }
+
+  b.add_output<decl::Bundle>("Source"_ustr);
+  b.add_output<decl::Geometry>("Geometry"_ustr);
 }
 
 static void node_geo_exec(GeoNodeExecParams params)
 {
-  bke::GeometrySet particles_stream = params.extract_input<bke::GeometrySet>("Particles"_ustr);
-  bke::GeometrySet container_stream = params.extract_input<bke::GeometrySet>("Container"_ustr);
-  bke::GeometrySet collisions_stream = params.extract_input<bke::GeometrySet>("Collisions"_ustr);
-  const bke::GeometrySet source_geo = params.extract_input<bke::GeometrySet>(
-      "Source Geometry"_ustr);
+  const GeometrySet source_raw = params.extract_input<GeometrySet>("Geometry"_ustr);
+  const int emit_mode = params.extract_input<MenuValue>("Emit Mode"_ustr).value;
+  const int boundary_type = params.extract_input<MenuValue>("Boundary Type"_ustr).value;
+  const float3 velocity = params.extract_input<float3>("Velocity"_ustr);
+  const float sep_input = std::max(params.extract_input<float>("Particle Separation"_ustr), 0.0f);
+  const float jitter = std::clamp(params.extract_input<float>("Jitter"_ustr), 0.0f, 1.0f);
+  const float water_level = params.extract_input<float>("Water Level"_ustr);
+  const int fill_method = params.extract_input<MenuValue>("Fill Method"_ustr).value;
+  const bool enable_nb = params.extract_input<bool>("Enable Narrow Band"_ustr);
+  const float nb_width = std::max(params.extract_input<float>("Narrow Band Width"_ustr), 0.5f);
+  const bool override_visc = params.extract_input<bool>("Override Viscosity"_ustr);
+  const float viscosity = std::max(params.extract_input<float>("Viscosity"_ustr), 0.0f);
+  const int packing = params.extract_input<MenuValue>("Packing"_ustr).value;
+  const int seed = params.extract_input<int>("Seed"_ustr);
+  const float3 dmin = params.extract_input<float3>("Domain Min"_ustr);
+  const float3 dmax = params.extract_input<float3>("Domain Max"_ustr);
 
-  geometry::FlipContainerDescriptor container_desc;
-  const bool has_container = flip_node_common::read_container_bundle(container_stream,
-                                                                     container_desc);
+  const GeometrySet source_geo = flip_node_common::realize_geometry_for_flip(source_raw);
+  const std::string source_key = flip_world::make_unique_flip_key(flip_world::prefix_source, params);
 
-  geometry::FlipSourceParams src_params;
-  src_params.mode = params.extract_input<geometry::FlipSourceMode>("Source Mode"_ustr);
-  src_params.packing = params.extract_input<geometry::FlipPackingMode>("Packing"_ustr);
-  src_params.water_level = params.extract_input<float>("Water Level"_ustr);
-  src_params.tank_padding = std::max(0.0f, params.extract_input<float>("Tank Padding"_ustr));
-  src_params.subtract_collisions = params.extract_input<bool>("Subtract Collisions"_ustr);
+  if (params.output_is_required("Source"_ustr)) {
+    BundlePtr inner_ptr = Bundle::create();
+    Bundle &inner = inner_ptr.ensure_mutable_inplace();
+    flip_world::bundle_set_type(inner, "FlipSource");
+    flip_world::bundle_set_val<std::string>(inner, "Source Key", SOCK_STRING, source_key);
+    flip_world::bundle_set_val<GeometrySet>(inner, "Geometry", SOCK_GEOMETRY, source_geo);
+    flip_world::bundle_set_val<int>(inner, "Emit Mode", SOCK_INT, emit_mode);
+    flip_world::bundle_set_val<int>(inner, "Boundary Type", SOCK_INT, boundary_type);
+    flip_world::bundle_set_val<float3>(inner, "Velocity", SOCK_VECTOR, velocity);
+    flip_world::bundle_set_val<float>(inner, "Particle Separation", SOCK_FLOAT, sep_input);
+    flip_world::bundle_set_val<float>(inner, "Jitter", SOCK_FLOAT, jitter);
+    flip_world::bundle_set_val<float>(inner, "Water Level", SOCK_FLOAT, water_level);
+    flip_world::bundle_set_val<int>(inner, "Fill Method", SOCK_INT, fill_method);
+    flip_world::bundle_set_val<bool>(inner, "Enable Narrow Band", SOCK_BOOLEAN, enable_nb);
+    flip_world::bundle_set_val<float>(inner, "Narrow Band Width", SOCK_FLOAT, nb_width);
+    flip_world::bundle_set_val<bool>(inner, "Override Viscosity", SOCK_BOOLEAN, override_visc);
+    flip_world::bundle_set_val<float>(inner, "Viscosity", SOCK_FLOAT, viscosity);
+    flip_world::bundle_set_val<int>(inner, "Packing", SOCK_INT, packing);
+    flip_world::bundle_set_val<int>(inner, "Seed", SOCK_INT, seed);
+    flip_world::bundle_set_val<float3>(inner, "Domain Min", SOCK_VECTOR, dmin);
+    flip_world::bundle_set_val<float3>(inner, "Domain Max", SOCK_VECTOR, dmax);
+    inner.ensure_owns_direct_data();
 
-  const float fallback_sep = std::max(1.0e-4f,
-                                      params.extract_input<float>("Particle Separation"_ustr));
-  if (has_container) {
-    src_params.particle_separation = std::max(1.0e-4f, container_desc.particle_separation);
-    src_params.grid_scale = container_desc.grid_scale;
-    src_params.radius_scale = container_desc.radius_scale;
-    src_params.domain_min = container_desc.domain_min;
-    src_params.domain_max = container_desc.domain_max;
-    src_params.closed_bounds_mask = container_desc.closed_bounds_mask;
-    src_params.enable_id = container_desc.enable_id;
-    src_params.enable_age = container_desc.enable_age;
-    src_params.enable_rest = container_desc.enable_rest;
-    src_params.dual_rest = container_desc.dual_rest;
-  }
-  else {
-    src_params.particle_separation = fallback_sep;
-    src_params.closed_bounds_mask = geometry::FLIP_BOUND_TANK_OPEN_TOP;
-  }
-
-  src_params.jitter = std::clamp(params.extract_input<float>("Jitter"_ustr), 0.0f, 1.0f);
-  src_params.oversampling = std::clamp(
-      params.extract_input<float>("Oversampling"_ustr), 0.25f, 4.0f);
-  src_params.surface_oversampling = std::clamp(
-      params.extract_input<float>("Surface Oversampling"_ustr), 1.0f, 4.0f);
-  src_params.oversampling_band = std::clamp(
-      params.extract_input<float>("Oversampling Band"_ustr), 0.0f, 8.0f);
-  src_params.narrow_band_shell = params.extract_input<bool>("Narrow Band Shell"_ustr);
-  src_params.narrow_band_width = std::clamp(
-      params.extract_input<float>("Narrow Band Width"_ustr), 1.0f, 16.0f);
-  src_params.seed = uint32_t(params.extract_input<int>("Seed"_ustr));
-
-  src_params.initial_velocity = params.extract_input<float3>("Velocity"_ustr);
-  src_params.override_viscosity = params.extract_input<bool>("Override Viscosity"_ustr);
-  src_params.viscosity = std::max(0.0f, params.extract_input<float>("Viscosity"_ustr));
-  src_params.override_density = params.extract_input<bool>("Override Density"_ustr);
-  src_params.density = std::max(1.0e-3f, params.extract_input<float>("Density"_ustr));
-
-  flip_node_common::FlipStateMetadata state;
-  flip_node_common::read_state_bundle(particles_stream, state);
-  if (const PointCloud *existing_pc = particles_stream.get_pointcloud()) {
-    state.next_id = std::max<int64_t>(state.next_id, existing_pc->totpoint);
+    BundlePtr outer_ptr = Bundle::create();
+    Bundle &outer = outer_ptr.ensure_mutable_inplace();
+    flip_world::bundle_set_nested(outer, source_key, std::move(inner_ptr));
+    outer.ensure_owns_direct_data();
+    params.set_output("Source"_ustr, std::move(outer_ptr));
   }
 
-  const Volume *domain_vol = container_stream.get_volume();
-  const Volume *collision_vol = collisions_stream.get_volume();
-
-  bke::GeometrySet out_particles;
-  std::string error;
-  if (!geometry::flip_build_source_geometry(src_params,
-                                            &particles_stream,
-                                            source_geo.is_empty() ? nullptr : &source_geo,
-                                            domain_vol,
-                                            collision_vol,
-                                            state.next_id,
-                                            out_particles,
-                                            error))
-  {
-    if (!error.empty()) {
-      params.error_message_add(NodeWarningType::Warning, error.c_str());
+  if (params.output_is_required("Geometry"_ustr)) {
+    const float effective_sep = (sep_input > 1.0e-5f) ? sep_input : 0.03f;
+    if (emit_mode == 2) {
+      /* Drain (Sink): output a boundary sink volume or mesh. */
+      if (source_geo.is_empty()) {
+        params.set_output("Geometry"_ustr, GeometrySet());
+      }
+      else {
+        geometry::FlipBoundaryParams bp;
+        bp.enable = true;
+        bp.role = geometry::FlipBoundaryRole::Sink;
+        bp.voxel_size = effective_sep * 2.0f;
+        Volume *vol = BKE_id_new_nomain<Volume>("FLIP Sink Volume");
+        std::string err;
+        if (!geometry::flip_merge_boundary_volumes(bp, source_geo, *vol, err)) {
+          BKE_id_free(nullptr, vol);
+          if (!err.empty()) {
+            params.error_message_add(NodeWarningType::Warning, err.c_str());
+          }
+          params.set_output("Geometry"_ustr, GeometrySet());
+        }
+        else {
+          GeometrySet out;
+          out.replace_volume(vol);
+          params.set_output("Geometry"_ustr, std::move(out));
+        }
+      }
     }
-    out_particles = std::move(particles_stream);
-  }
-  else {
-    flip_node_common::write_state_bundle(out_particles, state);
-  }
+    else {
+      geometry::FlipSourceParams sp;
+      sp.mode = (emit_mode == 3) ? geometry::FlipSourceMode::WaterTank :
+                                   geometry::FlipSourceMode::Geometry;
+      sp.packing = geometry::FlipPackingMode(packing);
+      sp.particle_separation = effective_sep;
+      sp.grid_scale = 2.0f;
+      sp.radius_scale = 1.2f;
+      sp.domain_min = dmin;
+      sp.domain_max = dmax;
+      sp.water_level = water_level;
+      sp.subtract_collisions = true;
+      sp.jitter = jitter;
+      sp.narrow_band_shell = enable_nb || (fill_method == 1);
+      sp.narrow_band_width = (fill_method == 1 && !enable_nb) ? 1.5f : nb_width;
+      sp.seed = uint32_t(seed);
+      sp.initial_velocity = velocity;
+      sp.override_viscosity = override_visc;
+      sp.viscosity = viscosity;
+      sp.enable_id = true;
 
-  params.set_output("Particles"_ustr, std::move(out_particles));
-  params.set_output("Container"_ustr, std::move(container_stream));
-  params.set_output("Collisions"_ustr, std::move(collisions_stream));
+      GeometrySet out;
+      int64_t next_id = 1;
+      std::string err;
+      if (!geometry::flip_build_source_geometry(
+              sp, nullptr, &source_geo, nullptr, nullptr, next_id, out, err))
+      {
+        if (!err.empty()) {
+          params.error_message_add(NodeWarningType::Warning, err.c_str());
+        }
+        params.set_output("Geometry"_ustr, GeometrySet());
+      }
+      else {
+        params.set_output("Geometry"_ustr, std::move(out));
+      }
+    }
+  }
 }
 
 static void node_register()
@@ -233,11 +225,11 @@ static void node_register()
   geo_node_type_base(&ntype, "GeometryNodeFlipSource"_ustr, GEO_NODE_FLIP_SOURCE);
   ntype.ui_name = "FLIP Source";
   ntype.ui_description =
-      "Seed initial FLIP liquid particles and narrow-band surface SDF from geometry or water tank";
+      "Seed initial FLIP fluid particles, continuous emitters, or drains into a World bundle or point cloud";
   ntype.enum_name_legacy = "FLIP_SOURCE";
   ntype.nclass = NODE_CLASS_GEOMETRY;
-  ntype.declare = node_declare;
   ntype.geometry_node_execute = node_geo_exec;
+  ntype.declare = node_declare;
   bke::node_register_type(ntype);
 }
 NOD_REGISTER_NODE(node_register)

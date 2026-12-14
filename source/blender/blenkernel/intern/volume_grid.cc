@@ -122,6 +122,7 @@ std::shared_ptr<openvdb::GridBase> VolumeGridData::grid_ptr_for_write(
   }
   /* Can't reload the grid anymore if it has been changed. */
   lazy_load_grid_ = {};
+  gpu_display_source_.reset();
   return grid_;
 }
 
@@ -202,6 +203,20 @@ void VolumeGridData::tag_tree_modified() const
   active_tiles_mutex_.tag_dirty();
   size_in_bytes_mutex_.tag_dirty();
   active_bounds_mutex_.tag_dirty();
+  gpu_display_source_.reset();
+}
+
+void VolumeGridData::set_gpu_display_source(
+    std::shared_ptr<const VolumeGpuDisplaySource> source) const
+{
+  std::lock_guard lock{mutex_};
+  gpu_display_source_ = std::move(source);
+}
+
+std::shared_ptr<const VolumeGpuDisplaySource> VolumeGridData::gpu_display_source() const
+{
+  std::lock_guard lock{mutex_};
+  return gpu_display_source_;
 }
 
 bool VolumeGridData::is_loaded() const

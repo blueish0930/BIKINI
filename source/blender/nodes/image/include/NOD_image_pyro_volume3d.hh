@@ -4,7 +4,9 @@
 
 #pragma once
 
+#include <algorithm>
 #include <climits>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 
@@ -63,12 +65,33 @@ class PyroField3D : public ImplicitSharingMixin {
 
 using PyroField3DPtr = ImplicitSharingPtr<const PyroField3D>;
 
+struct PendingCombustion3D {
+  bool active = false;
+  float ignition_temp = 0.25f;
+  float burn_rate = 10.0f;
+  float smoke_emit = 1.5f;
+  float heat_emit = 2.0f;
+  float expansion = 3.0f;
+  float flame_decay = 3.0f;
+};
+
 class PyroVolumeData : public nodes::BundleItemInternalValueMixin {
  public:
+  int virtual_res = 96;
+  int3 grid_origin = int3(0, 0, 0);
   int3 res = int3(96, 96, 96);
   bool ground_collision = true;
   float ground_height = 0.05f;
   int boundary_mode = 0;
+  bool in_sim_zone = false;
+  bool is_hold_passthrough = false;
+  PendingCombustion3D pending_combustion;
+
+  /* Shared bf_geometry 8x8x8 sparse CUDA/CPU session tracking (zero roundtrip in SimZone). */
+  uint64_t sparse_session_key = 0;
+  int sim_virtual_res = 0;
+  bool sparse_display_dirty = false;
+  bool sparse_read_only = false;
 
   PyroField3DPtr density;
   PyroField3DPtr temperature;
@@ -78,7 +101,81 @@ class PyroVolumeData : public nodes::BundleItemInternalValueMixin {
   PyroField3DPtr divergence;
 
   PyroVolumeData() = default;
-  explicit PyroVolumeData(const int3 r) : res(r) {}
+  explicit PyroVolumeData(const int3 r)
+      : virtual_res(std::max({r.x, r.y, r.z, 16})), grid_origin(0, 0, 0), res(r)
+  {
+  }
+  PyroVolumeData(const int vres, const int3 origin, const int3 active_res)
+      : virtual_res(std::max(vres, 16)), grid_origin(origin), res(active_res)
+  {
+  }
+
+  bool is_empty() const
+  {
+    return res.x <= 0 || res.y <= 0 || res.z <= 0;
+  }
+
+  float3 bounds_min() const
+  {
+    const float inv_v = 1.0f / float(std::max(virtual_res, 1));
+    return float3(grid_origin.x * inv_v, grid_origin.y * inv_v, grid_origin.z * inv_v);
+  }
+
+  float3 bounds_size() const
+  {
+    const float inv_v = 1.0f / float(std::max(virtual_res, 1));
+    return float3(res.x * inv_v, res.y * inv_v, res.z * inv_v);
+  }
+
+  float3 bounds_max() const
+  {
+    return bounds_min() + bounds_size();
+  }
+
+  float4 origin_inv_vres() const
+  {
+    const float inv_v = 1.0f / float(std::max(virtual_res, 1));
+    return float4(grid_origin.x * inv_v, grid_origin.y * inv_v, grid_origin.z * inv_v, inv_v);
+  }
+
+  int wall_mask() const
+  {
+    int mask = 0;
+    if (grid_origin.x <= 0) {
+      mask |= 1;
+    }
+    if (grid_origin.x + res.x >= virtual_res) {
+      mask |= 2;
+    }
+    if (grid_origin.y <= 0) {
+      mask |= 4;
+    }
+    if (grid_origin.y + res.y >= virtual_res) {
+      mask |= 8;
+    }
+    if (grid_origin.z <= 0) {
+      mask |= 16;
+    }
+    if (grid_origin.z + res.z >= virtual_res) {
+      mask |= 32;
+    }
+    return mask;
+  }
+
+  int local_ground_voxels(const bool use_ground, const float ground_h) const
+  {
+    if (!use_ground || res.y <= 0) {
+      return 0;
+    }
+    const int vres = std::max(virtual_res, 1);
+    const int global_gv = std::clamp(int(std::round(ground_h * float(vres))), 0, vres / 2);
+    return std::clamp(global_gv - grid_origin.y, 0, res.y);
+  }
+
+  int local_ground_voxels() const
+  {
+    return local_ground_voxels(ground_collision, ground_height);
+  }
 
   StringRefNull type_name() const override
   {
@@ -130,6 +227,7 @@ Pyro3DSimSession &lookup_or_add_session(uint session_uid, int32_t output_node_id
 Pyro3DSimSession *lookup_session_ptr(uint session_uid, int32_t output_node_id);
 void prepare_cook();
 void reset_zone(uint session_uid, int32_t output_node_id);
+void prune_caches(int3 keep_res);
 void free_session_caches();
 int resume_frame(const bNodeTree &ntree,
                  const Scene &scene,
@@ -140,10 +238,10 @@ bool should_hold_solved_frame(uint session_uid,
                               int frame,
                               const Scene &scene);
 
-/** Sanitize isotropic/bounded voxel resolution [32..160]. */
+/** Sanitize isotropic voxel resolution (minimum 16, no artificial upper clamp). */
 inline int3 sanitize_voxel_res(const int res_dim)
 {
-  const int r = std::clamp(res_dim, 16, 160);
+  const int r = std::max(res_dim, 16);
   return int3(r, r, r);
 }
 
@@ -266,7 +364,9 @@ void render_light_3d(compositor::Context &context,
                      int steps,
                      float jitter_seed,
                      compositor::Result *out_col,
-                     compositor::Result *out_a);
+                     compositor::Result *out_a,
+                     bool legacy_light_coupled_emission = false,
+                     compositor::Result *out_emission = nullptr);
 
 void render_preview_slice_3d(compositor::Context &context,
                              const compositor::Domain &domain,
@@ -275,5 +375,10 @@ void render_preview_slice_3d(compositor::Context &context,
                              compositor::Result *out_d,
                              compositor::Result *out_t,
                              compositor::Result *out_fl);
+
+bool perf_log_enabled();
+void perf_begin_cook();
+void perf_record_frame_sync(double ms);
+void perf_end_cook(int frame);
 
 }  // namespace blender::nodes::pyro3d

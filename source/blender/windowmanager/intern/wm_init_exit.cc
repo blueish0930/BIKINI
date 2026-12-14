@@ -74,6 +74,11 @@ namespace blender::compositor {
 /* Declared in COM_undefined_node_operation.hh — avoid heavy compositor includes here. */
 void image_process_clear_zone_caches();
 }
+namespace blender::geometry {
+/* Declared in GEO_flip_solver.hh / GEO_pyro_solver.hh — avoid heavy includes here. */
+void flip_solver_free_session_caches();
+void pyro_solver_free_session_caches();
+}
 
 #include "RE_engine.h"
 #include "RE_pipeline.h" /* `RE_` free stuff. */
@@ -151,6 +156,12 @@ static bool wm_start_with_console = false;
 void WM_init_state_start_with_console_set(bool value)
 {
   wm_start_with_console = value;
+}
+
+void WM_flip_session_caches_free()
+{
+  geometry::flip_solver_free_session_caches();
+  geometry::pyro_solver_free_session_caches();
 }
 
 /**
@@ -749,6 +760,8 @@ void WM_exit_ex(bContext *C, const bool do_python_exit, const bool do_user_exit_
     DRW_gpu_context_enable_ex(false);
     /* Image Process Repeat/Simulation zone caches own Result GPU textures. */
     compositor::image_process_clear_zone_caches();
+    geometry::flip_solver_free_session_caches();
+    geometry::pyro_solver_free_session_caches();
     image_process_clear_session_caches();
     ED_paint_proj_gpu_exit();
     ui::exit();
@@ -759,6 +772,8 @@ void WM_exit_ex(bContext *C, const bool do_python_exit, const bool do_user_exit_
     DRW_gpu_context_destroy();
   }
   else {
+    geometry::flip_solver_free_session_caches();
+    geometry::pyro_solver_free_session_caches();
     image_process_clear_session_caches();
     ED_paint_proj_gpu_exit();
     ui::exit();

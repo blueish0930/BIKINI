@@ -668,14 +668,19 @@
 #define GEO_NODE_APIC_SOLVER 2229
 /** Geometry Nodes: deterministic point-cloud FLIP liquid solver. */
 #define GEO_NODE_FLIP_SOLVER 2230
-/** Geometry Nodes: Houdini-aligned SOP FLIP workflow suite (Container, Source, Boundary, Collide, Surface). */
-#define GEO_NODE_FLIP_CONTAINER 2231
+/* 2231 reserved: deleted GeometryNodeFlipContainer (removed 3-stream container bus). */
 #define GEO_NODE_FLIP_SOURCE 2232
 #define GEO_NODE_FLIP_BOUNDARY 2233
 #define GEO_NODE_FLIP_COLLIDE 2234
 #define GEO_NODE_FLIP_SURFACE 2235
+#define GEO_NODE_FLIP_DOMAIN 2236
+#define GEO_NODE_FLIP_FORCE 2237
 /** GPU Texture Editor: VEX code that runs per pixel, the image counterpart of the Shader Wrangle. */
 #define IMG_NODE_WRANGLE 2238
+#define GEO_NODE_FLIP_VISCOSITY 2239
+#define GEO_NODE_FLIP_SURFACE_TENSION 2240
+#define GEO_NODE_FLIP_PARTICLE_CONTROL 2241
+#define GEO_NODE_FLIP_EXTRACT_FLUID 2242
 /** Cordless named portals in Shader / Compositor / Image (GPU Texture) editors. */
 #define SH_NODE_STORE_NAMED_PORTAL 2198
 #define SH_NODE_NAMED_PORTAL 2199
@@ -683,6 +688,7 @@
 #define CMP_NODE_NAMED_PORTAL 2201
 
 /* 2250..2257 reserved: retired 2-node Task Zone types (replaced by single-node Task loops). */
+#define IMG_NODE_PYRO_FROM_VOLUME 2258
 
 /* CGAL Geometry Nodes block: 2300鈥?599 reserved. */
 /* 2300 reserved: deleted CGAL Convex Hull (use native GeometryNodeConvexHull) */
@@ -1073,6 +1079,13 @@
 #define GEO_NODE_FLUID_COLLIDE 2712
 #define GEO_NODE_FLUID_SOLVER 2713
 #define GEO_NODE_FLUID_SURFACE 2714
+#define GEO_NODE_PYRO_DOMAIN 2715
+#define GEO_NODE_PYRO_SOURCE 2716
+#define GEO_NODE_PYRO_COMBUSTION 2717
+#define GEO_NODE_PYRO_SHAPING 2718
+#define GEO_NODE_PYRO_COLLIDER 2719
+#define GEO_NODE_PYRO_SOLVER 2720
+#define GEO_NODE_PYRO_EXTRACT_VOLUME 2721
 /** Prism extrusion for silhouette POM (SPOM). */
 #define GEO_NODE_SPOM_PRISMS 2706
 /** Generalized winding number (Jacobson 2013 / Barill 2018). */

@@ -244,16 +244,49 @@ void FlipSparseMacGrid::activate_tiles(const Span<int3> seed_tiles,
                                        const float sdf_background)
 {
   const int dil = std::clamp(dilation_tiles, 0, 4);
+  const bool clamp_box = this->implicit_box_domain;
+  const uint8_t mask = this->closed_bounds_mask;
+  const int min_tx = (clamp_box && (mask & FLIP_BOUND_X_NEG)) ?
+                         flip_floor_div8(this->domain_min_cell.x - 1) :
+                         std::numeric_limits<int>::min();
+  const int min_ty = (clamp_box && (mask & FLIP_BOUND_Y_NEG)) ?
+                         flip_floor_div8(this->domain_min_cell.y - 1) :
+                         std::numeric_limits<int>::min();
+  const int min_tz = (clamp_box && (mask & FLIP_BOUND_Z_NEG)) ?
+                         flip_floor_div8(this->domain_min_cell.z - 1) :
+                         std::numeric_limits<int>::min();
+  const int max_tx = (clamp_box && (mask & FLIP_BOUND_X_POS)) ?
+                         flip_floor_div8(this->domain_max_cell.x) :
+                         std::numeric_limits<int>::max();
+  const int max_ty = (clamp_box && (mask & FLIP_BOUND_Y_POS)) ?
+                         flip_floor_div8(this->domain_max_cell.y) :
+                         std::numeric_limits<int>::max();
+  const int max_tz = (clamp_box && (mask & FLIP_BOUND_Z_POS)) ?
+                         flip_floor_div8(this->domain_max_cell.z) :
+                         std::numeric_limits<int>::max();
 
-  /* Deduplicate and dilate seed tile coordinates deterministically. */
+  /* Deduplicate and dilate seed tile coordinates deterministically, clamping closed walls to at
+   * most a 1-cell boundary halo while preserving open boundaries. */
   std::unordered_set<uint64_t> unique_keys;
   unique_keys.reserve(size_t(seed_tiles.size()) * size_t((2 * dil + 1) * (2 * dil + 1)) + 64);
 
   for (const int3 &tc : seed_tiles) {
     for (int dz = -dil; dz <= dil; ++dz) {
+      const int nz = tc.z + dz;
+      if (nz < min_tz || nz > max_tz) {
+        continue;
+      }
       for (int dy = -dil; dy <= dil; ++dy) {
+        const int ny = tc.y + dy;
+        if (ny < min_ty || ny > max_ty) {
+          continue;
+        }
         for (int dx_t = -dil; dx_t <= dil; ++dx_t) {
-          unique_keys.insert(flip_pack_tile_key(tc.x + dx_t, tc.y + dy, tc.z + dz));
+          const int nx = tc.x + dx_t;
+          if (nx < min_tx || nx > max_tx) {
+            continue;
+          }
+          unique_keys.insert(flip_pack_tile_key(nx, ny, nz));
         }
       }
     }
@@ -727,8 +760,10 @@ float FlipSparseMacGrid::domain_sdf_at_cell(const int tile_id, const int local_i
   if (!this->implicit_box_domain && !this->phi_domain.is_empty()) {
     return this->phi_domain[(tile_id << 9) | local_idx];
   }
+  const float3 snapped_min = this->origin + float3(this->domain_min_cell) * this->dx;
+  const float3 snapped_max = this->origin + float3(this->domain_max_cell) * this->dx;
   const float3 p = this->cell_center_world(tile_id, local_idx);
-  return box_signed_distance(p, this->domain_min, this->domain_max);
+  return box_signed_distance(p, snapped_min, snapped_max);
 }
 
 float FlipSparseMacGrid::domain_sdf_at_world(const float3 &world_pos) const
@@ -759,13 +794,20 @@ void FlipSparseMacGrid::gather_active_vdb_tiles(const Volume *volume,
   auto gather_from_typed = [&](const auto &typed_grid) {
     const bool direct_match = vdb_transform_matches_grid(xform, *this);
     const bool clip_to_box_domain = this->implicit_box_domain &&
-                                    (grid_name == flip_names::grid_surface);
-    const int dom_tx0 = flip_floor_div8(this->domain_min_cell.x);
-    const int dom_ty0 = flip_floor_div8(this->domain_min_cell.y);
-    const int dom_tz0 = flip_floor_div8(this->domain_min_cell.z);
-    const int dom_tx1 = flip_floor_div8(this->domain_max_cell.x - 1);
-    const int dom_ty1 = flip_floor_div8(this->domain_max_cell.y - 1);
-    const int dom_tz1 = flip_floor_div8(this->domain_max_cell.z - 1);
+                                    (grid_name != flip_names::grid_collision);
+    const uint8_t mask = this->closed_bounds_mask;
+    const int dom_tx0 = (mask & FLIP_BOUND_X_NEG) ? flip_floor_div8(this->domain_min_cell.x) :
+                                                    std::numeric_limits<int>::min();
+    const int dom_ty0 = (mask & FLIP_BOUND_Y_NEG) ? flip_floor_div8(this->domain_min_cell.y) :
+                                                    std::numeric_limits<int>::min();
+    const int dom_tz0 = (mask & FLIP_BOUND_Z_NEG) ? flip_floor_div8(this->domain_min_cell.z) :
+                                                    std::numeric_limits<int>::min();
+    const int dom_tx1 = (mask & FLIP_BOUND_X_POS) ? flip_floor_div8(this->domain_max_cell.x - 1) :
+                                                    std::numeric_limits<int>::max();
+    const int dom_ty1 = (mask & FLIP_BOUND_Y_POS) ? flip_floor_div8(this->domain_max_cell.y - 1) :
+                                                    std::numeric_limits<int>::max();
+    const int dom_tz1 = (mask & FLIP_BOUND_Z_POS) ? flip_floor_div8(this->domain_max_cell.z - 1) :
+                                                    std::numeric_limits<int>::max();
     auto append_tile_filtered = [&](const int tx, const int ty, const int tz) {
       if (clip_to_box_domain &&
           (tx < dom_tx0 || tx > dom_tx1 || ty < dom_ty0 || ty > dom_ty1 || tz < dom_tz0 ||

@@ -46,12 +46,20 @@ VKImageView::VKImageView(VKTexture &texture, const VKImageViewInfo &info, String
   }
 
   VKDevice &device = VKBackend::get().device;
+  if (texture.vk_image_handle() == VK_NULL_HANDLE || device.is_lost()) {
+    return;
+  }
   device.functions.vkCreateImageView(
       device.vk_handle(), &image_view_info, nullptr, &vk_image_view_);
+  if (vk_image_view_ == VK_NULL_HANDLE) {
+    return;
+  }
   debug::object_label(vk_image_view_, name.c_str());
 
   BLI_assert(texture.resource_handle() != 0);
-  device.resources.register_view(texture.resource_handle(), vk_image_view_);
+  if (texture.resource_handle() != 0) {
+    device.resources.register_view(texture.resource_handle(), vk_image_view_);
+  }
 }
 
 VKImageView::VKImageView(VKImageView &&other) : info(other.info)

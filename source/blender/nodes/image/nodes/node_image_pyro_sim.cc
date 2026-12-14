@@ -12,6 +12,7 @@
  */
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 #include "BLI_math_base.hh"
@@ -31,6 +32,8 @@
 #include "NOD_menu_value.hh"
 #include "NOD_socket_search_link.hh"
 
+#include "GEO_pyro_solver.hh"
+
 #include "BLT_translation.hh"
 
 #include "UI_interface_layout.hh"
@@ -38,6 +41,10 @@
 
 #include "WM_api.hh"
 #include "WM_types.hh"
+
+#include "GPU_context.hh"
+#include "GPU_state.hh"
+#include "GPU_texture.hh"
 
 #include "NOD_image_pyro_volume3d.hh"
 #include "NOD_image_sim_zone.hh"
@@ -116,9 +123,9 @@ static void declare_pyro_zone_sockets(NodeDeclarationBuilder &b, const bool is_i
         b.add_panel("Grid & Ground"_ustr)
             .description("3D voxel grid resolution, domain boundaries, and solid ground collision");
     grid.add_input<decl::Int>("Voxel Resolution"_ustr)
-        .default_value(96)
+        .default_value(160)
         .min(16)
-        .max(160)
+        .max(2048)
         .structure_type(StructureType::Single)
         .description("3D cubic voxel grid resolution (width = height = depth)");
     grid.add_input<decl::Menu>("Boundary"_ustr)
@@ -305,18 +312,69 @@ class PyroSimInputOperation : public NodeOperation {
       return;
     }
 
+    const uint64_t gte_cuda_key =
+        (output_id != 0) ?
+            (0x8000000000000000ULL | (uint64_t(session_uid) << 32) | uint32_t(output_id)) :
+            0ULL;
     pyro3d::Pyro3DSimSession &session = pyro3d::lookup_or_add_session(session_uid, output_id);
     const bool at_start = (frame <= start_frame);
 
-    if (at_start || frame < session.last_solved || session.last_solved == INT_MIN) {
-      if (at_start || frame < session.last_solved) {
+    const int committed_vres = session.committed ?
+                                   std::max(session.committed->sim_virtual_res,
+                                            session.committed->virtual_res) :
+                                   0;
+    const int snap_vres = session.input_snapshot ?
+                              std::max(session.input_snapshot->sim_virtual_res,
+                                       session.input_snapshot->virtual_res) :
+                              0;
+    const bool res_mismatch = (session.committed && committed_vres != res.x) ||
+                              (session.input_snapshot && snap_vres != res.x);
+    if (at_start || frame < session.last_solved || session.last_solved == INT_MIN || res_mismatch)
+    {
+      if (gte_cuda_key != 0ULL) {
+        geometry::pyro_solver_reset_cache_key(gte_cuda_key);
+      }
+      if (at_start || frame < session.last_solved || res_mismatch) {
         session.last_solved = INT_MIN;
         session.solved_frames.clear();
         session.committed.reset();
+        session.input_snapshot.reset();
+        session.input_frame = INT_MIN;
       }
     }
 
+    auto attach_sparse_session = [&](const pyro3d::PyroVolumeDataPtr &src) -> pyro3d::PyroVolumeDataPtr {
+      if (!src || gte_cuda_key == 0ULL) {
+        return src;
+      }
+      auto mvol = pyro3d::clone_volume_mutable(*src);
+      auto *mv = const_cast<pyro3d::PyroVolumeData *>(mvol.get());
+      mv->sparse_session_key = gte_cuda_key;
+      mv->sparse_read_only = false;
+      mv->sim_virtual_res = res.x;
+      mv->ground_collision = ground;
+      mv->ground_height = ground_h;
+      mv->boundary_mode = boundary;
+      mv->in_sim_zone = true;
+      mv->pending_combustion = {};
+      pyro3d::PyroVolumeDataPtr out_ref = mvol;
+      return out_ref;
+    };
+
     pyro3d::PyroVolumeDataPtr emit_vol;
+    if (!at_start && pyro3d::should_hold_solved_frame(session_uid, output_id, frame, scene) &&
+        session.committed && session.committed->virtual_res == res.x)
+    {
+      /* Fast hold-passthrough: PyroSimOutput will immediately return session.committed, so
+       * upstream micro-solvers inside the SimZone can short-circuit in 0.00 ms. */
+      auto hv = pyro3d::clone_volume_mutable(*pyro3d::create_volume(res, ground, ground_h, boundary));
+      auto *mv = const_cast<pyro3d::PyroVolumeData *>(hv.get());
+      mv->is_hold_passthrough = true;
+      mv->in_sim_zone = true;
+      emit_vol = hv;
+      pyro3d::store_volume(this->context(), this->get_result("Volume"), emit_vol);
+      return;
+    }
     if (at_start) {
       if (this->has_input("Volume")) {
         emit_vol = pyro3d::extract_volume(this->get_input("Volume"));
@@ -324,21 +382,22 @@ class PyroSimInputOperation : public NodeOperation {
       if (!emit_vol) {
         emit_vol = pyro3d::create_volume(res, ground, ground_h, boundary);
       }
+      emit_vol = attach_sparse_session(emit_vol);
       session.input_frame = frame;
       session.input_snapshot = emit_vol;
     }
     else if (session.input_frame == frame && session.input_snapshot) {
-      emit_vol = session.input_snapshot;
+      emit_vol = attach_sparse_session(session.input_snapshot);
     }
     else {
       if (session.committed) {
-        emit_vol = session.committed;
+        emit_vol = attach_sparse_session(session.committed);
       }
       else if (this->has_input("Volume")) {
-        emit_vol = pyro3d::extract_volume(this->get_input("Volume"));
+        emit_vol = attach_sparse_session(pyro3d::extract_volume(this->get_input("Volume")));
       }
       if (!emit_vol) {
-        emit_vol = pyro3d::create_volume(res, ground, ground_h, boundary);
+        emit_vol = attach_sparse_session(pyro3d::create_volume(res, ground, ground_h, boundary));
       }
       session.input_frame = frame;
       session.input_snapshot = emit_vol;
@@ -397,6 +456,9 @@ class PyroSimOutputOperation : public NodeOperation {
             -1.0f;
 
     auto emit_outputs = [&](const pyro3d::PyroVolumeDataPtr &vol) {
+      if (vol) {
+        const_cast<pyro3d::PyroVolumeData *>(vol.get())->sparse_read_only = true;
+      }
       if (this->has_result("Volume")) {
         pyro3d::store_volume(this->context(), this->get_result("Volume"), vol);
       }
@@ -410,6 +472,14 @@ class PyroSimOutputOperation : public NodeOperation {
             this->context(), this->compute_domain(), *vol, slice_z, out_d, out_t, out_fl);
       }
     };
+
+    if (pyro3d::Pyro3DSimSession *s = pyro3d::lookup_session_ptr(session_uid, output_id)) {
+      if (s->committed &&
+          std::max(s->committed->sim_virtual_res, s->committed->virtual_res) != res.x)
+      {
+        pyro3d::reset_zone(session_uid, output_id);
+      }
+    }
 
     if (pyro3d::should_hold_solved_frame(session_uid, output_id, frame, scene)) {
       if (const pyro3d::Pyro3DSimSession *s = pyro3d::lookup_session_ptr(session_uid, output_id)) {
@@ -468,6 +538,15 @@ class PyroSimOutputOperation : public NodeOperation {
             math::clamp(this->get_input("Iterations").get_single_value_default<int>(), 1, 8) :
             2;
 
+    if (output_id != 0 && in_vol &&
+        int64_t(in_vol->res.x) * in_vol->res.y * in_vol->res.z >= 18000000LL)
+    {
+      if (pyro3d::Pyro3DSimSession *session = pyro3d::lookup_session_ptr(session_uid, output_id)) {
+        session->committed.reset();
+        session->input_snapshot.reset();
+      }
+    }
+
     pyro3d::PyroVolumeDataPtr out_vol = pyro3d::step_solver_3d(this->context(),
                                                                *in_vol,
                                                                do_advect,
@@ -490,6 +569,31 @@ class PyroSimOutputOperation : public NodeOperation {
       session.last_solved = frame;
       session.solved_frames.add(frame);
       session.input_snapshot.reset();
+    }
+
+    if (this->context().use_gpu()) {
+      const bool perf = pyro3d::perf_log_enabled();
+      const auto sync_t0 = perf ? std::chrono::steady_clock::now() :
+                                  std::chrono::steady_clock::time_point{};
+      const int64_t total_vox =
+          out_vol ? (int64_t(out_vol->res.x) * out_vol->res.y * out_vol->res.z) : 0LL;
+      pyro3d::prune_caches(out_vol ? out_vol->res : int3(0));
+      /* Flush and retire heavy (>= 20M voxel) 3D Pyro submissions to keep VMA safe on 6 GB GPUs
+       * while avoiding per-frame GPU_finish() pipeline stalls at <= 256 resolution. */
+      GPU_texture_unbind_all();
+      GPU_texture_image_unbind_all();
+      GPU_flush();
+      if (total_vox >= 18000000LL) {
+        GPU_finish();
+        GPU_render_step(true);
+        GPU_flush();
+      }
+      if (perf) {
+        const double ms = std::chrono::duration<double, std::milli>(
+                              std::chrono::steady_clock::now() - sync_t0)
+                              .count();
+        pyro3d::perf_record_frame_sync(ms);
+      }
     }
 
     emit_outputs(out_vol);

@@ -279,6 +279,10 @@ void ED_node_tree_start(ARegion *region, SpaceNode *snode, bNodeTree *ntree, ID 
 
   if (ntree && ELEM(ntree->type, NTREE_IMAGE, NTREE_TASK)) {
     snode->selected_node_group = ntree;
+    if (ntree->type == NTREE_IMAGE && snode->runtime) {
+      snode->runtime->image_eval_dirty = true;
+      snode->runtime->image_eval_frame = std::numeric_limits<int>::min();
+    }
   }
   else if (STREQ(snode->tree_idname, "ImageNodeTree") || STREQ(snode->tree_idname, "TaskNodeTree"))
   {
@@ -1052,8 +1056,8 @@ static SpaceLink *node_create(const ScrArea * /*area*/, const Scene * /*scene*/)
   snode->overlay.passepartout_alpha = 0.5f;
   snode->overlay.coordinate_alpha = 0.5f;
   /* Image Process texture resolution default. */
-  snode->image_resolution[0] = 1024;
-  snode->image_resolution[1] = 1024;
+  snode->image_resolution[0] = 512;
+  snode->image_resolution[1] = 512;
 
   /* Inherit last used tree type / Image Process group when opening a new node editor. */
   if (g_last_node_tree_idname[0] && bke::node_tree_type_find(g_last_node_tree_idname)) {
@@ -1850,6 +1854,7 @@ static void node_area_refresh(const bContext *C, ScrArea *area)
                 }
                 return;
               }
+              ntreeImageNodesInvalidateDirtySimZones(ntree, dirty_ids);
               use_terminal_filter = !cook_terminals.is_empty();
             }
             /* else: first cook, or topology with unknown scope (no dirty ids) → full cook. */

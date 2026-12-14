@@ -8,17 +8,21 @@
 
 #define DNA_DEPRECATED_ALLOW
 
+#include <algorithm>
+
 #include "DNA_ID.h"
 #include "DNA_brush_types.h"
 #include "DNA_mesh_types.h"
 #include "DNA_modifier_types.h"
 #include "DNA_node_tree_interface_types.h"
+#include "DNA_node_types.h"
 #include "DNA_object_types.h"
 #include "DNA_screen_types.h"
 #include "DNA_space_types.h"
 #include "DNA_workspace_types.h"
 
 #include "BLI_listbase.hh"
+#include "BLI_math_vector_c.hh"
 #include "BLI_sys_types.hh"
 
 #include "BKE_brush.hh"
@@ -74,6 +78,425 @@ static void version_layer_selection_modifier_inputs(NodesModifierData &nmd)
       IDP_int_set(type, int(nodes::GeometryNodesInputType::Layer));
     }
   }
+}
+
+static void do_version_flip_modular_504(Main *bmain)
+{
+  FOREACH_NODETREE_BEGIN (bmain, ntree, id) {
+    if (ntree->type != NTREE_GEOMETRY) {
+      continue;
+    }
+
+    bool has_flip_node = false;
+    for (bNode &node : ntree->nodes) {
+      if (StringRef(node.idname).startswith("GeometryNodeFlip")) {
+        has_flip_node = true;
+        break;
+      }
+    }
+    if (!has_flip_node) {
+      continue;
+    }
+
+    /* Populate node typeinfo / type_legacy before reading legacy sockets and adding modular
+     * nodes; blo_do_versions_504 runs before ntree_blend_read_after_liblink strips old sockets. */
+    bke::node_tree_set_type(*ntree);
+
+    for (bNode &node : ntree->nodes) {
+      if (node.type_legacy == GEO_NODE_FLIP_SOURCE) {
+        if (!bke::node_find_socket(node, SOCK_IN, "Emit Mode"_ustr)) {
+          if (bNodeSocket *mode_sock = bke::node_find_socket(node, SOCK_IN, "Mode"_ustr)) {
+            if (mode_sock->default_value) {
+              auto *mval = static_cast<bNodeSocketValueMenu *>(mode_sock->default_value);
+              if (mval->value == 1) {
+                mval->value = 3; /* WaterTank -> Emit Mode 3 */
+              }
+            }
+          }
+          version_node_input_socket_name(ntree, GEO_NODE_FLIP_SOURCE, "Mode", "Emit Mode");
+          version_node_input_socket_name(
+              ntree, GEO_NODE_FLIP_SOURCE, "Particle Spacing", "Particle Separation");
+        }
+      }
+      else if (node.type_legacy == GEO_NODE_FLIP_SURFACE) {
+        version_node_input_socket_name(ntree, GEO_NODE_FLIP_SURFACE, "Fluid", "Particles");
+        version_node_input_socket_name(
+            ntree, GEO_NODE_FLIP_SURFACE, "Enable Filtering", "Filtering");
+        version_node_input_socket_name(
+            ntree, GEO_NODE_FLIP_SURFACE, "Subtract Collisions", "Subtract Colliders");
+        version_node_input_socket_name(
+            ntree, GEO_NODE_FLIP_SURFACE, "Final Smooth Iterations", "Smooth Iterations");
+        version_node_input_socket_name(
+            ntree, GEO_NODE_FLIP_SURFACE, "Particle Spacing", "Particle Separation");
+      }
+    }
+
+    /* Upgrade legacy multi-socket FLIP Solver nodes into modular World + Join Bundle graphs. */
+    Vector<bNode *> legacy_solvers;
+    for (bNode &node : ntree->nodes) {
+      if ((node.type_legacy == GEO_NODE_FLIP_SOLVER ||
+           STREQ(node.idname, "GeometryNodeFlipSolver")) &&
+          bke::node_find_socket(node, SOCK_IN, "Domain Min"_ustr) != nullptr)
+      {
+        legacy_solvers.append(&node);
+      }
+    }
+
+    if (legacy_solvers.is_empty()) {
+      continue;
+    }
+
+    version_node_input_socket_name(
+        ntree, GEO_NODE_FLIP_SOLVER, "Max Pressure Iterations", "Pressure Iterations");
+    version_node_input_socket_name(
+        ntree, GEO_NODE_FLIP_SOLVER, "Use Multigrid Preconditioner", "Use Multigrid");
+    version_node_input_socket_name(
+        ntree, GEO_NODE_FLIP_SOLVER, "Persistent GPU Cache", "Persistent Cache");
+
+    auto get_float = [](bNode &n, const char *name, const float def) -> float {
+      bNodeSocket *s = bke::node_find_socket(n, SOCK_IN, UString(name));
+      return (s && s->default_value) ?
+                 static_cast<const bNodeSocketValueFloat *>(s->default_value)->value :
+                 def;
+    };
+    auto get_int = [](bNode &n, const char *name, const int def) -> int {
+      bNodeSocket *s = bke::node_find_socket(n, SOCK_IN, UString(name));
+      return (s && s->default_value) ?
+                 static_cast<const bNodeSocketValueInt *>(s->default_value)->value :
+                 def;
+    };
+    auto get_bool = [](bNode &n, const char *name, const bool def) -> bool {
+      bNodeSocket *s = bke::node_find_socket(n, SOCK_IN, UString(name));
+      return (s && s->default_value) ?
+                 (static_cast<const bNodeSocketValueBoolean *>(s->default_value)->value != 0) :
+                 def;
+    };
+    auto get_menu = [](bNode &n, const char *name, const int def) -> int {
+      bNodeSocket *s = bke::node_find_socket(n, SOCK_IN, UString(name));
+      return (s && s->default_value) ?
+                 static_cast<const bNodeSocketValueMenu *>(s->default_value)->value :
+                 def;
+    };
+    auto get_vec3 = [](bNode &n, const char *name, const float def[3], float r_out[3]) {
+      copy_v3_v3(r_out, def);
+      bNodeSocket *s = bke::node_find_socket(n, SOCK_IN, UString(name));
+      if (s && s->default_value) {
+        copy_v3_v3(r_out, static_cast<const bNodeSocketValueVector *>(s->default_value)->value);
+      }
+    };
+    auto set_float = [](bNode &n, const char *name, const float v) {
+      if (bNodeSocket *s = bke::node_find_socket(n, SOCK_IN, UString(name))) {
+        if (s->default_value) {
+          static_cast<bNodeSocketValueFloat *>(s->default_value)->value = v;
+        }
+      }
+    };
+    auto set_int = [](bNode &n, const char *name, const int v) {
+      if (bNodeSocket *s = bke::node_find_socket(n, SOCK_IN, UString(name))) {
+        if (s->default_value) {
+          static_cast<bNodeSocketValueInt *>(s->default_value)->value = v;
+        }
+      }
+    };
+    auto set_bool = [](bNode &n, const char *name, const bool v) {
+      if (bNodeSocket *s = bke::node_find_socket(n, SOCK_IN, UString(name))) {
+        if (s->default_value) {
+          static_cast<bNodeSocketValueBoolean *>(s->default_value)->value = v;
+        }
+      }
+    };
+    auto set_menu = [](bNode &n, const char *name, const int v) {
+      if (bNodeSocket *s = bke::node_find_socket(n, SOCK_IN, UString(name))) {
+        if (s->default_value) {
+          static_cast<bNodeSocketValueMenu *>(s->default_value)->value = v;
+        }
+      }
+    };
+    auto set_vec3 = [](bNode &n, const char *name, const float v[3]) {
+      if (bNodeSocket *s = bke::node_find_socket(n, SOCK_IN, UString(name))) {
+        if (s->default_value) {
+          copy_v3_v3(static_cast<bNodeSocketValueVector *>(s->default_value)->value, v);
+        }
+      }
+    };
+
+    for (bNode *solver_ptr : legacy_solvers) {
+      bNode &solver = *solver_ptr;
+      const float def_min[3] = {-1.0f, -1.0f, 0.0f};
+      const float def_max[3] = {1.0f, 1.0f, 2.0f};
+      const float def_grav[3] = {0.0f, 0.0f, -9.81f};
+      float dmin[3], dmax[3], grav[3];
+      get_vec3(solver, "Domain Min", def_min, dmin);
+      get_vec3(solver, "Domain Max", def_max, dmax);
+      get_vec3(solver, "Gravity", def_grav, grav);
+
+      const bool open_top = get_bool(solver, "Open Top (+Z)", false);
+      const int res_mode = get_menu(solver, "Resolution Mode", 0);
+      const float cell_size = get_float(solver, "Cell Size", 0.1f);
+      const float p_spacing = get_float(solver, "Particle Spacing", 0.05f);
+      const float grid_scale = get_float(solver, "Grid Scale", 2.0f);
+      const float effective_psep = (res_mode == 1) ?
+                                       std::max(1.0e-4f, p_spacing) :
+                                       std::max(1.0e-4f, cell_size / std::max(0.25f, grid_scale));
+      const bool kill_outside = get_bool(solver, "Kill Outside Domain", true);
+
+      const float drag = get_float(solver, "Drag", 0.0f);
+      const float vorticity = get_float(solver, "Vorticity Confinement", 0.0f);
+
+      const float visc = get_float(solver, "Viscosity", 0.0f);
+      const bool varying_visc = get_bool(solver, "Varying Viscosity", false);
+      const bool pre_proj_visc = get_bool(solver, "Pre-Project Viscosity", false);
+      const int visc_iters = get_int(solver, "Max Viscosity Iterations", 200);
+      const float visc_tol = get_float(solver, "Viscosity Tolerance", 1.0e-4f);
+      const bool enable_slip = get_bool(solver, "Enable Slip", false);
+      const float slip_scale = get_float(solver, "Slip Scale", 0.1f);
+
+      const float surf_tension = get_float(solver, "Surface Tension", 0.0f);
+
+      const bool enable_reseed = get_bool(solver, "Enable Reseeding", true);
+      const int min_ppc = get_int(solver, "Min Particles / Cell", 4);
+      const int target_ppc = get_int(solver, "Target Particles / Cell", 8);
+      const int max_ppc = get_int(solver, "Max Particles / Cell", 12);
+      const bool enable_sep = get_bool(solver, "Enable Particle Separation", false);
+      const float sep_amount = get_float(solver, "Separation Amount", 1.0f);
+      const bool detect_droplets = get_bool(solver, "Detect Droplets", false);
+      const bool enable_nb = get_bool(solver, "Enable Narrow Band", false);
+      const float nb_width = get_float(solver, "Narrow Band Width", 3.0f);
+
+      const int col_mode = get_menu(solver, "Collision Mode", 0);
+      const float col_thickness = get_float(solver, "Collider Thickness", 0.0f);
+      const float col_friction = get_float(solver, "Collider Friction", 0.0f);
+      const bool enable_stick = get_bool(solver, "Enable Stick on Collision", false);
+      const float stick_scale = get_float(solver, "Stick Scale", 0.1f);
+
+      if (bke::node_find_socket(solver, SOCK_IN, "Use Adaptive Substeps"_ustr) != nullptr &&
+          !get_bool(solver, "Use Adaptive Substeps", true))
+      {
+        const int fixed_sub = std::max(1, get_int(solver, "Substeps", 1));
+        set_int(solver, "Min Substeps", fixed_sub);
+        set_int(solver, "Max Substeps", fixed_sub);
+      }
+
+      bNodeSocket *world_sock = version_node_add_socket_if_not_exist(
+          ntree, &solver, SOCK_IN, SOCK_BUNDLE, PROP_NONE, "World", "World");
+
+      bNode *join_node = bke::node_add_node(nullptr, *ntree, "NodeJoinBundle"_ustr);
+      join_node->parent = solver.parent;
+      join_node->location[0] = solver.location[0] - 240.0f;
+      join_node->location[1] = solver.location[1] + 60.0f;
+      bNodeSocket *join_in = bke::node_find_socket(*join_node, SOCK_IN, "Bundle"_ustr);
+      bNodeSocket *join_out = bke::node_find_socket(*join_node, SOCK_OUT, "Bundle"_ustr);
+      version_node_add_link(*ntree, *join_node, *join_out, solver, *world_sock);
+
+      float y_off = 220.0f;
+      auto next_y = [&]() {
+        float y = solver.location[1] + y_off;
+        y_off -= 160.0f;
+        return y;
+      };
+
+      /* 1. FLIP Domain */
+      {
+        bNode *dom = bke::node_add_node(nullptr, *ntree, "GeometryNodeFlipDomain"_ustr);
+        dom->parent = solver.parent;
+        dom->location[0] = solver.location[0] - 520.0f;
+        dom->location[1] = next_y();
+        set_menu(*dom, "Bounds Mode", 0);
+        set_vec3(*dom, "Domain Min", dmin);
+        set_vec3(*dom, "Domain Max", dmax);
+        set_float(*dom, "Particle Separation", effective_psep);
+        set_float(*dom, "Grid Scale", std::max(0.25f, grid_scale));
+        set_bool(*dom, "Kill Outside", kill_outside);
+        set_bool(*dom, "Wall +Z", !open_top);
+        if (bNodeSocket *s_out = bke::node_find_socket(*dom, SOCK_OUT, "Domain"_ustr)) {
+          version_node_add_link(*ntree, *dom, *s_out, *join_node, *join_in);
+        }
+      }
+
+      /* 2. FLIP Force */
+      {
+        bNode *frc = bke::node_add_node(nullptr, *ntree, "GeometryNodeFlipForce"_ustr);
+        frc->parent = solver.parent;
+        frc->location[0] = solver.location[0] - 520.0f;
+        frc->location[1] = next_y();
+        set_bool(*frc, "Enable", true);
+        set_menu(*frc, "Mode", 0);
+        set_vec3(*frc, "Gravity", grav);
+        set_float(*frc, "Drag", drag);
+        set_float(*frc, "Vorticity Confinement", vorticity);
+        if (bNodeSocket *old_g = bke::node_find_socket(solver, SOCK_IN, "Gravity"_ustr)) {
+          if (bNodeSocket *new_g = bke::node_find_socket(*frc, SOCK_IN, "Gravity"_ustr)) {
+            for (bNodeLink &link : ntree->links.items_mutable()) {
+              if (link.tosock == old_g) {
+                version_node_add_link(*ntree, *link.fromnode, *link.fromsock, *frc, *new_g);
+                bke::node_remove_link(ntree, link);
+              }
+            }
+          }
+        }
+        if (bNodeSocket *s_out = bke::node_find_socket(*frc, SOCK_OUT, "Force"_ustr)) {
+          version_node_add_link(*ntree, *frc, *s_out, *join_node, *join_in);
+        }
+      }
+
+      /* 3. Colliders links -> FLIP Collider -> Join Bundle */
+      bNodeSocket *old_col_sock = bke::node_find_socket(solver, SOCK_IN, "Colliders"_ustr);
+      bNodeSocket *old_prev_col_sock = bke::node_find_socket(
+          solver, SOCK_IN, "Previous Colliders"_ustr);
+      bNodeLink *prev_col_link = nullptr;
+      if (old_prev_col_sock) {
+        for (bNodeLink &link : ntree->links) {
+          if (link.tosock == old_prev_col_sock) {
+            prev_col_link = &link;
+            break;
+          }
+        }
+      }
+      if (old_col_sock) {
+        for (bNodeLink &link : ntree->links.items_mutable()) {
+          if (link.tosock != old_col_sock) {
+            continue;
+          }
+          if (link.fromnode && link.fromnode->type_legacy == GEO_NODE_FLIP_COLLIDE) {
+            bNodeSocket *col_b_out = version_node_add_socket_if_not_exist(
+                ntree, link.fromnode, SOCK_OUT, SOCK_BUNDLE, PROP_NONE, "Collider", "Collider");
+            version_node_add_link(*ntree, *link.fromnode, *col_b_out, *join_node, *join_in);
+          }
+          else {
+            bNode *col = bke::node_add_node(nullptr, *ntree, "GeometryNodeFlipCollide"_ustr);
+            col->parent = solver.parent;
+            col->location[0] = solver.location[0] - 520.0f;
+            col->location[1] = next_y();
+            set_bool(*col, "Enable", col_mode != 0);
+            set_menu(*col, "Motion Mode", col_mode == 0 ? 0 : col_mode);
+            set_float(*col, "Friction", col_friction);
+            set_float(*col, "Stick", enable_stick ? stick_scale : 0.0f);
+            set_float(*col, "Solid Offset", col_thickness);
+            if (bNodeSocket *col_in = bke::node_find_socket(*col, SOCK_IN, "Geometry"_ustr)) {
+              version_node_add_link(*ntree, *link.fromnode, *link.fromsock, *col, *col_in);
+            }
+            if (prev_col_link) {
+              if (bNodeSocket *p_in = bke::node_find_socket(
+                      *col, SOCK_IN, "Previous Geometry"_ustr))
+              {
+                version_node_add_link(
+                    *ntree, *prev_col_link->fromnode, *prev_col_link->fromsock, *col, *p_in);
+              }
+            }
+            if (bNodeSocket *s_out = bke::node_find_socket(*col, SOCK_OUT, "Collider"_ustr)) {
+              version_node_add_link(*ntree, *col, *s_out, *join_node, *join_in);
+            }
+          }
+          bke::node_remove_link(ntree, link);
+        }
+      }
+      if (prev_col_link) {
+        bke::node_remove_link(ntree, *prev_col_link);
+      }
+
+      /* 4. Emitters / Sinks links -> FLIP Source / Boundary -> Join Bundle */
+      if (bNodeSocket *old_emit_sock = bke::node_find_socket(
+              solver, SOCK_IN, "Emitters / Sinks"_ustr))
+      {
+        for (bNodeLink &link : ntree->links.items_mutable()) {
+          if (link.tosock != old_emit_sock) {
+            continue;
+          }
+          if (link.fromnode && link.fromnode->type_legacy == GEO_NODE_FLIP_BOUNDARY) {
+            bNodeSocket *bnd_out = version_node_add_socket_if_not_exist(
+                ntree, link.fromnode, SOCK_OUT, SOCK_BUNDLE, PROP_NONE, "Boundary", "Boundary");
+            version_node_add_link(*ntree, *link.fromnode, *bnd_out, *join_node, *join_in);
+          }
+          else {
+            bNode *src = bke::node_add_node(nullptr, *ntree, "GeometryNodeFlipSource"_ustr);
+            src->parent = solver.parent;
+            src->location[0] = solver.location[0] - 520.0f;
+            src->location[1] = next_y();
+            set_menu(*src, "Emit Mode", 1);
+            set_menu(*src, "Boundary Type", 1);
+            if (bNodeSocket *s_in = bke::node_find_socket(*src, SOCK_IN, "Geometry"_ustr)) {
+              version_node_add_link(*ntree, *link.fromnode, *link.fromsock, *src, *s_in);
+            }
+            if (bNodeSocket *s_out = bke::node_find_socket(*src, SOCK_OUT, "Source"_ustr)) {
+              version_node_add_link(*ntree, *src, *s_out, *join_node, *join_in);
+            }
+          }
+          bke::node_remove_link(ntree, link);
+        }
+      }
+
+      /* 5. Forces volume link -> FLIP Force (Mode = Volume Force) */
+      if (bNodeSocket *old_frc_sock = bke::node_find_socket(solver, SOCK_IN, "Forces"_ustr)) {
+        for (bNodeLink &link : ntree->links.items_mutable()) {
+          if (link.tosock != old_frc_sock) {
+            continue;
+          }
+          bNode *vfrc = bke::node_add_node(nullptr, *ntree, "GeometryNodeFlipForce"_ustr);
+          vfrc->parent = solver.parent;
+          vfrc->location[0] = solver.location[0] - 520.0f;
+          vfrc->location[1] = next_y();
+          set_bool(*vfrc, "Enable", true);
+          set_menu(*vfrc, "Mode", 2);
+          if (bNodeSocket *v_in = bke::node_find_socket(*vfrc, SOCK_IN, "Volume Force"_ustr)) {
+            version_node_add_link(*ntree, *link.fromnode, *link.fromsock, *vfrc, *v_in);
+          }
+          if (bNodeSocket *s_out = bke::node_find_socket(*vfrc, SOCK_OUT, "Force"_ustr)) {
+            version_node_add_link(*ntree, *vfrc, *s_out, *join_node, *join_in);
+          }
+          bke::node_remove_link(ntree, link);
+        }
+      }
+
+      /* 6. Optional Viscosity, Surface Tension, Particle Control */
+      if (visc > 0.0f || varying_visc) {
+        bNode *vn = bke::node_add_node(nullptr, *ntree, "GeometryNodeFlipViscosity"_ustr);
+        vn->parent = solver.parent;
+        vn->location[0] = solver.location[0] - 520.0f;
+        vn->location[1] = next_y();
+        set_bool(*vn, "Enable", true);
+        set_float(*vn, "Viscosity", visc);
+        set_float(*vn, "Wall Slip", enable_slip ? slip_scale : 0.0f);
+        set_int(*vn, "Max Iterations", visc_iters);
+        set_float(*vn, "Tolerance", visc_tol);
+        set_bool(*vn, "Pre-Project", pre_proj_visc);
+        if (bNodeSocket *s_out = bke::node_find_socket(*vn, SOCK_OUT, "Viscosity"_ustr)) {
+          version_node_add_link(*ntree, *vn, *s_out, *join_node, *join_in);
+        }
+      }
+
+      if (surf_tension > 0.0f) {
+        bNode *stn = bke::node_add_node(nullptr, *ntree, "GeometryNodeFlipSurfaceTension"_ustr);
+        stn->parent = solver.parent;
+        stn->location[0] = solver.location[0] - 520.0f;
+        stn->location[1] = next_y();
+        set_bool(*stn, "Enable", true);
+        set_float(*stn, "Surface Tension", surf_tension);
+        if (bNodeSocket *s_out = bke::node_find_socket(*stn, SOCK_OUT, "Surface Tension"_ustr)) {
+          version_node_add_link(*ntree, *stn, *s_out, *join_node, *join_in);
+        }
+      }
+
+      if (enable_reseed || enable_sep || detect_droplets || enable_nb) {
+        bNode *pcn = bke::node_add_node(nullptr, *ntree, "GeometryNodeFlipParticleControl"_ustr);
+        pcn->parent = solver.parent;
+        pcn->location[0] = solver.location[0] - 520.0f;
+        pcn->location[1] = next_y();
+        set_bool(*pcn, "Enable Reseeding", enable_reseed);
+        set_int(*pcn, "Min Particles / Cell", min_ppc);
+        set_int(*pcn, "Target Particles / Cell", target_ppc);
+        set_int(*pcn, "Max Particles / Cell", max_ppc);
+        set_bool(*pcn, "Enable Separation", enable_sep);
+        set_float(*pcn, "Separation Strength", sep_amount);
+        set_bool(*pcn, "Detect Droplets", detect_droplets);
+        set_bool(*pcn, "Enable Narrow Band", enable_nb);
+        set_float(*pcn, "Narrow Band Width", nb_width);
+        if (bNodeSocket *s_out = bke::node_find_socket(*pcn, SOCK_OUT, "Particles"_ustr)) {
+          version_node_add_link(*ntree, *pcn, *s_out, *join_node, *join_in);
+        }
+      }
+    }
+  }
+  FOREACH_NODETREE_END;
 }
 
 void do_versions_after_linking_504(FileData * /*fd*/, Main *bmain)
@@ -358,6 +781,73 @@ void blo_do_versions_504(FileData * /*fd*/, Library * /*lib*/, Main *bmain)
         brush.mask_mtex.stencil_angle = brush.mask_mtex.rot_legacy;
       }
     }
+  }
+
+  if (!MAIN_VERSION_FILE_ATLEAST(bmain, 504, 15)) {
+    FOREACH_NODETREE_BEGIN (bmain, ntree, id) {
+      if (ntree->type != NTREE_GEOMETRY) {
+        continue;
+      }
+      version_node_input_socket_name(ntree, GEO_NODE_FLIP_SOLVER, "Particles", "Fluid");
+      version_node_output_socket_name(ntree, GEO_NODE_FLIP_SOLVER, "Particles", "Fluid");
+      version_node_input_socket_name(
+          ntree, GEO_NODE_FLIP_SOLVER, "Boundary Flow", "Emitters / Sinks");
+      version_node_input_socket_name(ntree, GEO_NODE_FLIP_SOLVER, "Volume Force", "Forces");
+      version_node_input_socket_name(ntree, GEO_NODE_FLIP_SURFACE, "Particles", "Fluid");
+      version_node_output_socket_name(ntree, GEO_NODE_FLIP_SOURCE, "Particles", "Geometry");
+      version_node_input_socket_name(ntree, GEO_NODE_FLIP_SOURCE, "Source Geometry", "Geometry");
+      version_node_input_socket_name(
+          ntree, GEO_NODE_FLIP_SOURCE, "Source Mode", "Mode");
+      version_node_input_socket_name(
+          ntree, GEO_NODE_FLIP_SOURCE, "Particle Separation", "Particle Spacing");
+      version_node_input_socket_name(
+          ntree, GEO_NODE_FLIP_SOURCE, "Narrow Band Shell", "Enable Narrow Band");
+      version_node_input_socket_name(
+          ntree, GEO_NODE_FLIP_BOUNDARY, "Boundary Geometry", "Geometry");
+      version_node_output_socket_name(ntree, GEO_NODE_FLIP_BOUNDARY, "Boundary Flow", "Geometry");
+      version_node_input_socket_name(ntree, GEO_NODE_FLIP_COLLIDE, "Collider", "Geometry");
+      version_node_input_socket_name(
+          ntree, GEO_NODE_FLIP_COLLIDE, "Previous Collider", "Previous Geometry");
+      version_node_output_socket_name(ntree, GEO_NODE_FLIP_COLLIDE, "Collisions", "Geometry");
+
+      for (bNode &node : ntree->nodes) {
+        if (STREQ(node.idname, "GeometryNodeFlipSolver")) {
+          const bNodeSocket *container_sock = bke::node_find_socket(
+              node, SOCK_IN, "Container"_ustr);
+          const bool had_container_link = (container_sock != nullptr) &&
+                                          (container_sock->flag & SOCK_IS_LINKED);
+          if (!had_container_link) {
+            if (bNodeSocket *nb_sock = bke::node_find_socket(
+                    node, SOCK_IN, "Enable Narrow Band"_ustr))
+            {
+              if (nb_sock->default_value != nullptr) {
+                nb_sock->default_value_typed<bNodeSocketValueBoolean>()->value = false;
+              }
+            }
+          }
+        }
+        else if (STREQ(node.idname, "GeometryNodeFlipSource")) {
+          const bNodeSocket *container_sock = bke::node_find_socket(
+              node, SOCK_IN, "Container"_ustr);
+          const bool had_container_link = (container_sock != nullptr) &&
+                                          (container_sock->flag & SOCK_IS_LINKED);
+          if (!had_container_link) {
+            if (bNodeSocket *nb_sock = bke::node_find_socket(
+                    node, SOCK_IN, "Enable Narrow Band"_ustr))
+            {
+              if (nb_sock->default_value != nullptr) {
+                nb_sock->default_value_typed<bNodeSocketValueBoolean>()->value = false;
+              }
+            }
+          }
+        }
+      }
+    }
+    FOREACH_NODETREE_END;
+  }
+
+  if (!MAIN_VERSION_FILE_ATLEAST(bmain, 504, 16)) {
+    do_version_flip_modular_504(bmain);
   }
 
   /* Move Noise / Voronoi Texture Tiling toggle onto the Tiling panel header socket (idempotent).

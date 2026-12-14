@@ -32,6 +32,7 @@
 #include "BLI_timeit.hh"
 #include "BLI_vector.hh"
 
+#include "BKE_lib_id.hh"
 #include "BKE_volume.hh"
 
 #ifdef WITH_FLIP_CUDA
@@ -147,14 +148,19 @@ static void gather_active_nb_surface_tiles(const FlipSparseMacGrid &grid, Vector
   const float thresh = 2.0f * grid.dx;
   const int3 dmin = grid.domain_min_cell;
   const int3 dmax = grid.domain_max_cell;
+  const uint8_t mask = grid.closed_bounds_mask;
   for (int t = 0; t < grid.num_tiles; ++t) {
     const float *tile_phi = grid.phi_surface.data() + (int64_t(t) << 9);
     for (int v = 0; v < FLIP_TILE_VOXELS; ++v) {
-      if (grid.implicit_box_domain) {
+      if (grid.implicit_box_domain && mask != 0) {
         int gi, gj, gk;
         grid.voxel_global_coord(t, v, gi, gj, gk);
-        if (gi < dmin.x || gi >= dmax.x || gj < dmin.y || gj >= dmax.y || gk < dmin.z ||
-            gk >= dmax.z)
+        if (((mask & FLIP_BOUND_X_NEG) && gi < dmin.x) ||
+            ((mask & FLIP_BOUND_X_POS) && gi >= dmax.x) ||
+            ((mask & FLIP_BOUND_Y_NEG) && gj < dmin.y) ||
+            ((mask & FLIP_BOUND_Y_POS) && gj >= dmax.y) ||
+            ((mask & FLIP_BOUND_Z_NEG) && gk < dmin.z) ||
+            ((mask & FLIP_BOUND_Z_POS) && gk >= dmax.z))
         {
           continue;
         }
@@ -327,7 +333,7 @@ static void export_output_volumes(const FlipSparseMacGrid &grid,
   if (settings.output_velocity_vdb || settings.enable_narrow_band) {
     grid.export_mac_velocity_vdb(out_vol, flip_names::grid_vel);
   }
-  if (settings.output_pressure_vdb || settings.warm_start_pressure) {
+  if (settings.output_pressure_vdb || (settings.enable_narrow_band && settings.warm_start_pressure)) {
     grid.export_scalar_vdb(out_vol, flip_names::grid_pressure, grid.pressure, 0.0f, false);
   }
   if (settings.enable_narrow_band) {
@@ -365,22 +371,57 @@ static void collect_grid_and_particle_stats(const FlipSparseMacGrid &grid,
   int max_ppc = 0;
   const float W = std::max(1.5f, settings.narrow_band_width) * grid.dx;
   const bool have_bins = (bins.cell_counts.size() == n_vox);
+  const int3 dmin = grid.domain_min_cell;
+  const int3 dmax = grid.domain_max_cell;
+  const bool check_box = grid.implicit_box_domain;
+  const bool check_dom_vdb = (!grid.implicit_box_domain && !grid.phi_domain.is_empty());
 
-  for (int64_t v = 0; v < n_vox; ++v) {
-    const float phi = grid.phi_surface[v];
-    if (phi < 0.0f && grid.phi_solid[v] > 0.0f) {
-      ++fluid_cells;
-      const bool in_nb = !settings.enable_narrow_band || (phi >= -W);
-      if (in_nb) {
-        ++nb_cells;
-        const int cnt = have_bins ? bins.cell_counts[v] : 0;
-        total_fluid_particles += cnt;
-        max_ppc = std::max(max_ppc, cnt);
-        if (cnt == 0) {
-          ++empty_fluid;
+  for (int t = 0; t < grid.num_tiles; ++t) {
+    const int64_t base = int64_t(t) << 9;
+    const int3 tc = grid.tile_coords[t];
+    const int bx = tc.x << 3;
+    const int by = tc.y << 3;
+    const int bz = tc.z << 3;
+    const bool tile_fully_in_box = check_box && (bx >= dmin.x) && (bx + 7 < dmax.x) &&
+                                   (by >= dmin.y) && (by + 7 < dmax.y) && (bz >= dmin.z) &&
+                                   (bz + 7 < dmax.z);
+    if (check_box && ((bx + 7 < dmin.x) || (bx >= dmax.x) || (by + 7 < dmin.y) ||
+                      (by >= dmax.y) || (bz + 7 < dmin.z) || (bz >= dmax.z)))
+    {
+      continue;
+    }
+    for (int loc = 0; loc < FLIP_TILE_VOXELS; ++loc) {
+      const int64_t v = base | loc;
+      if (check_box && !tile_fully_in_box) {
+        int lx, ly, lz;
+        flip_unpack_local_index(loc, lx, ly, lz);
+        const int gi = bx + lx;
+        const int gj = by + ly;
+        const int gk = bz + lz;
+        if (gi < dmin.x || gi >= dmax.x || gj < dmin.y || gj >= dmax.y || gk < dmin.z ||
+            gk >= dmax.z)
+        {
+          continue;
         }
-        else if (cnt < settings.min_particles_per_cell) {
-          ++sparse_fluid;
+      }
+      if (check_dom_vdb && grid.phi_domain[v] > 0.0f) {
+        continue;
+      }
+      const float phi = grid.phi_surface[v];
+      if (phi < 0.0f && grid.phi_solid[v] > 0.0f) {
+        ++fluid_cells;
+        const bool in_nb = !settings.enable_narrow_band || (phi >= -W);
+        if (in_nb) {
+          ++nb_cells;
+          const int cnt = have_bins ? bins.cell_counts[v] : 0;
+          total_fluid_particles += cnt;
+          max_ppc = std::max(max_ppc, cnt);
+          if (cnt == 0) {
+            ++empty_fluid;
+          }
+          else if (cnt < settings.min_particles_per_cell) {
+            ++sparse_fluid;
+          }
         }
       }
     }
@@ -436,23 +477,130 @@ static void unpack_std_to_vec(const std::vector<SrcT> &src, Vector<DstT> &dst, C
   }
 }
 
-static bool try_run_cuda_backend(const FlipSolverSettings &settings,
-                                 const FlipSparseMacGrid &initial_grid,
-                                 const FlipMultiColliderSystem &colliders,
-                                 FlipParticleData &particles,
-                                 const float effective_frame_dt,
-                                 const bool has_prev_nb_surface,
-                                 const bool has_prev_nb_vel,
-                                 const float sdf_bg,
-                                 FlipVolumeOutputs *volumes_out,
-                                 FlipSolverStats *stats,
-                                 std::string &r_cuda_error)
-{
-  if (!cuda::flip_solver_cuda_is_available()) {
-    r_cuda_error = "CUDA device unavailable";
-    return false;
-  }
+static_assert(sizeof(float3) == sizeof(cuda::FlipCudaVec3) &&
+              alignof(float3) == alignof(cuda::FlipCudaVec3));
+static_assert(sizeof(int3) == sizeof(cuda::FlipCudaInt3) &&
+              alignof(int3) == alignof(cuda::FlipCudaInt3));
 
+template<typename SrcT, typename DstT>
+static cuda::FlipCudaSpan<DstT> make_cuda_span(const Span<SrcT> s)
+{
+  return cuda::FlipCudaSpan<DstT>{
+      s.is_empty() ? nullptr : reinterpret_cast<const DstT *>(s.data()),
+      size_t(s.size()),
+  };
+}
+
+static Vector<float3> *get_vec3_channel_ptr(FlipParticleData &p, const int32_t channel)
+{
+  switch (channel) {
+    case cuda::FLIP_CUDA_CH_POSITION:
+      return &p.positions;
+    case cuda::FLIP_CUDA_CH_VELOCITY:
+      return &p.velocities;
+    case cuda::FLIP_CUDA_CH_APIC_CX:
+      return &p.apic_cx;
+    case cuda::FLIP_CUDA_CH_APIC_CY:
+      return &p.apic_cy;
+    case cuda::FLIP_CUDA_CH_APIC_CZ:
+      return &p.apic_cz;
+    case cuda::FLIP_CUDA_CH_REST:
+      return &p.rest;
+    case cuda::FLIP_CUDA_CH_REST2:
+      return &p.rest2;
+    default:
+      return nullptr;
+  }
+}
+
+static Vector<float> *get_float_channel_ptr(FlipParticleData &p, const int32_t channel)
+{
+  switch (channel) {
+    case cuda::FLIP_CUDA_CH_RADIUS:
+      return &p.radii;
+    case cuda::FLIP_CUDA_CH_UNDERRESOLVED:
+      return &p.underresolved;
+    case cuda::FLIP_CUDA_CH_AGE:
+      return &p.ages;
+    case cuda::FLIP_CUDA_CH_LIFE:
+      return &p.lives;
+    case cuda::FLIP_CUDA_CH_VORTICITY:
+      return &p.vorticities;
+    case cuda::FLIP_CUDA_CH_VISCOSITY:
+      return &p.viscosities;
+    case cuda::FLIP_CUDA_CH_DENSITY:
+      return &p.densities;
+    case cuda::FLIP_CUDA_CH_DIVERGENCE:
+      return &p.divergences;
+    case cuda::FLIP_CUDA_CH_DROPLET:
+      return &p.droplets;
+    case cuda::FLIP_CUDA_CH_BALLISTIC:
+      return &p.ballistics;
+    default:
+      return nullptr;
+  }
+}
+
+static cuda::FlipCudaVec3 *alloc_out_vec3_cb(void *ctx, const int32_t channel, const size_t count)
+{
+  FlipParticleData &p = *static_cast<FlipParticleData *>(ctx);
+  Vector<float3> *vec = get_vec3_channel_ptr(p, channel);
+  if (vec == nullptr || count == 0) {
+    if (vec != nullptr) {
+      vec->clear();
+    }
+    return nullptr;
+  }
+  vec->resize(int64_t(count));
+  return reinterpret_cast<cuda::FlipCudaVec3 *>(vec->data());
+}
+
+static float *alloc_out_float_cb(void *ctx, const int32_t channel, const size_t count)
+{
+  FlipParticleData &p = *static_cast<FlipParticleData *>(ctx);
+  Vector<float> *vec = get_float_channel_ptr(p, channel);
+  if (vec == nullptr || count == 0) {
+    if (vec != nullptr) {
+      vec->clear();
+    }
+    return nullptr;
+  }
+  vec->resize(int64_t(count));
+  return vec->data();
+}
+
+static int64_t *alloc_out_int64_cb(void *ctx, const int32_t channel, const size_t count)
+{
+  FlipParticleData &p = *static_cast<FlipParticleData *>(ctx);
+  if (channel != cuda::FLIP_CUDA_CH_ID || count == 0) {
+    if (channel == cuda::FLIP_CUDA_CH_ID) {
+      p.ids.clear();
+    }
+    return nullptr;
+  }
+  p.ids.resize(int64_t(count));
+  return p.ids.data();
+}
+
+static int32_t *alloc_out_int32_cb(void *ctx, const int32_t channel, const size_t count)
+{
+  FlipParticleData &p = *static_cast<FlipParticleData *>(ctx);
+  if (channel != cuda::FLIP_CUDA_CH_SOURCE_INDEX || count == 0) {
+    if (channel == cuda::FLIP_CUDA_CH_SOURCE_INDEX) {
+      p.source_indices.clear();
+    }
+    return nullptr;
+  }
+  p.source_indices.resize(int64_t(count));
+  return p.source_indices.data();
+}
+
+static cuda::FlipCudaSolverConfig build_cuda_solver_config(
+    const FlipSolverSettings &settings,
+    const FlipSparseMacGrid &initial_grid,
+    const FlipParticleData &particles,
+    const FlipVolumeOutputs *volumes_out)
+{
   cuda::FlipCudaSolverConfig cfg{};
   cfg.domain_min = to_cuda_vec3(initial_grid.domain_min);
   cfg.domain_max = to_cuda_vec3(initial_grid.domain_max);
@@ -545,37 +693,161 @@ static bool try_run_cuda_backend(const FlipSolverSettings &settings,
   cfg.rest_frame_delay = settings.rest_frame_delay;
   cfg.extrapolation_layers = settings.extrapolation_layers;
   cfg.auto_extrapolate_cfl = settings.auto_extrapolate_cfl;
-  cfg.export_surface_tiles = (volumes_out != nullptr && volumes_out->output_volume != nullptr) &&
-                             (settings.output_surface_vdb || settings.enable_narrow_band);
-  cfg.export_velocity_tiles = (volumes_out != nullptr && volumes_out->output_volume != nullptr) &&
-                              (settings.output_velocity_vdb || settings.enable_narrow_band);
-  cfg.export_pressure_tiles = (volumes_out != nullptr && volumes_out->output_volume != nullptr) &&
-                              (settings.output_pressure_vdb || settings.warm_start_pressure);
+
+  const bool has_out_vol = (volumes_out != nullptr && volumes_out->output_volume != nullptr);
+  const bool need_host_nb_state = settings.enable_narrow_band && !settings.use_persistent_cache;
+  cfg.export_surface_tiles = has_out_vol && (settings.output_surface_vdb || need_host_nb_state);
+  cfg.export_velocity_tiles = has_out_vol && (settings.output_velocity_vdb || need_host_nb_state);
+  cfg.export_pressure_tiles =
+      has_out_vol &&
+      (settings.output_pressure_vdb || (need_host_nb_state && settings.warm_start_pressure));
+
   cfg.max_particles_cap = settings.max_particles_cap;
   cfg.random_seed = settings.random_seed;
+  cfg.solver_cache_key = settings.solver_cache_key;
+  cfg.eval_instance_key = settings.eval_instance_key;
+  cfg.sim_frame = (settings.sim_frame != 0.0f || particles.sim_frame == 0) ?
+                      settings.sim_frame :
+                      float(particles.sim_frame);
+  cfg.use_persistent_cache = settings.use_persistent_cache;
+  cfg.export_internal_attributes = settings.export_internal_attributes;
+  cfg.export_cpu_pointcloud = settings.export_cpu_pointcloud;
+  cfg.export_source_indices = settings.export_source_indices;
+  cfg.input_resident_handle = particles.resident_handle.get();
+  cfg.input_pc_matches_resident = particles.input_pc_matches_resident;
+  return cfg;
+}
 
-  /* Pack particle SoA payload. */
+static void export_cuda_tiles_to_volume(const FlipSparseMacGrid &template_grid,
+                                        const cuda::FlipCudaSparseTilesIO &tiles,
+                                        const uint8_t closed_bounds_mask,
+                                        const bool export_surf,
+                                        const bool export_vel,
+                                        const bool export_press,
+                                        const bool export_paired,
+                                        const float sdf_bg,
+                                        Volume &out_vol)
+{
+  if (tiles.tile_coords.empty()) {
+    return;
+  }
+  auto from_cuda_vec3_l = [](const cuda::FlipCudaVec3 &v) { return float3(v.x, v.y, v.z); };
+  auto from_cuda_int3_l = [](const cuda::FlipCudaInt3 &v) { return int3(v.x, v.y, v.z); };
+  FlipSparseMacGrid export_grid;
+  export_grid.configure_transform(template_grid.dx,
+                                  template_grid.domain_min,
+                                  template_grid.domain_max,
+                                  closed_bounds_mask,
+                                  template_grid.implicit_box_domain);
+  Vector<int3> out_coords;
+  unpack_std_to_vec(tiles.tile_coords, out_coords, from_cuda_int3_l);
+  export_grid.num_tiles = int(out_coords.size());
+  export_grid.tile_coords = std::move(out_coords);
+  const int64_t n_vox = export_grid.total_voxels();
+
+  if (export_surf && int64_t(tiles.phi_surface.size()) == n_vox) {
+    export_grid.export_scalar_vdb(
+        out_vol, flip_names::grid_surface, Span<float>(tiles.phi_surface), sdf_bg, true);
+  }
+  if (export_vel && int64_t(tiles.vel_u.size()) == n_vox &&
+      int64_t(tiles.vel_v.size()) == n_vox && int64_t(tiles.vel_w.size()) == n_vox)
+  {
+    export_grid.vel[0].reinitialize(n_vox);
+    export_grid.vel[1].reinitialize(n_vox);
+    export_grid.vel[2].reinitialize(n_vox);
+    export_grid.vel[0].as_mutable_span().copy_from(Span<float>(tiles.vel_u));
+    export_grid.vel[1].as_mutable_span().copy_from(Span<float>(tiles.vel_v));
+    export_grid.vel[2].as_mutable_span().copy_from(Span<float>(tiles.vel_w));
+    export_grid.export_mac_velocity_vdb(out_vol, flip_names::grid_vel);
+  }
+  if (export_press && int64_t(tiles.pressure.size()) == n_vox) {
+    export_grid.export_scalar_vdb(
+        out_vol, flip_names::grid_pressure, Span<float>(tiles.pressure), 0.0f, false);
+  }
+  if (export_paired && (export_surf || export_vel)) {
+    for (const cuda::FlipCudaCustomFloatChannel &ch : tiles.paired_scalar_tiles) {
+      if (int64_t(ch.values.size()) == n_vox) {
+        export_grid.export_scalar_vdb(out_vol, ch.name, Span<float>(ch.values), 0.0f, false);
+      }
+    }
+    for (const cuda::FlipCudaCustomVec3Channel &ch : tiles.paired_vec3_tiles) {
+      if (int64_t(ch.values.size()) == n_vox) {
+        Array<float3> tmp(n_vox);
+        for (int64_t i = 0; i < n_vox; ++i) {
+          tmp[i] = from_cuda_vec3_l(ch.values[size_t(i)]);
+        }
+        export_grid.export_vec3_cell_vdb(out_vol, ch.name, tmp.as_span(), float3(0.0f));
+      }
+    }
+  }
+}
+
+static bool try_run_cuda_backend(const FlipSolverSettings &settings,
+                                 const FlipSparseMacGrid &initial_grid,
+                                 const FlipMultiColliderSystem &colliders,
+                                 FlipParticleData &particles,
+                                 const float effective_frame_dt,
+                                 const bool has_prev_nb_surface,
+                                 const bool has_prev_nb_vel,
+                                 const float sdf_bg,
+                                 FlipVolumeOutputs *volumes_out,
+                                 FlipSolverStats *stats,
+                                 std::string &r_cuda_error)
+{
+  if (!cuda::flip_solver_cuda_is_available(&r_cuda_error)) {
+    return false;
+  }
+
+  cuda::FlipCudaSolverConfig cfg = build_cuda_solver_config(
+      settings, initial_grid, particles, volumes_out);
+
+  /* Zero-copy particle SoA view directly referencing Blender FlipParticleData spans & alloc hooks. */
   cuda::FlipCudaParticlesIO io_particles;
   auto id_copy = [](const auto &v) { return v; };
-  pack_vec_to_std(particles.positions.as_span(), io_particles.positions, to_cuda_vec3);
-  pack_vec_to_std(particles.velocities.as_span(), io_particles.velocities, to_cuda_vec3);
-  pack_vec_to_std(particles.ids.as_span(), io_particles.ids, id_copy);
-  pack_vec_to_std(particles.source_indices.as_span(), io_particles.source_indices, id_copy);
-  pack_vec_to_std(particles.apic_cx.as_span(), io_particles.apic_cx, to_cuda_vec3);
-  pack_vec_to_std(particles.apic_cy.as_span(), io_particles.apic_cy, to_cuda_vec3);
-  pack_vec_to_std(particles.apic_cz.as_span(), io_particles.apic_cz, to_cuda_vec3);
-  pack_vec_to_std(particles.radii.as_span(), io_particles.radii, id_copy);
-  pack_vec_to_std(particles.ages.as_span(), io_particles.ages, id_copy);
-  pack_vec_to_std(particles.lives.as_span(), io_particles.lives, id_copy);
-  pack_vec_to_std(particles.vorticities.as_span(), io_particles.vorticities, id_copy);
-  pack_vec_to_std(particles.viscosities.as_span(), io_particles.viscosities, id_copy);
-  pack_vec_to_std(particles.densities.as_span(), io_particles.densities, id_copy);
-  pack_vec_to_std(particles.divergences.as_span(), io_particles.divergences, id_copy);
-  pack_vec_to_std(particles.droplets.as_span(), io_particles.droplets, id_copy);
-  pack_vec_to_std(particles.underresolved.as_span(), io_particles.underresolved, id_copy);
-  pack_vec_to_std(particles.ballistics.as_span(), io_particles.ballistics, id_copy);
-  pack_vec_to_std(particles.rest.as_span(), io_particles.rest, to_cuda_vec3);
-  pack_vec_to_std(particles.rest2.as_span(), io_particles.rest2, to_cuda_vec3);
+  io_particles.host_view.in_positions = make_cuda_span<float3, cuda::FlipCudaVec3>(
+      particles.positions.as_span());
+  io_particles.host_view.in_velocities = make_cuda_span<float3, cuda::FlipCudaVec3>(
+      particles.velocities.as_span());
+  io_particles.host_view.in_ids = make_cuda_span<int64_t, int64_t>(particles.ids.as_span());
+  io_particles.host_view.in_source_indices = make_cuda_span<int32_t, int32_t>(
+      particles.source_indices.as_span());
+  io_particles.host_view.in_apic_cx = make_cuda_span<float3, cuda::FlipCudaVec3>(
+      particles.apic_cx.as_span());
+  io_particles.host_view.in_apic_cy = make_cuda_span<float3, cuda::FlipCudaVec3>(
+      particles.apic_cy.as_span());
+  io_particles.host_view.in_apic_cz = make_cuda_span<float3, cuda::FlipCudaVec3>(
+      particles.apic_cz.as_span());
+  io_particles.host_view.in_radii = make_cuda_span<float, float>(particles.radii.as_span());
+  io_particles.host_view.in_ages = make_cuda_span<float, float>(particles.ages.as_span());
+  io_particles.host_view.in_lives = make_cuda_span<float, float>(particles.lives.as_span());
+  io_particles.host_view.in_vorticities = make_cuda_span<float, float>(
+      particles.vorticities.as_span());
+  io_particles.host_view.in_viscosities = make_cuda_span<float, float>(
+      particles.viscosities.as_span());
+  io_particles.host_view.in_densities = make_cuda_span<float, float>(
+      particles.densities.as_span());
+  io_particles.host_view.in_divergences = make_cuda_span<float, float>(
+      particles.divergences.as_span());
+  io_particles.host_view.in_droplets = make_cuda_span<float, float>(
+      particles.droplets.as_span());
+  io_particles.host_view.in_underresolved = make_cuda_span<float, float>(
+      particles.underresolved.as_span());
+  io_particles.host_view.in_ballistics = make_cuda_span<float, float>(
+      particles.ballistics.as_span());
+  io_particles.host_view.in_rest = make_cuda_span<float3, cuda::FlipCudaVec3>(
+      particles.rest.as_span());
+  io_particles.host_view.in_rest2 = make_cuda_span<float3, cuda::FlipCudaVec3>(
+      particles.rest2.as_span());
+  io_particles.host_view.in_custom_forces = make_cuda_span<float3, cuda::FlipCudaVec3>(
+      particles.custom_forces.as_span());
+  /* A late download or volume export error must leave the CPU retry's input
+   * intact. */
+  FlipParticleData downloaded;
+  io_particles.host_view.output_user_data = &downloaded;
+  io_particles.host_view.alloc_out_vec3 = alloc_out_vec3_cb;
+  io_particles.host_view.alloc_out_float = alloc_out_float_cb;
+  io_particles.host_view.alloc_out_int64 = alloc_out_int64_cb;
+  io_particles.host_view.alloc_out_int32 = alloc_out_int32_cb;
 
   io_particles.paired_floats.resize(size_t(particles.paired_float_channels.size()));
   for (int64_t c = 0; c < particles.paired_float_channels.size(); ++c) {
@@ -709,27 +981,10 @@ static bool try_run_cuda_backend(const FlipSolverSettings &settings,
     return false;
   }
 
-  /* Unpack GPU particles back into Blender FlipParticleData. */
-  unpack_std_to_vec(io_particles.positions, particles.positions, from_cuda_vec3);
-  unpack_std_to_vec(io_particles.velocities, particles.velocities, from_cuda_vec3);
-  unpack_std_to_vec(io_particles.ids, particles.ids, id_copy);
-  unpack_std_to_vec(io_particles.source_indices, particles.source_indices, id_copy);
-  unpack_std_to_vec(io_particles.apic_cx, particles.apic_cx, from_cuda_vec3);
-  unpack_std_to_vec(io_particles.apic_cy, particles.apic_cy, from_cuda_vec3);
-  unpack_std_to_vec(io_particles.apic_cz, particles.apic_cz, from_cuda_vec3);
-  unpack_std_to_vec(io_particles.radii, particles.radii, id_copy);
-  unpack_std_to_vec(io_particles.ages, particles.ages, id_copy);
-  unpack_std_to_vec(io_particles.lives, particles.lives, id_copy);
-  unpack_std_to_vec(io_particles.vorticities, particles.vorticities, id_copy);
-  unpack_std_to_vec(io_particles.viscosities, particles.viscosities, id_copy);
-  unpack_std_to_vec(io_particles.densities, particles.densities, id_copy);
-  unpack_std_to_vec(io_particles.divergences, particles.divergences, id_copy);
-  unpack_std_to_vec(io_particles.droplets, particles.droplets, id_copy);
-  unpack_std_to_vec(io_particles.underresolved, particles.underresolved, id_copy);
-  unpack_std_to_vec(io_particles.ballistics, particles.ballistics, id_copy);
-  unpack_std_to_vec(io_particles.rest, particles.rest, from_cuda_vec3);
-  unpack_std_to_vec(io_particles.rest2, particles.rest2, from_cuda_vec3);
-
+  if (cfg.export_cpu_pointcloud) {
+    downloaded.custom_forces = std::move(particles.custom_forces);
+    particles = std::move(downloaded);
+  }
   particles.paired_float_channels.resize(int64_t(io_particles.paired_floats.size()));
   for (size_t c = 0; c < io_particles.paired_floats.size(); ++c) {
     particles.paired_float_channels[int64_t(c)].name = io_particles.paired_floats[c].name;
@@ -749,68 +1004,35 @@ static bool try_run_cuda_backend(const FlipSolverSettings &settings,
   particles.rest_ratio = io_particles.rest_ratio;
   particles.rest2_ratio = io_particles.rest2_ratio;
   particles.initialized = true;
+  particles.resident_handle = cuda_stats.resident_handle;
 
   /* Export GPU output tiles to OpenVDB if requested. */
   if (volumes_out != nullptr && volumes_out->output_volume != nullptr &&
       !output_tiles.tile_coords.empty())
   {
     ScopedPerformanceTimer vdb_timer(stats ? &stats->performance.vdb_io_ms : nullptr);
-    FlipSparseMacGrid export_grid;
-    export_grid.configure_transform(initial_grid.dx,
-                                    initial_grid.domain_min,
-                                    initial_grid.domain_max,
-                                    settings.closed_bounds_mask,
-                                    initial_grid.implicit_box_domain);
-    Vector<int3> out_coords;
-    unpack_std_to_vec(output_tiles.tile_coords, out_coords, from_cuda_int3);
-
-    /* Preserve exact GPU tile order without sorting so flat tile arrays align 1:1. */
-    export_grid.num_tiles = int(out_coords.size());
-    export_grid.tile_coords = std::move(out_coords);
-    const int64_t n_vox = export_grid.total_voxels();
-
-    Volume &out_vol = *volumes_out->output_volume;
-    if (cfg.export_surface_tiles && int64_t(output_tiles.phi_surface.size()) == n_vox) {
-      export_grid.export_scalar_vdb(
-          out_vol, flip_names::grid_surface, Span<float>(output_tiles.phi_surface), sdf_bg, true);
-    }
-    if (cfg.export_velocity_tiles && int64_t(output_tiles.vel_u.size()) == n_vox &&
-        int64_t(output_tiles.vel_v.size()) == n_vox && int64_t(output_tiles.vel_w.size()) == n_vox)
-    {
-      export_grid.vel[0].reinitialize(n_vox);
-      export_grid.vel[1].reinitialize(n_vox);
-      export_grid.vel[2].reinitialize(n_vox);
-      export_grid.vel[0].as_mutable_span().copy_from(Span<float>(output_tiles.vel_u));
-      export_grid.vel[1].as_mutable_span().copy_from(Span<float>(output_tiles.vel_v));
-      export_grid.vel[2].as_mutable_span().copy_from(Span<float>(output_tiles.vel_w));
-      export_grid.export_mac_velocity_vdb(out_vol, flip_names::grid_vel);
-    }
-    if (cfg.export_pressure_tiles && int64_t(output_tiles.pressure.size()) == n_vox) {
-      export_grid.export_scalar_vdb(
-          out_vol, flip_names::grid_pressure, Span<float>(output_tiles.pressure), 0.0f, false);
-    }
-    if (settings.enable_narrow_band) {
-      for (const cuda::FlipCudaCustomFloatChannel &ch : output_tiles.paired_scalar_tiles) {
-        if (int64_t(ch.values.size()) == n_vox) {
-          export_grid.export_scalar_vdb(out_vol, ch.name, Span<float>(ch.values), 0.0f, false);
-        }
-      }
-      for (const cuda::FlipCudaCustomVec3Channel &ch : output_tiles.paired_vec3_tiles) {
-        if (int64_t(ch.values.size()) == n_vox) {
-          Array<float3> tmp(n_vox);
-          for (int64_t i = 0; i < n_vox; ++i) {
-            tmp[i] = from_cuda_vec3(ch.values[size_t(i)]);
-          }
-          export_grid.export_vec3_cell_vdb(out_vol, ch.name, tmp.as_span(), float3(0.0f));
-        }
-      }
-    }
+    export_cuda_tiles_to_volume(initial_grid,
+                                output_tiles,
+                                settings.closed_bounds_mask,
+                                cfg.export_surface_tiles,
+                                cfg.export_velocity_tiles,
+                                cfg.export_pressure_tiles,
+                                settings.enable_narrow_band,
+                                sdf_bg,
+                                *volumes_out->output_volume);
   }
 
   if (stats != nullptr) {
     stats->gpu_used = true;
     stats->gpu_fallback = false;
-    stats->particle_count = int(particles.positions.size());
+    stats->resident_handle = cuda_stats.resident_handle;
+    stats->particle_count = cfg.export_cpu_pointcloud ?
+                                int(particles.positions.size()) :
+                                (cuda_stats.resident_handle ?
+                                     cuda::flip_cuda_resident_get_meta(
+                                         *cuda_stats.resident_handle)
+                                         .particle_count :
+                                     0);
     stats->active_tiles = cuda_stats.active_tiles;
     stats->fluid_cells = cuda_stats.fluid_cells;
     stats->narrow_band_cells = cuda_stats.narrow_band_cells;
@@ -860,6 +1082,16 @@ static bool try_run_cuda_backend(const FlipSolverSettings &settings,
     stats->performance.grid_advection_ms = cuda_stats.grid_advection_ms;
   }
 
+  if (std::getenv("BLENDER_FLIP_PROFILE") != nullptr) {
+    std::fprintf(stderr,
+                 "[FLIP GPU Cache] key=0x%llx frame=%.2f hit_pt=%d hit_col=%d hit_grid=%d\n",
+                 static_cast<unsigned long long>(cfg.solver_cache_key),
+                 cfg.sim_frame,
+                 int(cuda_stats.cache_hit_particles),
+                 int(cuda_stats.cache_hit_collider),
+                 int(cuda_stats.cache_hit_grid));
+  }
+
   return true;
 }
 #endif
@@ -883,6 +1115,7 @@ bool flip_solver_step(const FlipSolverSettings &settings,
   if (stats != nullptr) {
     *stats = FlipSolverStats{};
   }
+  const timeit::TimePoint step_t0 = timeit::Clock::now();
   ScopedPerformanceTimer total_timer(stats ? &stats->performance.total_ms : nullptr);
 
   if (!std::isfinite(frame_dt) || frame_dt < 0.0f) {
@@ -891,19 +1124,36 @@ bool flip_solver_step(const FlipSolverSettings &settings,
   }
 
   const float effective_frame_dt = frame_dt * std::max(0.0f, settings.time_scale);
+  if (!settings.use_gpu && particles.positions.is_empty() &&
+      particles.resident_handle != nullptr && effective_frame_dt > 1.0e-9f)
+  {
+    std::string mat_err;
+    if (!flip_resident_fluid_materialize_particles(
+            *particles.resident_handle, true, particles, mat_err))
+    {
+      r_error = mat_err.empty() ? "FLIP: failed materializing resident particles for CPU path" :
+                                  mat_err;
+      return false;
+    }
+  }
   if (particles.velocities.size() != particles.positions.size()) {
     particles.velocities.resize(particles.positions.size(), float3(0.0f));
   }
 
   /* Sanitize input particle vectors & initialize monotonic IDs / source indices / APIC buffers. */
   const int64_t initial_n = particles.positions.size();
-  for (int64_t i = 0; i < initial_n; ++i) {
-    if (!is_finite_vec3(particles.positions[i])) {
-      particles.positions[i] = 0.5f * (settings.domain_min + settings.domain_max);
-    }
-    if (!is_finite_vec3(particles.velocities[i])) {
-      particles.velocities[i] = float3(0.0f);
-    }
+  if (initial_n > 0) {
+    const float3 domain_center = 0.5f * (settings.domain_min + settings.domain_max);
+    threading::parallel_for(IndexRange(initial_n), 4096, [&](const IndexRange range) {
+      for (const int64_t i : range) {
+        if (!is_finite_vec3(particles.positions[i])) {
+          particles.positions[i] = domain_center;
+        }
+        if (!is_finite_vec3(particles.velocities[i])) {
+          particles.velocities[i] = float3(0.0f);
+        }
+      }
+    });
   }
 
   if (settings.enable_id) {
@@ -914,10 +1164,21 @@ bool flip_solver_step(const FlipSolverSettings &settings,
         particles.ids[i] = particles.next_id++;
       }
     }
-    for (const int64_t id_val : particles.ids) {
-      if (id_val >= particles.next_id) {
-        particles.next_id = id_val + 1;
-      }
+    if (!particles.ids.is_empty()) {
+      const int64_t max_id = threading::parallel_reduce(
+          particles.ids.index_range(),
+          8192,
+          particles.next_id - 1,
+          [&](const IndexRange range, int64_t cur_max) {
+            for (const int64_t i : range) {
+              if (particles.ids[i] > cur_max) {
+                cur_max = particles.ids[i];
+              }
+            }
+            return cur_max;
+          },
+          [](const int64_t a, const int64_t b) { return std::max(a, b); });
+      particles.next_id = std::max(particles.next_id, max_id + 1);
     }
   }
 
@@ -946,6 +1207,15 @@ bool flip_solver_step(const FlipSolverSettings &settings,
   }
 
   if (effective_frame_dt <= 1.0e-9f) {
+#ifdef WITH_FLIP_CUDA
+    if (settings.use_gpu && settings.solver_cache_key != 0ULL) {
+      const float reset_frame = (settings.sim_frame != 0.0f || particles.sim_frame == 0) ?
+                                    settings.sim_frame :
+                                    float(particles.sim_frame);
+      cuda::flip_solver_cuda_reset_cache_key(
+          settings.solver_cache_key, reset_frame, !settings.use_persistent_cache);
+    }
+#endif
     if (stats != nullptr) {
       stats->particle_count = int(initial_n);
     }
@@ -957,7 +1227,11 @@ bool flip_solver_step(const FlipSolverSettings &settings,
   const bool has_boundary_vol = (volumes_in != nullptr && volumes_in->boundary_volume != nullptr);
   const bool has_force_vol = (volumes_in != nullptr && volumes_in->force_volume != nullptr);
 
-  if (initial_n == 0 && !has_boundary_vol && !settings.enable_waterline &&
+  const int64_t res_n =
+      (initial_n == 0 && particles.resident_handle != nullptr) ?
+          int64_t(flip_resident_fluid_get_info(*particles.resident_handle).particle_count) :
+          0;
+  if (initial_n == 0 && res_n == 0 && !has_boundary_vol && !settings.enable_waterline &&
       !(settings.enable_narrow_band && has_state_vol))
   {
     particles.sim_frame += 1;
@@ -997,7 +1271,6 @@ bool flip_solver_step(const FlipSolverSettings &settings,
     grid.paired_vec3s.append(std::move(gch));
   }
 
-  /* Initial tile activation covering particles, persisted VDB state, boundaries & waterline. */
   const int halo_voxels = std::max(
                               {settings.extrapolation_layers,
                                settings.enable_narrow_band ?
@@ -1009,15 +1282,41 @@ bool flip_solver_step(const FlipSolverSettings &settings,
 
   bool has_prev_nb_surface = false;
   bool has_prev_nb_vel = false;
-  {
+  bool cpu_grid_full_initialized = false;
+
+  const auto ensure_cpu_sparse_grid = [&](const bool for_gpu_external_vdbs_only,
+                                          const bool include_state_volume) {
+    if (!for_gpu_external_vdbs_only && cpu_grid_full_initialized) {
+      return;
+    }
+    if (!for_gpu_external_vdbs_only) {
+      cpu_grid_full_initialized = true;
+    }
     ScopedPerformanceTimer vdb_timer(stats ? &stats->performance.vdb_io_ms : nullptr);
     Vector<int3> seed_tiles;
     if (!settings.dynamic_resize) {
       append_box_tiles(grid, grid.domain_min, grid.domain_max, seed_tiles);
     }
     else {
-      gather_particle_and_swept_tiles(grid, particles, effective_frame_dt, seed_tiles);
-      if (has_state_vol) {
+      if (!for_gpu_external_vdbs_only || colliders.has_collision_volume() || has_force_vol) {
+        if (!particles.positions.is_empty()) {
+          gather_particle_and_swept_tiles(grid, particles, effective_frame_dt, seed_tiles);
+        }
+#ifdef WITH_FLIP_CUDA
+        else if (particles.resident_handle != nullptr) {
+          cuda::FlipCudaSparseTilesIO tile_io;
+          std::string t_err;
+          if (cuda::flip_cuda_resident_materialize_tiles(
+                  *particles.resident_handle, tile_io, false, false, false, t_err))
+          {
+            for (const cuda::FlipCudaInt3 &tc : tile_io.tile_coords) {
+              seed_tiles.append(int3(tc.x, tc.y, tc.z));
+            }
+          }
+        }
+#endif
+      }
+      if (include_state_volume && has_state_vol) {
         grid.gather_active_vdb_tiles(
             volumes_in->state_volume, flip_names::grid_surface, seed_tiles);
         grid.gather_active_vdb_tiles(volumes_in->state_volume, flip_names::grid_vel, seed_tiles);
@@ -1036,18 +1335,26 @@ bool flip_solver_step(const FlipSolverSettings &settings,
         grid.gather_active_vdb_tiles(
             volumes_in->domain_volume, flip_names::grid_domain, seed_tiles);
       }
-      gather_waterline_tiles(grid, settings, seed_tiles);
+      if (for_gpu_external_vdbs_only && colliders.has_collision_volume() &&
+          colliders.collision_volume() != nullptr)
+      {
+        grid.gather_active_vdb_tiles(
+            colliders.collision_volume(), flip_names::grid_collision, seed_tiles);
+      }
+      if (!for_gpu_external_vdbs_only) {
+        gather_waterline_tiles(grid, settings, seed_tiles);
+      }
     }
 
     grid.activate_tiles(seed_tiles,
                         dilation_tiles,
-                        has_boundary_vol || settings.enable_waterline,
+                        has_boundary_vol || (!for_gpu_external_vdbs_only && settings.enable_waterline),
                         has_force_vol,
                         std::max(settings.density, 1.0e-3f),
                         std::max(0.0f, settings.viscosity),
                         sdf_bg);
 
-    if (has_state_vol) {
+    if (include_state_volume && has_state_vol) {
       has_prev_nb_surface = grid.import_scalar_vdb(
           volumes_in->state_volume, flip_names::grid_surface, grid.phi_surface, sdf_bg);
       has_prev_nb_vel = grid.import_mac_velocity_vdb(volumes_in->state_volume,
@@ -1065,12 +1372,39 @@ bool flip_solver_step(const FlipSolverSettings &settings,
     }
 
     populate_boundary_and_aux_fields(grid, volumes_in, settings, sdf_bg);
-  }
+  };
 
-  /* Dispatch to full-parity CUDA 12.8 GPU backend when requested and available. */
+  /* Dispatch to full-parity CUDA 12.8 GPU backend when requested and available.
+   * Skip importing OpenVDB state_volume when grid state is already VRAM-resident (`grid_cache_hit`),
+   * and skip CPU sparse grid allocation altogether when no dynamic external VDB inputs exist. */
+  std::string fallback_reason;
   if (settings.use_gpu) {
 #ifdef WITH_FLIP_CUDA
-    std::string cuda_error;
+    bool gpu_resident_cache_hit = false;
+    if (has_state_vol && settings.use_persistent_cache && settings.solver_cache_key != 0ULL) {
+      const cuda::FlipCudaSolverConfig pre_cfg = build_cuda_solver_config(
+          settings, grid, particles, volumes_out);
+      cuda::FlipCudaParticlesIO pre_pt;
+      pre_pt.host_view.in_positions = make_cuda_span<float3, cuda::FlipCudaVec3>(
+          particles.positions.as_span());
+      pre_pt.host_view.in_velocities = make_cuda_span<float3, cuda::FlipCudaVec3>(
+          particles.velocities.as_span());
+      pre_pt.host_view.in_ids = make_cuda_span<int64_t, int64_t>(particles.ids.as_span());
+      pre_pt.paired_floats.resize(size_t(particles.paired_float_channels.size()));
+      pre_pt.paired_vec3s.resize(size_t(particles.paired_vec3_channels.size()));
+      gpu_resident_cache_hit = cuda::flip_solver_cuda_can_reuse_resident_grid(pre_cfg, pre_pt);
+    }
+    const bool need_state_for_gpu = has_state_vol && !gpu_resident_cache_hit;
+    const bool need_external_vdb_for_gpu =
+        need_state_for_gpu || has_boundary_vol ||
+        (has_domain_vol && !settings.implicit_box_domain) ||
+        (colliders.has_collision_volume() && colliders.collision_volume() != nullptr) ||
+        has_force_vol;
+    if (need_external_vdb_for_gpu) {
+      ensure_cpu_sparse_grid(true, need_state_for_gpu);
+    }
+
+    std::string &cuda_error = fallback_reason;
     if (try_run_cuda_backend(settings,
                              grid,
                              colliders,
@@ -1084,6 +1418,8 @@ bool flip_solver_step(const FlipSolverSettings &settings,
                              cuda_error))
     {
       if (std::getenv("BLENDER_FLIP_PROFILE") != nullptr && stats != nullptr) {
+        const double log_total_ms =
+            std::chrono::duration<double, std::milli>(timeit::Clock::now() - step_t0).count();
         std::fprintf(stderr,
                      "[FLIP GPU] frame=%d particles=%d tiles=%d substeps=%d p_iter=%d total=%.2fms "
                      "(gpu=%.2fms)\n",
@@ -1092,19 +1428,97 @@ bool flip_solver_step(const FlipSolverSettings &settings,
                      stats->active_tiles,
                      stats->internal_substeps,
                      stats->pressure_iterations,
-                     stats->performance.total_ms,
+                     log_total_ms,
                      stats->performance.gpu_ms);
+        std::fflush(stderr);
       }
       return true;
     }
+    if (cuda_error.empty()) {
+      cuda_error = "CUDA step failed";
+    }
+    if (settings.use_persistent_cache && settings.solver_cache_key != 0) {
+      cuda::flip_solver_cuda_reset_cache_key(settings.solver_cache_key,
+                                             settings.sim_frame, false);
+    }
     if (stats != nullptr) {
       stats->gpu_fallback = true;
+    }
+    if (std::getenv("BLENDER_FLIP_PROFILE") != nullptr && !cuda_error.empty()) {
+      std::fprintf(stderr,
+                   "[FLIP GPU Fallback] frame=%d reason=%s\n",
+                   particles.sim_frame,
+                   cuda_error.c_str());
+      std::fflush(stderr);
     }
 #else
+    fallback_reason = "CUDA support disabled at build time";
     if (stats != nullptr) {
       stats->gpu_fallback = true;
     }
+    if (std::getenv("BLENDER_FLIP_PROFILE") != nullptr) {
+      std::fprintf(stderr, "[FLIP GPU Fallback] frame=%d reason=WITH_FLIP_CUDA disabled\n", particles.sim_frame);
+      std::fflush(stderr);
+    }
 #endif
+  }
+
+#ifdef WITH_FLIP_CUDA
+  if (particles.positions.is_empty() && particles.resident_handle != nullptr) {
+    std::string mat_err;
+    if (!flip_resident_fluid_materialize_particles(
+            *particles.resident_handle, true, particles, mat_err))
+    {
+      r_error = mat_err.empty() ? "FLIP: failed materializing resident particles for CPU fallback" :
+                                  mat_err;
+      return false;
+    }
+  }
+#endif
+
+  /* Lazily activate full CPU sparse grid ONLY when executing CPU backend or GPU fallback. */
+  ensure_cpu_sparse_grid(false, has_state_vol);
+#ifdef WITH_FLIP_CUDA
+  if (settings.enable_narrow_band && !has_state_vol && particles.resident_handle != nullptr) {
+    cuda::FlipCudaSparseTilesIO nb_tiles;
+    std::string tile_err;
+    if (cuda::flip_cuda_resident_materialize_tiles(
+            *particles.resident_handle,
+            nb_tiles,
+            true,
+            true,
+            settings.warm_start_pressure,
+            tile_err) &&
+        !nb_tiles.tile_coords.empty())
+    {
+      Volume *tmp_state_vol = BKE_id_new_nomain<Volume>("FLIP Fallback NB Volume");
+      export_cuda_tiles_to_volume(grid,
+                                  nb_tiles,
+                                  settings.closed_bounds_mask,
+                                  true,
+                                  true,
+                                  settings.warm_start_pressure,
+                                  true,
+                                  sdf_bg,
+                                  *tmp_state_vol);
+      has_prev_nb_surface = grid.import_scalar_vdb(
+          tmp_state_vol, flip_names::grid_surface, grid.phi_surface, sdf_bg);
+      has_prev_nb_vel = grid.import_mac_velocity_vdb(tmp_state_vol, flip_names::grid_vel);
+      if (settings.warm_start_pressure) {
+        grid.import_scalar_vdb(tmp_state_vol, flip_names::grid_pressure, grid.pressure, 0.0f);
+      }
+      BKE_id_free(nullptr, tmp_state_vol);
+    }
+  }
+#endif
+
+  if (particles.custom_forces.size() == particles.positions.size() && effective_frame_dt > 0.0f) {
+    const float dt_f = effective_frame_dt;
+    threading::parallel_for(IndexRange(particles.positions.size()), 4096, [&](const IndexRange r) {
+      for (const int64_t p : r) {
+        particles.velocities[p] += particles.custom_forces[p] * dt_f;
+      }
+    });
   }
 
   /* CPU TBB Adaptive CFL Substep Loop (`Dop/flipsolver::2.0` Stage 00–06). */
@@ -1147,6 +1561,17 @@ bool flip_solver_step(const FlipSolverSettings &settings,
         }
         dt_sub = std::clamp(cfl_dt, min_dt_sub, max_dt_sub);
       }
+      /* Brackbill capillary wave CFL stability bound when surface tension is active (`T09`). */
+      if (settings.surface_tension > 0.0f) {
+        const float dx_c = grid.dx;
+        const float cap_dt = 0.5f *
+                             std::sqrt(std::max(settings.density, 1.0e-3f) * dx_c * dx_c * dx_c /
+                                       (2.0f * 3.14159265f * settings.surface_tension));
+        if (cap_dt < min_dt_sub && stats != nullptr) {
+          stats->cfl_clamped = true;
+        }
+        dt_sub = std::clamp(std::min(dt_sub, cap_dt), min_dt_sub, max_dt_sub);
+      }
     }
     if (substep_idx == max_sub - 1 || t_accum + dt_sub >= effective_frame_dt - 1.0e-6f) {
       dt_sub = effective_frame_dt - t_accum;
@@ -1158,8 +1583,8 @@ bool flip_solver_step(const FlipSolverSettings &settings,
     const float alpha_end = std::clamp((t_accum + dt_sub) / effective_frame_dt, 0.0f, 1.0f);
     const bool is_first_substep = (substep_idx == 0);
     const uint32_t step_seed = settings.random_seed ^
-                               uint32_t(particles.sim_frame * 2654435761u) ^
-                               uint32_t(substep_idx * 374761393u);
+                               uint32_t(particles.sim_frame * 1315423911u) ^
+                               uint32_t(substep_idx * 2654435761u);
 
     /* [Stage 00: REST] Periodic dual rest coordinates. */
     flip_update_rest_attributes(particles, settings, is_first_substep);
@@ -1380,6 +1805,8 @@ bool flip_solver_step(const FlipSolverSettings &settings,
     collect_grid_and_particle_stats(grid, particles, bins, settings, *stats);
 
     if (std::getenv("BLENDER_FLIP_PROFILE") != nullptr) {
+      const double log_total_ms =
+          std::chrono::duration<double, std::milli>(timeit::Clock::now() - step_t0).count();
       std::fprintf(stderr,
                    "[FLIP CPU] frame=%d particles=%d tiles=%d substeps=%d p_iter=%d total=%.2fms "
                    "(p2g=%.2fms press=%.2fms visc=%.2fms g2p=%.2fms adv=%.2fms)\n",
@@ -1388,15 +1815,21 @@ bool flip_solver_step(const FlipSolverSettings &settings,
                    stats->active_tiles,
                    stats->internal_substeps,
                    stats->pressure_iterations,
-                   stats->performance.total_ms,
+                   log_total_ms,
                    stats->performance.p2g_ms,
                    stats->performance.pressure_solve_ms,
                    stats->performance.viscosity_ms,
                    stats->performance.g2p_ms,
                    stats->performance.advection_ms);
+      std::fflush(stderr);
     }
   }
 
+  particles.resident_handle.reset();
+  particles.input_pc_matches_resident = false;
+  if (!fallback_reason.empty()) {
+    r_error = "FLIP switched to CPU: " + fallback_reason;
+  }
   return true;
 }
 
@@ -1409,6 +1842,249 @@ bool flip_solver_step(const FlipSolverSettings &settings,
 {
   return flip_solver_step(
       settings, particles, frame_dt, collider, nullptr, nullptr, stats, r_error);
+}
+
+void flip_solver_free_session_caches()
+{
+#ifdef WITH_FLIP_CUDA
+  cuda::flip_solver_cuda_free_session_caches();
+#endif
+}
+
+FlipResidentFluidInfo flip_resident_fluid_get_info(const FlipResidentFluidHandle &handle)
+{
+  FlipResidentFluidInfo info;
+#ifdef WITH_FLIP_CUDA
+  const cuda::FlipCudaResidentFluidHandleMeta m = cuda::flip_cuda_resident_get_meta(handle);
+  info.device_id = m.device_id;
+  info.solver_cache_key = m.solver_cache_key;
+  info.eval_instance_key = m.eval_instance_key;
+  info.sim_frame = m.sim_frame;
+  info.version = m.version;
+  info.particle_count = m.particle_count;
+  info.next_id = m.next_id;
+  info.max_particle_radius = m.max_particle_radius;
+  info.rest_ratio = m.rest_ratio;
+  info.rest2_ratio = m.rest2_ratio;
+  info.has_custom_radius = m.has_custom_radius;
+  info.has_velocity = m.has_velocity;
+  info.has_apic = m.has_apic;
+  info.has_vorticity = m.has_vorticity;
+  info.has_viscosity = m.has_viscosity;
+  info.has_density = m.has_density;
+  info.has_divergence = m.has_divergence;
+  info.has_droplet = m.has_droplet;
+  info.has_underresolved = m.has_underresolved;
+  info.has_ballistic = m.has_ballistic;
+  info.has_age_life = m.has_age_life;
+  info.has_rest = m.has_rest;
+  info.has_rest2 = m.has_rest2;
+  info.has_nb_surface = m.has_nb_surface;
+  info.has_nb_velocity = m.has_nb_velocity;
+  info.dx = m.dx;
+  info.origin = float3(m.origin.x, m.origin.y, m.origin.z);
+  info.domain_min = float3(m.domain_min.x, m.domain_min.y, m.domain_min.z);
+  info.domain_max = float3(m.domain_max.x, m.domain_max.y, m.domain_max.z);
+  info.nb_bg = m.nb_bg;
+  info.nb_num_tiles = m.nb_num_tiles;
+  info.pc_ptr = m.pc_ptr;
+  info.pos_sharing = m.pos_sharing;
+  info.pos_version = m.pos_version;
+  info.vel_sharing = m.vel_sharing;
+  info.vel_version = m.vel_version;
+  info.rad_sharing = m.rad_sharing;
+  info.rad_version = m.rad_version;
+  info.id_sharing = m.id_sharing;
+  info.id_version = m.id_version;
+  info.custom_float_count = m.custom_float_count;
+  info.custom_vec3_count = m.custom_vec3_count;
+#else
+  UNUSED_VARS(handle);
+#endif
+  return info;
+}
+
+void flip_resident_fluid_record_pc_tokens(const FlipResidentFluidHandle &handle,
+                                          const void *pc_ptr,
+                                          const void *pos_sharing,
+                                          const uint64_t pos_version,
+                                          const void *vel_sharing,
+                                          const uint64_t vel_version,
+                                          const void *rad_sharing,
+                                          const uint64_t rad_version,
+                                          const void *id_sharing,
+                                          const uint64_t id_version,
+                                          const size_t custom_float_count,
+                                          const size_t custom_vec3_count)
+{
+#ifdef WITH_FLIP_CUDA
+  cuda::flip_cuda_resident_record_pc_tokens(handle,
+                                            pc_ptr,
+                                            pos_sharing,
+                                            pos_version,
+                                            vel_sharing,
+                                            vel_version,
+                                            rad_sharing,
+                                            rad_version,
+                                            id_sharing,
+                                            id_version,
+                                            custom_float_count,
+                                            custom_vec3_count);
+#else
+  UNUSED_VARS(handle,
+              pc_ptr,
+              pos_sharing,
+              pos_version,
+              vel_sharing,
+              vel_version,
+              rad_sharing,
+              rad_version,
+              id_sharing,
+              id_version,
+              custom_float_count,
+              custom_vec3_count);
+#endif
+}
+
+bool flip_resident_fluid_materialize_particles(const FlipResidentFluidHandle &handle,
+                                               const bool include_internal_attrs,
+                                               FlipParticleData &r_particles,
+                                               std::string &r_error)
+{
+#ifdef WITH_FLIP_CUDA
+  cuda::FlipCudaParticlesIO io;
+  if (!cuda::flip_cuda_resident_materialize_particles(
+          handle, include_internal_attrs, io, r_error))
+  {
+    return false;
+  }
+  auto id_copy_l = [](const auto &v) { return v; };
+  unpack_std_to_vec(io.positions, r_particles.positions, from_cuda_vec3);
+  unpack_std_to_vec(io.velocities, r_particles.velocities, from_cuda_vec3);
+  unpack_std_to_vec(io.ids, r_particles.ids, id_copy_l);
+  unpack_std_to_vec(io.source_indices, r_particles.source_indices, id_copy_l);
+  unpack_std_to_vec(io.apic_cx, r_particles.apic_cx, from_cuda_vec3);
+  unpack_std_to_vec(io.apic_cy, r_particles.apic_cy, from_cuda_vec3);
+  unpack_std_to_vec(io.apic_cz, r_particles.apic_cz, from_cuda_vec3);
+  unpack_std_to_vec(io.radii, r_particles.radii, id_copy_l);
+  unpack_std_to_vec(io.ages, r_particles.ages, id_copy_l);
+  unpack_std_to_vec(io.lives, r_particles.lives, id_copy_l);
+  unpack_std_to_vec(io.vorticities, r_particles.vorticities, id_copy_l);
+  unpack_std_to_vec(io.viscosities, r_particles.viscosities, id_copy_l);
+  unpack_std_to_vec(io.densities, r_particles.densities, id_copy_l);
+  unpack_std_to_vec(io.divergences, r_particles.divergences, id_copy_l);
+  unpack_std_to_vec(io.droplets, r_particles.droplets, id_copy_l);
+  unpack_std_to_vec(io.underresolved, r_particles.underresolved, id_copy_l);
+  unpack_std_to_vec(io.ballistics, r_particles.ballistics, id_copy_l);
+  unpack_std_to_vec(io.rest, r_particles.rest, from_cuda_vec3);
+  unpack_std_to_vec(io.rest2, r_particles.rest2, from_cuda_vec3);
+  r_particles.paired_float_channels.resize(int64_t(io.paired_floats.size()));
+  for (size_t c = 0; c < io.paired_floats.size(); ++c) {
+    r_particles.paired_float_channels[int64_t(c)].name = io.paired_floats[c].name;
+    unpack_std_to_vec(
+        io.paired_floats[c].values, r_particles.paired_float_channels[int64_t(c)].values, id_copy_l);
+  }
+  r_particles.paired_vec3_channels.resize(int64_t(io.paired_vec3s.size()));
+  for (size_t c = 0; c < io.paired_vec3s.size(); ++c) {
+    r_particles.paired_vec3_channels[int64_t(c)].name = io.paired_vec3s[c].name;
+    unpack_std_to_vec(io.paired_vec3s[c].values,
+                      r_particles.paired_vec3_channels[int64_t(c)].values,
+                      from_cuda_vec3);
+  }
+  r_particles.next_id = io.next_id;
+  r_particles.sim_frame = io.sim_frame;
+  r_particles.rest_ratio = io.rest_ratio;
+  r_particles.rest2_ratio = io.rest2_ratio;
+  r_particles.initialized = io.initialized;
+  return true;
+#else
+  UNUSED_VARS(handle, include_internal_attrs, r_particles);
+  r_error = "WITH_FLIP_CUDA is disabled";
+  return false;
+#endif
+}
+
+bool flip_resident_fluid_materialize_point_attr_float(const FlipResidentFluidHandle &handle,
+                                                      const char *attr_name,
+                                                      Vector<float> &r_out,
+                                                      std::string &r_error)
+{
+#ifdef WITH_FLIP_CUDA
+  std::vector<float> tmp;
+  if (!cuda::flip_cuda_resident_materialize_point_attr_float(handle, attr_name, tmp, r_error)) {
+    return false;
+  }
+  auto id_copy_l = [](const float v) { return v; };
+  unpack_std_to_vec(tmp, r_out, id_copy_l);
+  return true;
+#else
+  UNUSED_VARS(handle, attr_name, r_out);
+  r_error = "WITH_FLIP_CUDA is disabled";
+  return false;
+#endif
+}
+
+bool flip_resident_fluid_materialize_point_attr_vec3(const FlipResidentFluidHandle &handle,
+                                                     const char *attr_name,
+                                                     Vector<float3> &r_out,
+                                                     std::string &r_error)
+{
+#ifdef WITH_FLIP_CUDA
+  std::vector<cuda::FlipCudaVec3> tmp;
+  if (!cuda::flip_cuda_resident_materialize_point_attr_vec3(handle, attr_name, tmp, r_error)) {
+    return false;
+  }
+  unpack_std_to_vec(tmp, r_out, from_cuda_vec3);
+  return true;
+#else
+  UNUSED_VARS(handle, attr_name, r_out);
+  r_error = "WITH_FLIP_CUDA is disabled";
+  return false;
+#endif
+}
+
+bool flip_resident_fluid_materialize_volume(const FlipResidentFluidHandle &handle,
+                                            Volume *output_volume,
+                                            const bool want_surface,
+                                            const bool want_vel,
+                                            const bool want_pressure,
+                                            std::string &r_error)
+{
+  if (output_volume == nullptr) {
+    return true;
+  }
+#ifdef WITH_FLIP_CUDA
+  const cuda::FlipCudaResidentFluidHandleMeta m = cuda::flip_cuda_resident_get_meta(handle);
+  cuda::FlipCudaSparseTilesIO tiles;
+  if (!cuda::flip_cuda_resident_materialize_tiles(
+          handle, tiles, want_surface, want_vel, want_pressure, r_error))
+  {
+    return false;
+  }
+  if (tiles.tile_coords.empty()) {
+    return true;
+  }
+  FlipSparseMacGrid tmpl;
+  tmpl.configure_transform(m.dx,
+                           float3(m.domain_min.x, m.domain_min.y, m.domain_min.z),
+                           float3(m.domain_max.x, m.domain_max.y, m.domain_max.z),
+                           0x3Fu,
+                           true);
+  export_cuda_tiles_to_volume(tmpl,
+                              tiles,
+                              0x3Fu,
+                              want_surface,
+                              want_vel,
+                              want_pressure,
+                              m.has_nb_surface || m.has_nb_velocity,
+                              m.nb_bg,
+                              *output_volume);
+  return true;
+#else
+  UNUSED_VARS(handle, output_volume, want_surface, want_vel, want_pressure);
+  r_error = "WITH_FLIP_CUDA is disabled";
+  return false;
+#endif
 }
 
 /** \} */

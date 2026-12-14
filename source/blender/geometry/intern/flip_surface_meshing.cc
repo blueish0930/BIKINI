@@ -14,11 +14,16 @@
  */
 
 #include "GEO_flip_surface.hh"
+#include "GEO_flip_solver.hh"
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <sstream>
@@ -37,6 +42,7 @@
 #include "BKE_attribute.hh"
 #include "BKE_attribute_filters.hh"
 #include "BKE_lib_id.hh"
+#include "BKE_mesh.h"
 #include "BKE_mesh.hh"
 #include "BKE_pointcloud.hh"
 #include "BKE_volume.hh"
@@ -52,6 +58,10 @@
 #include "GEO_mesh_primitive_cuboid.hh"
 #include "GEO_mesh_triangulate.hh"
 #include "GEO_realize_instances.hh"
+
+#ifdef WITH_FLIP_CUDA
+#  include "flip_cuda.hh"
+#endif
 
 #ifdef WITH_OPENVDB
 #  include <openvdb/openvdb.h>
@@ -335,6 +345,11 @@ static openvdb::FloatGrid::Ptr mesh_to_levelset_vdb(const Mesh &mesh,
   return grid;
 }
 
+static inline int surface_floor_div8(const int x)
+{
+  return (x >= 0) ? (x >> 3) : -(((~x) >> 3) + 1);
+}
+
 static openvdb::FloatGrid::Ptr create_box_levelset_vdb(const float3 bmin,
                                                        const float3 bmax,
                                                        const float voxel_size,
@@ -354,29 +369,130 @@ static openvdb::FloatGrid::Ptr create_box_levelset_vdb(const float3 bmin,
   grid->setTransform(xform);
   grid->setGridClass(openvdb::GRID_LEVEL_SET);
 
-  const openvdb::Coord cmin(int(std::floor(bmin.x / voxel_size)) - int(std::ceil(bw)) - 1,
-                            int(std::floor(bmin.y / voxel_size)) - int(std::ceil(bw)) - 1,
-                            int(std::floor(bmin.z / voxel_size)) - int(std::ceil(bw)) - 1);
-  const openvdb::Coord cmax(int(std::ceil(bmax.x / voxel_size)) + int(std::ceil(bw)) + 1,
-                            int(std::ceil(bmax.y / voxel_size)) + int(std::ceil(bw)) + 1,
-                            int(std::ceil(bmax.z / voxel_size)) + int(std::ceil(bw)) + 1);
+  const int pad = int(std::ceil(bw)) + 1;
+  const int ix0 = int(std::floor(bmin.x / voxel_size)) - pad;
+  const int iy0 = int(std::floor(bmin.y / voxel_size)) - pad;
+  const int iz0 = int(std::floor(bmin.z / voxel_size)) - pad;
+  const int ix1 = int(std::ceil(bmax.x / voxel_size)) + pad;
+  const int iy1 = int(std::ceil(bmax.y / voxel_size)) + pad;
+  const int iz1 = int(std::ceil(bmax.z / voxel_size)) + pad;
 
-  auto acc = grid->getAccessor();
-  for (int x = cmin.x(); x <= cmax.x(); ++x) {
-    for (int y = cmin.y(); y <= cmax.y(); ++y) {
-      for (int z = cmin.z(); z <= cmax.z(); ++z) {
-        const openvdb::Vec3d w = xform->indexToWorld(openvdb::Coord(x, y, z));
-        const float phi = box_sdf_at(float3(float(w.x()), float(w.y()), float(w.z())), bmin, bmax);
-        if (std::abs(phi) <= bg) {
-          acc.setValue(openvdb::Coord(x, y, z), phi);
+  const int tx0 = surface_floor_div8(ix0);
+  const int ty0 = surface_floor_div8(iy0);
+  const int tz0 = surface_floor_div8(iz0);
+  const int tx1 = surface_floor_div8(ix1);
+  const int ty1 = surface_floor_div8(iy1);
+  const int tz1 = surface_floor_div8(iz1);
+
+  const int nx = tx1 - tx0 + 1;
+  const int ny = ty1 - ty0 + 1;
+  const int nz = tz1 - tz0 + 1;
+  const int64_t total_tiles = int64_t(nx) * int64_t(ny) * int64_t(nz);
+  if (total_tiles <= 0 || total_tiles > 4000000) {
+    return grid;
+  }
+
+  /* Gather candidate surface-shell tiles & deep interior constant tiles in O(tiles), skipping the
+   * empty interior during per-voxel box SDF evaluation. */
+  Vector<int3> shell_tiles;
+  Vector<int3> interior_tiles;
+  const float3 inner_min = bmin + float3(bg);
+  const float3 inner_max = bmax - float3(bg);
+  const float3 outer_min = bmin - float3(bg);
+  const float3 outer_max = bmax + float3(bg);
+
+  for (int tz = tz0; tz <= tz1; ++tz) {
+    const float wz0 = float(tz << 3) * voxel_size;
+    const float wz1 = float((tz << 3) + 7) * voxel_size;
+    if (wz1 < outer_min.z || wz0 > outer_max.z) {
+      continue;
+    }
+    const bool z_deep_in = (wz0 >= inner_min.z && wz1 <= inner_max.z);
+    for (int ty = ty0; ty <= ty1; ++ty) {
+      const float wy0 = float(ty << 3) * voxel_size;
+      const float wy1 = float((ty << 3) + 7) * voxel_size;
+      if (wy1 < outer_min.y || wy0 > outer_max.y) {
+        continue;
+      }
+      const bool yz_deep_in = z_deep_in && (wy0 >= inner_min.y && wy1 <= inner_max.y);
+      for (int tx = tx0; tx <= tx1; ++tx) {
+        const float wx0 = float(tx << 3) * voxel_size;
+        const float wx1 = float((tx << 3) + 7) * voxel_size;
+        if (wx1 < outer_min.x || wx0 > outer_max.x) {
+          continue;
         }
-        else if (phi < -bg) {
-          acc.setValueOff(openvdb::Coord(x, y, z), -bg);
+        if (yz_deep_in && wx0 >= inner_min.x && wx1 <= inner_max.x) {
+          interior_tiles.append(int3(tx, ty, tz));
+        }
+        else {
+          shell_tiles.append(int3(tx, ty, tz));
         }
       }
     }
   }
-  openvdb::tools::signedFloodFill(grid->tree());
+
+  using LeafT = openvdb::FloatTree::LeafNodeType;
+  Array<LeafT *> shell_leaves(shell_tiles.size(), nullptr);
+  Array<uint8_t> shell_is_interior(shell_tiles.size(), 0);
+
+  threading::parallel_for(shell_tiles.index_range(), 16, [&](const IndexRange range) {
+    for (const int64_t i : range) {
+      const int3 tc = shell_tiles[i];
+      const int bx = tc.x << 3;
+      const int by = tc.y << 3;
+      const int bz = tc.z << 3;
+      std::unique_ptr<LeafT> leaf = std::make_unique<LeafT>(openvdb::Coord(bx, by, bz), bg);
+      float *buf = leaf->buffer().data();
+      auto &mask = leaf->getValueMask();
+      bool any_active = false;
+      bool all_deep_in = true;
+      for (int lx = 0; lx < 8; ++lx) {
+        const float wx = float(bx + lx) * voxel_size;
+        for (int ly = 0; ly < 8; ++ly) {
+          const float wy = float(by + ly) * voxel_size;
+          for (int lz = 0; lz < 8; ++lz) {
+            const float wz = float(bz + lz) * voxel_size;
+            const float phi = box_sdf_at(float3(wx, wy, wz), bmin, bmax);
+            const int off = (lx << 6) | (ly << 3) | lz;
+            if (std::abs(phi) <= bg) {
+              buf[off] = phi;
+              mask.setOn(off);
+              any_active = true;
+              all_deep_in = false;
+            }
+            else if (phi < -bg) {
+              buf[off] = -bg;
+            }
+            else {
+              buf[off] = bg;
+              all_deep_in = false;
+            }
+          }
+        }
+      }
+      if (any_active) {
+        shell_leaves[i] = leaf.release();
+      }
+      else if (all_deep_in) {
+        shell_is_interior[i] = 1;
+      }
+    }
+  });
+
+  openvdb::FloatTree &tree = grid->tree();
+  for (const int3 tc : interior_tiles) {
+    tree.addTile(0, openvdb::Coord(tc.x << 3, tc.y << 3, tc.z << 3), -bg, false);
+  }
+  for (const int64_t i : shell_tiles.index_range()) {
+    if (shell_leaves[i] != nullptr) {
+      tree.addLeaf(shell_leaves[i]);
+    }
+    else if (shell_is_interior[i] != 0) {
+      const int3 tc = shell_tiles[i];
+      tree.addTile(0, openvdb::Coord(tc.x << 3, tc.y << 3, tc.z << 3), -bg, false);
+    }
+  }
+  openvdb::tools::signedFloodFill(tree);
   grid->pruneGrid();
   return grid;
 }
@@ -804,6 +920,32 @@ bool flip_build_source_geometry(const FlipSourceParams &params,
     }
   }
 
+  /* Spatial occupancy check against existing particles so Continuous Emitters and overlapping
+   * sources never pile up overlapping particles in already-occupied fluid cells. */
+  std::unique_ptr<KDTree<float3>> existing_kdtree;
+  const float min_existing_dist = 0.55f * dp;
+  const float min_existing_dist_sq = min_existing_dist * min_existing_dist;
+  if (existing_particles_stream != nullptr) {
+    if (const PointCloud *existing_pc = existing_particles_stream->get_pointcloud();
+        existing_pc != nullptr && existing_pc->totpoint > 0)
+    {
+      const Span<float3> ex_pos = existing_pc->positions();
+      Vector<float3> near_pts;
+      const float3 qmin = wmin - float3(min_existing_dist);
+      const float3 qmax = wmax + float3(min_existing_dist);
+      for (const float3 &ep : ex_pos) {
+        if (ep.x >= qmin.x && ep.x <= qmax.x && ep.y >= qmin.y && ep.y <= qmax.y &&
+            ep.z >= qmin.z && ep.z <= qmax.z)
+        {
+          near_pts.append(ep);
+        }
+      }
+      if (!near_pts.is_empty()) {
+        existing_kdtree = std::make_unique<KDTree<float3>>(near_pts.as_span());
+      }
+    }
+  }
+
   const float oversample = std::clamp(params.oversampling, 0.25f, 4.0f);
   const float surf_oversample = std::clamp(params.surface_oversampling, 1.0f, 4.0f);
   const float base_step = dp / std::cbrt(oversample);
@@ -869,6 +1011,14 @@ bool flip_build_source_geometry(const FlipSourceParams &params,
               if (aligned_col) {
                 const float col_phi = sample_vdb_float_world(*aligned_col, pos);
                 if (col_phi <= 0.02f * dx) {
+                  continue;
+                }
+              }
+              if (existing_kdtree) {
+                KDTree<float3>::Nearest one_hit;
+                if (existing_kdtree->find_nearest_n(
+                        pos, min_existing_dist_sq, MutableSpan(&one_hit, 1)) > 0)
+                {
                   continue;
                 }
               }
@@ -1413,8 +1563,9 @@ bool flip_append_collider(const FlipCollideParams &params,
     }
 
     Mesh *tagged_mesh = BKE_mesh_copy_for_eval(*cur_mesh);
-    /* Write point-domain `velocity` BEFORE triangulation so triangulation preserves it. */
-    {
+    /* Write point-domain `velocity` ONLY for Animated colliders so Static colliders keep VRAM
+     * BVH caching enabled under `Auto` detection (`FLIP Solver`). */
+    if (params.motion_mode == FlipCollisionMode::Animated) {
       bke::MutableAttributeAccessor mattrs = tagged_mesh->attributes_for_write();
       if (auto vel_w = mattrs.lookup_or_add_for_write_span<float3>(flip_names::attr_velocity,
                                                                    bke::AttrDomain::Point))
@@ -1438,6 +1589,12 @@ bool flip_append_collider(const FlipCollideParams &params,
     }
 
     bke::MutableAttributeAccessor mattrs = tagged_mesh->attributes_for_write();
+    if (auto w = mattrs.lookup_or_add_for_write_span<bool>(".flip_collider_animated",
+                                                            bke::AttrDomain::Face))
+    {
+      w.span.fill(params.motion_mode == FlipCollisionMode::Animated);
+      w.finish();
+    }
     if (auto w = mattrs.lookup_or_add_for_write_span<int>(flip_names::attr_collider_id,
                                                           bke::AttrDomain::Face))
     {
@@ -1447,13 +1604,13 @@ bool flip_append_collider(const FlipCollideParams &params,
     if (auto w = mattrs.lookup_or_add_for_write_span<float>(flip_names::attr_collider_friction,
                                                             bke::AttrDomain::Face))
     {
-      w.span.fill(std::clamp(params.friction, 0.0f, 1.0f));
+      w.span.fill(std::clamp(params.friction, 0.0f, 10.0f));
       w.finish();
     }
     if (auto w = mattrs.lookup_or_add_for_write_span<float>(flip_names::attr_collider_bounce,
                                                             bke::AttrDomain::Face))
     {
-      w.span.fill(std::clamp(params.bounce, 0.0f, 1.0f));
+      w.span.fill(std::clamp(params.bounce, 0.0f, 2.0f));
       w.finish();
     }
     if (auto w = mattrs.lookup_or_add_for_write_span<float>(flip_names::attr_collider_stick,
@@ -1499,12 +1656,44 @@ bool flip_append_collider(const FlipCollideParams &params,
 /** \name 5. Particle Fluid Surface Reconstruction & `elendt` Attribute Transfer
  * \{ */
 
+#ifdef WITH_FLIP_CUDA
+static bool extract_surface_mesh_collider_io(const Mesh &mesh,
+                                             cuda::FlipCudaMeshColliderIO &r_io)
+{
+  const Span<float3> positions = mesh.vert_positions();
+  const Span<int> corner_verts = mesh.corner_verts();
+  const Span<int3> corner_tris = mesh.corner_tris();
+  if (positions.is_empty() || corner_tris.is_empty()) {
+    return false;
+  }
+  r_io.enabled = true;
+  r_io.animated = false;
+  r_io.current_positions.resize(positions.size());
+  float3 bmin(std::numeric_limits<float>::max());
+  float3 bmax(-std::numeric_limits<float>::max());
+  for (const int i : positions.index_range()) {
+    const float3 &p = positions[i];
+    r_io.current_positions[i] = {p.x, p.y, p.z};
+    math::min_max(p, bmin, bmax);
+  }
+  r_io.bounds_min = {bmin.x, bmin.y, bmin.z};
+  r_io.bounds_max = {bmax.x, bmax.y, bmax.z};
+  r_io.triangles.resize(corner_tris.size());
+  for (const int i : corner_tris.index_range()) {
+    const int3 &t = corner_tris[i];
+    r_io.triangles[i] = {corner_verts[t[0]], corner_verts[t[1]], corner_verts[t[2]]};
+  }
+  return true;
+}
+#endif
+
 bool flip_reconstruct_particle_surface(const FlipSurfaceMeshParams &params,
                                        const bke::GeometrySet &fluid_input,
                                        const Volume *domain_volume,
                                        const Volume *collision_volume,
                                        bke::GeometrySet &r_surface_output,
-                                       std::string &r_error)
+                                       std::string &r_error,
+                                       const bke::GeometrySet *collider_meshes)
 {
   r_surface_output.clear();
 
@@ -1515,11 +1704,694 @@ bool flip_reconstruct_particle_surface(const FlipSurfaceMeshParams &params,
   const PointCloud *pc = fluid_input.get_pointcloud();
   const Volume *in_vol = fluid_input.get_volume();
 
+  const std::optional<FlipResidentFluidInfo> res_info =
+      params.resident_handle ?
+          std::optional<FlipResidentFluidInfo>(flip_resident_fluid_get_info(*params.resident_handle)) :
+          std::nullopt;
+  const bool has_resident_pt = (res_info.has_value() && res_info->particle_count > 0);
+  const bool has_resident_nb = (params.union_narrow_band_surface && res_info.has_value() &&
+                                res_info->has_nb_surface && res_info->nb_num_tiles > 0);
+
+  if ((pc == nullptr || pc->totpoint <= 0) && !has_resident_pt && in_vol == nullptr &&
+      !has_resident_nb)
+  {
+    return true;
+  }
+
   const float dp = std::max(1.0e-4f, params.particle_separation);
   const float dx_sim = std::max(1.0e-4f, dp * std::max(0.5f, params.grid_scale));
   const float dx_m = std::max(1.0e-4f, dp * std::clamp(params.voxel_scale, 0.1f, 4.0f));
   const float default_rp = 0.5f * dp * std::max(0.1f, params.radius_scale);
   const float half_band = std::max(3.0f, params.dilate + 2.0f);
+
+#ifdef WITH_FLIP_CUDA
+  const bool can_use_gpu_surface_nets =
+      params.use_gpu && cuda::flip_solver_cuda_is_available() && !params.enable_filtering &&
+      params.output_mode == FlipSurfaceOutputMode::SurfaceMesh && params.adaptivity <= 1.0e-5f &&
+      domain_volume == nullptr &&
+      (!params.subtract_collisions || collision_volume == nullptr);
+  if (can_use_gpu_surface_nets) {
+    const bool has_host_particles = (pc != nullptr && pc->totpoint > 0);
+    const bool use_res_pt = (!has_host_particles && has_resident_pt);
+    const bool has_particles = has_host_particles || use_res_pt;
+    const int64_t pt_count = has_host_particles ? int64_t(pc->totpoint) :
+                                                  (use_res_pt ? int64_t(res_info->particle_count) : 0);
+    bke::VolumeTreeAccessToken gpu_nb_tok;
+    openvdb::FloatGrid::ConstPtr gpu_nb_surf;
+    if (params.union_narrow_band_surface && in_vol != nullptr) {
+      gpu_nb_surf = find_exact_float_grid(in_vol, flip_names::grid_surface, gpu_nb_tok);
+    }
+    const bool use_res_nb =
+        (params.union_narrow_band_surface && !gpu_nb_surf && has_resident_nb);
+    if (!has_particles && !gpu_nb_surf && !use_res_nb) {
+      return true;
+    }
+
+    Span<float3> positions;
+    const float min_r_vox = (params.method == FlipSurfaceMethod::Spherical) ?
+                                (std::max(0.5f, params.min_voxel_radius) * dx_m) :
+                                (0.75f * dx_m);
+    float uniform_rp = std::max(default_rp, min_r_vox);
+    bool need_per_pt_rad = false;
+    bool use_gpu_res_rad = false;
+    Vector<float> radii;
+    if (has_host_particles) {
+      positions = pc->positions();
+      const bke::AttributeAccessor src_attrs = pc->attributes();
+      const auto rad_reader =
+          src_attrs.lookup<float>(flip_names::attr_radius, bke::AttrDomain::Point) ?
+              src_attrs.lookup<float>(flip_names::attr_radius, bke::AttrDomain::Point) :
+              src_attrs.lookup<float>(flip_names::attr_pscale_houdini, bke::AttrDomain::Point);
+      const auto drop_reader =
+          src_attrs.lookup<float>(flip_names::attr_droplet, bke::AttrDomain::Point);
+      need_per_pt_rad = bool(rad_reader) || bool(drop_reader);
+      if (need_per_pt_rad) {
+        radii.reinitialize(pc->totpoint);
+        const float drop_scale = std::clamp(params.droplet_scale, 0.1f, 2.0f);
+        threading::parallel_for(IndexRange(pc->totpoint), 4096, [&](const IndexRange range) {
+          for (const int i : range) {
+            float r = (rad_reader && rad_reader.varray[i] > 1.0e-6f) ? rad_reader.varray[i] :
+                                                                       default_rp;
+            if (drop_reader && drop_reader.varray[i] > 0.5f) {
+              r *= drop_scale;
+            }
+            radii[i] = std::max(r, min_r_vox);
+          }
+        });
+      }
+    }
+    else if (use_res_pt) {
+      const float base_rp =
+          (res_info->max_particle_radius > 1.0e-6f && !res_info->has_custom_radius) ?
+              res_info->max_particle_radius :
+              default_rp;
+      uniform_rp = std::max(base_rp, min_r_vox);
+      if (res_info->has_droplet) {
+        Vector<float> drop_vals;
+        Vector<float> rad_vals;
+        std::string mat_err;
+        if (!flip_resident_fluid_materialize_point_attr_float(
+                *params.resident_handle, "droplet", drop_vals, mat_err))
+        {
+          r_error = mat_err;
+          return false;
+        }
+        if (res_info->has_custom_radius) {
+          if (!flip_resident_fluid_materialize_point_attr_float(
+                  *params.resident_handle, "radius", rad_vals, mat_err))
+          {
+            r_error = mat_err;
+            return false;
+          }
+        }
+        need_per_pt_rad = true;
+        radii.reinitialize(pt_count);
+        const float drop_scale = std::clamp(params.droplet_scale, 0.1f, 2.0f);
+        threading::parallel_for(IndexRange(pt_count), 4096, [&](const IndexRange range) {
+          for (const int64_t i : range) {
+            float r = (!rad_vals.is_empty() && rad_vals[i] > 1.0e-6f) ? rad_vals[i] : base_rp;
+            if (!drop_vals.is_empty() && drop_vals[i] > 0.5f) {
+              r *= drop_scale;
+            }
+            radii[i] = std::max(r, min_r_vox);
+          }
+        });
+      }
+      else if (res_info->has_custom_radius) {
+        use_gpu_res_rad = true;
+      }
+    }
+
+    Vector<cuda::FlipCudaInt3> nb_leaf_coords;
+    Vector<float> nb_leaf_phi;
+    Vector<cuda::FlipSurfaceCudaNbBox> nb_neg_boxes;
+    cuda::FlipSurfaceCudaNbInput nb_in{};
+    if (gpu_nb_surf) {
+      using TreeT = openvdb::FloatTree;
+      using LeafT = TreeT::LeafNodeType;
+      Vector<const LeafT *> nb_leaves;
+      const TreeT &nb_tree = gpu_nb_surf->tree();
+      nb_leaves.reserve(nb_tree.leafCount());
+      for (auto it = nb_tree.cbeginLeaf(); it; ++it) {
+        nb_leaves.append(&(*it));
+      }
+      const int64_t n_leaves = nb_leaves.size();
+      nb_leaf_coords.reinitialize(n_leaves);
+      nb_leaf_phi.reinitialize(n_leaves * 512);
+      threading::parallel_for(IndexRange(n_leaves), 64, [&](const IndexRange r) {
+        for (const int64_t i : r) {
+          const LeafT *leaf = nb_leaves[i];
+          const openvdb::Coord org = leaf->origin();
+          nb_leaf_coords[i] = {org.x() >> 3, org.y() >> 3, org.z() >> 3};
+          std::memcpy(&nb_leaf_phi[i * 512], leaf->buffer().data(), 512 * sizeof(float));
+        }
+      });
+      for (auto it = nb_tree.cbeginValueAll(); it; ++it) {
+        if (!it.isVoxelValue() && it.getValue() < 0.0f) {
+          const openvdb::CoordBBox bbox = it.getBoundingBox();
+          nb_neg_boxes.append({{bbox.min().x(), bbox.min().y(), bbox.min().z()},
+                               {bbox.max().x(), bbox.max().y(), bbox.max().z()}});
+        }
+      }
+      const openvdb::Vec3d nb_org = gpu_nb_surf->transform().indexToWorld(
+          openvdb::Vec3d(0.0, 0.0, 0.0));
+      nb_in.enabled = (n_leaves > 0 || !nb_neg_boxes.is_empty());
+      nb_in.dx_sim = std::max(1.0e-5f, float(gpu_nb_surf->voxelSize()[0]));
+      nb_in.origin = {float(nb_org.x()), float(nb_org.y()), float(nb_org.z())};
+      nb_in.nb_bg = std::max(1.0e-5f, gpu_nb_surf->background());
+      nb_in.erosion_offset = has_particles ?
+                                 (((params.surface_erosion > 1.0e-5f) ?
+                                       (params.surface_erosion * dx_sim) :
+                                       0.0f) +
+                                  (params.preserve_bubbles ? (0.5f * dx_sim) : 0.0f)) :
+                                 0.0f;
+      nb_in.clip_domain = (params.domain_max.x > params.domain_min.x &&
+                           params.domain_max.y > params.domain_min.y &&
+                           params.domain_max.z > params.domain_min.z);
+      nb_in.domain_min = {params.domain_min.x, params.domain_min.y, params.domain_min.z};
+      nb_in.domain_max = {params.domain_max.x, params.domain_max.y, params.domain_max.z};
+      nb_in.leaf_coords = nb_leaf_coords.data();
+      nb_in.leaf_phi = nb_leaf_phi.data();
+      nb_in.num_leaves = size_t(n_leaves);
+      nb_in.neg_boxes = nb_neg_boxes.data();
+      nb_in.num_neg_boxes = size_t(nb_neg_boxes.size());
+    }
+    else if (use_res_nb) {
+      nb_in.enabled = true;
+      nb_in.dx_sim = std::max(1.0e-5f, res_info->dx);
+      nb_in.origin = {res_info->origin.x + 0.5f * nb_in.dx_sim,
+                      res_info->origin.y + 0.5f * nb_in.dx_sim,
+                      res_info->origin.z + 0.5f * nb_in.dx_sim};
+      nb_in.nb_bg = std::max(1.0e-5f, res_info->nb_bg);
+      nb_in.erosion_offset = has_particles ?
+                                 (((params.surface_erosion > 1.0e-5f) ?
+                                       (params.surface_erosion * dx_sim) :
+                                       0.0f) +
+                                  (params.preserve_bubbles ? (0.5f * dx_sim) : 0.0f)) :
+                                 0.0f;
+      nb_in.clip_domain = (params.domain_max.x > params.domain_min.x &&
+                           params.domain_max.y > params.domain_min.y &&
+                           params.domain_max.z > params.domain_min.z);
+      nb_in.domain_min = {params.domain_min.x, params.domain_min.y, params.domain_min.z};
+      nb_in.domain_max = {params.domain_max.x, params.domain_max.y, params.domain_max.z};
+    }
+
+    const float bg = half_band * dx_m;
+    const float R = std::max(1.0f, params.influence_radius) * dp;
+    const float surf_dist = std::clamp(params.surface_distance, 0.25f, 4.0f);
+    const float zb_scale = std::max(
+        1.0f,
+        (35.0f / 128.0f) * std::max(1.0f, params.influence_radius) /
+            std::max(0.5f * params.radius_scale, 0.1f));
+
+    cuda::FlipSurfaceCudaParams scfg{};
+    scfg.dx = dx_m;
+    scfg.particle_radius = uniform_rp;
+    scfg.min_particle_radius = min_r_vox;
+    scfg.radius_scale = params.radius_scale;
+    scfg.influence_radius_world = R;
+    scfg.zb_r_scale = surf_dist * zb_scale;
+    scfg.iso_offset = params.iso_value;
+    scfg.half_band_voxels = half_band;
+    scfg.half_band_world = bg;
+    scfg.method = (params.method == FlipSurfaceMethod::AveragePosition) ? 1 : 0;
+    scfg.use_pscale = need_per_pt_rad || use_gpu_res_rad;
+
+    cuda::FlipCudaMeshColliderIO col_io;
+    const bool has_gpu_col = (params.subtract_collisions && collider_meshes != nullptr &&
+                              collider_meshes->get_mesh() != nullptr &&
+                              extract_surface_mesh_collider_io(*collider_meshes->get_mesh(),
+                                                               col_io));
+
+    bool clip_bounds = false;
+    float3 clip_min(-1.0e10f), clip_max(1.0e10f);
+    if (params.clip_to_domain) {
+      clip_bounds = true;
+      clip_min = params.domain_min;
+      clip_max = params.domain_max;
+    }
+    if (params.clip_to_bbox) {
+      clip_min = clip_bounds ? math::max(clip_min, params.bbox_min) : params.bbox_min;
+      clip_max = clip_bounds ? math::min(clip_max, params.bbox_max) : params.bbox_max;
+      clip_bounds = true;
+    }
+
+    const Vector<std::string> requested = (params.transfer_attributes && has_particles) ?
+                                              split_attribute_names(params.attribute_names) :
+                                              Vector<std::string>{};
+    bool want_gpu_vel = false;
+    const cuda::FlipCudaVec3 *in_vel_ptr = nullptr;
+    bke::AttributeReader<float3> vel_reader;
+    VArraySpan<float3> vel_span;
+    if (has_host_particles) {
+      const bke::AttributeAccessor src_attrs = pc->attributes();
+      for (const std::string &name : requested) {
+        if (name == "velocity" || name == "v") {
+          vel_reader = src_attrs.lookup<float3>(
+              src_attrs.contains(name) ? StringRef(name) :
+                                         (name == "velocity" ? flip_names::attr_velocity_houdini :
+                                                               flip_names::attr_velocity),
+              bke::AttrDomain::Point);
+          if (vel_reader) {
+            vel_span = VArraySpan<float3>(vel_reader.varray);
+            in_vel_ptr = reinterpret_cast<const cuda::FlipCudaVec3 *>(vel_span.data());
+            want_gpu_vel = true;
+            break;
+          }
+        }
+      }
+    }
+    else if (use_res_pt && res_info->has_velocity) {
+      for (const std::string &name : requested) {
+        if (name == "velocity" || name == "v") {
+          want_gpu_vel = true;
+          scfg.transfer_velocity = true;
+          break;
+        }
+      }
+    }
+
+    struct DirectMeshTarget {
+      Mesh *mesh = nullptr;
+      int32_t nv = 0;
+      int32_t ne = 0;
+      int32_t nq = 0;
+      bke::SpanAttributeWriter<float3> vel_writer;
+      std::string first_vel_name;
+    } target;
+    if (want_gpu_vel) {
+      for (const std::string &attr_name : requested) {
+        if (attr_name == "velocity" || attr_name == "v") {
+          target.first_vel_name = attr_name;
+          break;
+        }
+      }
+    }
+    cuda::FlipSurfaceCudaDirectBuffers direct_cb{};
+    direct_cb.user_data = &target;
+    direct_cb.allocate = [](void *user,
+                            const int32_t nv,
+                            const int32_t ne,
+                            const int32_t nq,
+                            const bool has_vel,
+                            cuda::FlipCudaVec3 **r_verts,
+                            cuda::FlipCudaInt2 **r_edges,
+                            int32_t **r_corner_verts,
+                            int32_t **r_corner_edges,
+                            cuda::FlipCudaVec3 **r_vel) -> bool {
+      DirectMeshTarget *t = static_cast<DirectMeshTarget *>(user);
+      if (nv <= 0 || ne <= 0 || nq <= 0) {
+        return false;
+      }
+      Mesh *m = BKE_mesh_new_nomain(nv, ne, nq, nq * 4);
+      t->mesh = m;
+      t->nv = nv;
+      t->ne = ne;
+      t->nq = nq;
+      offset_indices::fill_constant_group_size(4, 0, m->face_offsets_for_write());
+      m->tag_loose_edges_none();
+      *r_verts = reinterpret_cast<cuda::FlipCudaVec3 *>(m->vert_positions_for_write().data());
+      *r_edges = reinterpret_cast<cuda::FlipCudaInt2 *>(m->edges_for_write().data());
+      *r_corner_verts = m->corner_verts_for_write().data();
+      *r_corner_edges = m->corner_edges_for_write().data();
+      *r_vel = nullptr;
+      if (has_vel && !t->first_vel_name.empty()) {
+        t->vel_writer = m->attributes_for_write().lookup_or_add_for_write_span<float3>(
+            t->first_vel_name, bke::AttrDomain::Point);
+        if (t->vel_writer) {
+          *r_vel = reinterpret_cast<cuda::FlipCudaVec3 *>(t->vel_writer.span.data());
+        }
+      }
+      return true;
+    };
+
+    cuda::FlipSurfaceCudaMeshOutput mesh_out;
+    std::string cuda_err;
+    if (cuda::flip_surface_cuda_build_mesh(
+            scfg,
+            has_host_particles ? reinterpret_cast<const cuda::FlipCudaVec3 *>(positions.data()) :
+                                 nullptr,
+            need_per_pt_rad ? radii.data() : nullptr,
+            in_vel_ptr,
+            has_host_particles ? size_t(pc->totpoint) : 0,
+            has_gpu_col ? &col_io : nullptr,
+            params.collision_offset,
+            clip_bounds,
+            {clip_min.x, clip_min.y, clip_min.z},
+            {clip_max.x, clip_max.y, clip_max.z},
+            params.gpu_surface_smooth,
+            mesh_out,
+            cuda_err,
+            &direct_cb,
+            nb_in.enabled ? &nb_in : nullptr,
+            (use_res_pt || use_res_nb) ? params.resident_handle.get() : nullptr))
+    {
+      Mesh *out_mesh = target.mesh;
+      if (out_mesh == nullptr || target.nv <= 0 || target.nq <= 0) {
+        return true;
+      }
+      const int nv = target.nv;
+      const int nq = target.nq;
+
+      const bool prof_detail = (std::getenv("BLENDER_FLIP_PROFILE_DETAIL") != nullptr);
+      const auto t_host0 = std::chrono::steady_clock::now();
+      bke::mesh_smooth_set(*out_mesh, params.smooth_shading);
+
+      if (params.transfer_attributes && has_particles) {
+        bke::MutableAttributeAccessor dst_attrs = out_mesh->attributes_for_write();
+        if (want_gpu_vel && target.vel_writer) {
+          Vector<float3> vel_copy;
+          bool copied_extra_vel = false;
+          for (const std::string &attr_name : requested) {
+            if ((attr_name == "velocity" || attr_name == "v") &&
+                attr_name != target.first_vel_name)
+            {
+              if (!copied_extra_vel) {
+                vel_copy.reinitialize(nv);
+                std::memcpy(vel_copy.data(), target.vel_writer.span.data(), size_t(nv) * sizeof(float3));
+                copied_extra_vel = true;
+              }
+              target.vel_writer.finish();
+              auto w = dst_attrs.lookup_or_add_for_write_span<float3>(attr_name,
+                                                                      bke::AttrDomain::Point);
+              if (w) {
+                std::memcpy(w.span.data(), vel_copy.data(), size_t(nv) * sizeof(float3));
+                w.finish();
+              }
+            }
+          }
+          target.vel_writer.finish();
+        }
+        else if (target.vel_writer) {
+          target.vel_writer.finish();
+        }
+
+        /* Only build CPU KDTree if extra non-velocity attributes are requested AND present. */
+        if (has_host_particles) {
+          const bke::AttributeAccessor src_attrs = pc->attributes();
+          bool need_cpu_extra = false;
+          for (const std::string &attr_name : requested) {
+            if (attr_name.empty() || attr_name == "position" || attr_name == "velocity" ||
+                attr_name == "v")
+            {
+              continue;
+            }
+            StringRef read_name = attr_name;
+            if (!src_attrs.contains(read_name)) {
+              if (attr_name == "radius" && src_attrs.contains(flip_names::attr_pscale_houdini)) {
+                read_name = flip_names::attr_pscale_houdini;
+              }
+              else if (attr_name == "density" &&
+                       src_attrs.contains(flip_names::attr_massdensity_houdini))
+              {
+                read_name = flip_names::attr_massdensity_houdini;
+              }
+              else {
+                continue;
+              }
+            }
+            const auto meta = src_attrs.lookup_meta_data(read_name);
+            if (meta && meta->domain == bke::AttrDomain::Point) {
+              need_cpu_extra = true;
+              break;
+            }
+          }
+          if (need_cpu_extra) {
+            KDTree<float3> kdtree(positions);
+            const float xfer_radius = std::max(1.0e-4f, params.transfer_radius_scale * dp);
+            const int max_k = std::clamp(params.max_samples, 1, 64);
+            const Span<float3> mesh_verts = out_mesh->vert_positions();
+            for (const std::string &attr_name : requested) {
+              if (attr_name.empty() || attr_name == "position" || attr_name == "velocity" ||
+                  attr_name == "v")
+              {
+                continue;
+              }
+              StringRef read_name = attr_name;
+              if (!src_attrs.contains(read_name)) {
+                if (attr_name == "radius" && src_attrs.contains(flip_names::attr_pscale_houdini)) {
+                  read_name = flip_names::attr_pscale_houdini;
+                }
+                else if (attr_name == "density" &&
+                         src_attrs.contains(flip_names::attr_massdensity_houdini))
+                {
+                  read_name = flip_names::attr_massdensity_houdini;
+                }
+                else {
+                  continue;
+                }
+              }
+              const auto meta = src_attrs.lookup_meta_data(read_name);
+              if (!meta || meta->domain != bke::AttrDomain::Point) {
+                continue;
+              }
+              if (meta->data_type == bke::AttrType::Float) {
+                const auto r = src_attrs.lookup<float>(read_name, bke::AttrDomain::Point);
+                auto w = dst_attrs.lookup_or_add_for_write_span<float>(attr_name,
+                                                                       bke::AttrDomain::Point);
+                if (r && w) {
+                  transfer_attr_typed<float>(
+                      r.varray, kdtree, mesh_verts, xfer_radius, max_k, false, nullptr, w.span);
+                  w.finish();
+                }
+              }
+              else if (meta->data_type == bke::AttrType::Float3) {
+                const auto r = src_attrs.lookup<float3>(read_name, bke::AttrDomain::Point);
+                auto w = dst_attrs.lookup_or_add_for_write_span<float3>(attr_name,
+                                                                        bke::AttrDomain::Point);
+                if (r && w) {
+                  transfer_attr_typed<float3>(
+                      r.varray, kdtree, mesh_verts, xfer_radius, max_k, false, nullptr, w.span);
+                  w.finish();
+                }
+              }
+            }
+          }
+        }
+        else if (use_res_pt && params.resident_handle != nullptr) {
+          struct ExtraAttrReq {
+            std::string dst_name;
+            std::string src_name;
+            bool is_vec3 = false;
+          };
+          Vector<ExtraAttrReq> extra_reqs;
+          for (const std::string &attr_name : requested) {
+            if (attr_name.empty() || attr_name == "position" || attr_name == "velocity" ||
+                attr_name == "v")
+            {
+              continue;
+            }
+            if (attr_name == "radius" || attr_name == "pscale") {
+              extra_reqs.append({attr_name, "radius", false});
+            }
+            else if (attr_name == "vorticity" && res_info->has_vorticity) {
+              extra_reqs.append({attr_name, "vorticity", false});
+            }
+            else if (attr_name == "viscosity" && res_info->has_viscosity) {
+              extra_reqs.append({attr_name, "viscosity", false});
+            }
+            else if ((attr_name == "density" || attr_name == "massdensity") &&
+                     res_info->has_density)
+            {
+              extra_reqs.append({attr_name, "density", false});
+            }
+            else if (attr_name == "age" && res_info->has_age_life) {
+              extra_reqs.append({attr_name, "age", false});
+            }
+            else if (attr_name == "life" && res_info->has_age_life) {
+              extra_reqs.append({attr_name, "life", false});
+            }
+            else if (attr_name == "droplet" && res_info->has_droplet) {
+              extra_reqs.append({attr_name, "droplet", false});
+            }
+            else if (attr_name == "divergence" && res_info->has_divergence) {
+              extra_reqs.append({attr_name, "divergence", false});
+            }
+            else if (attr_name == "underresolved" && res_info->has_underresolved) {
+              extra_reqs.append({attr_name, "underresolved", false});
+            }
+            else if (attr_name == "ballistic" && res_info->has_ballistic) {
+              extra_reqs.append({attr_name, "ballistic", false});
+            }
+            else if (attr_name == "rest" && res_info->has_rest) {
+              extra_reqs.append({attr_name, "rest", true});
+            }
+            else if (attr_name == "rest2" && res_info->has_rest2) {
+              extra_reqs.append({attr_name, "rest2", true});
+            }
+            else if ((attr_name == "apic_cx" || attr_name == "apic_cy" ||
+                      attr_name == "apic_cz") &&
+                     res_info->has_apic)
+            {
+              extra_reqs.append({attr_name, attr_name, true});
+            }
+          }
+          if (!extra_reqs.is_empty()) {
+            Vector<float3> mat_pos;
+            std::string mat_err;
+            if (flip_resident_fluid_materialize_point_attr_vec3(
+                    *params.resident_handle, "position", mat_pos, mat_err) &&
+                mat_pos.size() == pt_count)
+            {
+              KDTree<float3> kdtree(mat_pos.as_span());
+              const float xfer_radius = std::max(1.0e-4f, params.transfer_radius_scale * dp);
+              const int max_k = std::clamp(params.max_samples, 1, 64);
+              const Span<float3> mesh_verts = out_mesh->vert_positions();
+              for (const ExtraAttrReq &req : extra_reqs) {
+                if (req.is_vec3) {
+                  Vector<float3> vals;
+                  if (flip_resident_fluid_materialize_point_attr_vec3(
+                          *params.resident_handle, req.src_name.c_str(), vals, mat_err) &&
+                      vals.size() == pt_count)
+                  {
+                    auto w = dst_attrs.lookup_or_add_for_write_span<float3>(
+                        req.dst_name, bke::AttrDomain::Point);
+                    if (w) {
+                      transfer_attr_typed<float3>(VArray<float3>::from_span(vals.as_span()),
+                                                  kdtree,
+                                                  mesh_verts,
+                                                  xfer_radius,
+                                                  max_k,
+                                                  false,
+                                                  nullptr,
+                                                  w.span);
+                      w.finish();
+                    }
+                  }
+                }
+                else {
+                  Vector<float> vals;
+                  if (flip_resident_fluid_materialize_point_attr_float(
+                          *params.resident_handle, req.src_name.c_str(), vals, mat_err) &&
+                      vals.size() == pt_count)
+                  {
+                    auto w = dst_attrs.lookup_or_add_for_write_span<float>(
+                        req.dst_name, bke::AttrDomain::Point);
+                    if (w) {
+                      transfer_attr_typed<float>(VArray<float>::from_span(vals.as_span()),
+                                                 kdtree,
+                                                 mesh_verts,
+                                                 xfer_radius,
+                                                 max_k,
+                                                 false,
+                                                 nullptr,
+                                                 w.span);
+                      w.finish();
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if (prof_detail) {
+        const double host_post_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_host0)
+                .count();
+        std::fprintf(stderr,
+                     "[FLIP SURF HOST] nv=%d ne=%d nq=%d cuda=%.2f host_post=%.2f\n",
+                     nv,
+                     target.ne,
+                     nq,
+                     mesh_out.gpu_ms,
+                     host_post_ms);
+      }
+
+      r_surface_output.replace_mesh(out_mesh);
+      return true;
+    }
+  }
+#endif
+
+  /* Lazily materialize resident fluid snapshot ONLY when executing CPU OpenVDB path
+   * (filtering / VDB output / adaptivity > 0 / custom domain / CPU fallback). */
+  struct MatGuard {
+    PointCloud *pc = nullptr;
+    Volume *vol = nullptr;
+    ~MatGuard()
+    {
+      if (pc != nullptr) {
+        BKE_id_free(nullptr, pc);
+      }
+      if (vol != nullptr) {
+        BKE_id_free(nullptr, vol);
+      }
+    }
+  } mat_guard;
+
+  if (pc == nullptr && has_resident_pt && params.resident_handle != nullptr) {
+    FlipParticleData mat_pd;
+    std::string mat_err;
+    if (flip_resident_fluid_materialize_particles(*params.resident_handle, false, mat_pd, mat_err) &&
+        !mat_pd.positions.is_empty())
+    {
+      const int n = int(mat_pd.positions.size());
+      PointCloud *mpc = BKE_pointcloud_new_nomain(PointCloudType::Points, n);
+      mpc->positions_for_write().copy_from(mat_pd.positions.as_span());
+      mpc->tag_positions_changed();
+      bke::MutableAttributeAccessor dst = mpc->attributes_for_write();
+      auto write_v3 = [&](const StringRef nm, const Span<float3> vals) {
+        if (vals.size() == n) {
+          if (auto w = dst.lookup_or_add_for_write_span<float3>(nm, bke::AttrDomain::Point)) {
+            w.span.copy_from(vals);
+            w.finish();
+          }
+        }
+      };
+      auto write_f = [&](const StringRef nm, const Span<float> vals) {
+        if (vals.size() == n) {
+          if (auto w = dst.lookup_or_add_for_write_span<float>(nm, bke::AttrDomain::Point)) {
+            w.span.copy_from(vals);
+            w.finish();
+          }
+        }
+      };
+      write_v3(flip_names::attr_velocity, mat_pd.velocities.as_span());
+      if (mat_pd.radii.size() == n) {
+        write_f(flip_names::attr_radius, mat_pd.radii.as_span());
+      }
+      else if (res_info->max_particle_radius > 1.0e-6f) {
+        dst.add<float>(
+            flip_names::attr_radius,
+            bke::AttrDomain::Point,
+            bke::AttributeInitValue(res_info->max_particle_radius));
+      }
+      write_f(flip_names::attr_vorticity, mat_pd.vorticities.as_span());
+      write_f(flip_names::attr_viscosity, mat_pd.viscosities.as_span());
+      write_f(flip_names::attr_density, mat_pd.densities.as_span());
+      write_f(flip_names::attr_droplet, mat_pd.droplets.as_span());
+      write_f(flip_names::attr_age, mat_pd.ages.as_span());
+      write_f(flip_names::attr_life, mat_pd.lives.as_span());
+      write_v3(flip_names::attr_rest, mat_pd.rest.as_span());
+      write_v3(flip_names::attr_rest2, mat_pd.rest2.as_span());
+      mat_guard.pc = mpc;
+      pc = mpc;
+    }
+  }
+  if (in_vol == nullptr && res_info.has_value() && params.resident_handle != nullptr &&
+      ((params.union_narrow_band_surface && res_info->has_nb_surface) ||
+       (params.transfer_attributes && res_info->has_nb_velocity)))
+  {
+    Volume *mvol = BKE_id_new_nomain<Volume>("FLIP Surface Materialized Volume");
+    std::string vol_err;
+    if (flip_resident_fluid_materialize_volume(*params.resident_handle,
+                                               mvol,
+                                               params.union_narrow_band_surface &&
+                                                   res_info->has_nb_surface,
+                                               params.transfer_attributes && res_info->has_nb_velocity,
+                                               false,
+                                               vol_err) &&
+        BKE_volume_num_grids(mvol) > 0)
+    {
+      mat_guard.vol = mvol;
+      in_vol = mvol;
+    }
+    else {
+      BKE_id_free(nullptr, mvol);
+    }
+  }
 
   openvdb::math::Transform::Ptr mesh_xform = openvdb::math::Transform::createLinearTransform(
       double(dx_m));
@@ -1557,74 +2429,152 @@ bool flip_reconstruct_particle_surface(const FlipSurfaceMeshParams &params,
       }
     });
 
-    /* Initial spherical narrow-band level set (final output for Spherical, active band seed for
-     * Zhu-Bridson Average Position). */
-    mesh_sdf = openvdb::FloatGrid::create(half_band * dx_m);
-    mesh_sdf->setTransform(mesh_xform->copy());
-    mesh_sdf->setGridClass(openvdb::GRID_LEVEL_SET);
+    const float bg = half_band * dx_m;
+    const float R = std::max(1.0f, params.influence_radius) * dp;
+    const float surf_dist = std::clamp(params.surface_distance, 0.25f, 4.0f);
+    /* Calibrate Zhu-Bridson kernel centroid offset at a flat liquid boundary:
+     * |x - x_bar(0)| = (35/128) * R for W(r) = (1 - (r/R)^2)^3. */
+    const float zb_scale = std::max(
+        1.0f,
+        (35.0f / 128.0f) * std::max(1.0f, params.influence_radius) /
+            std::max(0.5f * params.radius_scale, 0.1f));
 
-    const float seed_min_r = (params.method == FlipSurfaceMethod::AveragePosition) ? (0.85f * dp) :
-                                                                                     0.0f;
-    FlipVdbParticleList plist(positions, radii.as_span(), seed_min_r);
-    openvdb::tools::ParticlesToLevelSet<openvdb::FloatGrid> raster(*mesh_sdf);
-    raster.setRmin(0.25f);
-    raster.setRmax(1000.0f);
-    raster.rasterizeSpheres(plist);
-    raster.finalize(true);
+    bool gpu_sdf_built = false;
+#ifdef WITH_FLIP_CUDA
+    if (params.use_gpu && cuda::flip_solver_cuda_is_available()) {
+      cuda::FlipSurfaceCudaParams scfg{};
+      scfg.dx = dx_m;
+      scfg.particle_radius = default_rp;
+      scfg.radius_scale = params.radius_scale;
+      scfg.influence_radius_world = R;
+      scfg.zb_r_scale = surf_dist * zb_scale;
+      scfg.half_band_voxels = half_band;
+      scfg.half_band_world = bg;
+      scfg.method = (params.method == FlipSurfaceMethod::AveragePosition) ? 1 : 0;
+      scfg.use_pscale = true;
 
-    if (params.method == FlipSurfaceMethod::AveragePosition) {
-      kdtree = std::make_unique<KDTree<float3>>(positions);
-      const float R = std::max(1.0f, params.influence_radius) * dp;
-      const float inv_R_sq = 1.0f / std::max(1.0e-12f, R * R);
-      const float surf_dist = std::clamp(params.surface_distance, 0.25f, 4.0f);
-      const float bg = mesh_sdf->background();
+      cuda::FlipSurfaceCudaOutput cuda_out;
+      std::string cuda_err;
+      if (cuda::flip_surface_cuda_build_sdf(
+              scfg,
+              reinterpret_cast<const cuda::FlipCudaVec3 *>(positions.data()),
+              radii.data(),
+              size_t(pc->totpoint),
+              cuda_out,
+              cuda_err))
+      {
+        mesh_sdf = openvdb::FloatGrid::create(bg);
+        mesh_sdf->setTransform(mesh_xform->copy());
+        mesh_sdf->setGridClass(openvdb::GRID_LEVEL_SET);
 
-      /* Evaluate Zhu-Bridson weighted average position across active narrow-band leaf voxels. */
-      openvdb::tree::LeafManager<openvdb::FloatTree> leaf_mgr(mesh_sdf->tree());
-      tbb::parallel_for(
-          leaf_mgr.leafRange(), [&](const openvdb::tree::LeafManager<openvdb::FloatTree>::LeafRange
-                                        &leaf_range) {
-            for (auto leaf_it = leaf_range.begin(); leaf_it; ++leaf_it) {
-              for (auto vox_it = leaf_it->beginValueOn(); vox_it; ++vox_it) {
-                const openvdb::Vec3d w = mesh_xform->indexToWorld(vox_it.getCoord());
-                const float3 x(float(w.x()), float(w.y()), float(w.z()));
+        using LeafT = openvdb::FloatTree::LeafNodeType;
+        const size_t num_active = cuda_out.tile_coords.size();
+        Array<LeafT *> leaves(int64_t(num_active), nullptr);
+        threading::parallel_for(IndexRange(int64_t(num_active)), 32, [&](const IndexRange range) {
+          for (const int64_t i : range) {
+            const cuda::FlipCudaInt3 tc = cuda_out.tile_coords[size_t(i)];
+            std::unique_ptr<LeafT> leaf = std::make_unique<LeafT>(
+                openvdb::Coord(tc.x << 3, tc.y << 3, tc.z << 3), bg);
+            std::memcpy(leaf->buffer().data(),
+                        &cuda_out.phi_tiles[size_t(i) * 512],
+                        512 * sizeof(float));
+            auto &mask = leaf->getValueMask();
+            for (int w = 0; w < 8; ++w) {
+              mask.template getWord<uint64_t>(w) = cuda_out.active_masks[size_t(i) * 8 + size_t(w)];
+            }
+            leaves[i] = leaf.release();
+          }
+        });
 
-                float sum_w = 0.0f;
-                float3 sum_pos(0.0f);
-                float sum_r = 0.0f;
-                float min_sphere = bg;
+        openvdb::FloatTree &tree = mesh_sdf->tree();
+        for (const cuda::FlipCudaInt3 &tc : cuda_out.interior_tile_coords) {
+          tree.addTile(0, openvdb::Coord(tc.x << 3, tc.y << 3, tc.z << 3), -bg, false);
+        }
+        for (LeafT *leaf : leaves) {
+          if (leaf != nullptr) {
+            tree.addLeaf(leaf);
+          }
+        }
+        if (num_active > 0 || !cuda_out.interior_tile_coords.empty()) {
+          openvdb::tools::signedFloodFill(tree);
+          if (params.method == FlipSurfaceMethod::AveragePosition) {
+            /* Zhu-Bridson averaged SDF does not have unit gradient everywhere; normalize the narrow
+             * band before LevelSetFilter / CSG so Filtering matches CPU (`T03`/`T12`) exactly. */
+            mesh_sdf = openvdb::tools::levelSetRebuild(*mesh_sdf, 0.0f, half_band, half_band);
+            mesh_sdf->setGridClass(openvdb::GRID_LEVEL_SET);
+          }
+        }
+        gpu_sdf_built = true;
+      }
+    }
+#endif
 
-                kdtree->foreach_in_radius(x, R, [&](const int idx, const float dist_sq) {
-                  const float u = 1.0f - dist_sq * inv_R_sq;
-                  if (u <= 0.0f) {
-                    return;
+    if (!gpu_sdf_built) {
+      /* CPU fallback: spherical narrow-band level set + optional Zhu-Bridson Average Position. */
+      mesh_sdf = openvdb::FloatGrid::create(bg);
+      mesh_sdf->setTransform(mesh_xform->copy());
+      mesh_sdf->setGridClass(openvdb::GRID_LEVEL_SET);
+
+      const float seed_min_r =
+          (params.method == FlipSurfaceMethod::AveragePosition) ? (0.85f * dp) : 0.0f;
+      FlipVdbParticleList plist(positions, radii.as_span(), seed_min_r);
+      openvdb::tools::ParticlesToLevelSet<openvdb::FloatGrid> raster(*mesh_sdf);
+      raster.setRmin(0.25f);
+      raster.setRmax(1000.0f);
+      raster.rasterizeSpheres(plist);
+      raster.finalize(true);
+
+      if (params.method == FlipSurfaceMethod::AveragePosition) {
+        kdtree = std::make_unique<KDTree<float3>>(positions);
+        const float inv_R_sq = 1.0f / std::max(1.0e-12f, R * R);
+
+        /* Evaluate Zhu-Bridson weighted average position across active narrow-band leaf voxels. */
+        openvdb::tree::LeafManager<openvdb::FloatTree> leaf_mgr(mesh_sdf->tree());
+        tbb::parallel_for(
+            leaf_mgr.leafRange(), [&](const openvdb::tree::LeafManager<openvdb::FloatTree>::LeafRange
+                                          &leaf_range) {
+              for (auto leaf_it = leaf_range.begin(); leaf_it; ++leaf_it) {
+                for (auto vox_it = leaf_it->beginValueOn(); vox_it; ++vox_it) {
+                  const openvdb::Vec3d w = mesh_xform->indexToWorld(vox_it.getCoord());
+                  const float3 x(float(w.x()), float(w.y()), float(w.z()));
+
+                  float sum_w = 0.0f;
+                  float3 sum_pos(0.0f);
+                  float sum_r = 0.0f;
+                  float min_sphere = bg;
+
+                  kdtree->foreach_in_radius(x, R, [&](const int idx, const float dist_sq) {
+                    const float u = 1.0f - dist_sq * inv_R_sq;
+                    if (u <= 0.0f) {
+                      return;
+                    }
+                    const float w_k = u * u * u;
+                    sum_w += w_k;
+                    sum_pos += positions[idx] * w_k;
+                    sum_r += radii[idx] * w_k;
+                    const float d = std::sqrt(dist_sq) - radii[idx];
+                    if (d < min_sphere) {
+                      min_sphere = d;
+                    }
+                  });
+
+                  if (sum_w > 1.0e-6f) {
+                    const float inv_w = 1.0f / sum_w;
+                    const float3 x_bar = sum_pos * inv_w;
+                    const float r_bar = sum_r * inv_w;
+                    const float phi_avg = math::length(x - x_bar) - surf_dist * (r_bar * zb_scale);
+                    /* Smooth blend to single-sphere distance for isolated droplets. */
+                    const float alpha = std::clamp(sum_w, 0.0f, 1.0f);
+                    const float phi = (1.0f - alpha) * min_sphere + alpha * phi_avg;
+                    vox_it.setValue(std::clamp(phi, -bg, bg));
                   }
-                  const float w_k = u * u * u;
-                  sum_w += w_k;
-                  sum_pos += positions[idx] * w_k;
-                  sum_r += radii[idx] * w_k;
-                  const float d = std::sqrt(dist_sq) - radii[idx];
-                  if (d < min_sphere) {
-                    min_sphere = d;
-                  }
-                });
-
-                if (sum_w > 1.0e-6f) {
-                  const float inv_w = 1.0f / sum_w;
-                  const float3 x_bar = sum_pos * inv_w;
-                  const float r_bar = sum_r * inv_w;
-                  const float phi_avg = math::length(x - x_bar) - surf_dist * r_bar;
-                  /* Smooth blend to single-sphere distance for isolated droplets. */
-                  const float alpha = std::clamp(sum_w, 0.0f, 1.0f);
-                  const float phi = (1.0f - alpha) * min_sphere + alpha * phi_avg;
-                  vox_it.setValue(std::clamp(phi, -bg, bg));
                 }
               }
-            }
-          });
+            });
 
-      mesh_sdf = openvdb::tools::levelSetRebuild(*mesh_sdf, 0.0f, half_band, half_band);
-      mesh_sdf->setGridClass(openvdb::GRID_LEVEL_SET);
+        mesh_sdf = openvdb::tools::levelSetRebuild(*mesh_sdf, 0.0f, half_band, half_band);
+        mesh_sdf->setGridClass(openvdb::GRID_LEVEL_SET);
+      }
     }
   }
 
@@ -1640,6 +2590,17 @@ bool flip_reconstruct_particle_surface(const FlipSurfaceMeshParams &params,
       openvdb::FloatGrid::Ptr aligned_nb = resample_float_grid_to_transform(
           *nb_surf, mesh_xform, false, half_band);
       if (aligned_nb) {
+        /* Erode interior NB SDF BEFORE domain box clipping so closed container walls never
+         * suffer an artificial inward wall step/crease when unioned with particles. */
+        if (mesh_sdf) {
+          const float erosion_offset =
+              ((params.surface_erosion > 1.0e-5f) ? (params.surface_erosion * dx_sim) : 0.0f) +
+              (params.preserve_bubbles ? (0.5f * dx_sim) : 0.0f);
+          if (erosion_offset > 1.0e-5f) {
+            safe_offset_levelset(*aligned_nb, erosion_offset);
+          }
+        }
+
         /* Clip Narrow-Band interior SDF to container domain so closed-wall halo extensions stay
          * strictly inside the container walls. */
         if (!params.implicit_box_domain && domain_volume != nullptr) {
@@ -1669,17 +2630,7 @@ bool flip_reconstruct_particle_surface(const FlipSurfaceMeshParams &params,
           mesh_sdf = std::move(aligned_nb);
         }
         else {
-          if (params.surface_erosion > 1.0e-5f) {
-            safe_offset_levelset(*aligned_nb, params.surface_erosion * dx_sim);
-          }
-          if (!params.preserve_bubbles) {
-            openvdb::tools::csgUnion(*mesh_sdf, *aligned_nb);
-          }
-          else {
-            /* Only fill interior where aligned_nb is deep inside (< -dx_sim). */
-            safe_offset_levelset(*aligned_nb, 0.5f * dx_sim);
-            openvdb::tools::csgUnion(*mesh_sdf, *aligned_nb);
-          }
+          openvdb::tools::csgUnion(*mesh_sdf, *aligned_nb);
         }
       }
     }
@@ -1780,6 +2731,7 @@ bool flip_reconstruct_particle_surface(const FlipSurfaceMeshParams &params,
     Mesh *out_mesh = bke::volume_grid_to_mesh(
         *mesh_sdf, params.iso_value, std::clamp(params.adaptivity, 0.0f, 1.0f));
     if (out_mesh != nullptr && out_mesh->verts_num > 0) {
+      bke::mesh_smooth_set(*out_mesh, params.smooth_shading);
       if (params.transfer_attributes && pc != nullptr && pc->totpoint > 0) {
         if (!kdtree) {
           kdtree = std::make_unique<KDTree<float3>>(positions);
@@ -1933,6 +2885,69 @@ bool flip_reconstruct_particle_surface(const FlipSurfaceMeshParams &params,
   }
 
   return true;
+#endif
+}
+
+bool flip_combine_force_volumes(const Span<const Volume *> src_volumes,
+                                const Span<float> strengths,
+                                Volume &dst_volume)
+{
+#ifdef WITH_OPENVDB
+  if (src_volumes.is_empty() || src_volumes.size() != strengths.size()) {
+    return false;
+  }
+  openvdb::Vec3SGrid::Ptr out_grid;
+  for (int i = 0; i < src_volumes.size(); ++i) {
+    const Volume *vol = src_volumes[i];
+    const float s = strengths[i];
+    if (vol == nullptr || s == 0.0f) {
+      continue;
+    }
+    bke::VolumeTreeAccessToken tok;
+    openvdb::Vec3SGrid::ConstPtr g = find_exact_vec3_grid(vol, flip_names::grid_force, tok);
+    if (!g) {
+      g = find_exact_vec3_grid(vol, flip_names::grid_vel, tok);
+    }
+    if (!g) {
+      continue;
+    }
+    if (!out_grid) {
+      out_grid = g->deepCopy();
+      if (s != 1.0f) {
+        for (auto it = out_grid->beginValueOn(); it; ++it) {
+          it.setValue(*it * s);
+        }
+        out_grid->tree().root().setBackground(g->background() * s, true);
+      }
+    }
+    else {
+      openvdb::Vec3SGrid::Ptr add_grid;
+      if (out_grid->transform() == g->transform()) {
+        add_grid = g->deepCopy();
+      }
+      else {
+        add_grid = openvdb::Vec3SGrid::create(g->background());
+        add_grid->setTransform(out_grid->transform().copy());
+        openvdb::tools::resampleToMatch<openvdb::tools::BoxSampler>(*g, *add_grid);
+      }
+      if (s != 1.0f) {
+        const openvdb::Vec3s bg = add_grid->background();
+        for (auto it = add_grid->beginValueOn(); it; ++it) {
+          it.setValue(*it * s);
+        }
+        add_grid->tree().root().setBackground(bg * s, true);
+      }
+      openvdb::tools::compSum(*out_grid, *add_grid);
+    }
+  }
+  if (!out_grid || out_grid->activeVoxelCount() == 0) {
+    return false;
+  }
+  replace_volume_grid_vdb(dst_volume, flip_names::grid_force, std::move(out_grid));
+  return true;
+#else
+  UNUSED_VARS(src_volumes, strengths, dst_volume);
+  return false;
 #endif
 }
 

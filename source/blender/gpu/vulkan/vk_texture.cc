@@ -47,11 +47,18 @@ static VkImageAspectFlags to_vk_image_aspect_single_bit(const VkImageAspectFlags
 
 VKTexture::~VKTexture()
 {
+  VKDevice &device = VKBackend::get().device;
+  if (device.is_initialized()) {
+    for (VKContext &ctx : device.contexts_get()) {
+      ctx.state_manager_get().texture_unbind(this);
+      ctx.state_manager_get().image_unbind(this);
+    }
+  }
   if (resource_.vk_handle != VK_NULL_HANDLE && allocation_ != VK_NULL_HANDLE) {
     /* Release the owner reference; at zero ref count the image becomes discardable. */
-    VKDevice &device = VKBackend::get().device;
     device.resources.deref_resource(resource_.resource_handle);
   }
+  resource_.vk_handle = VK_NULL_HANDLE;
   resource_.resource_handle = 0;
   allocation_ = VK_NULL_HANDLE;
 }
@@ -803,6 +810,15 @@ bool VKTexture::allocate()
                           &allocation_,
                           &allocation_info_);
   if (result != VK_SUCCESS) {
+    CLOG_ERROR(&LOG,
+               "vmaCreateImage failed for texture '%s' (%dx%dx%d, VkResult=%d)",
+               name_.c_str(),
+               w_,
+               h_,
+               d_,
+               int(result));
+    resource_.vk_handle = VK_NULL_HANDLE;
+    allocation_ = VK_NULL_HANDLE;
     return false;
   }
   debug::object_label(resource_.vk_handle, name_.c_str());

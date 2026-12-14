@@ -15,36 +15,45 @@ void main()
   }
 
   float2 uv = (float2(texel) + 0.5f) / float2(out_size);
+  float3 bmin = bounds_min_pad.xyz;
+  float3 bsize = max(bounds_size_pad.xyz, float3(1e-5f));
+  float3 inv_bsize = 1.0f / bsize;
+
   float max_d = 0.0f;
   float max_t = 0.0f;
   float max_f = 0.0f;
 
   if (slice_z >= 0.0f) {
     float3 uvw = float3(uv.x, uv.y, clamp(slice_z, 0.0f, 1.0f));
-    if ((compute_flags & 1) != 0) {
-      max_d = texture(density_tx, uvw).x;
-    }
-    if ((compute_flags & 2) != 0) {
-      max_t = texture(temperature_tx, uvw).x;
-    }
-    if ((compute_flags & 4) != 0) {
-      max_f = texture(flame_tx, uvw).x;
+    float3 p = (uvw - bmin) * inv_bsize;
+    if (all(greaterThanEqual(p, float3(0.0f))) && all(lessThanEqual(p, float3(1.0f)))) {
+      if ((compute_flags & 1) != 0) {
+        max_d = texture(density_tx, p).x;
+      }
+      if ((compute_flags & 2) != 0) {
+        max_t = texture(temperature_tx, p).x;
+      }
+      if ((compute_flags & 4) != 0) {
+        max_f = texture(flame_tx, p).x;
+      }
     }
   }
   else {
-    /* Depth projection along Z (front-to-back max/integrated preview). */
     const int N = 24;
     for (int k = 0; k < N; k++) {
       float z = (float(k) + 0.5f) / float(N);
       float3 uvw = float3(uv.x, uv.y, z);
-      if ((compute_flags & 1) != 0) {
-        max_d = max(max_d, texture(density_tx, uvw).x);
-      }
-      if ((compute_flags & 2) != 0) {
-        max_t = max(max_t, texture(temperature_tx, uvw).x);
-      }
-      if ((compute_flags & 4) != 0) {
-        max_f = max(max_f, texture(flame_tx, uvw).x);
+      float3 p = (uvw - bmin) * inv_bsize;
+      if (all(greaterThanEqual(p, float3(0.0f))) && all(lessThanEqual(p, float3(1.0f)))) {
+        if ((compute_flags & 1) != 0) {
+          max_d = max(max_d, texture(density_tx, p).x);
+        }
+        if ((compute_flags & 2) != 0) {
+          max_t = max(max_t, texture(temperature_tx, p).x);
+        }
+        if ((compute_flags & 4) != 0) {
+          max_f = max(max_f, texture(flame_tx, p).x);
+        }
       }
     }
   }

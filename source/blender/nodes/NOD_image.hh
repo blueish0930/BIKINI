@@ -144,9 +144,16 @@ bool ntreeImageNodesEvaluate(Main &bmain,
                              Scene &scene,
                              bNodeTree &ntree,
                              bool *r_used_gpu,
-                             int2 resolution = int2(1024, 1024),
+                             int2 resolution = int2(512, 512),
                              bool profile_gpu = false,
                              bool viewer_only = false);
+
+/**
+ * Invalidate cached simulation frames for any Simulation Zone (Pyro, Flow, Reaction-Diffusion,
+ * Ripple) whose Output node is reached from `dirty_ids` (i.e., edits to the zone itself or its
+ * upstream inputs). Downstream-only edits (e.g., Pyro Light) leave simulation caches intact.
+ */
+void ntreeImageNodesInvalidateDirtySimZones(const bNodeTree &ntree, Span<int32_t> dirty_ids);
 
 /**
  * Evaluate `ntree` across an inclusive frame range `[start_frame, end_frame]` (used by
@@ -159,7 +166,7 @@ int ntreeImageNodesBakeFrameRange(Main &bmain,
                                   bNodeTree &ntree,
                                   int start_frame,
                                   int end_frame,
-                                  int2 resolution = int2(1024, 1024),
+                                  int2 resolution = int2(512, 512),
                                   const char *label_prefix = "Baking Cache");
 
 /** Active output terminals that demand simulation, scene time, or animated inputs. */
@@ -170,7 +177,7 @@ Vector<int> ntreeImageNodesFrameCookTerminals(const bNodeTree &ntree);
  * Call after file load so Image Process trees are re-evaluated (runtime GPU/CPU cache is not
  * saved in the blend file).
  */
-void ntreeImageNodesEvaluateAll(Main &bmain, Scene *scene = nullptr, int2 resolution = int2(1024, 1024));
+void ntreeImageNodesEvaluateAll(Main &bmain, Scene *scene = nullptr, int2 resolution = int2(512, 512));
 
 /** Seed a new empty ImageNodeTree with Color → Viewer (default graph). */
 void node_tree_image_default_init(const bContext *C, bNodeTree *ntree);

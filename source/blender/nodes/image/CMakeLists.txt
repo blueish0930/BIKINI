@@ -98,6 +98,7 @@ set(SRC
   nodes/node_image_pyro_dissipate.cc
   nodes/node_image_pyro_disturbance.cc
   nodes/node_image_pyro_emit.cc
+  nodes/node_image_pyro_from_volume.cc
   nodes/node_image_pyro_light.cc
   nodes/node_image_pyro_turbulence.cc
   nodes/node_image_pyro_volume3d.cc

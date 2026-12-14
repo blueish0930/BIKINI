@@ -911,6 +911,9 @@ void WM_ndof_deadzone_set(float deadzone);
  */
 void WM_event_handling_break(const bContext &C);
 
+/** Free persistent GPU/CPU FLIP solver session caches (on undo/redo/file-load/exit). */
+void WM_flip_session_caches_free();
+
 /* Notifiers. */
 void WM_event_add_notifier_ex(wmWindowManager *wm,
                               const wmWindow *win,

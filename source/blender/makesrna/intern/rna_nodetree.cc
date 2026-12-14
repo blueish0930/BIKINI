@@ -3105,8 +3105,8 @@ static bool rna_TaskNodeTree_geometry_assign(bNodeTree * /*tree*/, bContext *C,
 static void rna_ImageNodeTree_image_resolution_get(PointerRNA *ptr, int *values)
 {
   const bNodeTree *ntree = static_cast<const bNodeTree *>(ptr->data);
-  values[0] = (ntree && ntree->image_resolution[0] > 0) ? ntree->image_resolution[0] : 1024;
-  values[1] = (ntree && ntree->image_resolution[1] > 0) ? ntree->image_resolution[1] : 1024;
+  values[0] = (ntree && ntree->image_resolution[0] > 0) ? ntree->image_resolution[0] : 512;
+  values[1] = (ntree && ntree->image_resolution[1] > 0) ? ntree->image_resolution[1] : 512;
 }
 
 static void rna_ImageNodeTree_image_resolution_set(PointerRNA *ptr, const int *values)
@@ -3135,9 +3135,11 @@ static void rna_ImageNodeTree_image_resolution_update(Main * /*bmain*/,
   }
   ImageProcessTreeDirtyState &dirty = image_process_tree_dirty_state(ntree->id.session_uid);
   dirty.topology_dirty = true;
+  dirty.viewer_preview_only = false;
   dirty.dirty_node_ids.clear();
   WM_main_add_notifier(NC_NODE | NA_EDITED, ntree);
   WM_main_add_notifier(NC_SPACE | ND_SPACE_NODE, nullptr);
+  WM_main_add_notifier(NC_IMAGE | ND_DRAW, nullptr);
 }
 
 static int rna_ImageNodeTree_backdrop_mode_get(PointerRNA *ptr)
@@ -3179,7 +3181,7 @@ static bool rna_ImageNodeTree_evaluate(bNodeTree *ntree,
     return false;
   }
   bool used_gpu = false;
-  blender::int2 resolution(1024, 1024);
+  blender::int2 resolution(512, 512);
   if (ntree->image_resolution[0] > 0 && ntree->image_resolution[1] > 0) {
     resolution = blender::int2(ntree->image_resolution[0], ntree->image_resolution[1]);
   }

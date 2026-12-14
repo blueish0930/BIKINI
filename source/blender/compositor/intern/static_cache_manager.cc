@@ -25,6 +25,7 @@ void StaticCacheManager::reset()
   fog_glow_kernels.reset();
   image_coordinates.reset();
   string_images.reset();
+  expression_node_groups.reset();
 }
 
 void StaticCacheManager::free()

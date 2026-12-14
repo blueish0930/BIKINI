@@ -4,7 +4,11 @@
 
 #include "infos/compositor_pyro3d_infos.hh"
 
+#ifdef PYRO_VEL_F32
+COMPUTE_SHADER_CREATE_INFO(compositor_pyro3d_vorticity_confine_f32)
+#else
 COMPUTE_SHADER_CREATE_INFO(compositor_pyro3d_vorticity_confine)
+#endif
 
 void main()
 {
@@ -34,9 +38,12 @@ void main()
   if (eta_len > 1e-6f) {
     float3 N = eta / eta_len;
     float3 f_conf = cross(N, omega) * strength_dt;
+    /* Proportional velocity-stability cap prevents exponential vorticity runaway at 192+/256+
+     * while preserving crisp small-scale curl filaments. */
+    float f_cap = min(0.35f * length(v) + 0.12f, 0.85f);
     float f_len = length(f_conf);
-    if (f_len > 2.5f) {
-      f_conf *= 2.5f / f_len;
+    if (f_len > f_cap) {
+      f_conf *= f_cap / f_len;
     }
     v += f_conf;
   }

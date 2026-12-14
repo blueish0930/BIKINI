@@ -28,13 +28,13 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_input<decl::Bundle>("Volume"_ustr)
       .description("Input 3D Pyro Volume bundle");
   b.add_input<decl::Float>("Strength"_ustr)
-      .default_value(1.25f)
+      .default_value(0.45f)
       .min(0.0f)
       .max(100.0f)
       .structure_type(StructureType::Single)
       .description("Houdini gasDisturb2 angular disturbance strength carving 3D cauliflower tufts");
   b.add_input<decl::Float>("Scale"_ustr)
-      .default_value(12.0f)
+      .default_value(5.0f)
       .min(0.1f)
       .max(200.0f)
       .structure_type(StructureType::Single)
@@ -93,7 +93,8 @@ class PyroDisturbanceOperation : public NodeOperation {
     const float scale = math::max(this->get_input("Scale").get_single_value_default<float>(),
                                   0.1f);
     const bool rotate_only = this->get_input("Rotate Only").get_single_value_default<bool>();
-    const float seed = this->get_input("Seed").get_single_value_default<float>();
+    const float seed = this->get_input("Seed").get_single_value_default<float>() +
+                       float(this->context().get_frame_number()) * 0.075f;
     const int ctrl = this->get_input("Control Field").get_single_value_default<MenuValue>().value;
     const float dt = math::max(this->get_input("Time Step").get_single_value_default<float>(),
                                0.0f);

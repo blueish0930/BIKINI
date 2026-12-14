@@ -16,10 +16,65 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace blender::geometry::cuda {
+
+struct FlipCudaResidentFluidHandle;
+
+struct FlipCudaResidentFluidHandleMeta {
+  int32_t device_id = 0;
+  uint64_t solver_cache_key = 0;
+  uint64_t eval_instance_key = 0;
+  int32_t sim_frame = 0;
+  uint64_t version = 0;
+  int32_t particle_count = 0;
+  int64_t next_id = 0;
+  float max_particle_radius = 0.0f;
+  float rest_ratio = 0.0f;
+  float rest2_ratio = 0.5f;
+  bool has_custom_radius = false;
+  bool has_velocity = true;
+  bool has_apic = false;
+  bool has_vorticity = false;
+  bool has_viscosity = false;
+  bool has_density = false;
+  bool has_divergence = false;
+  bool has_droplet = false;
+  bool has_underresolved = false;
+  bool has_ballistic = false;
+  bool has_age_life = false;
+  bool has_rest = false;
+  bool has_rest2 = false;
+  bool has_nb_surface = false;
+  bool has_nb_velocity = false;
+  float dx = 0.05f;
+  struct Vec3Init {
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+  };
+  Vec3Init origin = {};
+  Vec3Init domain_min = {};
+  Vec3Init domain_max = {};
+  float nb_bg = 0.15f;
+  int32_t nb_num_tiles = 0;
+
+  /* O(1) Blender PointCloud attribute sharing tokens recorded when a CPU PointCloud is emitted. */
+  const void *pc_ptr = nullptr;
+  const void *pos_sharing = nullptr;
+  uint64_t pos_version = 0;
+  const void *vel_sharing = nullptr;
+  uint64_t vel_version = 0;
+  const void *rad_sharing = nullptr;
+  uint64_t rad_version = 0;
+  const void *id_sharing = nullptr;
+  uint64_t id_version = 0;
+  size_t custom_float_count = 0;
+  size_t custom_vec3_count = 0;
+};
 
 /** Layout-compatible with both `blender::float3` and CUDA `::float3` (12 bytes). */
 struct FlipCudaVec3 {
@@ -36,6 +91,13 @@ struct FlipCudaInt3 {
   int32_t z = 0;
 };
 static_assert(sizeof(FlipCudaInt3) == 12, "FlipCudaInt3 must be 12 bytes");
+
+/** Layout-compatible with both `blender::int2` and CUDA `::int2` (8 bytes). */
+struct FlipCudaInt2 {
+  int32_t x = 0;
+  int32_t y = 0;
+};
+static_assert(sizeof(FlipCudaInt2) == 8, "FlipCudaInt2 must be 8 bytes");
 
 struct FlipCudaSolverConfig {
   /* Domain & uniform voxel transform. */
@@ -98,7 +160,7 @@ struct FlipCudaSolverConfig {
   /* Viscosity & slip. */
   float viscosity = 0.0f;
   bool varying_viscosity = false;
-  bool pre_project_viscosity = true;
+  bool pre_project_viscosity = false;
   int32_t viscosity_max_iterations = 200;
   float viscosity_tolerance = 1.0e-5f;
   bool enable_slip = false;
@@ -143,6 +205,82 @@ struct FlipCudaSolverConfig {
   bool export_pressure_tiles = false;
   int32_t max_particles_cap = 25000000;
   uint32_t random_seed = 0;
+
+  /* Persistent cross-frame VRAM session caching (Simulation Zone). */
+  uint64_t solver_cache_key = 0;
+  uint64_t eval_instance_key = 0;
+  float sim_frame = 0.0f;
+  bool use_persistent_cache = true;
+  bool export_internal_attributes = false;
+  bool export_cpu_pointcloud = true;
+  bool export_source_indices = false;
+  const FlipCudaResidentFluidHandle *input_resident_handle = nullptr;
+  bool input_pc_matches_resident = false;
+};
+
+template<typename T> struct FlipCudaSpan {
+  const T *data = nullptr;
+  size_t count = 0;
+  bool empty() const
+  {
+    return data == nullptr || count == 0;
+  }
+  size_t size() const
+  {
+    return count;
+  }
+};
+
+enum FlipCudaOutputChannel : int {
+  FLIP_CUDA_CH_POSITION = 0,
+  FLIP_CUDA_CH_VELOCITY = 1,
+  FLIP_CUDA_CH_ID = 2,
+  FLIP_CUDA_CH_SOURCE_INDEX = 3,
+  FLIP_CUDA_CH_APIC_CX = 4,
+  FLIP_CUDA_CH_APIC_CY = 5,
+  FLIP_CUDA_CH_APIC_CZ = 6,
+  FLIP_CUDA_CH_RADIUS = 7,
+  FLIP_CUDA_CH_AGE = 8,
+  FLIP_CUDA_CH_LIFE = 9,
+  FLIP_CUDA_CH_VORTICITY = 10,
+  FLIP_CUDA_CH_VISCOSITY = 11,
+  FLIP_CUDA_CH_DENSITY = 12,
+  FLIP_CUDA_CH_DIVERGENCE = 13,
+  FLIP_CUDA_CH_DROPLET = 14,
+  FLIP_CUDA_CH_UNDERRESOLVED = 15,
+  FLIP_CUDA_CH_BALLISTIC = 16,
+  FLIP_CUDA_CH_REST = 17,
+  FLIP_CUDA_CH_REST2 = 18,
+};
+
+struct FlipCudaParticlesHostView {
+  FlipCudaSpan<FlipCudaVec3> in_positions;
+  FlipCudaSpan<FlipCudaVec3> in_velocities;
+  FlipCudaSpan<int64_t> in_ids;
+  FlipCudaSpan<int32_t> in_source_indices;
+  FlipCudaSpan<FlipCudaVec3> in_apic_cx;
+  FlipCudaSpan<FlipCudaVec3> in_apic_cy;
+  FlipCudaSpan<FlipCudaVec3> in_apic_cz;
+  FlipCudaSpan<float> in_radii;
+  FlipCudaSpan<float> in_ages;
+  FlipCudaSpan<float> in_lives;
+  FlipCudaSpan<float> in_vorticities;
+  FlipCudaSpan<float> in_viscosities;
+  FlipCudaSpan<float> in_densities;
+  FlipCudaSpan<float> in_divergences;
+  FlipCudaSpan<float> in_droplets;
+  FlipCudaSpan<float> in_underresolved;
+  FlipCudaSpan<float> in_ballistics;
+  FlipCudaSpan<FlipCudaVec3> in_rest;
+  FlipCudaSpan<FlipCudaVec3> in_rest2;
+  FlipCudaSpan<FlipCudaVec3> in_custom_forces;
+
+  /* Optional direct-write allocator so CUDA downloads straight into FlipParticleData arrays. */
+  void *output_user_data = nullptr;
+  FlipCudaVec3 *(*alloc_out_vec3)(void *ctx, int channel, size_t count) = nullptr;
+  float *(*alloc_out_float)(void *ctx, int channel, size_t count) = nullptr;
+  int64_t *(*alloc_out_int64)(void *ctx, int channel, size_t count) = nullptr;
+  int32_t *(*alloc_out_int32)(void *ctx, int channel, size_t count) = nullptr;
 };
 
 struct FlipCudaCustomFloatChannel {
@@ -181,6 +319,9 @@ struct FlipCudaParticlesIO {
 
   std::vector<FlipCudaCustomFloatChannel> paired_floats;
   std::vector<FlipCudaCustomVec3Channel> paired_vec3s;
+
+  /* Optional zero-copy input spans + direct output allocation hooks. */
+  FlipCudaParticlesHostView host_view;
 
   int64_t next_id = 0;
   int32_t sim_frame = 0;
@@ -296,10 +437,175 @@ struct FlipCudaStepStats {
   bool cfl_clamped = false;
   bool collider_cfl_clamped = false;
   bool particle_undersampled = false;
+  bool cache_hit_particles = false;
+  bool cache_hit_collider = false;
+  bool cache_hit_grid = false;
+  std::shared_ptr<const FlipCudaResidentFluidHandle> resident_handle;
 };
 
-/** Return true if a supported CUDA device (>= sm_70) is present and initialized. */
-bool flip_solver_cuda_is_available();
+/** Return true if the current CUDA device can load the FLIP kernel image. */
+bool flip_solver_cuda_is_available(std::string *r_error = nullptr);
+
+/** Free all cross-frame persistent GPU caches and CUDA streams before driver teardown. */
+void flip_solver_cuda_free_session_caches();
+
+struct FlipSurfaceCudaParams {
+  FlipCudaVec3 bbox_min = {0.0f, 0.0f, 0.0f};
+  FlipCudaVec3 bbox_max = {0.0f, 0.0f, 0.0f};
+  FlipCudaVec3 origin = {0.0f, 0.0f, 0.0f};
+  float dx = 0.05f;
+  float particle_radius = 0.05f;
+  float min_particle_radius = 0.0f;
+  float radius_scale = 1.0f;
+  float influence_radius_world = 0.1f;
+  float zb_r_scale = 1.0f;
+  float iso_offset = 0.0f;
+  float half_band_voxels = 3.0f;
+  float half_band_world = 0.15f;
+  int32_t method = 1; /* 0 = Spherical, 1 = AveragePosition */
+  float avg_pos_max_neighbors = 12.0f;
+  bool invert_sign = false;
+  bool use_pscale = false;
+  bool transfer_velocity = false;
+  uint64_t cache_key = 0;
+};
+
+struct FlipSurfaceCudaOutput {
+  std::vector<FlipCudaInt3> tile_coords;
+  std::vector<FlipCudaInt3> interior_tile_coords;
+  /** OpenVDB leaf-order (`(lx << 6) | (ly << 3) | lz`) 512 floats per active tile. */
+  std::vector<float> phi_tiles;
+  /** Bitmask (`uint64_t[8]` per tile = 512 bits) of active voxels with `|phi| < half_band_world`. */
+  std::vector<uint64_t> active_masks;
+  double gpu_ms = 0.0;
+};
+
+struct FlipSurfaceCudaNbBox {
+  FlipCudaInt3 bmin;
+  FlipCudaInt3 bmax;
+};
+
+struct FlipSurfaceCudaNbInput {
+  bool enabled = false;
+  float dx_sim = 0.05f;
+  FlipCudaVec3 origin = {0.0f, 0.0f, 0.0f};
+  float nb_bg = 0.15f;
+  float erosion_offset = 0.0f;
+  bool clip_domain = false;
+  FlipCudaVec3 domain_min = {0.0f, 0.0f, 0.0f};
+  FlipCudaVec3 domain_max = {0.0f, 0.0f, 0.0f};
+  const FlipCudaInt3 *leaf_coords = nullptr;
+  const float *leaf_phi = nullptr;
+  size_t num_leaves = 0;
+  const FlipSurfaceCudaNbBox *neg_boxes = nullptr;
+  size_t num_neg_boxes = 0;
+};
+
+struct FlipSurfaceCudaDirectBuffers {
+  void *user_data = nullptr;
+  bool (*allocate)(void *user_data,
+                   int32_t num_verts,
+                   int32_t num_edges,
+                   int32_t num_quads,
+                   bool has_vel,
+                   FlipCudaVec3 **r_verts,
+                   FlipCudaInt2 **r_edges,
+                   int32_t **r_corner_verts,
+                   int32_t **r_corner_edges,
+                   FlipCudaVec3 **r_vel) = nullptr;
+};
+
+struct FlipSurfaceCudaMeshOutput {
+  std::vector<FlipCudaVec3> vertices;
+  /** Watertight Surface Nets quads (`int4` vertex indices into `vertices`). */
+  std::vector<int32_t> quad_indices;
+  /** Optional interpolated vertex velocities (parallel to `vertices`) when `in_velocities` given. */
+  std::vector<FlipCudaVec3> velocities;
+  double gpu_ms = 0.0;
+};
+
+/** Build sparse narrow-band particle SDF tiles on CUDA GPU for `FLIP Surface`. */
+bool flip_surface_cuda_build_sdf(const FlipSurfaceCudaParams &params,
+                                 const FlipCudaVec3 *positions,
+                                 const float *radii,
+                                 size_t particle_count,
+                                 FlipSurfaceCudaOutput &r_output,
+                                 std::string &r_error);
+
+/**
+ * Build sparse SDF tiles and directly extract a watertight quad Surface Nets mesh on CUDA GPU,
+ * bypassing CPU OpenVDB `levelSetRebuild` and `volumeToMesh` completely.
+ */
+bool flip_surface_cuda_build_mesh(const FlipSurfaceCudaParams &params,
+                                  const FlipCudaVec3 *positions,
+                                  const float *radii,
+                                  const FlipCudaVec3 *in_velocities,
+                                  size_t particle_count,
+                                  const FlipCudaMeshColliderIO *subtract_colliders,
+                                  float collider_offset,
+                                  bool clip_bounds,
+                                  FlipCudaVec3 clip_min,
+                                  FlipCudaVec3 clip_max,
+                                  int smooth_iterations,
+                                  FlipSurfaceCudaMeshOutput &r_output,
+                                  std::string &r_error,
+                                  const FlipSurfaceCudaDirectBuffers *direct_buffers = nullptr,
+                                  const FlipSurfaceCudaNbInput *nb_union = nullptr,
+                                  const FlipCudaResidentFluidHandle *resident_fluid = nullptr);
+
+FlipCudaResidentFluidHandleMeta flip_cuda_resident_get_meta(
+    const FlipCudaResidentFluidHandle &handle);
+
+void flip_cuda_resident_record_pc_tokens(const FlipCudaResidentFluidHandle &handle,
+                                         const void *pc_ptr,
+                                         const void *pos_sharing,
+                                         uint64_t pos_version,
+                                         const void *vel_sharing,
+                                         uint64_t vel_version,
+                                         const void *rad_sharing,
+                                         uint64_t rad_version,
+                                         const void *id_sharing,
+                                         uint64_t id_version,
+                                         size_t custom_float_count,
+                                         size_t custom_vec3_count);
+
+bool flip_cuda_resident_materialize_particles(const FlipCudaResidentFluidHandle &handle,
+                                              bool include_internal_attrs,
+                                              FlipCudaParticlesIO &r_particles,
+                                              std::string &r_error);
+
+bool flip_cuda_resident_materialize_point_attr_float(const FlipCudaResidentFluidHandle &handle,
+                                                     const char *attr_name,
+                                                     std::vector<float> &r_out,
+                                                     std::string &r_error);
+
+bool flip_cuda_resident_materialize_point_attr_vec3(const FlipCudaResidentFluidHandle &handle,
+                                                    const char *attr_name,
+                                                    std::vector<FlipCudaVec3> &r_out,
+                                                    std::string &r_error);
+
+bool flip_cuda_resident_materialize_tiles(const FlipCudaResidentFluidHandle &handle,
+                                          FlipCudaSparseTilesIO &r_tiles,
+                                          bool want_surface,
+                                          bool want_vel,
+                                          bool want_pressure,
+                                          std::string &r_error);
+
+/**
+ * Reset or evict a single solver persistent GPU state (e.g. on Frame 1 `dt == 0` reset or when
+ * Persistent GPU Cache is disabled).
+ */
+void flip_solver_cuda_reset_cache_key(uint64_t solver_cache_key,
+                                      float sim_frame,
+                                      bool evict_entry);
+
+/**
+ * Lightweight pre-flight check (no CUDA launches) returning true if the persistent GPU solver
+ * cache already holds matching resident sparse grid state (`phi_surface`, `vel`, `pressure`) for
+ * `config` and `io_particles`, so host `state_volume` OpenVDB import/upload can be bypassed cleanly.
+ */
+bool flip_solver_cuda_can_reuse_resident_grid(const FlipCudaSolverConfig &config,
+                                              const FlipCudaParticlesIO &io_particles);
 
 /**
  * Execute one full frame (`frame_dt`, dynamically substepped on GPU) of the Houdini-aligned

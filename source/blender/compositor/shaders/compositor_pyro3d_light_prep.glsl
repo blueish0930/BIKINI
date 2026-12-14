@@ -9,15 +9,15 @@ COMPUTE_SHADER_CREATE_INFO(compositor_pyro3d_light_prep)
 float3 pyro3d_blackbody(float t)
 {
   float k = max(t, 0.0f);
-  if (k > 3.0f) {
-    k = 3.0f + log(1.0f + (k - 3.0f)) * 0.90f;
+  if (k > 3.5f) {
+    k = 3.5f + log(1.0f + (k - 3.5f)) * 1.15f;
   }
   const float3 c0 = float3(0.0f, 0.0f, 0.0f);
-  const float3 c1 = float3(0.45f, 0.015f, 0.001f);
-  const float3 c2 = float3(1.65f, 0.28f, 0.015f);
-  const float3 c3 = float3(3.10f, 1.05f, 0.16f);
-  const float3 c4 = float3(4.60f, 2.85f, 1.15f);
-  const float3 c5 = float3(5.80f, 4.95f, 3.60f);
+  const float3 c1 = float3(1.10f, 0.05f, 0.0f);
+  const float3 c2 = float3(5.40f, 0.88f, 0.0f);
+  const float3 c3 = float3(17.50f, 9.80f, 0.015f);
+  const float3 c4 = float3(54.00f, 44.50f, 3.60f);
+  const float3 c5 = float3(155.00f, 146.00f, 76.00f);
 
   if (k < 0.45f) {
     return mix(c0, c1, k / 0.45f);
@@ -65,8 +65,12 @@ void main()
   float flame_int = light_prep_params.z;
   float temp_scale = light_prep_params.w;
 
-  float fire = max(flm, max(temp - 0.75f, 0.0f) * 0.45f);
-  float3 emit = pyro3d_blackbody(temp * temp_scale) * (fire * flame_int * 0.20f);
+  /* Houdini pyro_lightscatter emit source: active burning pockets & warm inner folds radiate
+   * golden-amber light inside dense charcoal smoke while cool outer smoke stays unlit. */
+  float hot_gate = smoothstep(0.42f, 1.25f, temp);
+  float fire_raw = max(flm * 1.40f, smoothstep(0.52f, 1.55f, temp) * 0.82f) * hot_gate;
+  float fire = fire_raw / (1.0f + 0.25f * fire_raw);
+  float3 emit = pyro3d_blackbody(temp * temp_scale) * (fire * flame_int * 0.16f);
   float sigma_t = dens * shadow_dens;
 
   imageStore(scatter_src_img, texel, float4(emit, sigma_t));

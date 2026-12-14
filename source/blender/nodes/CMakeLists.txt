@@ -107,6 +107,8 @@ set(SRC
   intern/geometry_nodes_closure.cc
   intern/geometry_nodes_closure_zone.cc
   intern/geometry_nodes_execute.cc
+  intern/geometry_nodes_flip_bundles.cc
+  intern/geometry_nodes_pyro_bundles.cc
   intern/geometry_nodes_foreach_geometry_element_zone.cc
   intern/geometry_nodes_gizmos.cc
   intern/geometry_nodes_lazy_function.cc
@@ -183,6 +185,8 @@ set(SRC
   NOD_geometry_nodes_output_cache.hh
   NOD_geometry_nodes_list.hh
   NOD_geometry_nodes_list_fwd.hh
+  NOD_geometry_nodes_flip_bundles.hh
+  NOD_geometry_nodes_pyro_bundles.hh
   NOD_geometry_nodes_modal_events.hh
   NOD_geometry_nodes_physics_bundles.hh
   NOD_geometry_nodes_srna.hh

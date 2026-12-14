@@ -485,7 +485,9 @@ bool flip_solve_variational_viscosity(FlipSparseMacGrid &grid,
         [](const float a, const float b) { return std::max(a, b); });
   }
 
-  if (max_mu <= FLIP_VISCOSITY_MIN) {
+  const double visc_cfl = (double(max_mu) * double(substep_dt)) /
+                          (double(rho0) * double(dx) * double(dx));
+  if (max_mu <= FLIP_VISCOSITY_MIN || visc_cfl < 1.0e-7) {
     if (!grid.visc_pressure.is_empty()) {
       grid.visc_pressure.fill(0.0f);
     }

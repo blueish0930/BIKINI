@@ -691,15 +691,27 @@ if(NOT APPLE)
   option(WITH_CYCLES_DEVICE_OPTIX "Enable Cycles NVIDIA OptiX support" ON)
   mark_as_advanced(WITH_CYCLES_DEVICE_CUDA)
 
-  option(WITH_CYCLES_CUDA_BINARIES "Build Cycles NVIDIA CUDA binaries" OFF)
-  set(CYCLES_CUDA_BINARIES_ARCH
-    sm_50 sm_52 sm_60 sm_70 sm_75 sm_86 sm_120 compute_75
+  # On Windows x64 also build the precompiled kernels for a clean build tree.
+  # The CUDA kernel target registers each compressed file for installation.
+  if(WIN32 AND CMAKE_SYSTEM_PROCESSOR STREQUAL "AMD64")
+    set(_cycles_cuda_default ON)
+    set(_cycles_cuda_archs
+      sm_50 sm_52 sm_60 sm_61 sm_70 sm_75 sm_80 sm_86 sm_89 sm_90 sm_120 compute_75
+    )
+  else()
+    set(_cycles_cuda_default OFF)
+    set(_cycles_cuda_archs sm_50 sm_52 sm_60 sm_70 sm_75 sm_86 sm_120 compute_75)
+  endif()
+  option(WITH_CYCLES_CUDA_BINARIES "Build Cycles NVIDIA CUDA binaries" ${_cycles_cuda_default})
+  set(CYCLES_CUDA_BINARIES_ARCH ${_cycles_cuda_archs}
     CACHE STRING "CUDA architectures to build binaries for"
   )
   option(WITH_CYCLES_CUDA_BUILD_SERIAL "\
 Build cubins one after another (useful on machines with limited RAM)"
-    OFF
+    ${_cycles_cuda_default}
   )
+  unset(_cycles_cuda_archs)
+  unset(_cycles_cuda_default)
   option(WITH_CUDA_DYNLOAD "\
 Dynamically load CUDA libraries at runtime (for developers, makes cuda-gdb work)"
     ON

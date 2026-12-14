@@ -341,6 +341,7 @@ class NODE_MT_image_node_simulation_pyro_base(node_add_menu.NodeMenu):
         self.node_operator(layout, "ImageNodePyroTurbulence")
         self.node_operator(layout, "ImageNodePyroCombustion")
         self.node_operator(layout, "ImageNodeNonDivergent")
+        self.node_operator(layout, "ImageNodePyroFromVolume")
         self.node_operator(layout, "ImageNodePyroLight")
         self.draw_assets_for_catalog(layout, self.menu_path)
 
