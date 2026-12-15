@@ -191,22 +191,22 @@ static void register_zone_types()
                                              "ImageNodePyroSimOutput"_ustr,
                                              IMG_NODE_PYRO_SIM_INPUT,
                                              IMG_NODE_PYRO_SIM_OUTPUT,
-                                             TH_NODE_ZONE_FLUID);
+                                             TH_NODE_ZONE_PYRO);
   static ImageSimZoneType flow_sim_zone_type("ImageNodeFlowSimInput"_ustr,
                                              "ImageNodeFlowSimOutput"_ustr,
                                              IMG_NODE_FLOW_SIM_INPUT,
                                              IMG_NODE_FLOW_SIM_OUTPUT,
-                                             TH_NODE_ZONE_FLUID);
+                                             TH_NODE_ZONE_FLOW);
   static ImageSimZoneType rd_sim_zone_type("ImageNodeReactionDiffusionInput"_ustr,
                                            "ImageNodeReactionDiffusionOutput"_ustr,
                                            IMG_NODE_REACTION_DIFFUSION_INPUT,
                                            IMG_NODE_REACTION_DIFFUSION_OUTPUT,
-                                           TH_NODE_ZONE_SIMULATION);
+                                           TH_NODE_ZONE_REACTION_DIFFUSION);
   static ImageSimZoneType ripple_sim_zone_type("ImageNodeRippleInput"_ustr,
                                                "ImageNodeRippleOutput"_ustr,
                                                IMG_NODE_RIPPLE_INPUT,
                                                IMG_NODE_RIPPLE_OUTPUT,
-                                               TH_NODE_ZONE_SIMULATION);
+                                               TH_NODE_ZONE_RIPPLE);
   static LightIterInternalZoneType light_iter_internal_zone_type;
   bke::register_node_zone_type(simulation_zone_type);
   bke::register_node_zone_type(repeat_zone_type);

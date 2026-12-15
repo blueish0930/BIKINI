@@ -307,15 +307,12 @@ class NODE_MT_image_node_simulation_base(node_add_menu.NodeMenu):
         props = layout.operator(self.zone_operator_id, text="Flow Simulation")
         props.input_node_type = "ImageNodeFlowSimInput"
         props.output_node_type = "ImageNodeFlowSimOutput"
-        props.add_default_link = True
-        props = layout.operator(self.zone_operator_id, text="Reaction-Diffusion")
+        props = layout.operator(self.zone_operator_id, text="Reaction Diffusion Simulation")
         props.input_node_type = "ImageNodeReactionDiffusionInput"
         props.output_node_type = "ImageNodeReactionDiffusionOutput"
-        props.add_default_link = True
-        props = layout.operator(self.zone_operator_id, text="Ripple")
+        props = layout.operator(self.zone_operator_id, text="Ripple Simulation")
         props.input_node_type = "ImageNodeRippleInput"
         props.output_node_type = "ImageNodeRippleOutput"
-        props.add_default_link = True
         layout.separator()
         self.node_operator(layout, "ImageNodeFlowBlock")
         self.node_operator(layout, "ImageNodeNonDivergent")
@@ -331,7 +328,6 @@ class NODE_MT_image_node_simulation_pyro_base(node_add_menu.NodeMenu):
         props = layout.operator(self.zone_operator_id, text="Pyro Simulation")
         props.input_node_type = "ImageNodePyroSimInput"
         props.output_node_type = "ImageNodePyroSimOutput"
-        props.add_default_link = True
         layout.separator()
         self.node_operator(layout, "ImageNodePyroEmit")
         self.node_operator(layout, "ImageNodePyroAdvect")

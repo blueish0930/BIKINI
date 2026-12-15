@@ -692,6 +692,26 @@ const uchar *get_color_ptr(const bTheme *btheme, int spacetype, int colorid)
         case TH_NODE_ZONE_FLUID:
           cp = ts->node_zone_fluid;
           break;
+        case TH_NODE_ZONE_PYRO: {
+          static const uchar color[4] = {232, 95, 54, 64};
+          cp = color;
+          break;
+        }
+        case TH_NODE_ZONE_FLOW: {
+          static const uchar color[4] = {34, 183, 158, 64};
+          cp = color;
+          break;
+        }
+        case TH_NODE_ZONE_REACTION_DIFFUSION: {
+          static const uchar color[4] = {157, 198, 60, 64};
+          cp = color;
+          break;
+        }
+        case TH_NODE_ZONE_RIPPLE: {
+          static const uchar color[4] = {101, 133, 246, 64};
+          cp = color;
+          break;
+        }
         case TH_SIMULATED_FRAMES:
           cp = ts->simulated_frames;
           break;

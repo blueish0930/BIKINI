@@ -789,7 +789,7 @@ static void rd_zone_gather_link_searches(GatherLinkSearchOpParams &params)
   const bool is_input = other_socket.in_out == SOCK_IN;
   const UString target_name = (other_socket.type == SOCK_RGBA) ? "State"_ustr : "B"_ustr;
   params.add_item_full_name(
-      IFACE_("Reaction-Diffusion"), [target_name, is_input](LinkSearchOpParams &params) {
+      IFACE_("Reaction Diffusion Simulation"), [target_name, is_input](LinkSearchOpParams &params) {
         bNode &input_node = params.add_node("ImageNodeReactionDiffusionInput"_ustr);
         bNode &output_node = params.add_node("ImageNodeReactionDiffusionOutput"_ustr);
         output_node.location[0] = 400;
