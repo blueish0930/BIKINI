@@ -43,6 +43,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .dimensions(dimensions)
       .hide_value()
       .optional_label()
+      .description("Input vector value to pass through when linked")
       .custom_draw([](CustomSocketDrawParams &params) {
         if (input_is_live_linked(params.node)) {
           params.draw_standard(params.layout);
@@ -72,7 +73,8 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_output<decl::Vector>("Vector"_ustr)
       .dimensions(dimensions)
       .optional_label()
-      .align_with_previous();
+      .align_with_previous()
+      .description("Vector value from the linked input or vector fields");
 }
 
 static void node_update(bNodeTree * /*ntree*/, bNode *node)

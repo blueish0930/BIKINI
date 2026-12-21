@@ -20,6 +20,8 @@ static const EnumPropertyItem control_field_items[] = {
     {0, "NONE", 0, N_("None"), N_("Apply disturbance uniformly")},
     {1, "DENSITY", 0, N_("Density"), N_("Weight disturbance by 3D smoke Density")},
     {2, "TEMPERATURE", 0, N_("Temperature"), N_("Weight disturbance by 3D Temperature")},
+    {3, "DENSITY_EDGE", 0, N_("Density Edge"),
+     N_("GPU curl detail concentrated on smoke boundaries and internal rolling folds")},
     {0, nullptr, 0, nullptr, nullptr},
 };
 

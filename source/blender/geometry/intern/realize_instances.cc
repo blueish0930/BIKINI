@@ -24,6 +24,7 @@
 #include "BKE_curves.hh"
 #include "BKE_customdata.hh"
 #include "BKE_armature_geometry.hh"
+#include "BKE_surface_geometry.hh"
 #include "BKE_geometry_nodes_gizmos_transforms.hh"
 #include "BKE_grease_pencil.hh"
 #include "BKE_grease_pencil_fills.hh"
@@ -304,6 +305,12 @@ struct GatherTasks {
     float4x4 transform;
   };
   Vector<RealizeArmatureTask> armature_tasks;
+
+  struct RealizeSurfaceTask {
+    ImplicitSharingPtr<const bke::SurfaceComponent> component;
+    float4x4 transform;
+  };
+  Vector<RealizeSurfaceTask> surface_tasks;
 
   /* Volumes only have very simple support currently. Only the first found volume is put into the
    * output. */
@@ -913,6 +920,16 @@ static void gather_realize_tasks_recursive(GatherTasksInfo &gather_info,
           armature_component->add_user();
           gather_info.r_tasks.armature_tasks.append(
               {ImplicitSharingPtr<const bke::ArmatureComponent>(armature_component),
+               base_transform});
+        }
+        break;
+      }
+      case bke::GeometryComponent::Type::Surface: {
+        const auto *surface_component = static_cast<const bke::SurfaceComponent *>(component);
+        if (surface_component->get() != nullptr && !surface_component->get()->is_empty()) {
+          surface_component->add_user();
+          gather_info.r_tasks.surface_tasks.append(
+              {ImplicitSharingPtr<const bke::SurfaceComponent>(surface_component),
                base_transform});
         }
         break;
@@ -3185,6 +3202,21 @@ RealizeInstancesResult realize_instances(bke::GeometrySet geometry_set,
                                         result);
     execute_realize_edit_data_tasks(gather_info.r_tasks.edit_data_tasks, result.geometry);
     execute_realize_armature_tasks(gather_info.r_tasks.armature_tasks, result.geometry);
+    if (!gather_info.r_tasks.surface_tasks.is_empty()) {
+      Vector<bke::SurfaceGeometry> transformed;
+      transformed.reserve(gather_info.r_tasks.surface_tasks.size());
+      Vector<const bke::SurfaceGeometry *> ptrs;
+      for (const GatherTasks::RealizeSurfaceTask &task : gather_info.r_tasks.surface_tasks) {
+        bke::SurfaceGeometry copy(*task.component->get());
+        copy.transform(task.transform);
+        transformed.append(std::move(copy));
+      }
+      for (const bke::SurfaceGeometry &s : transformed) {
+        ptrs.append(&s);
+      }
+      auto joined = std::make_unique<bke::SurfaceGeometry>(bke::SurfaceGeometry::join(ptrs));
+      result.geometry.replace_surface(joined.release());
+    }
   });
   if (gather_info.r_tasks.first_volume) {
     result.geometry.add(*gather_info.r_tasks.first_volume);

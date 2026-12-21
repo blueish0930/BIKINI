@@ -143,21 +143,24 @@ static void append_tri(Vector<float2> &tris, const float2 a, const float2 b, con
   tris.append(c);
 }
 
-static void append_filled_loop_xy(const Span<float2> loop, Vector<float2> &fill_tris)
+static void append_filled_loops_xy(const Span<Vector<float2>> loops, Vector<float2> &fill_tris)
 {
-  const int n = int(loop.size());
-  if (n < 3) {
-    return;
+  Vector<double2> verts;
+  Vector<int> face_verts;
+  Vector<int> offs;
+  offs.append(0);
+  for (const Vector<float2> &loop : loops) {
+    if (loop.size() < 3) {
+      continue;
+    }
+    for (const float2 &p : loop) {
+      face_verts.append(int(verts.size()));
+      verts.append(double2(p));
+    }
+    offs.append(int(verts.size()));
   }
-
-  Array<double2> verts(n);
-  Array<int> face_verts(n);
-  Array<int> offs(2);
-  offs[0] = 0;
-  offs[1] = n;
-  for (int i = 0; i < n; i++) {
-    verts[i] = double2(double(loop[i].x), double(loop[i].y));
-    face_verts[i] = i;
+  if (verts.is_empty()) {
+    return;
   }
 
   meshintersect::CDT_input<double> input;
@@ -165,7 +168,7 @@ static void append_filled_loop_xy(const Span<float2> loop, Vector<float2> &fill_
   input.face_offsets = OffsetIndices<int>(offs.as_span());
   input.face_vert_indices = face_verts;
   const meshintersect::CDT_result<double> result = meshintersect::delaunay_2d_calc(
-      input, CDT_INSIDE);
+      input, CDT_INSIDE_WITH_HOLES);
 
   const int64_t before = fill_tris.size();
   for (const Vector<int> &face : result.face) {
@@ -180,7 +183,9 @@ static void append_filled_loop_xy(const Span<float2> loop, Vector<float2> &fill_
                  float2(float(result.vert[face[i + 1]].x), float(result.vert[face[i + 1]].y)));
     }
   }
-  if (fill_tris.size() == before) {
+  if (fill_tris.size() == before && loops.size() == 1 && loops[0].size() >= 3) {
+    const Span<float2> loop = loops[0];
+    const int n = int(loop.size());
     const float2 a = loop[0];
     for (int i = 1; i + 1 < n; i++) {
       append_tri(fill_tris, a, loop[i], loop[i + 1]);
@@ -384,14 +389,17 @@ static void add_mesh_prims(const Mesh &mesh, GeoSDFPrims &prims)
   walk_contour_polylines(contour, slice->verts_num, closed_loops, open_chains);
 
   const Span<float3> spos = slice->vert_positions();
+  /* Slice contours are unoriented. Triangulate together so nested loops cut holes. */
+  Vector<Vector<float2>> contours;
   for (const Vector<int> &loop : closed_loops) {
     Vector<float2> xy;
     xy.reserve(loop.size());
     for (const int v : loop) {
       xy.append(float2(spos[v].x, spos[v].y));
     }
-    append_filled_loop_xy(xy, prims.fill_tris);
+    contours.append(std::move(xy));
   }
+  append_filled_loops_xy(contours, prims.fill_tris);
   for (const Vector<int> &chain : open_chains) {
     for (int i = 0; i + 1 < chain.size(); i++) {
       prims.segs.append(float2(spos[chain[i]].x, spos[chain[i]].y));
@@ -422,7 +430,7 @@ static void add_curves_prims(const bke::CurvesGeometry &curves, GeoSDFPrims &pri
       for (const int i : pts) {
         loop.append(float2(positions[i].x, positions[i].y));
       }
-      append_filled_loop_xy(loop, prims.fill_tris);
+      append_filled_loops_xy(Span<Vector<float2>>(&loop, 1), prims.fill_tris);
     }
     else {
       const int segs = bke::curves::segments_num(int(pts.size()), cyclic[curve_i]);

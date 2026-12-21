@@ -11,6 +11,7 @@
 #include "BLI_implicit_sharing_ptr.hh"
 
 #include "BKE_armature_geometry.hh"
+#include "BKE_surface_geometry.hh"
 #include "BKE_attribute.hh"
 #include "BKE_curves.hh"
 #include "BKE_geometry_fields.hh"
@@ -93,7 +94,8 @@ GeometryFieldContext::GeometryFieldContext(const void *geometry,
                   GeometryComponent::Type::PointCloud,
                   GeometryComponent::Type::GreasePencil,
                   GeometryComponent::Type::Instance,
-                  GeometryComponent::Type::Armature));
+                  GeometryComponent::Type::Armature,
+                  GeometryComponent::Type::Surface));
 }
 
 GeometryFieldContext::GeometryFieldContext(const GeometryComponent &component,
@@ -137,6 +139,11 @@ GeometryFieldContext::GeometryFieldContext(const GeometryComponent &component,
       const ArmatureComponent &armature_component = static_cast<const ArmatureComponent &>(
           component);
       geometry_ = armature_component.get();
+      break;
+    }
+    case GeometryComponent::Type::Surface: {
+      const SurfaceComponent &surface_component = static_cast<const SurfaceComponent &>(component);
+      geometry_ = surface_component.get();
       break;
     }
     case GeometryComponent::Type::Volume:
@@ -192,6 +199,10 @@ GeometryFieldContext::GeometryFieldContext(const ArmatureGeometry &armature)
       domain_(AttrDomain::Bone)
 {
 }
+GeometryFieldContext::GeometryFieldContext(const SurfaceGeometry &surface, AttrDomain domain)
+    : geometry_(&surface), type_(GeometryComponent::Type::Surface), domain_(domain)
+{
+}
 
 std::optional<AttributeAccessor> GeometryFieldContext::attributes() const
 {
@@ -219,6 +230,9 @@ std::optional<AttributeAccessor> GeometryFieldContext::attributes() const
   }
   if (const ArmatureGeometry *armature = this->armature()) {
     return armature->attributes();
+  }
+  if (const SurfaceGeometry *surface = this->surface()) {
+    return surface->attributes();
   }
   return {};
 }
@@ -280,6 +294,12 @@ const ArmatureGeometry *GeometryFieldContext::armature() const
 {
   return this->type() == GeometryComponent::Type::Armature ?
              static_cast<const ArmatureGeometry *>(geometry_) :
+             nullptr;
+}
+const SurfaceGeometry *GeometryFieldContext::surface() const
+{
+  return this->type() == GeometryComponent::Type::Surface ?
+             static_cast<const SurfaceGeometry *>(geometry_) :
              nullptr;
 }
 
@@ -746,7 +766,8 @@ const GeometryComponent *SampleIndexFunction::find_source_component(const Geomet
       GeometryComponent::Type::Curve,
       GeometryComponent::Type::Instance,
       GeometryComponent::Type::GreasePencil,
-      GeometryComponent::Type::Armature};
+      GeometryComponent::Type::Armature,
+      GeometryComponent::Type::Surface};
   for (const GeometryComponent::Type src_type : supported_types) {
     if (component_is_available(geometry, src_type, domain)) {
       return geometry.get_component(src_type);

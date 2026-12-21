@@ -330,7 +330,8 @@ static void node_declare(NodeDeclarationBuilder &b)
           "Positions where the interpolant is evaluated (defaults to the context Position)");
 
   {
-    auto &panel = b.add_panel("Kernel"_ustr);
+    auto &panel = b.add_panel("Kernel"_ustr)
+                      .description("Radial basis function kernel type and scale settings");
     panel.add_input<decl::Menu>("Kernel Type"_ustr)
         .static_items(kernel_type_items)
         .default_value(KernelType::Gaussian)
@@ -629,7 +630,7 @@ static void node_rna(StructRNA *srna)
   RNA_def_node_enum(srna,
                     "data_type",
                     "Data Type",
-                    "",
+                    "Type of attribute to interpolate",
                     rna_enum_attribute_type_items,
                     NOD_inline_enum_accessors(custom1),
                     CD_PROP_FLOAT,

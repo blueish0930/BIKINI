@@ -72,6 +72,13 @@ struct FloatElem : public PrimitiveValueElem {
   }
 };
 
+struct MenuElem : public PrimitiveValueElem {
+  static MenuElem all()
+  {
+    return {true};
+  }
+};
+
 struct IntElem : public PrimitiveValueElem {
   static IntElem all()
   {
@@ -206,7 +213,7 @@ struct MatrixElem {
  * interface. This should be used when the data type is not known at compile time.
  */
 struct ElemVariant {
-  std::variant<BoolElem, FloatElem, IntElem, VectorElem, RotationElem, MatrixElem> elem;
+  std::variant<BoolElem, FloatElem, IntElem, MenuElem, VectorElem, RotationElem, MatrixElem> elem;
 
   operator bool() const
   {

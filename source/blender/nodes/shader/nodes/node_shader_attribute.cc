@@ -62,13 +62,24 @@ static void node_declare(NodeDeclarationBuilder &b)
 
   /* Must stay first: light-iteration wiring uses input socket 0 as LightIndex. */
   b.add_input<decl::Int>("LightIndex"_ustr).available(is_gpu_internal);
-  b.add_input<decl::String>("Name"_ustr).is_attribute_name().optional_label();
+  b.add_input<decl::String>("Name"_ustr)
+      .is_attribute_name()
+      .optional_label()
+      .description("Name of the attribute to retrieve");
   /* Preserve identifiers and indices of existing material links. New nodes expose one typed
    * Attribute output, as Named Attribute does in Geometry Nodes. */
-  b.add_output<decl::Color>("Color"_ustr).available(legacy);
-  b.add_output<decl::Vector>("Vector"_ustr).available(legacy);
-  b.add_output<decl::Float>("Factor"_ustr, "Fac"_ustr).available(legacy);
-  b.add_output<decl::Float>("Alpha"_ustr).available(legacy);
+  b.add_output<decl::Color>("Color"_ustr)
+      .available(legacy)
+      .description("Attribute value interpreted as an RGBA color");
+  b.add_output<decl::Vector>("Vector"_ustr)
+      .available(legacy)
+      .description("Attribute value interpreted as a 3D vector");
+  b.add_output<decl::Float>("Factor"_ustr, "Fac"_ustr)
+      .available(legacy)
+      .description("Attribute value interpreted as a scalar factor");
+  b.add_output<decl::Float>("Alpha"_ustr)
+      .available(legacy)
+      .description("Alpha channel of the attribute value");
   b.add_output<decl::Matrix>("Matrix"_ustr)
       .available(legacy)
       .description("4x4 matrix from an ordinary Geometry Nodes matrix attribute");
@@ -76,25 +87,32 @@ static void node_declare(NodeDeclarationBuilder &b)
     case SHD_ATTRIBUTE_DATA_LEGACY:
       break;
     case SHD_ATTRIBUTE_DATA_INT:
-      b.add_output<decl::Int>("Attribute"_ustr);
+      b.add_output<decl::Int>("Attribute"_ustr)
+          .description("Attribute value as an integer");
       break;
     case SHD_ATTRIBUTE_DATA_VECTOR:
-      b.add_output<decl::Vector>("Attribute"_ustr);
+      b.add_output<decl::Vector>("Attribute"_ustr)
+          .description("Attribute value as a 3D vector");
       break;
     case SHD_ATTRIBUTE_DATA_ROTATION:
-      b.add_output<decl::Rotation>("Attribute"_ustr);
+      b.add_output<decl::Rotation>("Attribute"_ustr)
+          .description("Attribute value as a rotation");
       break;
     case SHD_ATTRIBUTE_DATA_MATRIX:
-      b.add_output<decl::Matrix>("Attribute"_ustr);
+      b.add_output<decl::Matrix>("Attribute"_ustr)
+          .description("Attribute value as a 4x4 matrix");
       break;
     case SHD_ATTRIBUTE_DATA_COLOR:
-      b.add_output<decl::Color>("Attribute"_ustr);
+      b.add_output<decl::Color>("Attribute"_ustr)
+          .description("Attribute value as an RGBA color");
       break;
     case SHD_ATTRIBUTE_DATA_BOOLEAN:
-      b.add_output<decl::Bool>("Attribute"_ustr);
+      b.add_output<decl::Bool>("Attribute"_ustr)
+          .description("Attribute value as a boolean");
       break;
     default:
-      b.add_output<decl::Float>("Attribute"_ustr);
+      b.add_output<decl::Float>("Attribute"_ustr)
+          .description("Attribute value as a float");
       break;
   }
 }

@@ -49,6 +49,11 @@ bool button_is_editable(const Button *but)
 
 bool button_is_editable_as_text(const Button *but)
 {
+  /* Label-styled inline rename buttons (such as node socket names) are only edited via explicit
+   * double-click or Ctrl+click, so skip them during Tab/Shift+Tab parameter cycling. */
+  if (but->type == ButtonType::Text && static_cast<const ButtonText *>(but)->use_label_style) {
+    return false;
+  }
   return ELEM(but->type,
               ButtonType::TextBox,
               ButtonType::Text,

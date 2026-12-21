@@ -461,6 +461,49 @@ struct DeviceGridTopo {
            gj < domain_max_cell.y && gk >= domain_min_cell.z && gk < domain_max_cell.z;
   }
 
+  __device__ __forceinline__ bool is_outside_closed_domain_cell(const int gi,
+                                                                const int gj,
+                                                                const int gk) const
+  {
+    if (!implicit_box_domain) {
+      return false;
+    }
+    if ((closed_bounds_mask & BOUND_X_NEG) && gi < domain_min_cell.x) {
+      return true;
+    }
+    if ((closed_bounds_mask & BOUND_X_POS) && gi >= domain_max_cell.x) {
+      return true;
+    }
+    if ((closed_bounds_mask & BOUND_Y_NEG) && gj < domain_min_cell.y) {
+      return true;
+    }
+    if ((closed_bounds_mask & BOUND_Y_POS) && gj >= domain_max_cell.y) {
+      return true;
+    }
+    if ((closed_bounds_mask & BOUND_Z_NEG) && gk < domain_min_cell.z) {
+      return true;
+    }
+    if ((closed_bounds_mask & BOUND_Z_POS) && gk >= domain_max_cell.z) {
+      return true;
+    }
+    return false;
+  }
+
+  __device__ __forceinline__ bool is_face_outside_closed_domain(const int axis,
+                                                                const int gi,
+                                                                const int gj,
+                                                                const int gk) const
+  {
+    if (!implicit_box_domain) {
+      return false;
+    }
+    const int gi_m = gi - int(axis == 0);
+    const int gj_m = gj - int(axis == 1);
+    const int gk_m = gk - int(axis == 2);
+    return is_outside_closed_domain_cell(gi, gj, gk) &&
+           is_outside_closed_domain_cell(gi_m, gj_m, gk_m);
+  }
+
   __device__ __forceinline__ float sample_cell_scalar(const float *field,
                                                       const float3 world_pos,
                                                       const float background) const
@@ -1107,47 +1150,60 @@ __device__ __forceinline__ DeviceColliderHit bvh_sample_mesh(const GpuMeshCollid
                               pos.z < col_bmin.z || pos.z > col_bmax.z;
   bool inside = false;
   if (!outside_bounds) {
-    /* Antipodal ray-pair parity test: both +rd and -rd must cross an odd number of faces,
-     * preventing open thin-shell meshes (e.g. tilted ramps) from classifying half-spaces solid. */
-    const float3 rd_pos = vnorm_safe(make_float3(1.0f, 0.0137f, 0.0079f));
-    const float3 dirs[2] = {rd_pos, vmul(rd_pos, -1.0f)};
-    int odd_count = 0;
-    for (int r = 0; r < 2; ++r) {
-      const float3 rd = dirs[r];
-      const float3 inv_rd = make_float3(1.0f / rd.x, 1.0f / rd.y, 1.0f / rd.z);
-      int hits = 0;
-      sp = 0;
-      stack[sp++] = 0;
-      while (sp > 0) {
-        const int ni = stack[--sp];
-        const GpuBvhNode node = col.nodes[ni];
-        if (!ray_aabb_hit(pos, inv_rd, 1.0e20f, node.bmin, node.bmax)) {
-          continue;
-        }
-        if (node.right < 0) {
-          const int3 tri = col.tris[node.tri_idx];
-          float th, uh, vh;
-          if (ray_triangle_hit(
-                  pos, rd, col.verts[tri.x], col.verts[tri.y], col.verts[tri.z], th, uh, vh))
-          {
-            hits++;
+    /* 3-axis antipodal ray-pair majority parity test: robust against open holes/non-manifold
+     * seams (e.g. Suzanne eye sockets) while rejecting open thin-shell planes/ramps. */
+    const float3 axes[3] = {
+        vnorm_safe(make_float3(1.0f, 0.0137f, 0.0079f)),
+        vnorm_safe(make_float3(0.0113f, 1.0f, 0.0173f)),
+        vnorm_safe(make_float3(0.0089f, 0.0141f, 1.0f)),
+    };
+    int inside_pairs = 0;
+    for (int a = 0; a < 3; ++a) {
+      const float3 dirs[2] = {axes[a], vmul(axes[a], -1.0f)};
+      int odd_count = 0;
+      for (int r = 0; r < 2; ++r) {
+        const float3 rd = dirs[r];
+        const float3 inv_rd = make_float3(1.0f / rd.x, 1.0f / rd.y, 1.0f / rd.z);
+        int hits = 0;
+        sp = 0;
+        stack[sp++] = 0;
+        while (sp > 0) {
+          const int ni = stack[--sp];
+          const GpuBvhNode node = col.nodes[ni];
+          if (!ray_aabb_hit(pos, inv_rd, 1.0e20f, node.bmin, node.bmax)) {
+            continue;
           }
+          if (node.right < 0) {
+            const int3 tri = col.tris[node.tri_idx];
+            float th, uh, vh;
+            if (ray_triangle_hit(
+                    pos, rd, col.verts[tri.x], col.verts[tri.y], col.verts[tri.z], th, uh, vh))
+            {
+              hits++;
+            }
+          }
+          else {
+            if (sp < 62) {
+              stack[sp++] = node.left;
+              stack[sp++] = node.right;
+            }
+          }
+        }
+        if ((hits & 1) != 0) {
+          odd_count++;
         }
         else {
-          if (sp < 62) {
-            stack[sp++] = node.left;
-            stack[sp++] = node.right;
-          }
+          break;
         }
       }
-      if ((hits & 1) != 0) {
-        odd_count++;
+      if (odd_count == 2) {
+        inside_pairs++;
       }
-      else {
+      if (inside_pairs >= 2 || (a == 1 && inside_pairs == 0)) {
         break;
       }
     }
-    inside = (odd_count == 2);
+    inside = (inside_pairs >= 2);
   }
 
   const int3 tri = col.tris[best_tri];
@@ -1301,7 +1357,8 @@ __device__ __forceinline__ void insert_tile_key_atomic(uint64_t *hash_keys,
                                                        const uint64_t key)
 {
   uint32_t slot = uint32_t(hash_tile_key(key)) & hash_mask;
-  for (uint32_t probe = 0; probe <= hash_mask; ++probe) {
+  const uint32_t max_probe = (hash_mask < 4096u) ? hash_mask : 4096u;
+  for (uint32_t probe = 0; probe <= max_probe; ++probe) {
     const uint64_t existing = hash_keys[slot];
     if (existing == key) {
       return;
@@ -1422,16 +1479,15 @@ __global__ void k_check_particles_covered_by_topo(const DeviceGridTopo topo,
                                                   const int3 min_tile,
                                                   const int3 max_tile,
                                                   int32_t *missing_flag,
-                                                  const int32_t *d_count = nullptr)
+                                                  const int32_t *d_count = nullptr,
+                                                  unsigned *misses = nullptr)
 {
   const int p = blockIdx.x * blockDim.x + threadIdx.x;
   const int n = (d_count != nullptr) ? *d_count : count;
   if ((blockIdx.x * blockDim.x + (threadIdx.x & ~31)) >= n) {
     return;
   }
-  if (*missing_flag != 0) {
-    return;
-  }
+
   const int lane = threadIdx.x & 31;
   const bool valid = (p < n) && (alive == nullptr || alive[p] != 0u);
   int base_tx = 0, base_ty = 0, base_tz = 0;
@@ -1512,11 +1568,33 @@ __global__ void k_check_particles_covered_by_topo(const DeviceGridTopo topo,
           tid = topo.find_tile(tx, ty, tz);
         }
         if (tid < 0) {
+          if (!misses) {
+            atomicExch(missing_flag, 1);
+            return;
+          }
+          const int w = max_tile.x - min_tile.x + 1, h = max_tile.y - min_tile.y + 1;
+          const int j = tx - min_tile.x + w * (ty - min_tile.y + h * (tz - min_tile.z));
+          const unsigned bit = 1u << (j & 31);
+          atomicOr(misses + (j >> 5), bit);
           atomicExch(missing_flag, 1);
-          return;
         }
       }
     }
+  }
+}
+
+__global__ void k_replay_missed_pages(const unsigned *misses, int words,
+                                      int3 lo, int3 hi, uint64_t *keys, unsigned mask)
+{
+  const int t = blockIdx.x * blockDim.x + threadIdx.x;
+  if (t >= words) return;
+  const int w = hi.x - lo.x + 1, h = hi.y - lo.y + 1;
+  unsigned word = misses[t];
+  while (word) {
+    const int j = 32 * t + __ffs(word) - 1;
+    insert_tile_key_atomic(keys, mask, pack_tile_key(lo.x + j % w, lo.y + j / w % h,
+                                                    lo.z + j / (w * h)));
+    word &= word - 1;
   }
 }
 
@@ -1906,6 +1984,47 @@ __global__ void k_build_cell_and_tile_ranges(const int32_t *sorted_keys,
   }
 }
 
+// Keep the radix-sort order and the exact chunk boundaries. Small
+// active grids need only one block and no intermediate scan allocation.
+__global__ void k_compact_tile_chunks(const int n, const int32_t *starts, const int32_t *ends,
+                                      int chunk, int cap, int32_t *tiles, int32_t *begin,
+                                      int32_t *end, int32_t *total)
+{
+  using Scan = cub::BlockScan<int, 256>;
+  __shared__ typename Scan::TempStorage storage;
+  int base = 0;
+  for (int t = 0; t < n; t += 256) {
+    int b = t + threadIdx.x;
+    int s = b < n ? starts[b] : -1;
+    int e = b < n ? ends[b] : 0;
+    int count = s < 0 || e <= s ? 0 : 1 + (e - s - 1) / chunk;
+    int offset, aggregate;
+    Scan(storage).ExclusiveSum(count, offset, aggregate);
+    for (int j = 0; j < count && base + offset + j < cap; ++j) {
+      int slot = base + offset + j;
+      tiles[slot] = b;
+      begin[slot] = s + j * chunk;
+      end[slot] = min(e, s + (j + 1) * chunk);
+    }
+    base += aggregate;
+    __syncthreads();
+  }
+  if (threadIdx.x == 0) *total = min(base,cap);
+}
+
+__global__ void k_reset_bin_ranges(int n, int *start, int *end, int buckets, int *first, int *last)
+{
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < n) {
+    start[i] = -1;
+    end[i] = 0;
+  }
+  if (i < buckets) {
+    first[i] = -1;
+    last[i] = 0;
+  }
+}
+
 __global__ void k_count_tile_chunks(const int nbuckets,
                                     const int32_t *tile_pt_start,
                                     const int32_t *tile_pt_end,
@@ -1957,6 +2076,14 @@ __global__ void k_fill_tile_chunks(const int nbuckets,
   }
 }
 
+/* Adjacent x cells map to adjacent buckets. The 27 stencil offsets are
+ * distinct even at the minimum table size of 1024. Remote hash aliases
+ * still undergo the exact same squared-distance test. */
+__device__ __forceinline__ uint32_t separation_bucket(int x, int y, int z, uint32_t mask)
+{
+  return (uint32_t(x) + uint32_t(y) * 157u + uint32_t(z) * 22813u) & mask;
+}
+
 __global__ void k_compute_sep_hash_keys(const float3 *pos,
                                         const int count,
                                         const float inv_h,
@@ -1971,20 +2098,25 @@ __global__ void k_compute_sep_hash_keys(const float3 *pos,
   const int cx = floor_to_int(pos[p].x * inv_h);
   const int cy = floor_to_int(pos[p].y * inv_h);
   const int cz = floor_to_int(pos[p].z * inv_h);
-  const uint64_t pk = pack_tile_key(cx, cy, cz);
-  bucket_keys[p] = uint32_t(hash_tile_key(pk)) & table_mask;
+  bucket_keys[p] = separation_bucket(cx, cy, cz, table_mask);
   indices[p] = p;
 }
 
 __global__ void k_build_sep_bucket_ranges(const uint32_t *sorted_keys,
                                           const int count,
                                           int32_t *bucket_start,
-                                          int32_t *bucket_end)
+                                          int32_t *bucket_end,
+                                          const float3 *positions,
+                                          const int32_t *indices,
+                                          float4 *sorted_pos)
 {
   const int idx = blockIdx.x * blockDim.x + threadIdx.x;
   if (idx >= count) {
     return;
   }
+  const int original = indices[idx];
+  const float3 p = positions[original];
+  sorted_pos[idx] = make_float4(p.x, p.y, p.z, __int_as_float(original));
   const uint32_t key = sorted_keys[idx];
   const bool is_start = (idx == 0) || (sorted_keys[idx - 1] != key);
   const bool is_end = (idx + 1 == count) || (sorted_keys[idx + 1] != key);
@@ -1996,10 +2128,9 @@ __global__ void k_build_sep_bucket_ranges(const uint32_t *sorted_keys,
   }
 }
 
-__global__ void k_separate_particles_jacobi(const float3 *pos_in,
+__global__ void k_separate_particles_jacobi(const float4 *sorted_pos,
                                             float3 *pos_out,
                                             const int count,
-                                            const int32_t *sorted_indices,
                                             const int32_t *bucket_start,
                                             const int32_t *bucket_end,
                                             const uint32_t table_mask,
@@ -2012,11 +2143,13 @@ __global__ void k_separate_particles_jacobi(const float3 *pos_in,
                                             const float *phi_domain,
                                             const float padding)
 {
-  const int p = blockIdx.x * blockDim.x + threadIdx.x;
-  if (p >= count) {
+  const int index = blockIdx.x * blockDim.x + threadIdx.x;
+  if (index >= count) {
     return;
   }
-  const float3 xp = pos_in[p];
+  const float4 packed = sorted_pos[index];
+  const int p = __float_as_int(packed.w);
+  const float3 xp = make_float3(packed.x, packed.y, packed.z);
   const int cx = floor_to_int(xp.x * inv_h);
   const int cy = floor_to_int(xp.y * inv_h);
   const int cz = floor_to_int(xp.z * inv_h);
@@ -2029,19 +2162,18 @@ __global__ void k_separate_particles_jacobi(const float3 *pos_in,
     for (int dy = -1; dy <= 1; ++dy) {
       for (int dx = -1; dx <= 1; ++dx) {
         const uint32_t b =
-            uint32_t(hash_tile_key(pack_tile_key(cx + dx, cy + dy, cz + dz))) & table_mask;
+            separation_bucket(cx + dx, cy + dy, cz + dz, table_mask);
         const int s = bucket_start[b];
-        const int e = bucket_end[b];
         if (s < 0) {
           continue;
         }
-        const int limit = min(e, s + 64);
+        const int limit = min(bucket_end[b], s + 64);
         for (int k = s; k < limit; ++k) {
-          const int q = sorted_indices[k];
-          if (q == p) {
+          if (k == index) {
             continue;
           }
-          const float3 diff = vsub(xp, pos_in[q]);
+          const float4 other = sorted_pos[k];
+          const float3 diff = vsub(xp, make_float3(other.x, other.y, other.z));
           const float dist_sq = vlen_sq(diff);
           if (dist_sq > 1.0e-14f && dist_sq < d_min_sq) {
             const float dist = sqrtf(dist_sq);
@@ -3104,7 +3236,9 @@ __global__ void k_compute_solid_face_vels(const DeviceGridTopo topo,
  * \{ */
 
 template<bool USE_APIC>
-__launch_bounds__(256, 4) __global__ void k_p2g_scatter_mac_bspline_fast(
+__device__ __forceinline__ void p2g_scatter_mac_segment(
+    const int first,
+    const int limit,
     const DeviceGridTopo topo,
     const DeviceParticlesView pt,
     const int32_t *sorted_order,
@@ -3119,10 +3253,10 @@ __launch_bounds__(256, 4) __global__ void k_p2g_scatter_mac_bspline_fast(
     float *w_v,
     float *w_w)
 {
-  const int tid = blockIdx.x * blockDim.x + threadIdx.x;
+  const int tid = first + threadIdx.x;
   const int act_n = pt.active_count();
-  const int loop_n = act_n;
-  if ((blockIdx.x * blockDim.x + (threadIdx.x & ~31)) >= loop_n) {
+  const int loop_n = min(limit, act_n);
+  if ((first + (threadIdx.x & ~31)) >= loop_n) {
     return;
   }
   const int lane = threadIdx.x & 31;
@@ -3131,7 +3265,7 @@ __launch_bounds__(256, 4) __global__ void k_p2g_scatter_mac_bspline_fast(
 
   const int p = (tid < loop_n) ? ((sorted_order != nullptr) ? sorted_order[tid] : tid) : 0;
   const bool valid_p =
-      (tid < loop_n) && (p < act_n) && (pt.alive == nullptr || pt.alive[p] != 0u);
+      (tid < loop_n) && (p >= 0) && (p < act_n) && (pt.alive == nullptr || pt.alive[p] != 0u);
   const float3 xp = valid_p ? pt.pos[p] : make_float3(0.0f, 0.0f, 0.0f);
   const int p_key = (valid_p && sorted_keys != nullptr) ? sorted_keys[tid] : total_voxels;
   const int bt = (valid_p && p_key >= 0 && p_key < total_voxels) ? (p_key >> 9) : -1;
@@ -3146,6 +3280,7 @@ __launch_bounds__(256, 4) __global__ void k_p2g_scatter_mac_bspline_fast(
     const int bt0 = __shfl_sync(0xFFFFFFFFu, bt, lead_lane);
     uniform_bt = __all_sync(0xFFFFFFFFu, (bt < 0) || (bt == bt0));
     if (uniform_bt) {
+      __syncwarp(); /* Finish the previous segment before replacing the neighborhood. */
       if (lane < NBR_COUNT) {
         s_nb27[warp][lane] = topo.tile_neighbors[bt0 * NBR_COUNT + lane];
       }
@@ -3264,10 +3399,33 @@ __launch_bounds__(256, 4) __global__ void k_p2g_scatter_mac_bspline_fast(
 }
 
 template<bool USE_APIC>
+__launch_bounds__(256, 4) __global__ void k_p2g_scatter_mac_bspline_fast(
+    const DeviceGridTopo topo,
+    const DeviceParticlesView pt,
+    const int32_t *sorted_order,
+    const int32_t *sorted_keys,
+    const int total_voxels,
+    const bool varying_density,
+    const float default_density,
+    float *vel_u,
+    float *vel_v,
+    float *vel_w,
+    float *w_u,
+    float *w_v,
+    float *w_w)
+{
+  p2g_scatter_mac_segment<USE_APIC>(blockIdx.x * blockDim.x,
+                                    pt.count,
+                                    topo, pt, sorted_order, sorted_keys, total_voxels,
+                                    varying_density, default_density, vel_u, vel_v, vel_w, w_u, w_v, w_w);
+}
+
+template<bool USE_APIC>
 __launch_bounds__(256, 3) __global__ void k_p2g_scatter_mac_bspline_tile_smem(
     const DeviceGridTopo topo,
     const DeviceParticlesView pt,
     const int32_t *sorted_order,
+    const int32_t *sorted_keys,
     const int32_t *chunk_tile_id,
     const int32_t *chunk_begin,
     const int32_t *chunk_end,
@@ -3293,11 +3451,34 @@ __launch_bounds__(256, 3) __global__ void k_p2g_scatter_mac_bspline_tile_smem(
     return;
   }
 
+  /* Select the transfer per sorted chunk, without a host readback. Empty
+   * and sparse cells benefit from a shared tile. Dense runs of equal keys
+   * favor warp aggregation, particularly with APIC affine velocities. */
+  if (USE_APIC && sorted_keys != nullptr && tid_tile >= 0 && tid_tile < topo.num_tiles &&
+      end - begin >= 128 && end - begin <= 512) {
+    int starts = 0;
+#pragma unroll
+    for (int j = 0; j < 2; ++j) {
+      const int idx = begin + threadIdx.x + 256 * j;
+      starts += idx < end && (idx == begin || sorted_keys[idx] != sorted_keys[idx - 1]);
+    }
+    int occupied = __syncthreads_count(starts != 0);
+    occupied += __syncthreads_count(starts == 2);
+    if (occupied > 0 && end - begin >= occupied * 8) {
+      for (int first = begin; first < end; first += 256) {
+        p2g_scatter_mac_segment<USE_APIC>(first, end, topo, pt, sorted_order, sorted_keys,
+                                          topo.num_tiles * TILE_VOXELS, varying_density,
+                                          default_density, vel_u, vel_v, vel_w, w_u, w_v, w_w);
+      }
+      return;
+    }
+  }
+
   float *v_dst[3] = {vel_u, vel_v, vel_w};
   float *w_dst[3] = {w_u, w_v, w_w};
   const int act_n = pt.active_count();
 
-  if (tid_tile >= topo.num_tiles) {
+  if (tid_tile < 0 || tid_tile >= topo.num_tiles) {
     for (int idx = begin + threadIdx.x; idx < end; idx += 256) {
       const int p = sorted_order[idx];
       if (p < 0 || p >= act_n || (pt.alive != nullptr && pt.alive[p] == 0u)) {
@@ -4356,7 +4537,8 @@ __global__ void k_compute_cutcell_and_surface_weights(const DeviceGridTopo topo,
     const float offsets[3] = {-1.0f / 3.0f, 0.0f, 1.0f / 3.0f};
 
     for (int axis = 0; axis < 3; ++axis) {
-      const bool closed_dom = topo.is_closed_domain_face(axis, gi, gj, gk);
+      const bool closed_dom = topo.is_closed_domain_face(axis, gi, gj, gk) ||
+                              topo.is_face_outside_closed_domain(axis, gi, gj, gk);
       const float3 fc = topo.face_pos_world(axis, tid, local);
       const int ax1 = (axis + 1) % 3;
       const int ax2 = (axis + 2) % 3;
@@ -4434,7 +4616,8 @@ __global__ void k_compute_cutcell_and_surface_weights(const DeviceGridTopo topo,
     }
     const float offsets[3] = {-1.0f / 3.0f, 0.0f, 1.0f / 3.0f};
     for (int axis = 0; axis < 3; ++axis) {
-      const bool closed_dom = topo.is_closed_domain_face(axis, gi, gj, gk);
+      const bool closed_dom = topo.is_closed_domain_face(axis, gi, gj, gk) ||
+                              topo.is_face_outside_closed_domain(axis, gi, gj, gk);
       if (closed_dom) {
         opens[axis][v] = 0.0f;
         continue;
@@ -4673,6 +4856,7 @@ __global__ void k_enforce_domain_and_guiding(const DeviceGridTopo topo,
 
   for (int axis = 0; axis < 3; ++axis) {
     const bool closed_dom = topo.is_closed_domain_face(axis, gi, gj, gk);
+    const bool outside_closed = topo.is_face_outside_closed_domain(axis, gi, gj, gk);
     const float beta = opens[axis][v];
     if (closed_dom) {
       vels[axis][v] = 0.0f;
@@ -4681,8 +4865,8 @@ __global__ void k_enforce_domain_and_guiding(const DeviceGridTopo topo,
       }
       continue;
     }
-    if (enforce_variational_solid && beta <= 0.0f) {
-      vels[axis][v] = solids[axis][v];
+    if (enforce_variational_solid && (beta <= 0.0f || outside_closed)) {
+      vels[axis][v] = outside_closed ? 0.0f : solids[axis][v];
       if (valids[axis] != nullptr) {
         valids[axis][v] = 1u;
       }
@@ -4729,6 +4913,7 @@ __global__ void k_viscosity_prepare_stencils(const DeviceGridTopo topo,
                                              const float *viscosity_cell,
                                              const float default_viscosity,
                                              const bool varying_viscosity,
+                                             const float wall_slip,
                                              float *vol_c,
                                              float *mu_c,
                                              float *mu_vol_xy,
@@ -4741,17 +4926,32 @@ __global__ void k_viscosity_prepare_stencils(const DeviceGridTopo topo,
   }
   const int local = threadIdx.x;
   const int v = (tid << 9) | local;
+  int gi, gj, gk;
+  topo.global_coord(tid, local, gi, gj, gk);
+  const float no_slip_weight = 1.0f - fclamp(wall_slip, 0.0f, 1.0f);
 
-  auto cell_vol = [&](const int cv) -> float {
-    if (cv < 0) {
+  auto cell_is_solid = [&](const int cv, const int cx, const int cy, const int cz) -> bool {
+    if (topo.is_outside_closed_domain_cell(cx, cy, cz)) {
+      return true;
+    }
+    return (cv >= 0 && phi_solid != nullptr && phi_solid[cv] < 0.0f);
+  };
+
+  auto cell_vol = [&](const int cv, const int cx, const int cy, const int cz) -> float {
+    if (cv < 0 || topo.is_outside_closed_domain_cell(cx, cy, cz)) {
       return 0.0f;
     }
     const float pf = phi_surface[cv];
-    if (pf >= 0.0f) {
+    /* Centered cut-cell fluid fraction (Batty & Bridson 2008): 0.5 at exact free surface,
+     * 1.0 half a cell inside, 0.0 half a cell outside, so outer honey/cream skin retains full
+     * coupled shear viscosity instead of shedding inviscid outer particles. */
+    const float vf = fclamp(0.5f - pf * topo.inv_dx, 0.0f, 1.0f);
+    if (vf <= 0.01f) {
       return 0.0f;
     }
-    const float vf = fclamp(-pf * topo.inv_dx, 0.0f, 1.0f);
-    const float vs = (phi_solid != nullptr) ? heaviside_smooth(phi_solid[cv], topo.inv_dx) : 1.0f;
+    const float vs = (phi_solid != nullptr) ?
+                         heaviside_smooth(phi_solid[cv] + 0.5f * topo.dx, topo.inv_dx) :
+                         1.0f;
     const float val = vf * vs;
     return (val >= 0.01f) ? val : 0.0f;
   };
@@ -4761,47 +4961,120 @@ __global__ void k_viscosity_prepare_stencils(const DeviceGridTopo topo,
     }
     return varying_viscosity ? fmaxf(viscosity_cell[cv], 0.0f) : fmaxf(default_viscosity, 0.0f);
   };
-  auto eval_edge_mv = [&](const int n0, const int n1, const int n2, const int n3) -> float {
-    if (n1 < 0 || n2 < 0 || n3 < 0) {
+  auto eval_edge_mv = [&](const int n0,
+                          const int c0x,
+                          const int c0y,
+                          const int c0z,
+                          const int n1,
+                          const int c1x,
+                          const int c1y,
+                          const int c1z,
+                          const int n2,
+                          const int c2x,
+                          const int c2y,
+                          const int c2z,
+                          const int n3,
+                          const int c3x,
+                          const int c3y,
+                          const int c3z) -> float {
+    const int ns[4] = {n0, n1, n2, n3};
+    const int xs[4] = {c0x, c1x, c2x, c3x};
+    const int ys[4] = {c0y, c1y, c2y, c3y};
+    const int zs[4] = {c0z, c1z, c2z, c3z};
+    float phi_open_sum = 0.0f;
+    float mu_open_sum = 0.0f;
+    int open_cnt = 0;
+    int solid_cnt = 0;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+      const int cv = ns[i];
+      if (cell_is_solid(cv, xs[i], ys[i], zs[i])) {
+        solid_cnt++;
+        continue;
+      }
+      if (cv < 0) {
+        return 0.0f;
+      }
+      phi_open_sum += phi_surface[cv];
+      mu_open_sum += cell_mu(cv);
+      open_cnt++;
+    }
+    if (open_cnt == 0) {
       return 0.0f;
     }
-    const float phi_e =
-        0.25f * (phi_surface[n0] + phi_surface[n1] + phi_surface[n2] + phi_surface[n3]);
-    if (phi_e >= 0.0f) {
+    const float inv_open = 1.0f / float(open_cnt);
+    /* Average phi_surface and viscosity over ONLY the non-solid cells bordering the edge so solid
+     * walls and closed domain floors (which contain no particles and have phi_surface > 0) never
+     * zero out the fluid-solid viscous shear coupling! Scale wall edges by (1 - wall_slip) to keep
+     * the coupled stiffness matrix strictly SPD for all slip values [0, 1]. */
+    const float phi_e = phi_open_sum * inv_open;
+    const float vf = fclamp(0.5f - phi_e * topo.inv_dx, 0.0f, 1.0f);
+    if (vf <= 0.01f) {
       return 0.0f;
     }
-    const float vf = fclamp(-phi_e * topo.inv_dx, 0.0f, 1.0f);
-    float vs = 1.0f;
-    if (phi_solid != nullptr) {
-      const float ps_e = 0.25f * (phi_solid[n0] + phi_solid[n1] + phi_solid[n2] + phi_solid[n3]);
-      vs = heaviside_smooth(ps_e, topo.inv_dx);
-    }
-    const float ve = vf * vs;
+    const float slip_factor = (solid_cnt > 0) ? no_slip_weight : 1.0f;
+    const float ve = vf * slip_factor;
     if (ve < 0.01f) {
       return 0.0f;
     }
-    const float me = 0.25f * (cell_mu(n0) + cell_mu(n1) + cell_mu(n2) + cell_mu(n3));
+    const float me = mu_open_sum * inv_open;
     return me * ve;
   };
 
-  vol_c[v] = cell_vol(v);
+  vol_c[v] = cell_vol(v, gi, gj, gk);
   mu_c[v] = cell_mu(v);
 
   /* Edge xy at (i-1/2, j-1/2, k). */
   mu_vol_xy[v] = eval_edge_mv(v,
+                              gi,
+                              gj,
+                              gk,
                               topo.neighbor_voxel(tid, local, -1, 0, 0),
+                              gi - 1,
+                              gj,
+                              gk,
                               topo.neighbor_voxel(tid, local, 0, -1, 0),
-                              topo.neighbor_voxel(tid, local, -1, -1, 0));
+                              gi,
+                              gj - 1,
+                              gk,
+                              topo.neighbor_voxel(tid, local, -1, -1, 0),
+                              gi - 1,
+                              gj - 1,
+                              gk);
   /* Edge xz at (i-1/2, j, k-1/2). */
   mu_vol_xz[v] = eval_edge_mv(v,
+                              gi,
+                              gj,
+                              gk,
                               topo.neighbor_voxel(tid, local, -1, 0, 0),
+                              gi - 1,
+                              gj,
+                              gk,
                               topo.neighbor_voxel(tid, local, 0, 0, -1),
-                              topo.neighbor_voxel(tid, local, -1, 0, -1));
+                              gi,
+                              gj,
+                              gk - 1,
+                              topo.neighbor_voxel(tid, local, -1, 0, -1),
+                              gi - 1,
+                              gj,
+                              gk - 1);
   /* Edge yz at (i, j-1/2, k-1/2). */
   mu_vol_yz[v] = eval_edge_mv(v,
+                              gi,
+                              gj,
+                              gk,
                               topo.neighbor_voxel(tid, local, 0, -1, 0),
+                              gi,
+                              gj - 1,
+                              gk,
                               topo.neighbor_voxel(tid, local, 0, 0, -1),
-                              topo.neighbor_voxel(tid, local, 0, -1, -1));
+                              gi,
+                              gj,
+                              gk - 1,
+                              topo.neighbor_voxel(tid, local, 0, -1, -1),
+                              gi,
+                              gj - 1,
+                              gk - 1);
 }
 
 /** Coupled full-tensor viscosity operator `Ap = (rho * V_f * I - dt * div(2*mu*V*D)) p` on one
@@ -4960,6 +5233,11 @@ __global__ void k_viscosity_build_system(const DeviceGridTopo topo,
                                          const float *surf_u,
                                          const float *surf_v,
                                          const float *surf_w,
+                                         const float *phi_solid,
+                                         const float *solid_u,
+                                         const float *solid_v,
+                                         const float *solid_w,
+                                         const float wall_slip,
                                          const float *density_cell,
                                          const float default_density,
                                          const bool varying_density,
@@ -5000,9 +5278,11 @@ __global__ void k_viscosity_build_system(const DeviceGridTopo topo,
   }
   const int local = threadIdx.x;
   const int v = (tid << 9) | local;
+  const float no_slip_weight = 1.0f - fclamp(wall_slip, 0.0f, 1.0f);
 
   const float *opens[3] = {open_u, open_v, open_w};
   const float *surfs[3] = {surf_u, surf_v, surf_w};
+  const float *solids[3] = {solid_u, solid_v, solid_w};
   const float *vels[3] = {vel_u, vel_v, vel_w};
   uint8_t *actives[3] = {active_u, active_v, active_w};
   float *masses[3] = {mass_u, mass_v, mass_w};
@@ -5020,7 +5300,34 @@ __global__ void k_viscosity_build_system(const DeviceGridTopo topo,
       rho = fmaxf(0.5f * (r0 + r1), 1.0e-3f);
     }
     const float vf = surfs[axis][v] * beta;
-    const float face_mass = rho * fmaxf(vf, 1.0e-4f);
+    const float face_mass = rho * fmaxf(vf, 0.02f);
+
+    /* Symmetric implicit Robin no-slip shear coupling on cut-cell / near-collider faces (0 < beta < 1
+     * or adjacent cell within 0.35*dx of a collider). Guarantees thin ramps and curved colliders
+     * enforce exact viscous no-slip even when sub-voxel faces are partially open, while scaling
+     * cleanly to 0 when Wall Slip == 1.0. */
+    float w_wall = 0.0f;
+    float u_wall = 0.0f;
+    if (beta > 0.0f && no_slip_weight > 1.0e-4f) {
+      float solid_contact = 1.0f - fclamp(beta, 0.0f, 1.0f);
+      if (phi_solid != nullptr) {
+        const float ps0 = phi_solid[v];
+        const float ps1 = (nbr >= 0) ? phi_solid[nbr] : ps0;
+        const float ps_min = fminf(ps0, ps1);
+        const float prox_band = 0.35f * topo.dx;
+        if (ps_min < prox_band) {
+          const float prox = 1.0f - fclamp(fmaxf(ps_min, 0.0f) / prox_band, 0.0f, 1.0f);
+          solid_contact = fmaxf(solid_contact, prox);
+        }
+      }
+      if (solid_contact > 1.0e-3f) {
+        const float mu0 = mu_c[v];
+        const float mu1 = (nbr >= 0) ? mu_c[nbr] : mu0;
+        const float mu_f = fmaxf(0.5f * (mu0 + mu1), fmaxf(mu0, mu1) * 0.5f);
+        w_wall = no_slip_weight * 2.0f * mu_f * eff_dt_inv * solid_contact;
+        u_wall = (solids[axis] != nullptr) ? solids[axis][v] : 0.0f;
+      }
+    }
 
     float s_diag = 0.0f;
     const float bc_stress = eval_viscosity_row(topo,
@@ -5037,12 +5344,13 @@ __global__ void k_viscosity_build_system(const DeviceGridTopo topo,
                                                bc_w,
                                                eff_dt_inv,
                                                s_diag);
-    const float total_diag = face_mass + s_diag;
+    const float eff_mass = face_mass + w_wall;
+    const float total_diag = eff_mass + s_diag;
     if (beta > 0.0f && total_diag > 1.0e-8f && (vf > 0.0f || s_diag > 1.0e-8f)) {
       actives[axis][v] = 1u;
-      masses[axis][v] = face_mass;
+      masses[axis][v] = eff_mass;
       inv_diags[axis][v] = 1.0f / total_diag;
-      rhss[axis][v] = face_mass * vels[axis][v] - bc_stress;
+      rhss[axis][v] = face_mass * vels[axis][v] + w_wall * u_wall - bc_stress;
       xs[axis][v] = vels[axis][v];
     }
     else {
@@ -5315,7 +5623,11 @@ __global__ void k_pressure_assemble_variational(const DeviceGridTopo topo,
                                                 const int32_t *list_len_ptr = nullptr,
                                                 const int32_t *run_gate = nullptr,
                                                 const float *d_dt_sub = nullptr,
-                                                const float p_scale_coef = 0.0f)
+                                                const float p_scale_coef = 0.0f,
+                                                const int32_t *cell_start = nullptr,
+                                                const int32_t *cell_end = nullptr,
+                                                const float drift_rest_ppc = 0.0f,
+                                                const float dt_sub_host = 0.0f)
 {
   if (run_gate != nullptr && *run_gate == 0) {
     return;
@@ -5465,7 +5777,7 @@ __global__ void k_pressure_assemble_variational(const DeviceGridTopo topo,
         }
         else {
           const float denom = fabsf(phi_i) + fabsf(phi_j);
-          theta = fclamp((denom > 1.0e-12f) ? (fabsf(phi_i) / denom) : 1.0f, 0.05f, 1.0f);
+          theta = fclamp((denom > 1.0e-12f) ? (fabsf(phi_i) / denom) : 1.0f, 0.20f, 1.0f);
           if (surface_pressure != nullptr) {
             const float ps_j = (j >= 0) ? surface_pressure[j] : ps_i;
             p_bc = (1.0f - theta) * ps_i + theta * ps_j;
@@ -5478,7 +5790,30 @@ __global__ void k_pressure_assemble_variational(const DeviceGridTopo topo,
       }
     }
 
-    const float goal_d = (goal_div != nullptr) ? goal_div[v] : 0.0f;
+    float goal_d = (goal_div != nullptr) ? goal_div[v] : 0.0f;
+    if (cell_start != nullptr && cell_end != nullptr && drift_rest_ppc > 0.0f) {
+      const int cs = cell_start[v];
+      const int ce = cell_end[v];
+      const float ppc = (cs >= 0 && ce > cs) ? float(ce - cs) : 0.0f;
+      /* Maintain physical incompressible volume smoothly without creating surface pressure spikes:
+       * strong smooth expansion inside submerged fluid, gentle expansion on floor-touching sheets,
+       * and minimal capped expansion on free-air surface cells so droplets never shoot upward. */
+      const float thresh = drift_rest_ppc * 1.05f;
+      if (ppc > thresh) {
+        const float dt_eff = fmaxf((d_dt_sub != nullptr) ? (*d_dt_sub) : dt_sub_host, 1.0e-4f);
+        const bool is_interior = (dir_excess <= 1.0e-9f);
+        /* Scale divergence expansion by open-face fraction and suppress it on collider-pinched
+         * free-surface cells so particles caught in tight solid/air corners never get launched. */
+        const float cell_open =
+            fclamp((b_mx + b_px + b_my + b_py + b_mz + b_pz) * (1.0f / 6.0f), 0.0f, 1.0f);
+        if (is_interior || !wall_adj) {
+          const float max_exc = is_interior ? 1.25f : 0.20f;
+          const float gain = is_interior ? (0.35f * cell_open) : (0.025f * cell_open);
+          const float excess = fminf((ppc - thresh) / fmaxf(drift_rest_ppc, 1.0f), max_exc);
+          goal_d += (gain / dt_eff) * excess;
+        }
+      }
+    }
     const float b_val = -div_flux + topo.dx * goal_d + rhs_bc;
 
     a_diag[v] = diag;
@@ -7133,8 +7468,8 @@ __device__ __forceinline__ double dev_mg_vcycle_and_rz_coop(
   dev_mg_restrict_range<1>(topo, mg2, mg2.rhs, mg2.x, mg3.rhs, active_tiles, first, stride, n3);
   grid.sync();
 
-  /* Level 3 coarse symmetric RB-SOR solve (up to 1024 active tiles in SMEM!). */
-  if (nt <= 1024) {
+  /* Level 3 coarse symmetric RB-SOR solve (up to 4096 active tiles in SMEM!). */
+  if (nt <= 4096) {
     if (blockIdx.x == 0) {
       for (int i = threadIdx.x; i < nt; i += blockDim.x) {
         s_coarse_a[i] = 0.0f;
@@ -7188,7 +7523,7 @@ __device__ __forceinline__ double dev_mg_vcycle_and_rz_coop(
     }
     grid.sync();
   }
-  else if (n_act <= 1024 && active_tile_slot != nullptr) {
+  else if (n_act <= 4096 && active_tile_slot != nullptr) {
     if (blockIdx.x == 0) {
       for (int k = threadIdx.x; k < n_act; k += blockDim.x) {
         const int i = (active_tiles != nullptr) ? active_tiles[k] : k;
@@ -7327,7 +7662,7 @@ __launch_bounds__(256, 3) __global__ void k_pressure_pcg_persistent(const Device
   using BlockReduce = cub::BlockReduce<double, 256>;
   __shared__ typename BlockReduce::TempStorage s_reduce;
   __shared__ union {
-    float coarse_a[1024];
+    float coarse_a[4096];
     float x[10][10][10];
   } s_work;
   __shared__ float s_res[512];
@@ -7581,15 +7916,35 @@ __launch_bounds__(256, 3) __global__ void k_pressure_pcg_persistent(const Device
         z[i] = zi;
         local_rz += double(ri) * double(zi);
       }
-      const double block_rr = BlockReduce(s_reduce).Sum(local_rr);
-      __syncthreads();
-      if (threadIdx.x == 0 && block_rr != 0.0) {
-        atomicAdd(&ctrl->slot[cur][2], block_rr);
+      /* Reduce both norms together. Only one block barrier is needed before the
+       * grid barrier, which also protects reuse of this storage next iteration. */
+      __shared__ double2 warp_norms[8];
+      const int lane = threadIdx.x & 31;
+      const int warp = threadIdx.x >> 5;
+#pragma unroll
+      for (int off = 16; off > 0; off >>= 1) {
+        local_rr += __shfl_down_sync(0xffffffffu, local_rr, off);
+        local_rz += __shfl_down_sync(0xffffffffu, local_rz, off);
       }
-      const double block_rz = BlockReduce(s_reduce).Sum(local_rz);
+      if (lane == 0) {
+        warp_norms[warp] = make_double2(local_rr, local_rz);
+      }
       __syncthreads();
-      if (threadIdx.x == 0 && block_rz != 0.0) {
-        atomicAdd(&ctrl->slot[cur][1], block_rz);
+      if (warp == 0) {
+        double2 pair = lane < 8 ? warp_norms[lane] : make_double2(0.0, 0.0);
+#pragma unroll
+        for (int off = 4; off > 0; off >>= 1) {
+          pair.x += __shfl_down_sync(0xffffffffu, pair.x, off);
+          pair.y += __shfl_down_sync(0xffffffffu, pair.y, off);
+        }
+        if (lane == 0) {
+          if (pair.x != 0.0) {
+            atomicAdd(&ctrl->slot[cur][2], pair.x);
+          }
+          if (pair.y != 0.0) {
+            atomicAdd(&ctrl->slot[cur][1], pair.y);
+          }
+        }
       }
       grid.sync();
 
@@ -7646,54 +8001,505 @@ __launch_bounds__(256, 3) __global__ void k_pressure_pcg_persistent(const Device
   }
 }
 
-/** Single-launch zero-host-sync coupled 3-axis full-tensor Variational Viscosity Jacobi PCG. */
-__launch_bounds__(256) __global__ void k_viscosity_pcg_persistent(const DeviceGridTopo topo,
-                                                                  const uint8_t *active_u,
-                                                                  const uint8_t *active_v,
-                                                                  const uint8_t *active_w,
-                                                                  const float *mass_u,
-                                                                  const float *mass_v,
-                                                                  const float *mass_w,
-                                                                  const float *inv_diag_u,
-                                                                  const float *inv_diag_v,
-                                                                  const float *inv_diag_w,
-                                                                  const float *vol_c,
-                                                                  const float *mu_c,
-                                                                  const float *mv_xy,
-                                                                  const float *mv_xz,
-                                                                  const float *mv_yz,
-                                                                  const float *rhs_u,
-                                                                  const float *rhs_v,
-                                                                  const float *rhs_w,
-                                                                  const float dt_inv_dx2,
-                                                                  const double tol,
-                                                                  const int max_it,
-                                                                  float *x_u,
-                                                                  float *x_v,
-                                                                  float *x_w,
-                                                                  float *r_u,
-                                                                  float *r_v,
-                                                                  float *r_w,
-                                                                  float *z_u,
-                                                                  float *z_v,
-                                                                  float *z_w,
-                                                                  float *p_u,
-                                                                  float *p_v,
-                                                                  float *p_w,
-                                                                  float *ap_u,
-                                                                  float *ap_v,
-                                                                  float *ap_w,
-                                                                  DevicePcgControl *ctrl,
-                                                                  const float *d_dt_sub = nullptr,
-                                                                  const float inv_dx2 = 0.0f)
+/** Compact tiles containing any active viscosity face and zero inactive search directions `p`. */
+__global__ void k_viscosity_compact_active_tiles(const DeviceGridTopo topo,
+                                                 const uint8_t *active_u,
+                                                 const uint8_t *active_v,
+                                                 const uint8_t *active_w,
+                                                 float *p_u,
+                                                 float *p_v,
+                                                 float *p_w,
+                                                 int32_t *active_tiles,
+                                                 int32_t *active_tile_slot,
+                                                 int32_t *active_tile_count)
+{
+  const int tid = blockIdx.x;
+  if (tid >= topo.num_tiles) {
+    return;
+  }
+  const int v = (tid << 9) | threadIdx.x;
+  const uint8_t au = active_u[v];
+  const uint8_t av = active_v[v];
+  const uint8_t aw = active_w[v];
+  if (au == 0u) p_u[v] = 0.0f;
+  if (av == 0u) p_v[v] = 0.0f;
+  if (aw == 0u) p_w[v] = 0.0f;
+  const int has_any = __syncthreads_or((au | av | aw) != 0u);
+  if (threadIdx.x == 0) {
+    if (has_any) {
+      const int slot = atomicAdd(active_tile_count, 1);
+      active_tiles[slot] = tid;
+      active_tile_slot[tid] = slot;
+    }
+    else {
+      active_tile_slot[tid] = -1;
+    }
+  }
+}
+
+/** Extract exact 6-neighbor SPD diagonal-block M-matrix `(dir_excess, px, py, pz)` for axis `axis`
+ *  so `k_mg_build_coarse_hierarchy` + `k_mg_finalize_all_coarse_diags` construct Levels 1..3. */
+__global__ void k_viscosity_extract_mg0_axis(const DeviceGridTopo topo,
+                                             const int axis,
+                                             const int32_t *active_tile_slot,
+                                             const uint8_t *active_a,
+                                             const float *mass_a,
+                                             const float *vol_c,
+                                             const float *mu_c,
+                                             const float *mu_vol_xy,
+                                             const float *mu_vol_xz,
+                                             const float *mu_vol_yz,
+                                             const float dt_inv_dx2,
+                                             float *out_dir_excess,
+                                             float *out_px,
+                                             float *out_py,
+                                             float *out_pz,
+                                             const float *d_dt_sub = nullptr,
+                                             const float inv_dx2 = 0.0f)
+{
+  const int tid = blockIdx.x;
+  if (tid >= topo.num_tiles) {
+    return;
+  }
+  const int local = threadIdx.x;
+  const int v = (tid << 9) | local;
+  if ((active_tile_slot != nullptr && active_tile_slot[tid] < 0) || active_a[v] == 0u) {
+    out_dir_excess[v] = 0.0f;
+    out_px[v] = 0.0f;
+    out_py[v] = 0.0f;
+    out_pz[v] = 0.0f;
+    return;
+  }
+
+  const float eff_dt_inv = (d_dt_sub != nullptr) ? ((*d_dt_sub) * inv_dx2) : dt_inv_dx2;
+  const int n_px = topo.neighbor_voxel(tid, local, 1, 0, 0);
+  const int n_mx = topo.neighbor_voxel(tid, local, -1, 0, 0);
+  const int n_py = topo.neighbor_voxel(tid, local, 0, 1, 0);
+  const int n_my = topo.neighbor_voxel(tid, local, 0, -1, 0);
+  const int n_pz = topo.neighbor_voxel(tid, local, 0, 0, 1);
+  const int n_mz = topo.neighbor_voxel(tid, local, 0, 0, -1);
+
+  float c_px = 0.0f, c_mx = 0.0f, c_py = 0.0f, c_my = 0.0f, c_pz = 0.0f, c_mz = 0.0f;
+  if (axis == 0) {
+    c_px = 2.0f * eff_dt_inv * (mu_c[v] * vol_c[v]);
+    c_mx = (n_mx >= 0) ? (2.0f * eff_dt_inv * (mu_c[n_mx] * vol_c[n_mx])) : 0.0f;
+    c_py = (n_py >= 0) ? (eff_dt_inv * mu_vol_xy[n_py]) : 0.0f;
+    c_my = eff_dt_inv * mu_vol_xy[v];
+    c_pz = (n_pz >= 0) ? (eff_dt_inv * mu_vol_xz[n_pz]) : 0.0f;
+    c_mz = eff_dt_inv * mu_vol_xz[v];
+  }
+  else if (axis == 1) {
+    c_py = 2.0f * eff_dt_inv * (mu_c[v] * vol_c[v]);
+    c_my = (n_my >= 0) ? (2.0f * eff_dt_inv * (mu_c[n_my] * vol_c[n_my])) : 0.0f;
+    c_px = (n_px >= 0) ? (eff_dt_inv * mu_vol_xy[n_px]) : 0.0f;
+    c_mx = eff_dt_inv * mu_vol_xy[v];
+    c_pz = (n_pz >= 0) ? (eff_dt_inv * mu_vol_yz[n_pz]) : 0.0f;
+    c_mz = eff_dt_inv * mu_vol_yz[v];
+  }
+  else {
+    c_pz = 2.0f * eff_dt_inv * (mu_c[v] * vol_c[v]);
+    c_mz = (n_mz >= 0) ? (2.0f * eff_dt_inv * (mu_c[n_mz] * vol_c[n_mz])) : 0.0f;
+    c_px = (n_px >= 0) ? (eff_dt_inv * mu_vol_xz[n_px]) : 0.0f;
+    c_mx = eff_dt_inv * mu_vol_xz[v];
+    c_py = (n_py >= 0) ? (eff_dt_inv * mu_vol_yz[n_py]) : 0.0f;
+    c_my = eff_dt_inv * mu_vol_yz[v];
+  }
+
+  float dir_e = mass_a[v];
+  if (n_px >= 0 && active_a[n_px] != 0u) {
+    out_px[v] = c_px;
+  }
+  else {
+    out_px[v] = 0.0f;
+    dir_e += c_px;
+  }
+  if (n_mx < 0 || active_a[n_mx] == 0u) {
+    dir_e += c_mx;
+  }
+
+  if (n_py >= 0 && active_a[n_py] != 0u) {
+    out_py[v] = c_py;
+  }
+  else {
+    out_py[v] = 0.0f;
+    dir_e += c_py;
+  }
+  if (n_my < 0 || active_a[n_my] == 0u) {
+    dir_e += c_my;
+  }
+
+  if (n_pz >= 0 && active_a[n_pz] != 0u) {
+    out_pz[v] = c_pz;
+  }
+  else {
+    out_pz[v] = 0.0f;
+    dir_e += c_pz;
+  }
+  if (n_mz < 0 || active_a[n_mz] == 0u) {
+    dir_e += c_mz;
+  }
+
+  out_dir_excess[v] = dir_e;
+}
+
+/** Strictly SPD Additive 4-Level Multigrid Preconditioner across all 3 coupled viscosity axes:
+ *  `z_a = D_{0,a}^{-1} r_a + P_{01} V_{1..3,a}(P_{01}^T r_a)` with zero extra fine-level SpMVs. */
+template<typename GridGroup, typename BlockReduceT>
+__device__ __forceinline__ double dev_visc_mg_precond_3axis_coop(
+    const GridGroup &grid,
+    const DeviceGridTopo &topo,
+    const DeviceMgLevelView mg1[3],
+    const DeviceMgLevelView mg2[3],
+    const DeviceMgLevelView mg3[3],
+    const uint8_t *const actives[3],
+    const float *const invd[3],
+    const float *const rs[3],
+    float *const zs[3],
+    double *out_rz_slot,
+    float *s_coarse_a,
+    typename BlockReduceT::TempStorage &s_reduce,
+    const int32_t *active_tiles,
+    const int32_t *active_tile_slot,
+    const int n_act,
+    const int first,
+    const int stride)
+{
+  const int nt = topo.num_tiles;
+  const int n0 = n_act << 9;
+  const int n1 = n_act << 6;
+  const int n2 = n_act << 3;
+  const int n3 = n_act;
+  constexpr float OMEGA_L1 = 1.0f;
+  constexpr float OMEGA_L2 = 1.0f;
+  constexpr float OMEGA_L3 = 1.25f;
+  constexpr int COARSE_HALF_SWEEPS = 25; /* Odd -> strictly symmetric Red..Red RB-SOR. */
+
+  /* 1. Direct transpose restriction r_1 = P_{01}^T r_0 for all 3 axes. */
+  for (int di = first; di < n1; di += stride) {
+    const int cloc = di & 63;
+    const int tid = (active_tiles != nullptr) ? active_tiles[di >> 6] : (di >> 6);
+    const int cidx = (tid << 6) | cloc;
+    const int cx = cloc & 3;
+    const int cy = (cloc >> 2) & 3;
+    const int cz = cloc >> 4;
+    const int base = (tid << 9) | (cx << 1) | ((cy << 1) << 3) | ((cz << 1) << 6);
+#pragma unroll
+    for (int a = 0; a < 3; ++a) {
+      const float *ra = rs[a];
+      mg1[a].rhs[cidx] = ra[base] + ra[base | 1] + ra[base | 8] + ra[base | 9] +
+                         ra[base | 64] + ra[base | 65] + ra[base | 72] + ra[base | 73];
+    }
+  }
+  grid.sync();
+
+  /* 2. L1 Pre-smooth (R->B) & Restrict 1 -> 2 across all 3 axes. */
+#pragma unroll 1
+  for (int a = 0; a < 3; ++a) {
+    dev_mg_smooth_rbgs_range<2, true>(
+        topo, mg1[a], mg1[a].rhs, mg1[a].x, 0, OMEGA_L1, active_tiles, first, stride, n1);
+  }
+  grid.sync();
+#pragma unroll 1
+  for (int a = 0; a < 3; ++a) {
+    dev_mg_smooth_rbgs_range<2, false>(
+        topo, mg1[a], mg1[a].rhs, mg1[a].x, 1, OMEGA_L1, active_tiles, first, stride, n1);
+  }
+  grid.sync();
+#pragma unroll 1
+  for (int a = 0; a < 3; ++a) {
+    dev_mg_restrict_range<2>(
+        topo, mg1[a], mg1[a].rhs, mg1[a].x, mg2[a].rhs, active_tiles, first, stride, n2);
+  }
+  grid.sync();
+
+  /* 3. L2 Pre-smooth (R->B) & Restrict 2 -> 3 across all 3 axes. */
+#pragma unroll 1
+  for (int a = 0; a < 3; ++a) {
+    dev_mg_smooth_rbgs_range<1, true>(
+        topo, mg2[a], mg2[a].rhs, mg2[a].x, 0, OMEGA_L2, active_tiles, first, stride, n2);
+  }
+  grid.sync();
+#pragma unroll 1
+  for (int a = 0; a < 3; ++a) {
+    dev_mg_smooth_rbgs_range<1, false>(
+        topo, mg2[a], mg2[a].rhs, mg2[a].x, 1, OMEGA_L2, active_tiles, first, stride, n2);
+  }
+  grid.sync();
+#pragma unroll 1
+  for (int a = 0; a < 3; ++a) {
+    dev_mg_restrict_range<1>(
+        topo, mg2[a], mg2[a].rhs, mg2[a].x, mg3[a].rhs, active_tiles, first, stride, n3);
+  }
+  grid.sync();
+
+  /* 4. L3 Coarse symmetric RB-SOR solve (all 3 axes sequentially inside Block 0 SMEM -> 1 sync). */
+  if (nt <= 4096) {
+    if (blockIdx.x == 0) {
+      for (int a = 0; a < 3; ++a) {
+        const DeviceMgLevelView &m3 = mg3[a];
+        for (int i = threadIdx.x; i < nt; i += blockDim.x) {
+          s_coarse_a[i] = 0.0f;
+        }
+        __syncthreads();
+        for (int k = threadIdx.x; k < n_act; k += blockDim.x) {
+          const int i = (active_tiles != nullptr) ? active_tiles[k] : k;
+          const int3 tc = topo.tile_coords[i];
+          const int par = (tc.x + tc.y + tc.z) & 1;
+          const float inv_d = m3.inv_diag[i];
+          if (inv_d > 0.0f && par == 0) {
+            s_coarse_a[i] = OMEGA_L3 * m3.rhs[i] * inv_d;
+          }
+        }
+        __syncthreads();
+        for (int s = 1; s < COARSE_HALF_SWEEPS; ++s) {
+          const int color = s & 1;
+          for (int k = threadIdx.x; k < n_act; k += blockDim.x) {
+            const int i = (active_tiles != nullptr) ? active_tiles[k] : k;
+            const int3 tc = topo.tile_coords[i];
+            if (((tc.x + tc.y + tc.z) & 1) != color) {
+              continue;
+            }
+            const float inv_d = m3.inv_diag[i];
+            if (inv_d <= 0.0f) {
+              continue;
+            }
+            const int32_t *nbr = topo.tile_neighbors + i * NBR_COUNT;
+            const int n_px = nbr[nbr27_index(1, 0, 0)];
+            const int n_mx = nbr[nbr27_index(-1, 0, 0)];
+            const int n_py = nbr[nbr27_index(0, 1, 0)];
+            const int n_my = nbr[nbr27_index(0, -1, 0)];
+            const int n_pz = nbr[nbr27_index(0, 0, 1)];
+            const int n_mz = nbr[nbr27_index(0, 0, -1)];
+            float off = 0.0f;
+            if (n_px >= 0) off += m3.px[i] * s_coarse_a[n_px];
+            if (n_mx >= 0) off += m3.px[n_mx] * s_coarse_a[n_mx];
+            if (n_py >= 0) off += m3.py[i] * s_coarse_a[n_py];
+            if (n_my >= 0) off += m3.py[n_my] * s_coarse_a[n_my];
+            if (n_pz >= 0) off += m3.pz[i] * s_coarse_a[n_pz];
+            if (n_mz >= 0) off += m3.pz[n_mz] * s_coarse_a[n_mz];
+            s_coarse_a[i] = (1.0f - OMEGA_L3) * s_coarse_a[i] +
+                            OMEGA_L3 * (m3.rhs[i] + off) * inv_d;
+          }
+          __syncthreads();
+        }
+        for (int k = threadIdx.x; k < n_act; k += blockDim.x) {
+          const int i = (active_tiles != nullptr) ? active_tiles[k] : k;
+          m3.x[i] = s_coarse_a[i];
+        }
+        __syncthreads();
+      }
+    }
+    grid.sync();
+  }
+  else if (n_act <= 4096 && active_tile_slot != nullptr) {
+    if (blockIdx.x == 0) {
+      for (int a = 0; a < 3; ++a) {
+        const DeviceMgLevelView &m3 = mg3[a];
+        for (int k = threadIdx.x; k < n_act; k += blockDim.x) {
+          const int i = (active_tiles != nullptr) ? active_tiles[k] : k;
+          const int3 tc = topo.tile_coords[i];
+          const int par = (tc.x + tc.y + tc.z) & 1;
+          const float inv_d = m3.inv_diag[i];
+          s_coarse_a[k] = (inv_d > 0.0f && par == 0) ? (OMEGA_L3 * m3.rhs[i] * inv_d) : 0.0f;
+        }
+        __syncthreads();
+        for (int s = 1; s < COARSE_HALF_SWEEPS; ++s) {
+          const int color = s & 1;
+          for (int k = threadIdx.x; k < n_act; k += blockDim.x) {
+            const int i = (active_tiles != nullptr) ? active_tiles[k] : k;
+            const int3 tc = topo.tile_coords[i];
+            if (((tc.x + tc.y + tc.z) & 1) != color) {
+              continue;
+            }
+            const float inv_d = m3.inv_diag[i];
+            if (inv_d <= 0.0f) {
+              continue;
+            }
+            const int32_t *nbr = topo.tile_neighbors + i * NBR_COUNT;
+            const int n_px = nbr[nbr27_index(1, 0, 0)];
+            const int n_mx = nbr[nbr27_index(-1, 0, 0)];
+            const int n_py = nbr[nbr27_index(0, 1, 0)];
+            const int n_my = nbr[nbr27_index(0, -1, 0)];
+            const int n_pz = nbr[nbr27_index(0, 0, 1)];
+            const int n_mz = nbr[nbr27_index(0, 0, -1)];
+            const int spx = (n_px >= 0) ? active_tile_slot[n_px] : -1;
+            const int smx = (n_mx >= 0) ? active_tile_slot[n_mx] : -1;
+            const int spy = (n_py >= 0) ? active_tile_slot[n_py] : -1;
+            const int smy = (n_my >= 0) ? active_tile_slot[n_my] : -1;
+            const int spz = (n_pz >= 0) ? active_tile_slot[n_pz] : -1;
+            const int smz = (n_mz >= 0) ? active_tile_slot[n_mz] : -1;
+            float off = 0.0f;
+            if (spx >= 0) off += m3.px[i] * s_coarse_a[spx];
+            if (smx >= 0) off += m3.px[n_mx] * s_coarse_a[smx];
+            if (spy >= 0) off += m3.py[i] * s_coarse_a[spy];
+            if (smy >= 0) off += m3.py[n_my] * s_coarse_a[smy];
+            if (spz >= 0) off += m3.pz[i] * s_coarse_a[spz];
+            if (smz >= 0) off += m3.pz[n_mz] * s_coarse_a[smz];
+            s_coarse_a[k] = (1.0f - OMEGA_L3) * s_coarse_a[k] +
+                            OMEGA_L3 * (m3.rhs[i] + off) * inv_d;
+          }
+          __syncthreads();
+        }
+        for (int k = threadIdx.x; k < n_act; k += blockDim.x) {
+          const int i = (active_tiles != nullptr) ? active_tiles[k] : k;
+          m3.x[i] = s_coarse_a[k];
+        }
+        __syncthreads();
+      }
+    }
+    grid.sync();
+  }
+  else {
+#pragma unroll
+    for (int a = 0; a < 3; ++a) {
+      dev_mg_smooth_rbgs_lvl3_range<true>(
+          topo, mg3[a], mg3[a].rhs, mg3[a].x, 0, OMEGA_L3, active_tiles, first, stride, n3);
+    }
+    grid.sync();
+    for (int s = 1; s < COARSE_HALF_SWEEPS; ++s) {
+#pragma unroll
+      for (int a = 0; a < 3; ++a) {
+        dev_mg_smooth_rbgs_lvl3_range<false>(
+            topo, mg3[a], mg3[a].rhs, mg3[a].x, s & 1, OMEGA_L3, active_tiles, first, stride, n3);
+      }
+      grid.sync();
+    }
+  }
+
+  /* 5. Prolongate 3 -> 2 & symmetric post-smooth (B->R) across all 3 axes. */
+#pragma unroll 1
+  for (int a = 0; a < 3; ++a) {
+    dev_mg_prolongate_add_range<0>(mg2[a], mg3[a].x, mg2[a].x, active_tiles, first, stride, n2);
+  }
+  grid.sync();
+#pragma unroll 1
+  for (int a = 0; a < 3; ++a) {
+    dev_mg_smooth_rbgs_range<1, false>(
+        topo, mg2[a], mg2[a].rhs, mg2[a].x, 1, OMEGA_L2, active_tiles, first, stride, n2);
+  }
+  grid.sync();
+#pragma unroll 1
+  for (int a = 0; a < 3; ++a) {
+    dev_mg_smooth_rbgs_range<1, false>(
+        topo, mg2[a], mg2[a].rhs, mg2[a].x, 0, OMEGA_L2, active_tiles, first, stride, n2);
+  }
+  grid.sync();
+
+  /* 6. Prolongate 2 -> 1 & symmetric post-smooth (B->R) across all 3 axes. */
+#pragma unroll 1
+  for (int a = 0; a < 3; ++a) {
+    dev_mg_prolongate_add_range<1>(mg1[a], mg2[a].x, mg1[a].x, active_tiles, first, stride, n1);
+  }
+  grid.sync();
+#pragma unroll 1
+  for (int a = 0; a < 3; ++a) {
+    dev_mg_smooth_rbgs_range<2, false>(
+        topo, mg1[a], mg1[a].rhs, mg1[a].x, 1, OMEGA_L1, active_tiles, first, stride, n1);
+  }
+  grid.sync();
+#pragma unroll 1
+  for (int a = 0; a < 3; ++a) {
+    dev_mg_smooth_rbgs_range<2, false>(
+        topo, mg1[a], mg1[a].rhs, mg1[a].x, 0, OMEGA_L1, active_tiles, first, stride, n1);
+  }
+  grid.sync();
+
+  /* 7. Combine fine Jacobi + coarse L1 prolongation & accumulate dot(r, z). */
+  double local_rz = 0.0;
+  for (int di = first; di < n0; di += stride) {
+    const int loc = di & 511;
+    const int tid = (active_tiles != nullptr) ? active_tiles[di >> 9] : (di >> 9);
+    const int v = (tid << 9) | loc;
+    const int cloc = ((loc >> 1) & 3) | (((loc >> 4) & 3) << 2) | (((loc >> 7) & 3) << 4);
+    const int cidx = (tid << 6) | cloc;
+#pragma unroll
+    for (int a = 0; a < 3; ++a) {
+      if (actives[a][v] != 0u) {
+        const float ri = rs[a][v];
+        const float zi = invd[a][v] * ri + mg1[a].x[cidx];
+        zs[a][v] = zi;
+        local_rz += double(ri) * double(zi);
+      }
+      else {
+        zs[a][v] = 0.0f;
+      }
+    }
+  }
+  const double blk_rz = BlockReduceT(s_reduce).Sum(local_rz);
+  __syncthreads();
+  if (threadIdx.x == 0 && blk_rz != 0.0) {
+    atomicAdd(out_rz_slot, blk_rz);
+  }
+  grid.sync();
+  return *out_rz_slot;
+}
+
+/** Single-launch zero-host-sync coupled 3-axis full-tensor Variational Viscosity PCG / MG-PCG. */
+template<bool USE_MG>
+__launch_bounds__(256, 2) __global__ void k_viscosity_pcg_persistent(
+    const DeviceGridTopo topo,
+    const uint8_t *active_u,
+    const uint8_t *active_v,
+    const uint8_t *active_w,
+    const float *mass_u,
+    const float *mass_v,
+    const float *mass_w,
+    const float *inv_diag_u,
+    const float *inv_diag_v,
+    const float *inv_diag_w,
+    const float *vol_c,
+    const float *mu_c,
+    const float *mv_xy,
+    const float *mv_xz,
+    const float *mv_yz,
+    const float *rhs_u,
+    const float *rhs_v,
+    const float *rhs_w,
+    const float dt_inv_dx2,
+    const double tol,
+    const int max_it,
+    float *x_u,
+    float *x_v,
+    float *x_w,
+    float *r_u,
+    float *r_v,
+    float *r_w,
+    float *z_u,
+    float *z_v,
+    float *z_w,
+    float *p_u,
+    float *p_v,
+    float *p_w,
+    float *ap_u,
+    float *ap_v,
+    float *ap_w,
+    const DeviceMgLevelView mg1_u,
+    const DeviceMgLevelView mg1_v,
+    const DeviceMgLevelView mg1_w,
+    const DeviceMgLevelView mg2_u,
+    const DeviceMgLevelView mg2_v,
+    const DeviceMgLevelView mg2_w,
+    const DeviceMgLevelView mg3_u,
+    const DeviceMgLevelView mg3_v,
+    const DeviceMgLevelView mg3_w,
+    const int32_t *active_tiles,
+    const int32_t *active_tile_slot,
+    const int32_t *active_tile_count,
+    DevicePcgControl *ctrl,
+    const float *d_dt_sub = nullptr,
+    const float inv_dx2 = 0.0f)
 {
   const float eff_dt_inv = (d_dt_sub != nullptr) ? ((*d_dt_sub) * inv_dx2) : dt_inv_dx2;
   namespace cg = cooperative_groups;
   using BlockReduce = cub::BlockReduce<double, 256>;
   __shared__ typename BlockReduce::TempStorage s_reduce;
+  __shared__ float s_coarse_a[USE_MG ? 4096 : 1];
 
   const cg::grid_group grid = cg::this_grid();
-  const int nvox = topo.num_tiles * 512;
+  const int nt = topo.num_tiles;
+  const int n_act = (active_tiles != nullptr && active_tile_count != nullptr) ? *active_tile_count :
+                                                                                nt;
+  const int act_vox = n_act << 9;
   const int first = blockIdx.x * blockDim.x + threadIdx.x;
   const int stride = blockDim.x * gridDim.x;
   const bool leader = (blockIdx.x == 0 && threadIdx.x == 0);
@@ -7715,6 +8521,10 @@ __launch_bounds__(256) __global__ void k_viscosity_pcg_persistent(const DeviceGr
   }
   grid.sync();
 
+  if (act_vox <= 0) {
+    return;
+  }
+
   double local_bb = 0.0;
   double local_rr = 0.0;
   double local_rz = 0.0;
@@ -7727,18 +8537,21 @@ __launch_bounds__(256) __global__ void k_viscosity_pcg_persistent(const DeviceGr
   float *zs[3] = {z_u, z_v, z_w};
   float *ps[3] = {p_u, p_v, p_w};
   float *aps[3] = {ap_u, ap_v, ap_w};
+  const DeviceMgLevelView mg1[3] = {mg1_u, mg1_v, mg1_w};
+  const DeviceMgLevelView mg2[3] = {mg2_u, mg2_v, mg2_w};
+  const DeviceMgLevelView mg3[3] = {mg3_u, mg3_v, mg3_w};
 
-  for (int v = first; v < nvox; v += stride) {
-    const int tid = v >> 9;
-    const int loc = v & 511;
+  for (int di = first; di < act_vox; di += stride) {
+    const int tid = (active_tiles != nullptr) ? active_tiles[di >> 9] : (di >> 9);
+    const int loc = di & 511;
+    const int v = (tid << 9) | loc;
     for (int axis = 0; axis < 3; ++axis) {
       const double bi = double(rhss[axis][v]);
       local_bb += bi * bi;
       if (actives[axis][v] == 0u) {
-        rs[axis][v] = float(bi);
+        rs[axis][v] = 0.0f;
         zs[axis][v] = 0.0f;
         ps[axis][v] = 0.0f;
-        local_rr += bi * bi;
         continue;
       }
       float dummy = 0.0f;
@@ -7758,24 +8571,30 @@ __launch_bounds__(256) __global__ void k_viscosity_pcg_persistent(const DeviceGr
                                               dummy);
       const float ax0 = masses[axis][v] * xs[axis][v] + stress;
       const float ri = float(bi) - ax0;
-      const float zi = invd[axis][v] * ri;
       rs[axis][v] = ri;
-      zs[axis][v] = zi;
-      ps[axis][v] = zi;
       local_rr += double(ri) * double(ri);
-      local_rz += double(ri) * double(zi);
+      if constexpr (!USE_MG) {
+        const float zi = invd[axis][v] * ri;
+        zs[axis][v] = zi;
+        ps[axis][v] = zi;
+        local_rz += double(ri) * double(zi);
+      }
     }
   }
   const double b_bb = BlockReduce(s_reduce).Sum(local_bb);
   __syncthreads();
   const double b_rr = BlockReduce(s_reduce).Sum(local_rr);
   __syncthreads();
-  const double b_rz = BlockReduce(s_reduce).Sum(local_rz);
-  __syncthreads();
+  if constexpr (!USE_MG) {
+    const double b_rz = BlockReduce(s_reduce).Sum(local_rz);
+    __syncthreads();
+    if (threadIdx.x == 0 && b_rz != 0.0) {
+      atomicAdd(&ctrl->init_rz, b_rz);
+    }
+  }
   if (threadIdx.x == 0) {
     if (b_bb != 0.0) atomicAdd(&ctrl->rhs_norm_sq, b_bb);
     if (b_rr != 0.0) atomicAdd(&ctrl->init_rr, b_rr);
-    if (b_rz != 0.0) atomicAdd(&ctrl->init_rz, b_rz);
   }
   grid.sync();
 
@@ -7799,7 +8618,38 @@ __launch_bounds__(256) __global__ void k_viscosity_pcg_persistent(const DeviceGr
     return;
   }
 
-  double rz = ctrl->init_rz;
+  double rz = 0.0;
+  if constexpr (USE_MG) {
+    rz = dev_visc_mg_precond_3axis_coop<cg::grid_group, BlockReduce>(grid,
+                                                                     topo,
+                                                                     mg1,
+                                                                     mg2,
+                                                                     mg3,
+                                                                     actives,
+                                                                     invd,
+                                                                     rs,
+                                                                     zs,
+                                                                     &ctrl->init_rz,
+                                                                     s_coarse_a,
+                                                                     s_reduce,
+                                                                     active_tiles,
+                                                                     active_tile_slot,
+                                                                     n_act,
+                                                                     first,
+                                                                     stride);
+    for (int di = first; di < act_vox; di += stride) {
+      const int tid = (active_tiles != nullptr) ? active_tiles[di >> 9] : (di >> 9);
+      const int v = (tid << 9) | (di & 511);
+      ps[0][v] = zs[0][v];
+      ps[1][v] = zs[1][v];
+      ps[2][v] = zs[2][v];
+    }
+    grid.sync();
+  }
+  else {
+    rz = ctrl->init_rz;
+  }
+
   int iter = 0;
   bool converged = false;
   bool breakdown = false;
@@ -7820,9 +8670,10 @@ __launch_bounds__(256) __global__ void k_viscosity_pcg_persistent(const DeviceGr
     }
 
     double local_pAp = 0.0;
-    for (int v = first; v < nvox; v += stride) {
-      const int tid = v >> 9;
-      const int loc = v & 511;
+    for (int di = first; di < act_vox; di += stride) {
+      const int tid = (active_tiles != nullptr) ? active_tiles[di >> 9] : (di >> 9);
+      const int loc = di & 511;
+      const int v = (tid << 9) | loc;
       for (int axis = 0; axis < 3; ++axis) {
         if (actives[axis][v] == 0u) {
           aps[axis][v] = 0.0f;
@@ -7864,24 +8715,35 @@ __launch_bounds__(256) __global__ void k_viscosity_pcg_persistent(const DeviceGr
     const float alpha = float(rz / pAp);
     double iter_rr = 0.0;
     double iter_rz = 0.0;
-    for (int v = first; v < nvox; v += stride) {
+    for (int di = first; di < act_vox; di += stride) {
+      const int tid = (active_tiles != nullptr) ? active_tiles[di >> 9] : (di >> 9);
+      const int v = (tid << 9) | (di & 511);
       for (int axis = 0; axis < 3; ++axis) {
+        if (actives[axis][v] == 0u) {
+          continue;
+        }
         xs[axis][v] += alpha * ps[axis][v];
         const float ri = rs[axis][v] - alpha * aps[axis][v];
         rs[axis][v] = ri;
-        const float zi = invd[axis][v] * ri;
-        zs[axis][v] = zi;
         iter_rr += double(ri) * double(ri);
-        iter_rz += double(ri) * double(zi);
+        if constexpr (!USE_MG) {
+          const float zi = invd[axis][v] * ri;
+          zs[axis][v] = zi;
+          iter_rz += double(ri) * double(zi);
+        }
       }
     }
     const double blk_rr = BlockReduce(s_reduce).Sum(iter_rr);
     __syncthreads();
-    const double blk_rz = BlockReduce(s_reduce).Sum(iter_rz);
-    __syncthreads();
-    if (threadIdx.x == 0) {
-      if (blk_rr != 0.0) atomicAdd(&ctrl->slot[cur][2], blk_rr);
-      if (blk_rz != 0.0) atomicAdd(&ctrl->slot[cur][1], blk_rz);
+    if constexpr (!USE_MG) {
+      const double blk_rz = BlockReduce(s_reduce).Sum(iter_rz);
+      __syncthreads();
+      if (threadIdx.x == 0 && blk_rz != 0.0) {
+        atomicAdd(&ctrl->slot[cur][1], blk_rz);
+      }
+    }
+    if (threadIdx.x == 0 && blk_rr != 0.0) {
+      atomicAdd(&ctrl->slot[cur][2], blk_rr);
     }
     grid.sync();
 
@@ -7893,14 +8755,38 @@ __launch_bounds__(256) __global__ void k_viscosity_pcg_persistent(const DeviceGr
       break;
     }
 
-    const double rz_new = ctrl->slot[cur][1];
+    double rz_new = 0.0;
+    if constexpr (USE_MG) {
+      rz_new = dev_visc_mg_precond_3axis_coop<cg::grid_group, BlockReduce>(grid,
+                                                                           topo,
+                                                                           mg1,
+                                                                           mg2,
+                                                                           mg3,
+                                                                           actives,
+                                                                           invd,
+                                                                           rs,
+                                                                           zs,
+                                                                           &ctrl->slot[cur][1],
+                                                                           s_coarse_a,
+                                                                           s_reduce,
+                                                                           active_tiles,
+                                                                           active_tile_slot,
+                                                                           n_act,
+                                                                           first,
+                                                                           stride);
+    }
+    else {
+      rz_new = ctrl->slot[cur][1];
+    }
     if (!isfinite(rz_new) || rz_new <= 0.0) {
       breakdown = true;
       break;
     }
 
     const float beta = float(rz_new / rz);
-    for (int v = first; v < nvox; v += stride) {
+    for (int di = first; di < act_vox; di += stride) {
+      const int tid = (active_tiles != nullptr) ? active_tiles[di >> 9] : (di >> 9);
+      const int v = (tid << 9) | (di & 511);
       for (int axis = 0; axis < 3; ++axis) {
         ps[axis][v] = zs[axis][v] + beta * ps[axis][v];
       }
@@ -8347,7 +9233,7 @@ __global__ void k_pressure_project_velocity(const DeviceGridTopo topo,
       }
       else {
         const float denom = fabsf(phi_m) + fabsf(phi_p);
-        theta = fclamp((denom > 1.0e-12f) ? (fabsf(phi_m) / denom) : 1.0f, 0.05f, 1.0f);
+        theta = fclamp((denom > 1.0e-12f) ? (fabsf(phi_m) / denom) : 1.0f, 0.20f, 1.0f);
         if (surface_pressure != nullptr) {
           p_bc = (1.0f - theta) * surface_pressure[c_minus] + theta * surface_pressure[c_plus];
         }
@@ -8366,7 +9252,7 @@ __global__ void k_pressure_project_velocity(const DeviceGridTopo topo,
       }
       else {
         const float denom = fabsf(phi_p) + fabsf(phi_m);
-        theta = fclamp((denom > 1.0e-12f) ? (fabsf(phi_p) / denom) : 1.0f, 0.05f, 1.0f);
+        theta = fclamp((denom > 1.0e-12f) ? (fabsf(phi_p) / denom) : 1.0f, 0.20f, 1.0f);
         if (surface_pressure != nullptr) {
           const float psm = (c_minus >= 0) ? surface_pressure[c_minus] : surface_pressure[c_plus];
           p_bc = (1.0f - theta) * surface_pressure[c_plus] + theta * psm;
@@ -9801,8 +10687,13 @@ __device__ __forceinline__ void d_g2p_finalize_particle(const DeviceGridTopo &to
     pt.underresolved[p] = underres;
   }
 
+  /* Under high viscosity (alpha_pic > 0.5), keep boundary particles coupled to the solved viscous
+   * velocity field whenever any valid stencil face exists instead of reverting to stale v_prev. */
+  const float eff_underres = (alpha_pic > 0.5f && min_valid_w > 0.05f) ?
+                                 (underres * (1.0f - alpha_pic)) :
+                                 underres;
   const float b = fclamp(
-      fmaxf((pt.ballistic != nullptr) ? pt.ballistic[p] : 0.0f, fmaxf(d_val, underres)),
+      fmaxf((pt.ballistic != nullptr) ? pt.ballistic[p] : 0.0f, fmaxf(d_val, eff_underres)),
       0.0f,
       1.0f);
 
@@ -9810,9 +10701,19 @@ __device__ __forceinline__ void d_g2p_finalize_particle(const DeviceGridTopo &to
   if constexpr (USE_APIC) {
     v_solved = v_pic;
     const float c_scale = (d_val >= 0.999f) ? 0.0f : (1.0f - b);
-    if (pt.apic_cx != nullptr) pt.apic_cx[p] = vmul(c_new[0], c_scale);
-    if (pt.apic_cy != nullptr) pt.apic_cy[p] = vmul(c_new[1], c_scale);
-    if (pt.apic_cz != nullptr) pt.apic_cz[p] = vmul(c_new[2], c_scale);
+    const float max_c = fmaxf(50.0f, 4.0f * (vlen(v_pic) + 2.0f) * topo.inv_dx);
+    float3 cx = vmul(c_new[0], c_scale);
+    float3 cy = vmul(c_new[1], c_scale);
+    float3 cz = vmul(c_new[2], c_scale);
+    const float lcx = vlen(cx);
+    if (lcx > max_c) cx = vmul(cx, max_c / lcx);
+    const float lcy = vlen(cy);
+    if (lcy > max_c) cy = vmul(cy, max_c / lcy);
+    const float lcz = vlen(cz);
+    if (lcz > max_c) cz = vmul(cz, max_c / lcz);
+    if (pt.apic_cx != nullptr) pt.apic_cx[p] = cx;
+    if (pt.apic_cy != nullptr) pt.apic_cy[p] = cy;
+    if (pt.apic_cz != nullptr) pt.apic_cz[p] = cz;
   }
   else {
     const float3 v_flip = vadd(v_prev, vsub(v_pic, v_old_sample));
@@ -10713,6 +11614,56 @@ __launch_bounds__(256, 3) __global__ void k_g2p_and_attributes_tile_smem(
   }
 }
 
+__device__ __forceinline__ void d_apply_coulomb_contact(float3 &v_final,
+                                                        const float3 u_solid,
+                                                        const float3 n,
+                                                        const float friction,
+                                                        const float bounce,
+                                                        const float stick,
+                                                        const float3 gravity,
+                                                        const float dt_eff,
+                                                        const float contact_weight,
+                                                        const bool apply_normal,
+                                                        DeviceParticlesView &pt,
+                                                        const int p)
+{
+  const float f = fclamp(friction, 0.0f, 10.0f);
+  const float e = fclamp(bounce, 0.0f, 2.0f);
+  const float s = fclamp(stick, 0.0f, 1.0f);
+  const float w = fclamp(contact_weight, 0.0f, 1.0f);
+  const float3 v_rel = vsub(v_final, u_solid);
+  const float vn = vdot(v_rel, n);
+  const float3 vt_vec = vsub(v_rel, vmul(n, vn));
+  const float vt_len = vlen(vt_vec);
+
+  float vn_new = vn;
+  float imp_n = 0.0f;
+  if (apply_normal && vn < 0.0f) {
+    vn_new = -e * vn;
+    imp_n = (1.0f + e) * (-vn);
+  }
+
+  /* Continuous Coulomb sliding friction proportional to normal pressing load (gravity into the
+   * surface) + normal impact impulse, active for BOTH vn < 0 and steady sliding (vn >= 0)! */
+  const float g_press = fmaxf(0.0f, -vdot(gravity, n));
+  const float delta_vt = f * (imp_n + g_press * dt_eff) * w;
+  const float coulomb_keep =
+      (vt_len > 1.0e-7f) ? fmaxf(0.0f, 1.0f - delta_vt / vt_len) : 0.0f;
+  const float stick_keep = 1.0f - s * w;
+  const float fric_scale = stick_keep * coulomb_keep;
+
+  v_final = vadd(u_solid, vadd(vmul(n, vn_new), vmul(vt_vec, fric_scale)));
+
+  /* Damp APIC affine velocity gradient when friction/stick removes tangential slip so P2G does not
+   * re-inject un-braked sliding shear on the next substep. */
+  if (fric_scale < 0.999f) {
+    const float c_keep = 0.5f + 0.5f * fric_scale;
+    if (pt.apic_cx != nullptr) pt.apic_cx[p] = vmul(pt.apic_cx[p], c_keep);
+    if (pt.apic_cy != nullptr) pt.apic_cy[p] = vmul(pt.apic_cy[p], c_keep);
+    if (pt.apic_cz != nullptr) pt.apic_cz[p] = vmul(pt.apic_cz[p], c_keep);
+  }
+}
+
 template<bool HAS_MESH_COL, bool HAS_ADV_EXTRAS = true>
 __launch_bounds__(256, 3) __global__ void k_advect_particles_rk3_collide(
     const DeviceGridTopo topo,
@@ -10737,6 +11688,9 @@ __launch_bounds__(256, 3) __global__ void k_advect_particles_rk3_collide(
     const bool default_kill,
     const float padding,
     const bool kill_outside_domain,
+    const float3 gravity,
+    const float wall_slip,
+    const bool has_viscosity,
     const float dt_sub,
     int32_t *projected_out,
     int32_t *killed_domain_out,
@@ -10871,24 +11825,17 @@ __launch_bounds__(256, 3) __global__ void k_advect_particles_rk3_collide(
         const float slip = (1.0f - fclamp(hit_stick, 0.0f, 1.0f)) *
                            (1.0f - fclamp(hit_fric, 0.0f, 1.0f));
         x_new = vadd(vmad(hit_n, margin + push_eps, hit_pos), vmul(rem_t, slip));
-        const float3 v_rel = vsub(v_final, hit_vel);
-        const float vn = vdot(v_rel, hit_n);
-        if (vn < 0.0f) {
-          const float3 vn_vec = vmul(hit_n, -hit_bounce * vn);
-          const float3 vt_vec = vsub(v_rel, vmul(hit_n, vn));
-          const float vt_len = vlen(vt_vec);
-          const float fric_scale =
-              (1.0f - fclamp(hit_stick, 0.0f, 1.0f)) *
-              fmaxf(0.0f, 1.0f - hit_fric * (1.0f + hit_bounce) * fabsf(vn) / (vt_len + 1.0e-8f));
-          v_final = vadd(hit_vel, vadd(vn_vec, vmul(vt_vec, fric_scale)));
-        }
+        d_apply_coulomb_contact(
+            v_final, hit_vel, hit_n, hit_fric, hit_bounce, hit_stick, gravity, dt_eff, 1.0f, true, pt, p);
         hit_collider = true;
         mesh_verified_outside = true;
       }
     }
-    /* Also check nearest mesh proximity for fast-moving or grazing colliders. */
+    /* Also check nearest mesh proximity for fast-moving, grazing, or sliding contact layers. */
     if (!hit_collider) {
-      const DeviceColliderHit near_hit = bvh_sample_mesh(mesh_col, x_new, check_r * check_r);
+      const float fric_band = 0.65f * topo.dx;
+      const float q_r = fmaxf(check_r, fric_band + mesh_col.default_thickness);
+      const DeviceColliderHit near_hit = bvh_sample_mesh(mesh_col, x_new, q_r * q_r);
       if (near_hit.valid) {
         if (near_hit.phi < margin) {
           if (near_hit.kill) {
@@ -10897,20 +11844,39 @@ __launch_bounds__(256, 3) __global__ void k_advect_particles_rk3_collide(
             return;
           }
           x_new = vmad(near_hit.normal, margin + push_eps - near_hit.phi, x_new);
-          const float3 v_rel = vsub(v_final, near_hit.velocity);
-          const float vn = vdot(v_rel, near_hit.normal);
-          if (vn < 0.0f) {
-            const float3 vn_vec = vmul(near_hit.normal, -near_hit.bounce * vn);
-            const float3 vt_vec = vsub(v_rel, vmul(near_hit.normal, vn));
-            const float vt_len = vlen(vt_vec);
-            const float fric_scale =
-                (1.0f - fclamp(near_hit.stick, 0.0f, 1.0f)) *
-                fmaxf(0.0f,
-                      1.0f - near_hit.friction * (1.0f + near_hit.bounce) * fabsf(vn) /
-                                 (vt_len + 1.0e-8f));
-            v_final = vadd(near_hit.velocity, vadd(vn_vec, vmul(vt_vec, fric_scale)));
-          }
+          d_apply_coulomb_contact(v_final,
+                                  near_hit.velocity,
+                                  near_hit.normal,
+                                  near_hit.friction,
+                                  near_hit.bounce,
+                                  near_hit.stick,
+                                  gravity,
+                                  dt_eff,
+                                  1.0f,
+                                  true,
+                                  pt,
+                                  p);
           hit_collider = true;
+        }
+        else if (near_hit.phi < fric_band &&
+                 (near_hit.friction > 1.0e-5f || near_hit.stick > 1.0e-5f))
+        {
+          /* Smooth Coulomb sliding friction in the thin boundary layer [margin, 0.65*dx] where
+           * pressure-projected particles glide along a collider with vn ~ 0. */
+          const float w_band =
+              1.0f - fclamp((near_hit.phi - margin) / fmaxf(fric_band - margin, 1.0e-5f), 0.0f, 1.0f);
+          d_apply_coulomb_contact(v_final,
+                                  near_hit.velocity,
+                                  near_hit.normal,
+                                  near_hit.friction,
+                                  near_hit.bounce,
+                                  near_hit.stick,
+                                  gravity,
+                                  dt_eff,
+                                  w_band,
+                                  false,
+                                  pt,
+                                  p);
         }
         mesh_verified_outside = true;
       }
@@ -10922,9 +11888,33 @@ __launch_bounds__(256, 3) __global__ void k_advect_particles_rk3_collide(
    *    alone owns collision without a separate VDB collider to avoid coarse-grid normal drag). */
   if constexpr (HAS_ADV_EXTRAS) {
     if (phi_solid != nullptr && (has_vdb_col || !mesh_verified_outside)) {
+      const float fric_band = 0.65f * topo.dx;
       for (int it = 0; it < 3; ++it) {
         const float ps = topo.sample_cell_scalar(phi_solid, x_new, topo.sdf_background);
         if (ps >= margin) {
+          if (it == 0 && ps < fric_band &&
+              (default_friction > 1.0e-5f || default_stick > 1.0e-5f))
+          {
+            const float3 n =
+                vnorm_safe(topo.sample_cell_gradient(phi_solid, x_new, topo.sdf_background));
+            const float3 u_sol = (solid_vel_cell != nullptr) ?
+                                     topo.sample_cell_vec3(solid_vel_cell, x_new, make_float3(0, 0, 0)) :
+                                     make_float3(0, 0, 0);
+            const float w_band =
+                1.0f - fclamp((ps - margin) / fmaxf(fric_band - margin, 1.0e-5f), 0.0f, 1.0f);
+            d_apply_coulomb_contact(v_final,
+                                    u_sol,
+                                    n,
+                                    default_friction,
+                                    default_bounce,
+                                    default_stick,
+                                    gravity,
+                                    dt_eff,
+                                    w_band,
+                                    false,
+                                    pt,
+                                    p);
+          }
           break;
         }
         if (default_kill) {
@@ -10937,19 +11927,18 @@ __launch_bounds__(256, 3) __global__ void k_advect_particles_rk3_collide(
         const float3 u_sol = (solid_vel_cell != nullptr) ?
                                  topo.sample_cell_vec3(solid_vel_cell, x_new, make_float3(0, 0, 0)) :
                                  make_float3(0, 0, 0);
-        const float3 v_rel = vsub(v_final, u_sol);
-        const float vn = vdot(v_rel, n);
-        if (vn < 0.0f) {
-          const float3 vn_vec = vmul(n, -default_bounce * vn);
-          const float3 vt_vec = vsub(v_rel, vmul(n, vn));
-          const float vt_len = vlen(vt_vec);
-          const float fric_scale =
-              (1.0f - fclamp(default_stick, 0.0f, 1.0f)) *
-              fmaxf(0.0f,
-                    1.0f - default_friction * (1.0f + default_bounce) * fabsf(vn) /
-                               (vt_len + 1.0e-8f));
-          v_final = vadd(u_sol, vadd(vn_vec, vmul(vt_vec, fric_scale)));
-        }
+        d_apply_coulomb_contact(v_final,
+                                u_sol,
+                                n,
+                                default_friction,
+                                default_bounce,
+                                default_stick,
+                                gravity,
+                                dt_eff,
+                                1.0f,
+                                true,
+                                pt,
+                                p);
         hit_collider = true;
       }
     }
@@ -10998,6 +11987,13 @@ __launch_bounds__(256, 3) __global__ void k_advect_particles_rk3_collide(
       if (x_new.z < topo.domain_min.z + padding) {
         x_new.z = topo.domain_min.z + padding;
         if (v_final.z < 0.0f) v_final.z = 0.0f;
+        if (has_viscosity && wall_slip < 0.999f) {
+          /* Prevent stray isolated viscous droplets from skating on the floor. */
+          const float keep = 1.0f - (1.0f - fclamp(wall_slip, 0.0f, 1.0f)) *
+                                        fclamp(dt_eff * 24.0f, 0.0f, 0.85f);
+          v_final.x *= keep;
+          v_final.y *= keep;
+        }
       }
     }
     if (topo.closed_bounds_mask & BOUND_Z_POS) {
@@ -11288,12 +12284,12 @@ __global__ void k_reduce_max_particle_speed(const float3 *vel,
   float local_max = 0.0f;
   for (int p = blockIdx.x * blockDim.x + threadIdx.x; p < n; p += gridDim.x * blockDim.x) {
     if (alive == nullptr || alive[p] != 0u) {
-      local_max = fmaxf(local_max, vlen(vel[p]));
+      local_max = fmaxf(local_max, vlen_sq(vel[p]));
     }
   }
   const float block_max = BlockReduce(temp).Reduce(local_max, cub::Max());
   if (threadIdx.x == 0 && block_max > 0.0f) {
-    atomicMaxFloat(max_speed_out, block_max);
+    atomicMaxFloat(max_speed_out, sqrtf(block_max));
   }
 }
 
@@ -11309,12 +12305,12 @@ __global__ void k_reduce_max_grid_speed(const int total_voxels,
   for (int v = blockIdx.x * blockDim.x + threadIdx.x; v < total_voxels;
        v += gridDim.x * blockDim.x)
   {
-    const float spd = sqrtf(vel_u[v] * vel_u[v] + vel_v[v] * vel_v[v] + vel_w[v] * vel_w[v]);
+    const float spd = (vel_u[v] * vel_u[v] + vel_v[v] * vel_v[v] + vel_w[v] * vel_w[v]);
     local_max = fmaxf(local_max, spd);
   }
   const float block_max = BlockReduce(temp).Reduce(local_max, cub::Max());
   if (threadIdx.x == 0 && block_max > 0.0f) {
-    atomicMaxFloat(max_speed_out, block_max);
+    atomicMaxFloat(max_speed_out, sqrtf(block_max));
   }
 }
 
@@ -13733,6 +14729,487 @@ __global__ void k_surface_transfer_vel_elendt(const float3 *verts,
 
   out_vel[vi] = (w_sum > 1.0e-7f) ? vmul(v_sum, 1.0f / w_sum) : best_vel;
 }
+
+/* -------------------------------------------------------------------- */
+/** \name Zero-Copy CUDA Screen-Space Smooth Fluid & Particle Viewport Renderer
+ * \{ */
+
+struct DeviceFlipViewportCam {
+  int w;
+  int h;
+  float view_mat[16];
+  float proj_mat[16];
+  float inv_proj_mat[16];
+  float3 sun_dir_view;
+  float3 sun_color;
+  float3 ambient_color;
+  float3 base_color;
+  float roughness;
+  float transmission;
+  float ior;
+  float particle_radius;
+  float viscosity;
+  int has_material_override;
+  int alpha_is_transmittance;
+  int reversed_z;
+  int smooth_surface;
+};
+
+__device__ __forceinline__ uint2 vp_pack_rgba16f(const float4 a)
+{
+  const __half2 h0 = __floats2half2_rn(a.x, a.y);
+  const __half2 h1 = __floats2half2_rn(a.z, a.w);
+  const uint32_t p0 = uint32_t(__half_as_ushort(h0.x)) | (uint32_t(__half_as_ushort(h0.y)) << 16);
+  const uint32_t p1 = uint32_t(__half_as_ushort(h1.x)) | (uint32_t(__half_as_ushort(h1.y)) << 16);
+  return make_uint2(p0, p1);
+}
+
+__device__ __forceinline__ void vp_write_color(const cudaSurfaceObject_t surf,
+                                               const int bits,
+                                               float4 *cpu_rgba,
+                                               const int w,
+                                               const int u,
+                                               const int v,
+                                               const float4 rgba)
+{
+  if (surf != 0) {
+    if (bits == 16) {
+      surf2Dwrite(vp_pack_rgba16f(rgba), surf, u * 8, v);
+    }
+    else {
+      surf2Dwrite(rgba, surf, u * 16, v);
+    }
+  }
+  if (cpu_rgba != nullptr) {
+    cpu_rgba[v * w + u] = rgba;
+  }
+}
+
+__device__ __forceinline__ float3 vp_normalize(const float3 v)
+{
+  const float l = vlen(v);
+  return (l > 1.0e-7f) ? vmul(v, 1.0f / l) : make_float3(0.0f, 0.0f, 1.0f);
+}
+
+__device__ __forceinline__ float3 vp_unproject_view(const float *inv_p,
+                                                    const float nx,
+                                                    const float ny,
+                                                    const float nz)
+{
+  const float x = inv_p[0] * nx + inv_p[4] * ny + inv_p[8] * nz + inv_p[12];
+  const float y = inv_p[1] * nx + inv_p[5] * ny + inv_p[9] * nz + inv_p[13];
+  const float z = inv_p[2] * nx + inv_p[6] * ny + inv_p[10] * nz + inv_p[14];
+  const float w = inv_p[3] * nx + inv_p[7] * ny + inv_p[11] * nz + inv_p[15];
+  const float iw = 1.0f / (fabsf(w) < 1.0e-7f ? (w < 0.0f ? -1.0e-7f : 1.0e-7f) : w);
+  return make_float3(x * iw, y * iw, z * iw);
+}
+
+__device__ __forceinline__ float3 vp_view_pos_from_eye_z(const DeviceFlipViewportCam &cam,
+                                                         const int u,
+                                                         const int v,
+                                                         const float eye_z)
+{
+  const float nx = (2.0f * float(u) + 1.0f) / float(cam.w) - 1.0f;
+  const float ny = (2.0f * float(v) + 1.0f) / float(cam.h) - 1.0f;
+  const float vz = -eye_z;
+  const float cz = cam.proj_mat[10] * vz + cam.proj_mat[14];
+  const float cw = cam.proj_mat[11] * vz + cam.proj_mat[15];
+  const float nz = cz / (fabsf(cw) < 1.0e-7f ? (cw < 0.0f ? -1.0e-7f : 1.0e-7f) : cw);
+  return vp_unproject_view(cam.inv_proj_mat, nx, ny, nz);
+}
+
+__global__ void k_flip_viewport_clear_and_depth(const DeviceFlipViewportCam cam,
+                                                const cudaSurfaceObject_t scene_depth_surf,
+                                                const int has_scene_depth,
+                                                uint32_t *d_depth_u32,
+                                                float *d_thick,
+                                                float *d_vel,
+                                                float *d_wsum,
+                                                float *d_scene_eye_z)
+{
+  const int u = blockIdx.x * blockDim.x + threadIdx.x;
+  const int v = blockIdx.y * blockDim.y + threadIdx.y;
+  if (u >= cam.w || v >= cam.h) {
+    return;
+  }
+  const int idx = v * cam.w + u;
+  d_depth_u32[idx] = 0x7F800000u; /* +inf */
+  d_thick[idx] = 0.0f;
+  d_vel[idx] = 0.0f;
+  d_wsum[idx] = 0.0f;
+
+  float scene_z = 1.0e30f;
+  if (has_scene_depth && scene_depth_surf != 0) {
+    float z_raw = cam.reversed_z ? 0.0f : 1.0f;
+    surf2Dread(&z_raw, scene_depth_surf, u * 4, v);
+    const bool has_hit = cam.reversed_z ? (z_raw > 1.0e-7f) : (z_raw < 0.9999999f);
+    if (has_hit) {
+      const float nx = (2.0f * float(u) + 1.0f) / float(cam.w) - 1.0f;
+      const float ny = (2.0f * float(v) + 1.0f) / float(cam.h) - 1.0f;
+      const float nz = cam.reversed_z ? (1.0f - 2.0f * z_raw) : (2.0f * z_raw - 1.0f);
+      const float3 pv = vp_unproject_view(cam.inv_proj_mat, nx, ny, nz);
+      scene_z = -pv.z;
+    }
+  }
+  d_scene_eye_z[idx] = scene_z;
+}
+
+__global__ void k_flip_viewport_splat_particles(const DeviceFlipViewportCam cam,
+                                                const float3 *pos,
+                                                const float3 *vel,
+                                                const float *rad,
+                                                const int count,
+                                                const float *d_scene_eye_z,
+                                                uint32_t *d_depth_u32,
+                                                float *d_thick,
+                                                float *d_vel,
+                                                float *d_wsum)
+{
+  const int p = blockIdx.x * blockDim.x + threadIdx.x;
+  if (p >= count) {
+    return;
+  }
+  const float3 pw = pos[p];
+  const float vx = cam.view_mat[0] * pw.x + cam.view_mat[4] * pw.y + cam.view_mat[8] * pw.z +
+                   cam.view_mat[12];
+  const float vy = cam.view_mat[1] * pw.x + cam.view_mat[5] * pw.y + cam.view_mat[9] * pw.z +
+                   cam.view_mat[13];
+  const float vz = cam.view_mat[2] * pw.x + cam.view_mat[6] * pw.y + cam.view_mat[10] * pw.z +
+                   cam.view_mat[14];
+
+  const bool is_persp = fabsf(cam.proj_mat[11]) > 0.5f;
+  const float eye_z = -vz;
+  if (is_persp && eye_z <= 1.0e-3f) {
+    return;
+  }
+
+  const float cx = cam.proj_mat[0] * vx + cam.proj_mat[4] * vy + cam.proj_mat[8] * vz +
+                   cam.proj_mat[12];
+  const float cy = cam.proj_mat[1] * vx + cam.proj_mat[5] * vy + cam.proj_mat[9] * vz +
+                   cam.proj_mat[13];
+  const float cw = cam.proj_mat[3] * vx + cam.proj_mat[7] * vy + cam.proj_mat[11] * vz +
+                   cam.proj_mat[15];
+  if (fabsf(cw) < 1.0e-6f) {
+    return;
+  }
+  const float inv_cw = 1.0f / cw;
+  const float ndc_x = cx * inv_cw;
+  const float ndc_y = cy * inv_cw;
+  if (ndc_x < -1.15f || ndc_x > 1.15f || ndc_y < -1.15f || ndc_y > 1.15f) {
+    return;
+  }
+
+  const float raw_r = (rad != nullptr && rad[p] > 1.0e-6f) ? rad[p] : cam.particle_radius;
+  const float r_splat = raw_r * (cam.smooth_surface ? 1.38f : 0.92f);
+
+  const float sx = (ndc_x * 0.5f + 0.5f) * float(cam.w);
+  const float sy = (ndc_y * 0.5f + 0.5f) * float(cam.h);
+  const float r_px_x = fclamp(
+      r_splat * fabsf(cam.proj_mat[0]) * (0.5f * float(cam.w)) * fabsf(inv_cw), 0.65f, 18.0f);
+  const float r_px_y = fclamp(
+      r_splat * fabsf(cam.proj_mat[5]) * (0.5f * float(cam.h)) * fabsf(inv_cw), 0.65f, 18.0f);
+
+  const int x0 = max(0, int(floorf(sx - r_px_x)));
+  const int x1 = min(cam.w - 1, int(ceilf(sx + r_px_x)));
+  const int y0 = max(0, int(floorf(sy - r_px_y)));
+  const int y1 = min(cam.h - 1, int(ceilf(sy + r_px_y)));
+  if (x0 > x1 || y0 > y1) {
+    return;
+  }
+
+  const float inv_rx = 1.0f / r_px_x;
+  const float inv_ry = 1.0f / r_px_y;
+  const float speed = (vel != nullptr) ? vlen(vel[p]) : 0.0f;
+  const float z_bias = is_persp ? 0.0f : 1.0e4f;
+
+  for (int py = y0; py <= y1; ++py) {
+    const float dy = (float(py) + 0.5f - sy) * inv_ry;
+    const float dy2 = dy * dy;
+    if (dy2 > 1.0f) {
+      continue;
+    }
+    const int row = py * cam.w;
+    for (int px = x0; px <= x1; ++px) {
+      const float dx = (float(px) + 0.5f - sx) * inv_rx;
+      const float d2 = dx * dx + dy2;
+      if (d2 > 1.0f) {
+        continue;
+      }
+      const float h_sph = sqrtf(fmaxf(0.0f, 1.0f - d2));
+      const float z_sph = eye_z - r_splat * h_sph;
+      if (is_persp && z_sph <= 1.0e-3f) {
+        continue;
+      }
+      const int pix = row + px;
+      if (z_sph > d_scene_eye_z[pix]) {
+        continue;
+      }
+      const float z_key = z_sph + z_bias;
+      if (z_key <= 0.0f) {
+        continue;
+      }
+      const uint32_t key_u32 = __float_as_uint(z_key);
+      const uint32_t old_u32 = atomicMin(&d_depth_u32[pix], key_u32);
+      atomicAdd(&d_thick[pix], 2.0f * r_splat * h_sph);
+      const float cur_min = (old_u32 == 0x7F800000u) ? 1.0e30f : __uint_as_float(old_u32);
+      if (z_key <= cur_min + 2.5f * r_splat) {
+        atomicAdd(&d_vel[pix], speed * h_sph);
+        atomicAdd(&d_wsum[pix], h_sph);
+      }
+    }
+  }
+}
+
+__global__ void k_flip_viewport_unpack_depth(const DeviceFlipViewportCam cam,
+                                             const uint32_t *d_depth_u32,
+                                             float *d_depth_out)
+{
+  const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+  const int n = cam.w * cam.h;
+  if (idx >= n) {
+    return;
+  }
+  const uint32_t u = d_depth_u32[idx];
+  if (u == 0x7F800000u) {
+    d_depth_out[idx] = 1.0e30f;
+    return;
+  }
+  const bool is_persp = fabsf(cam.proj_mat[11]) > 0.5f;
+  d_depth_out[idx] = __uint_as_float(u) - (is_persp ? 0.0f : 1.0e4f);
+}
+
+/** Narrow-Range Separable Bilateral depth & thickness filter (Truong & Yuksel, i3D 2018). */
+template<int AXIS>
+__global__ void k_flip_viewport_bilateral_1d(const DeviceFlipViewportCam cam,
+                                             const float *depth_in,
+                                             const float *thick_in,
+                                             float *depth_out,
+                                             float *thick_out)
+{
+  const int u = blockIdx.x * blockDim.x + threadIdx.x;
+  const int v = blockIdx.y * blockDim.y + threadIdx.y;
+  if (u >= cam.w || v >= cam.h) {
+    return;
+  }
+  const int idx = v * cam.w + u;
+  const float center_z = depth_in[idx];
+  if (center_z > 1.0e20f) {
+    depth_out[idx] = 1.0e30f;
+    thick_out[idx] = 0.0f;
+    return;
+  }
+
+  const bool is_persp = fabsf(cam.proj_mat[11]) > 0.5f;
+  const float r_splat = cam.particle_radius * 1.38f;
+  const float r_px = fclamp(
+      r_splat * fabsf(cam.proj_mat[5]) * (0.5f * float(cam.h)) /
+          (is_persp ? fmaxf(center_z, 1.0e-3f) : 1.0f),
+      1.0f,
+      8.0f);
+  const int R = max(2, min(7, int(roundf(r_px * 1.45f))));
+  const float sigma_s = fmaxf(1.2f, float(R) * 0.55f);
+  const float inv_2ss = 0.5f / (sigma_s * sigma_s);
+  const float sigma_r = fmaxf(1.0e-4f, r_splat * 1.85f);
+  const float inv_2sr = 0.5f / (sigma_r * sigma_r);
+  const float max_diff = r_splat * 4.2f;
+
+  float z_sum = center_z;
+  float t_sum = thick_in[idx];
+  float w_sum = 1.0f;
+  float wt_sum = 1.0f;
+
+  for (int k = -R; k <= R; ++k) {
+    if (k == 0) {
+      continue;
+    }
+    const int nu = (AXIS == 0) ? (u + k) : u;
+    const int nv = (AXIS == 1) ? (v + k) : v;
+    if (nu < 0 || nu >= cam.w || nv < 0 || nv >= cam.h) {
+      continue;
+    }
+    const int nidx = nv * cam.w + nu;
+    const float nz = depth_in[nidx];
+    const float ws = expf(-float(k * k) * inv_2ss);
+    if (nz > 1.0e20f) {
+      continue;
+    }
+    t_sum += ws * thick_in[nidx];
+    wt_sum += ws;
+    const float dz = nz - center_z;
+    if (fabsf(dz) > max_diff) {
+      continue;
+    }
+    const float wr = expf(-(dz * dz) * inv_2sr);
+    const float w = ws * wr;
+    z_sum += w * nz;
+    w_sum += w;
+  }
+
+  depth_out[idx] = z_sum / w_sum;
+  thick_out[idx] = t_sum / wt_sum;
+}
+
+__global__ void k_flip_viewport_shade_composite(const DeviceFlipViewportCam cam,
+                                                const float *d_depth,
+                                                const float *d_thick,
+                                                const float *d_vel,
+                                                const float *d_wsum,
+                                                const float *d_scene_eye_z,
+                                                const cudaSurfaceObject_t color_surf,
+                                                const int color_bits,
+                                                float4 *cpu_rgba)
+{
+  const int u = blockIdx.x * blockDim.x + threadIdx.x;
+  const int v = blockIdx.y * blockDim.y + threadIdx.y;
+  if (u >= cam.w || v >= cam.h) {
+    return;
+  }
+  const float empty_a = cam.alpha_is_transmittance ? 1.0f : 0.0f;
+  const int idx = v * cam.w + u;
+  const float z_eye = d_depth[idx];
+  if (z_eye > 1.0e20f || z_eye > d_scene_eye_z[idx]) {
+    vp_write_color(
+        color_surf, color_bits, cpu_rgba, cam.w, u, v, make_float4(0.0f, 0.0f, 0.0f, empty_a));
+    return;
+  }
+
+  const float3 P = vp_view_pos_from_eye_z(cam, u, v, z_eye);
+
+  /* Edge-aware finite-difference normal reconstruction (prevents dark silhouette halos). */
+  const float zr = (u + 1 < cam.w) ? d_depth[idx + 1] : 1.0e30f;
+  const float zl = (u > 0) ? d_depth[idx - 1] : 1.0e30f;
+  const float zu = (v + 1 < cam.h) ? d_depth[idx + cam.w] : 1.0e30f;
+  const float zd = (v > 0) ? d_depth[idx - cam.w] : 1.0e30f;
+
+  float3 dpdx = make_float3(1.0f, 0.0f, 0.0f);
+  const bool ok_r = (zr < 1.0e20f);
+  const bool ok_l = (zl < 1.0e20f);
+  if (ok_r && ok_l) {
+    const float3 pr = vp_view_pos_from_eye_z(cam, u + 1, v, zr);
+    const float3 pl = vp_view_pos_from_eye_z(cam, u - 1, v, zl);
+    dpdx = (fabsf(zr - z_eye) < fabsf(z_eye - zl)) ? vsub(pr, P) : vsub(P, pl);
+  }
+  else if (ok_r) {
+    dpdx = vsub(vp_view_pos_from_eye_z(cam, u + 1, v, zr), P);
+  }
+  else if (ok_l) {
+    dpdx = vsub(P, vp_view_pos_from_eye_z(cam, u - 1, v, zl));
+  }
+
+  float3 dpdy = make_float3(0.0f, 1.0f, 0.0f);
+  const bool ok_u = (zu < 1.0e20f);
+  const bool ok_d = (zd < 1.0e20f);
+  if (ok_u && ok_d) {
+    const float3 pu = vp_view_pos_from_eye_z(cam, u, v + 1, zu);
+    const float3 pd = vp_view_pos_from_eye_z(cam, u, v - 1, zd);
+    dpdy = (fabsf(zu - z_eye) < fabsf(z_eye - zd)) ? vsub(pu, P) : vsub(P, pd);
+  }
+  else if (ok_u) {
+    dpdy = vsub(vp_view_pos_from_eye_z(cam, u, v + 1, zu), P);
+  }
+  else if (ok_d) {
+    dpdy = vsub(P, vp_view_pos_from_eye_z(cam, u, v - 1, zd));
+  }
+
+  float3 N = vcross(dpdx, dpdy);
+  const float nlen = vlen(N);
+  N = (nlen > 1.0e-12f) ? vmul(N, 1.0f / nlen) : make_float3(0.0f, 0.0f, 1.0f);
+  if (N.z < 0.0f) {
+    N = vmul(N, -1.0f);
+  }
+
+  const bool is_persp = fabsf(cam.proj_mat[11]) > 0.5f;
+  const float3 V = is_persp ? vp_normalize(vmul(P, -1.0f)) : make_float3(0.0f, 0.0f, 1.0f);
+  const float3 L = vp_normalize(cam.sun_dir_view);
+  const float NdotV = fclamp(vdot(N, V), 0.0f, 1.0f);
+  const float NdotL = fclamp(vdot(N, L), 0.0f, 1.0f);
+  const float wrap_diff = fclamp((vdot(N, L) + 0.35f) / 1.35f, 0.0f, 1.0f);
+
+  const bool viscous_default = (!cam.has_material_override && cam.viscosity >= 10.0f);
+  float3 base_col = cam.base_color;
+  float rough = fclamp(cam.roughness, 0.03f, 0.85f);
+  float trans_w = fclamp(cam.transmission, 0.0f, 1.0f);
+  float ior = fmaxf(cam.ior, 1.05f);
+  if (viscous_default) {
+    /* Rich golden translucent honey default when Viscosity >= 10 and no material assigned. */
+    base_col = make_float3(0.92f, 0.56f, 0.06f);
+    rough = 0.09f;
+    trans_w = 0.55f;
+    ior = 1.49f;
+  }
+
+  const float thick = fmaxf(0.0f, d_thick[idx]);
+  const float avg_speed = (d_wsum[idx] > 1.0e-5f) ? (d_vel[idx] / d_wsum[idx]) : 0.0f;
+
+  /* Beer-Lambert optical absorption through fluid thickness. */
+  const float absorb_scale = viscous_default ? 6.0f : 3.2f;
+  const float3 sigma = make_float3(
+      fmaxf(0.05f, 1.0f - base_col.x) * absorb_scale,
+      fmaxf(0.05f, 1.0f - base_col.y) * absorb_scale,
+      fmaxf(0.05f, 1.0f - base_col.z) * absorb_scale);
+  const float3 atten = make_float3(
+      expf(-sigma.x * thick), expf(-sigma.y * thick), expf(-sigma.z * thick));
+
+  /* Analytical studio sky/horizon environment reflection for crisp liquid read. */
+  const float3 R = vsub(vmul(N, 2.0f * NdotV), V);
+  const float sky_t = fclamp(R.y * 0.5f + 0.5f, 0.0f, 1.0f);
+  const float3 env_low = make_float3(0.09f, 0.12f, 0.16f);
+  const float3 env_mid = make_float3(0.42f, 0.48f, 0.56f);
+  const float3 env_top = make_float3(0.78f, 0.86f, 0.96f);
+  float3 env_col = (sky_t < 0.5f) ?
+                       vadd(vmul(env_low, 1.0f - sky_t * 2.0f), vmul(env_mid, sky_t * 2.0f)) :
+                       vadd(vmul(env_mid, 1.0f - (sky_t - 0.5f) * 2.0f),
+                            vmul(env_top, (sky_t - 0.5f) * 2.0f));
+  env_col = vmul(env_col, 1.0f - 0.45f * rough);
+
+  /* Schlick Fresnel & GGX-style specular highlight. */
+  const float f0_s = (ior - 1.0f) / (ior + 1.0f);
+  const float f0 = f0_s * f0_s;
+  const float fresnel = f0 + (1.0f - f0) * powf(1.0f - NdotV, 5.0f);
+
+  const float3 H = vp_normalize(vadd(L, V));
+  const float NdotH = fclamp(vdot(N, H), 0.0f, 1.0f);
+  const float a2 = rough * rough * rough * rough;
+  const float denom = NdotH * NdotH * (a2 - 1.0f) + 1.0f;
+  const float ggx = a2 / fmaxf(3.14159265f * denom * denom, 1.0e-5f);
+  const float spec_val = fminf(ggx * (0.25f + 0.75f * NdotL) * 0.35f, 4.0f);
+  const float3 spec_col = vmul(cam.sun_color, spec_val);
+
+  /* Subtle velocity whitewater foam on energetic water crests (disabled for viscous liquids). */
+  const float foam = (!viscous_default && cam.viscosity < 5.0f) ?
+                         fclamp((avg_speed - 2.2f) * 0.18f, 0.0f, 0.55f) *
+                             fclamp(0.4f + 0.6f * (1.0f - atten.x), 0.0f, 1.0f) :
+                         0.0f;
+
+  /* Subsurface / transmitted body color + direct & ambient lighting. */
+  const float3 body_lit = make_float3(
+      base_col.x * (cam.ambient_color.x + cam.sun_color.x * wrap_diff * 0.85f),
+      base_col.y * (cam.ambient_color.y + cam.sun_color.y * wrap_diff * 0.85f),
+      base_col.z * (cam.ambient_color.z + cam.sun_color.z * wrap_diff * 0.85f));
+  const float3 deep_col = make_float3(
+      body_lit.x * (0.35f + 0.65f * atten.x),
+      body_lit.y * (0.35f + 0.65f * atten.y),
+      body_lit.z * (0.35f + 0.65f * atten.z));
+
+  float3 col = vadd(vmul(deep_col, 1.0f - fresnel), vmul(env_col, fresnel));
+  col = vadd(col, spec_col);
+  if (foam > 1.0e-4f) {
+    const float3 foam_col = make_float3(0.92f, 0.96f, 1.0f);
+    col = vadd(vmul(col, 1.0f - foam), vmul(foam_col, foam));
+  }
+
+  const float thick_cov = 1.0f - expf(-thick * (viscous_default ? 5.5f : 4.2f));
+  const float base_alpha = (trans_w > 0.5f && !viscous_default) ?
+                               (0.72f + 0.28f * thick_cov) :
+                               (0.90f + 0.10f * thick_cov);
+  const float alpha = fclamp(base_alpha + fresnel * 0.30f + foam * 0.30f, 0.72f, 1.0f);
+
+  const float out_a = cam.alpha_is_transmittance ? (1.0f - alpha) : alpha;
+  const float4 out_rgba = make_float4(col.x * alpha, col.y * alpha, col.z * alpha, out_a);
+  vp_write_color(color_surf, color_bits, cpu_rgba, cam.w, u, v, out_rgba);
+}
+
+/** \} */
 
 /** \} */
 

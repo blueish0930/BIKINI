@@ -9,41 +9,74 @@ namespace blender::nodes::node_geo_flip_particle_control_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.add_input<decl::Bool>("Enable Reseeding"_ustr).default_value(true);
-  b.add_input<decl::Int>("Min Particles / Cell"_ustr)
-      .default_value(4)
-      .min(1)
-      .max(64)
-      .usage_by_bool("Enable Reseeding"_ustr, true);
-  b.add_input<decl::Int>("Target Particles / Cell"_ustr)
-      .default_value(8)
-      .min(1)
-      .max(128)
-      .usage_by_bool("Enable Reseeding"_ustr, true);
-  b.add_input<decl::Int>("Max Particles / Cell"_ustr)
-      .default_value(16)
-      .min(1)
-      .max(256)
-      .usage_by_bool("Enable Reseeding"_ustr, true);
-  b.add_input<decl::Bool>("Enable Separation"_ustr).default_value(false);
-  b.add_input<decl::Float>("Separation Strength"_ustr)
-      .default_value(1.0f)
-      .min(0.0f)
-      .max(2.0f)
-      .usage_by_bool("Enable Separation"_ustr, true);
-  b.add_input<decl::Bool>("Detect Droplets"_ustr).default_value(false);
+  b.use_custom_socket_order();
+
+  b.add_output<decl::Bundle>("Particles"_ustr)
+      .description("FLIP Particle Control bundle fragment for Join Bundle and FLIP Solver");
+
+  b.add_input<decl::Bool>("Detect Droplets"_ustr)
+      .default_value(false)
+      .description("Identify isolated spray and droplet particles outside the main fluid body");
 
   {
-    auto &panel = b.add_panel("Advanced"_ustr).default_closed(true);
-    panel.add_input<decl::Bool>("Enable Narrow Band"_ustr).default_value(false);
-    panel.add_input<decl::Float>("Narrow Band Width"_ustr)
+    auto &reseed = b.add_panel("Reseeding"_ustr)
+                       .default_closed(true)
+                       .description("Automatically add or cull particles to maintain target cell density");
+    reseed.add_input<decl::Bool>("Enable Reseeding"_ustr)
+        .default_value(true)
+        .panel_toggle()
+        .description("Add or remove particles automatically to maintain target cell density");
+    reseed.add_input<decl::Int>("Min Particles / Cell"_ustr)
+        .default_value(4)
+        .min(1)
+        .max(64)
+        .usage_by_panel_toggle()
+        .description("Minimum particle count per fluid cell below which new particles are seeded");
+    reseed.add_input<decl::Int>("Target Particles / Cell"_ustr)
+        .default_value(8)
+        .min(1)
+        .max(128)
+        .usage_by_panel_toggle()
+        .description("Desired particle count per fluid cell during reseeding");
+    reseed.add_input<decl::Int>("Max Particles / Cell"_ustr)
+        .default_value(16)
+        .min(1)
+        .max(256)
+        .usage_by_panel_toggle()
+        .description("Maximum particle count per fluid cell above which excess particles are culled");
+  }
+
+  {
+    auto &sep = b.add_panel("Separation"_ustr)
+                    .default_closed(true)
+                    .description("Push overlapping fluid particles apart to preserve uniform spacing");
+    sep.add_input<decl::Bool>("Enable Separation"_ustr)
+        .default_value(false)
+        .panel_toggle()
+        .description("Push overlapping particles apart to maintain uniform spacing");
+    sep.add_input<decl::Float>("Separation Strength"_ustr)
+        .default_value(1.0f)
+        .min(0.0f)
+        .max(2.0f)
+        .usage_by_panel_toggle()
+        .description("Strength of the repulsive particle separation pass");
+  }
+
+  {
+    auto &nb = b.add_panel("Narrow Band"_ustr)
+                   .default_closed(true)
+                   .description("Cull deep interior particles and represent the core fluid on the grid");
+    nb.add_input<decl::Bool>("Enable Narrow Band"_ustr)
+        .default_value(false)
+        .panel_toggle()
+        .description("Cull deep interior particles and represent the core fluid on the grid");
+    nb.add_input<decl::Float>("Narrow Band Width"_ustr)
         .default_value(3.0f)
         .min(0.5f)
         .max(16.0f)
-        .usage_by_bool("Enable Narrow Band"_ustr, true);
+        .usage_by_panel_toggle()
+        .description("Thickness in grid cells around the free surface where particles are preserved");
   }
-
-  b.add_output<decl::Bundle>("Particles"_ustr);
 }
 
 static void node_geo_exec(GeoNodeExecParams params)

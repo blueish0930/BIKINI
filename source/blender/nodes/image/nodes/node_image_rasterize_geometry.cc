@@ -1971,29 +1971,31 @@ class RasterizeGeometryOperation : public NodeOperation {
     Result pos_tex = context().create_result(ResultType::Float3);
     Result nor_tex = context().create_result(ResultType::Float3);
     Result alpha_tex = context().create_result(ResultType::Float);
-    pos_tex.allocate_texture(rdom, true, ResultStorageType::GPUImage);
-    nor_tex.allocate_texture(rdom, true, ResultStorageType::GPUImage);
-    alpha_tex.allocate_texture(rdom, true, ResultStorageType::GPUImage);
 
     Vector<Result> attr_results;
     attr_results.reserve(active_attrs.size());
-    for (const int i : active_attrs.index_range()) {
-      UNUSED_VARS(i);
-      Result r = context().create_result(ResultType::Color);
-      r.allocate_texture(rdom, true, ResultStorageType::GPUImage);
-      attr_results.append(std::move(r));
-    }
 
     if (gcache_hit) {
-      GPU_texture_copy(pos_tex.gpu_texture(), centry.pos_tex);
-      GPU_texture_copy(nor_tex.gpu_texture(), centry.nor_tex);
-      GPU_texture_copy(alpha_tex.gpu_texture(), centry.alpha_tex);
+      /* Zero-copy reuse of cached standalone GPU textures (avoids 144 MB+ VRAM blits/frame). */
+      pos_tex.share_data(centry.pos_tex, nullptr);
+      nor_tex.share_data(centry.nor_tex, nullptr);
+      alpha_tex.share_data(centry.alpha_tex, nullptr);
       for (const int i : active_attrs.index_range()) {
-        GPU_texture_copy(attr_results[i].gpu_texture(), centry.attr_tex.lookup(active_attrs[i]));
+        Result r = context().create_result(ResultType::Color);
+        r.share_data(centry.attr_tex.lookup(active_attrs[i]), nullptr);
+        attr_results.append(std::move(r));
       }
-      GPU_memory_barrier(GPUBarrier(GPU_BARRIER_TEXTURE_FETCH | GPU_BARRIER_SHADER_IMAGE_ACCESS));
     }
     else {
+      pos_tex.allocate_texture(rdom, true, ResultStorageType::GPUImage);
+      nor_tex.allocate_texture(rdom, true, ResultStorageType::GPUImage);
+      alpha_tex.allocate_texture(rdom, true, ResultStorageType::GPUImage);
+      for (const int i : active_attrs.index_range()) {
+        UNUSED_VARS(i);
+        Result r = context().create_result(ResultType::Color);
+        r.allocate_texture(rdom, true, ResultStorageType::GPUImage);
+        attr_results.append(std::move(r));
+      }
       /* Cache miss: run hardware multi-pass MRT rasterization using ImageGeometryCache VBO/IBO. */
       gpu::Texture *depth_tx = acquire_pooled_depth(res);
       if (!depth_tx || !pos_tex.gpu_texture() || !nor_tex.gpu_texture() ||

@@ -412,7 +412,8 @@ class VKDevice : public NonCopyable {
                                     VkPipelineStageFlags wait_dst_stage_mask,
                                     VkSemaphore wait_semaphore,
                                     VkSemaphore signal_semaphore,
-                                    VkFence signal_fence);
+                                    VkFence signal_fence,
+                                    uint64_t external_timeline = 0);
   void wait_for_timeline(TimelineValue timeline);
   void wait_queue_idle();
 

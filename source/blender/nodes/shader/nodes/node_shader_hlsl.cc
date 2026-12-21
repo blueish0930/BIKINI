@@ -575,6 +575,7 @@ static void node_declare(NodeDeclarationBuilder &b)
     const NodeShaderHLSLItem &item = storage.output_items.items[i];
     const UString identifier(HLSLOutputItemsAccessor::socket_identifier_for_item(item));
     b.add_output(item.socket_type, UString(item.name), identifier)
+        .description("Output variable written by the GLSL function body")
         .socket_name_ptr(&tree->id, *HLSLOutputItemsAccessor::item_srna, &item, "name")
         .custom_draw([i](CustomSocketDrawParams &params) {
           socket_items::ui::draw_item_socket_with_remove<HLSLOutputItemsAccessor>(
@@ -582,6 +583,7 @@ static void node_declare(NodeDeclarationBuilder &b)
         });
   }
   b.add_output<decl::Extend>(""_ustr, "__extend_out__"_ustr)
+      .description("Connect a socket here to add a new GLSL output parameter")
       .custom_draw(socket_items::ui::draw_extend_socket_fn<HLSLOutputItemsAccessor>());
 
   /* Left side: user-created input parameters (top to bottom). */
@@ -589,12 +591,14 @@ static void node_declare(NodeDeclarationBuilder &b)
     const NodeShaderHLSLItem &item = storage.input_items.items[i];
     const UString identifier(HLSLInputItemsAccessor::socket_identifier_for_item(item));
     b.add_input(item.socket_type, UString(item.name), identifier)
+        .description("Input variable passed into the GLSL function body")
         .socket_name_ptr(&tree->id, *HLSLInputItemsAccessor::item_srna, &item, "name")
         .custom_draw([i](CustomSocketDrawParams &params) {
           socket_items::ui::draw_item_socket_with_remove<HLSLInputItemsAccessor>(params, i);
         });
   }
   b.add_input<decl::Extend>(""_ustr, "__extend_in__"_ustr)
+      .description("Connect a socket here to add a new GLSL input parameter")
       .custom_draw(socket_items::ui::draw_extend_socket_fn<HLSLInputItemsAccessor>());
 }
 

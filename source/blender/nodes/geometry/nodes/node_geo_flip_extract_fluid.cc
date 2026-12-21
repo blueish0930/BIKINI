@@ -45,10 +45,15 @@ static Mesh *create_domain_wire_box(const float3 &min_v, const float3 &max_v)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.add_input<decl::Bundle>("World"_ustr).bundle_type(flip_bundles::flip_world_bundle_type());
-  b.add_output<decl::Geometry>("Fluid"_ustr);
-  b.add_output<decl::Geometry>("Colliders"_ustr);
-  b.add_output<decl::Geometry>("Domain"_ustr);
+  b.add_input<decl::Bundle>("World"_ustr)
+      .bundle_type(flip_bundles::flip_world_bundle_type())
+      .description("FLIP World bundle containing simulation fluid, colliders, and domain data");
+  b.add_output<decl::Geometry>("Fluid"_ustr)
+      .description("Simulated fluid particle point cloud or resident fluid reference");
+  b.add_output<decl::Geometry>("Colliders"_ustr)
+      .description("Combined geometry of enabled colliders from the FLIP World bundle");
+  b.add_output<decl::Geometry>("Domain"_ustr)
+      .description("Domain geometry or wireframe bounding box representing simulation extents");
 }
 
 static void node_geo_exec(GeoNodeExecParams params)

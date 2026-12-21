@@ -17,8 +17,13 @@ static void node_declare(NodeDeclarationBuilder &b)
   const bool compact = b.tree_or_null() && b.tree_or_null()->type == NTREE_TASK;
   if (compact) { b.use_custom_socket_order(); b.allow_any_socket_order(); }
 
-  b.add_input<decl::ColorRamp>("Color Ramp"_ustr).optional_label(compact);
-  b.add_output<decl::ColorRamp>("Color Ramp"_ustr).optional_label(compact).align_with_previous(compact)
+  b.add_input<decl::ColorRamp>("Color Ramp"_ustr)
+      .optional_label(compact)
+      .description("Input color ramp to pass through or override the widget");
+  b.add_output<decl::ColorRamp>("Color Ramp"_ustr)
+      .optional_label(compact)
+      .align_with_previous(compact)
+      .description("Color ramp from the linked input or the node's color ramp widget")
       .custom_draw([](CustomSocketDrawParams &params) {
         if (params.tree.type != NTREE_TASK) params.draw_standard(params.layout);
       });

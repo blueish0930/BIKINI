@@ -262,6 +262,9 @@ void gather_custom_knots(const bke::CurvesGeometry &src,
                          const int dst_curve_offset,
                          bke::CurvesGeometry &dst)
 {
+  if (src_curves.is_empty() || !dst.nurbs_has_custom_knots()) {
+    return;
+  }
   const OffsetIndices<int> src_knots_by_curve = src.nurbs_custom_knots_by_curve();
   const int start_offset = dst.nurbs_custom_knots_by_curve()[dst_curve_offset].start();
   Array<int> dst_offsets(src_curves.size() + 1);

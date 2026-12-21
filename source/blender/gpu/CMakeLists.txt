@@ -153,6 +153,7 @@ set(SRC
   GPU_common_types.hh
   GPU_compilation_subprocess.hh
   GPU_compute.hh
+  GPU_compute_batch.hh
   GPU_context.hh
   GPU_debug.hh
   GPU_format.hh

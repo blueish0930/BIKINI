@@ -14,6 +14,7 @@
 
 #  include <functional>
 #  include <optional>
+#  include <vector>
 
 #  include "BKE_volume_enums.hh"
 #  include "BKE_volume_grid_type_traits.hh"
@@ -52,12 +53,93 @@ struct VolumeGpuDisplayDesc {
   bool is_empty = false;
 };
 
+struct VolumeGpuShadingParams {
+  bool active = false;
+  /* Smoke */
+  bool enable_smoke = true;
+  float smoke_color[3] = {0.14f, 0.13f, 0.12f};
+  float density_scale = 24.0f;
+  float shadow_density = 60.0f;
+  float density_min = 0.0f;
+  float density_max = 1.0f;
+  /* Fire / Emission */
+  bool enable_fire = true;
+  int fire_source = 0;     /* 0 = Flame, 1 = Temperature, 2 = Combustion (Combined) */
+  int fire_color_mode = 0; /* 0 = Blackbody, 1 = Color Ramp */
+  float fire_intensity = 4.5f;
+  float fire_temp_scale = 1.0f;
+  float fire_range_min = 0.14f;
+  float fire_range_max = 1.50f;
+  float fire_sharpness = 1.0f;
+  float fire_ramp_rgb[32][3] = {};
+  /* Scatter */
+  bool enable_scatter = true;
+  float scatter_intensity = 0.85f;
+  float scatter_color[3] = {1.0f, 0.22f, 0.019f};
+  float scatter_radius = 0.095f;
+  /* Lighting & Quality */
+  float light_scale = 1.0f;
+  float ambient_scale = 1.0f;
+  float steps = 176.0f;
+};
+
 class VolumeGpuDisplaySource {
  public:
   virtual ~VolumeGpuDisplaySource() = default;
   virtual bool get_desc(VolumeGpuDisplayDesc &r_desc) const = 0;
   virtual bool copy_to_gl_pbo(int64_t gl_pbo_handle, size_t byte_size) const = 0;
+  virtual bool copy_to_vk_buffer(int64_t /*vk_win32_handle*/,
+                                 size_t /*alloc_size*/,
+                                 size_t /*byte_size*/) const
+  {
+    return false;
+  }
   virtual bool copy_to_mapped_pbo(void *mapped_ptr, size_t byte_size) const = 0;
+  /* Optional direct CUDA sparse-brick pool handle for 3D Viewport raymarching (zero VDB/froxel). */
+  virtual const void *brick_pool_handle() const
+  {
+    return nullptr;
+  }
+  virtual bool get_brick_domain(float /*r_domain_min*/[3],
+                                float /*r_domain_max*/[3],
+                                int & /*r_resolution*/,
+                                float & /*r_detail*/) const
+  {
+    return false;
+  }
+  /* Optional Pyro Bake Volume viewport shading overrides (Solid + EEVEE zero-copy). */
+  virtual bool get_shading_params(VolumeGpuShadingParams & /*r_params*/) const
+  {
+    return false;
+  }
+  /* Unwrap any shading decorator to reach the underlying simulation display source. */
+  virtual const VolumeGpuDisplaySource *unwrap_base_source() const
+  {
+    return this;
+  }
+  /* Channel index inside GPU sparse-brick pool: 0=density, 1=temperature, 2=flame, 3=vel, -1=none. */
+  virtual int brick_channel_index() const
+  {
+    return -1;
+  }
+  /* Direct GPU sparse-brick point sampling (bypasses CPU OpenVDB readback in Sample Grid). */
+  virtual bool sample_points_gpu(const int /*interpolation*/,
+                                 const float * /*positions_xyz*/,
+                                 const int /*count*/,
+                                 float * /*r_values*/) const
+  {
+    return false;
+  }
+  /* Direct GPU sparse-brick point scattering (bypasses CPU OpenVDB in Distribute Points in Volume). */
+  virtual bool scatter_points_gpu(const int /*mode*/,
+                                  const float /*density_or_threshold*/,
+                                  const float /*spacing_xyz*/[3],
+                                  const int /*seed*/,
+                                  const int /*max_points*/,
+                                  std::vector<float> & /*r_positions_xyz*/) const
+  {
+    return false;
+  }
 };
 
 /**

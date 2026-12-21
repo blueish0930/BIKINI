@@ -2,6 +2,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include <cstdlib>
+
 #include "DNA_userdef_types.h"
 
 #include "BKE_type_conversions.hh"
@@ -172,6 +174,8 @@ class SampleGridFunction : public mf::MultiFunction {
   /** Avoid accessing grid in #call function to avoid overhead for each multi-function call. */
   bke::VolumeTreeAccessToken tree_token_;
   const openvdb::GridBase *grid_base_ = nullptr;
+  std::shared_ptr<const bke::volume_grid::VolumeGpuDisplaySource> gpu_src_;
+  int gpu_channel_ = -1;
 
  public:
   SampleGridFunction(bke::GVolumeGrid grid, InterpolationMode interpolation)
@@ -187,8 +191,19 @@ class SampleGridFunction : public mf::MultiFunction {
     builder.single_output("Value", *cpp_type);
     this->set_signature(&signature_);
 
-    grid_base_ = &grid_->grid(tree_token_);
     grid_type_ = grid_->grid_type();
+    /* Fast path: sample directly on GPU sparse brick pool without triggering CPU OpenVDB readback! */
+    if (std::getenv("GN_PYRO_DISABLE_GPU_SAMPLE_GRID") == nullptr &&
+        ELEM(grid_type_, VOLUME_GRID_FLOAT, VOLUME_GRID_VECTOR_FLOAT))
+    {
+      const auto src = grid_->gpu_display_source();
+      if (src && src->brick_channel_index() >= 0) {
+        gpu_src_ = src;
+        gpu_channel_ = src->brick_channel_index();
+        return;
+      }
+    }
+    grid_base_ = &grid_->grid(tree_token_);
   }
 
   void call(const IndexMask &mask, mf::Params params, mf::Context /*context*/) const override
@@ -196,9 +211,47 @@ class SampleGridFunction : public mf::MultiFunction {
     const VArraySpan<float3> positions = params.readonly_single_input<float3>(0, "Position");
     GMutableSpan dst = params.uninitialized_single_output(1, "Value");
 
+    if (gpu_src_ && gpu_channel_ >= 0) {
+      const int64_t n = mask.size();
+      if (n <= 0) {
+        return;
+      }
+      Array<float3> packed_pos(n);
+      mask.foreach_index([&](const int64_t idx, const int64_t pos) {
+        packed_pos[pos] = positions[idx];
+      });
+      const int interp_mode = (interpolation_ == InterpolationMode::Nearest) ? 0 : 1;
+      if (grid_type_ == VOLUME_GRID_FLOAT && gpu_channel_ < 3) {
+        Array<float> out_vals(n);
+        if (gpu_src_->sample_points_gpu(
+                interp_mode, &packed_pos[0].x, int(n), out_vals.data()))
+        {
+          MutableSpan<float> dst_f = dst.typed<float>();
+          mask.foreach_index([&](const int64_t idx, const int64_t pos) {
+            dst_f[idx] = out_vals[pos];
+          });
+          return;
+        }
+      }
+      else if (grid_type_ == VOLUME_GRID_VECTOR_FLOAT && gpu_channel_ == 3) {
+        Array<float3> out_vals(n);
+        if (gpu_src_->sample_points_gpu(
+                interp_mode, &packed_pos[0].x, int(n), &out_vals[0].x))
+        {
+          MutableSpan<float3> dst_v = dst.typed<float3>();
+          mask.foreach_index([&](const int64_t idx, const int64_t pos) {
+            dst_v[idx] = out_vals[pos];
+          });
+          return;
+        }
+      }
+    }
+
+    bke::VolumeTreeAccessToken fallback_token;
+    const openvdb::GridBase *gb = grid_base_ ? grid_base_ : &grid_->grid(fallback_token);
     BKE_volume_grid_type_to_blender_value_type(grid_type_, [&]<typename T>() {
       if constexpr (is_same_any_v<T, bool, float, int, float3>) {
-        sample_grid<T>(static_cast<const bke::OpenvdbGridType<T> &>(*grid_base_),
+        sample_grid<T>(static_cast<const bke::OpenvdbGridType<T> &>(*gb),
                        interpolation_,
                        positions,
                        mask,

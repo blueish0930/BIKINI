@@ -9,20 +9,92 @@ namespace blender::nodes::node_geo_pyro_combustion_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.add_input<decl::Bool>("Enable"_ustr).default_value(true);
-  b.add_input<decl::Float>("Ignition Temp"_ustr).default_value(0.8f).min(0.0f).max(20.0f);
-  b.add_input<decl::Float>("Burn Rate"_ustr).default_value(3.5f).min(0.0f).max(100.0f);
-  b.add_input<decl::Float>("Burn Efficiency"_ustr).default_value(0.9f).min(0.0f).max(5.0f);
-  b.add_input<decl::Float>("Fuel Inefficiency"_ustr).default_value(0.05f).min(0.0f).max(2.0f);
-  b.add_input<decl::Float>("Heat Emit"_ustr).default_value(4.5f).min(0.0f).max(100.0f);
-  b.add_input<decl::Float>("Smoke Emit"_ustr).default_value(1.5f).min(0.0f).max(100.0f);
-  b.add_input<decl::Float>("Expansion Rate"_ustr).default_value(1.8f).min(-20.0f).max(50.0f);
-  b.add_input<decl::Float>("Flame Emit"_ustr).default_value(1.5f).min(0.0f).max(100.0f);
-  b.add_input<decl::Float>("Flame Decay"_ustr).default_value(4.0f).min(0.0f).max(100.0f);
-  b.add_input<decl::Float>("Cooling Rate"_ustr).default_value(0.5f).min(0.0f).max(100.0f);
-  b.add_input<decl::Float>("Ambient Temp"_ustr).default_value(0.0f).min(-10.0f).max(10.0f);
+  b.use_custom_socket_order();
 
-  b.add_output<decl::Bundle>("Combustion"_ustr);
+  b.add_output<decl::Bundle>("Combustion"_ustr)
+      .description("Combustion settings bundle to join into the Pyro World");
+
+  b.add_input<decl::Bool>("Enable"_ustr)
+      .default_value(true)
+      .description("Enable combustion and thermal cooling in the Pyro solver");
+  b.add_input<decl::Float>("Burn Rate"_ustr)
+      .default_value(3.5f)
+      .min(0.0f)
+      .max(100.0f)
+      .description("Exponential rate at which ignited fuel burns per second")
+      .usage_by_bool("Enable"_ustr, true);
+  b.add_input<decl::Float>("Heat Emit"_ustr)
+      .default_value(4.5f)
+      .min(0.0f)
+      .max(100.0f)
+      .description("Temperature added per unit of burned fuel")
+      .usage_by_bool("Enable"_ustr, true);
+  b.add_input<decl::Float>("Smoke Emit"_ustr)
+      .default_value(1.5f)
+      .min(0.0f)
+      .max(100.0f)
+      .description("Smoke density added per unit of burned fuel")
+      .usage_by_bool("Enable"_ustr, true);
+  b.add_input<decl::Float>("Expansion Rate"_ustr)
+      .default_value(1.8f)
+      .min(-20.0f)
+      .max(50.0f)
+      .description("Velocity divergence added by burning fuel to drive thermal expansion")
+      .usage_by_bool("Enable"_ustr, true);
+
+  {
+    auto &flame = b.add_panel("Flame & Ignition"_ustr)
+                      .default_closed(true)
+                      .description("Ignition threshold, flame emission/decay, and fuel burn efficiency");
+    flame.add_input<decl::Float>("Ignition Temp"_ustr)
+        .default_value(0.8f)
+        .min(0.0f)
+        .max(20.0f)
+        .description("Minimum temperature required for fuel to ignite and burn")
+        .usage_by_bool("Enable"_ustr, true);
+    flame.add_input<decl::Float>("Flame Emit"_ustr)
+        .default_value(1.5f)
+        .min(0.0f)
+        .max(100.0f)
+        .description("Flame intensity added per unit of burned fuel")
+        .usage_by_bool("Enable"_ustr, true);
+    flame.add_input<decl::Float>("Flame Decay"_ustr)
+        .default_value(4.0f)
+        .min(0.0f)
+        .max(100.0f)
+        .description("Exponential decay rate of the flame field per second")
+        .usage_by_bool("Enable"_ustr, true);
+    flame.add_input<decl::Float>("Burn Efficiency"_ustr)
+        .default_value(0.9f)
+        .min(0.0f)
+        .max(5.0f)
+        .description("Multiplier scaling how much available fuel is converted into combustion products")
+        .usage_by_bool("Enable"_ustr, true);
+    flame.add_input<decl::Float>("Fuel Inefficiency"_ustr)
+        .default_value(0.05f)
+        .min(0.0f)
+        .max(2.0f)
+        .description("Extra fraction of unburned fuel wasted per unit of burned fuel")
+        .usage_by_bool("Enable"_ustr, true);
+  }
+
+  {
+    auto &cool = b.add_panel("Cooling"_ustr)
+                     .default_closed(true)
+                     .description("Thermal cooling rate and equilibrium background temperature");
+    cool.add_input<decl::Float>("Cooling Rate"_ustr)
+        .default_value(0.5f)
+        .min(0.0f)
+        .max(100.0f)
+        .description("Exponential rate at which temperature cools toward Ambient Temp per second")
+        .usage_by_bool("Enable"_ustr, true);
+    cool.add_input<decl::Float>("Ambient Temp"_ustr)
+        .default_value(0.0f)
+        .min(-10.0f)
+        .max(10.0f)
+        .description("Equilibrium background temperature used for thermal cooling and buoyancy")
+        .usage_by_bool("Enable"_ustr, true);
+  }
 }
 
 static void node_geo_exec(GeoNodeExecParams params)

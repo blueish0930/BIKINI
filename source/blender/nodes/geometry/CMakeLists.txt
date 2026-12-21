@@ -110,6 +110,16 @@ set(SRC
   nodes/node_geo_bounding_box.cc
   nodes/node_geo_camera_info.cc
   nodes/node_geo_cgal_advancing_front.cc
+  nodes/nurbs/node_geo_nurbs_curves.cc
+  nodes/nurbs/node_geo_surface_brep.cc
+  nodes/nurbs/node_geo_surface_continuity.cc
+  nodes/nurbs/node_geo_surface_convert_io.cc
+  nodes/nurbs/node_geo_surface_create.cc
+  nodes/nurbs/node_geo_surface_edit.cc
+  nodes/nurbs/node_geo_surface_intersect.cc
+  nodes/nurbs/node_geo_surface_morph_analyze.cc
+  nodes/nurbs/node_geo_surface_primitives.cc
+  nodes/nurbs/node_geo_surface_trim.cc
   nodes/node_geo_cgal_alpha_shape.cc
   nodes/node_geo_cgal_alpha_wrap.cc
   nodes/node_geo_cgal_corefine.cc
@@ -332,13 +342,20 @@ set(SRC
   nodes/node_geo_flip_force.cc
   nodes/node_geo_flip_particle_control.cc
   nodes/node_geo_flip_surface.cc
+  nodes/node_geo_pyro_buoyancy.cc
+  nodes/node_geo_pyro_burst_source.cc
   nodes/node_geo_pyro_collider.cc
   nodes/node_geo_pyro_combustion.cc
+  nodes/node_geo_pyro_dissipation.cc
+  nodes/node_geo_pyro_disturbance.cc
   nodes/node_geo_pyro_domain.cc
   nodes/node_geo_pyro_extract_volume.cc
+  nodes/node_geo_pyro_bake_volume.cc
   nodes/node_geo_pyro_shaping.cc
   nodes/node_geo_pyro_solver.cc
   nodes/node_geo_pyro_source.cc
+  nodes/node_geo_pyro_turbulence.cc
+  nodes/node_geo_pyro_vorticity.cc
   nodes/node_geo_flip_surface_tension.cc
   nodes/node_geo_flip_viscosity.cc
   nodes/node_geo_flip_world.hh
@@ -357,6 +374,7 @@ set(SRC
   nodes/node_geo_get_grid_names.cc
   nodes/node_geo_get_named_grid.cc
   nodes/node_geo_get_nested_bundle_paths.cc
+  nodes/node_geo_gizmo_controls.cc
   nodes/node_geo_gizmo_dial.cc
   nodes/node_geo_gizmo_linear.cc
   nodes/node_geo_gizmo_transform.cc

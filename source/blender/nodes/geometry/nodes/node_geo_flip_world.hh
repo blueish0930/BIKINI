@@ -36,6 +36,7 @@ inline constexpr StringRefNull key_surface_tension = "flip_surface_tension";
 inline constexpr StringRefNull key_particle_control = "flip_particle_control";
 inline constexpr StringRefNull key_state = "flip_state";
 inline constexpr StringRefNull key_previous_colliders = "previous_colliders";
+inline constexpr StringRefNull key_carried_world = "flip_carried_world";
 
 inline constexpr StringRefNull prefix_source = "flip_source_";
 inline constexpr StringRefNull prefix_boundary = "flip_boundary_";
@@ -428,19 +429,56 @@ inline FlipWorldExtracted extract_flip_world(const Bundle *world)
     }
   };
 
-  /* Handle case where someone plugs a typed bundle directly without Join Bundle. */
+  /* Handle case where someone plugs a typed bundle directly without Join Bundle.
+   * Read live top-level keys first; fall back to `flip_carried_world` only for config types
+   * not supplied on the current frame (so live per-frame nodes inside a Simulation Zone
+   * override Frame-1 config cleanly without Duplicate keys warnings in NodeJoinBundle). */
   if (world->type().has_value()) {
     read_bundle_typed(*world);
   }
   else {
+    BundlePtr carried_world_ptr;
+    if (const std::optional<BundleKey> kcw = BundleKey::from_str(key_carried_world)) {
+      carried_world_ptr = world->lookup<BundlePtr>(*kcw).value_or(nullptr);
+    }
     foreach_nested_bundle_item(
-        *world, [&](const Span<BundleKey> /*path*/, const BundleItemValue &value) {
+        *world, [&](const Span<BundleKey> path, const BundleItemValue &value) {
+          if (!path.is_empty() && StringRef(path[0].ustr().c_str()) == key_carried_world) {
+            return;
+          }
           if (const BundlePtr *child_ptr = value.as_pointer<BundlePtr>()) {
             if (*child_ptr) {
               read_bundle_typed(**child_ptr);
             }
           }
         });
+    if (carried_world_ptr) {
+      const bool had_sources = !res.sources.is_empty();
+      const bool had_boundaries = !res.boundaries.is_empty();
+      const bool had_colliders = !res.colliders.is_empty();
+      const bool had_forces = !res.forces.is_empty();
+      foreach_nested_bundle_item(
+          *carried_world_ptr, [&](const Span<BundleKey> /*path*/, const BundleItemValue &value) {
+            if (const BundlePtr *child_ptr = value.as_pointer<BundlePtr>()) {
+              if (!*child_ptr) {
+                return;
+              }
+              const std::optional<StringRef> bt = (*child_ptr)->type();
+              if (!bt.has_value()) {
+                return;
+              }
+              const StringRef t = *bt;
+              if ((t == "FlipSource" && had_sources) ||
+                  (t == "FlipBoundary" && had_boundaries) ||
+                  (t == "FlipCollider" && had_colliders) ||
+                  (t == "FlipForce" && had_forces))
+              {
+                return;
+              }
+              read_bundle_typed(**child_ptr);
+            }
+          });
+    }
   }
 
   return res;

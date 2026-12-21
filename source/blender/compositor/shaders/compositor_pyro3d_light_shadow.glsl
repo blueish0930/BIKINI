@@ -39,6 +39,17 @@ float shadow_ign(int3 p)
 void main()
 {
   int3 texel = int3(gl_GlobalInvocationID.xyz);
+  if (pyro_blocks[0] != 0xffffffffu) {
+    /* Each 128-lane group covers two half-resolution bricks. */
+    int3 lane = int3(gl_LocalInvocationID.xyz);
+    uint brick = gl_WorkGroupID.y * 32u + gl_WorkGroupID.x * 2u + uint(lane.x >> 2);
+    if (brick >= pyro_blocks[0]) {
+      return;
+    }
+    uint word = pyro_blocks[4u + brick];
+    int3 tile = int3(int(word & 1023u), int((word >> 10u) & 1023u), int(word >> 20u));
+    texel = tile * 4 + int3(lane.x & 3, lane.y, lane.z);
+  }
   int3 size = imageSize(light_shadow_img);
   if (any(greaterThanEqual(texel, size))) {
     return;

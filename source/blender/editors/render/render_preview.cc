@@ -1522,7 +1522,7 @@ static void icon_preview_startjob(void *customdata, bool *stop, bool *do_update)
       return;
     }
 
-    ImBuf *ibuf = BKE_image_acquire_ibuf(ima, nullptr, nullptr);
+    ImBuf *ibuf = BKE_image_acquire_ibuf_gpu(ima, nullptr, nullptr);
     if (ibuf == nullptr) {
       return;
     }

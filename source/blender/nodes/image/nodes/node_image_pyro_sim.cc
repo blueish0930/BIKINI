@@ -202,6 +202,11 @@ static void declare_pyro_zone_sockets(NodeDeclarationBuilder &b, const bool is_i
         .max(25.0f)
         .structure_type(StructureType::Single)
         .description("3D vorticity confinement creating billowing cauliflower smoke curls");
+    proj.add_input<decl::Bool>("Fast Multigrid"_ustr)
+        .default_value(false)
+        .structure_type(StructureType::Single)
+        .description("Use half precision velocity, tiled noise and direct multigrid on open GPU domains. "
+                     "Increase Iterations for stronger pressure correction");
     proj.add_input<decl::Int>("Iterations"_ustr)
         .default_value(2)
         .min(1)
@@ -294,9 +299,15 @@ class PyroSimInputOperation : public NodeOperation {
     bool ground = true;
     float ground_h = 0.05f;
     int boundary = 0;
+    bool fast_mg = false;
     if (output_id != 0) {
       if (const bNode *out_node = this->node().owner_tree().node_by_id(output_id)) {
         init_output_node_defaults(*out_node, res, ground, ground_h, boundary);
+        if (const bNodeSocket *s = out_node->input_by_identifier("Fast Multigrid"_ustr)) {
+          if (const auto *v = s->default_value_typed<bNodeSocketValueBoolean>()) {
+            fast_mg = !s->is_directly_linked() && v->value;
+          }
+        }
       }
     }
 
@@ -356,6 +367,7 @@ class PyroSimInputOperation : public NodeOperation {
       mv->ground_height = ground_h;
       mv->boundary_mode = boundary;
       mv->in_sim_zone = true;
+      mv->half_velocity = fast_mg;
       mv->pending_combustion = {};
       pyro3d::PyroVolumeDataPtr out_ref = mvol;
       return out_ref;
@@ -533,6 +545,8 @@ class PyroSimOutputOperation : public NodeOperation {
         this->has_input("Vorticity") ?
             math::max(this->get_input("Vorticity").get_single_value_default<float>(), 0.0f) :
             0.35f;
+    const bool fast_mg = this->has_input("Fast Multigrid") &&
+                         this->get_input("Fast Multigrid").get_single_value_default<bool>();
     const int proj_iters =
         this->has_input("Iterations") ?
             math::clamp(this->get_input("Iterations").get_single_value_default<int>(), 1, 8) :
@@ -558,7 +572,7 @@ class PyroSimOutputOperation : public NodeOperation {
                                                                dt,
                                                                use_maccormack,
                                                                vorticity,
-                                                               proj_iters,
+                                                               fast_mg ? -proj_iters : proj_iters,
                                                                vel_diss,
                                                                field_diss,
                                                                temp_cool);

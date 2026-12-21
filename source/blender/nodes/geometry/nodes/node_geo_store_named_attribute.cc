@@ -189,7 +189,7 @@ static void node_geo_exec(GeoNodeExecParams params)
                                                  GeometryComponent::Type::PointCloud,
                                                  GeometryComponent::Type::Curve,
                                                  GeometryComponent::Type::GreasePencil,
-                                                 GeometryComponent::Type::Armature})
+                                                 GeometryComponent::Type::Armature, GeometryComponent::Type::Surface})
       {
         if (geometry_set.has(type)) {
           GeometryComponent &component = geometry_set.get_component_for_write(type);

@@ -28,10 +28,18 @@ static void sh_node_tex_image_declare(NodeDeclarationBuilder &b)
   b.is_function_node();
   /* Image is a socket (PR #151575) so it can be linked or exposed on a group.
    * node->id is kept in sync for Cycles/EEVEE and for vanilla Blender file compat. */
-  b.add_input<decl::Image>("Image"_ustr).optional_label();
-  b.add_input<decl::Vector>("Vector"_ustr).default_input_type(NODE_DEFAULT_INPUT_POSITION_FIELD);
-  b.add_output<decl::Color>("Color"_ustr).no_muted_links();
-  b.add_output<decl::Float>("Alpha"_ustr).no_muted_links();
+  b.add_input<decl::Image>("Image"_ustr)
+      .optional_label()
+      .description("Image data-block to sample as a texture");
+  b.add_input<decl::Vector>("Vector"_ustr)
+      .default_input_type(NODE_DEFAULT_INPUT_POSITION_FIELD)
+      .description("Texture coordinate at which to sample the image");
+  b.add_output<decl::Color>("Color"_ustr)
+      .no_muted_links()
+      .description("Sampled RGB color from the image");
+  b.add_output<decl::Float>("Alpha"_ustr)
+      .no_muted_links()
+      .description("Sampled alpha channel from the image");
 }
 
 static Image *sh_tex_image_from_socket(const bNode &node)

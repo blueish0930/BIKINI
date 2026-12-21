@@ -1584,17 +1584,24 @@ static void node_area_listener(const wmSpaceTypeListenerParams *params)
       else if (ED_node_is_image(snode)) {
         if (ELEM(wmn->data, ND_MODIFIER, ND_TRANSFORM, ND_DRAW) && snode->nodetree) {
           snode->nodetree->ensure_topology_cache();
-          bool has_scene_geo_node = false;
-          for (const bNode *n : snode->nodetree->all_nodes()) {
-            if (n->is_type("ImageNodeImportGeo"_ustr) ||
-                n->is_type("ImageNodeImportPoints"_ustr) ||
-                n->is_type("ImageNodeCameraView"_ustr))
+          /* Route scene updates from the imports, independent of which node is selected. */
+          ImageProcessTreeDirtyState &dirty = image_process_tree_dirty_state(
+              snode->nodetree->id.session_uid);
+          bool found = false;
+          for (const bNode *node : snode->nodetree->all_nodes()) {
+            if (node->is_muted()) {
+              continue;
+            }
+            if (node->is_type("ImageNodeImportGeo"_ustr) ||
+                node->is_type("ImageNodeImportPoints"_ustr) ||
+                node->is_type("ImageNodeCameraView"_ustr))
             {
-              has_scene_geo_node = true;
-              break;
+              dirty.dirty_node_ids.add(node->identifier);
+              found = true;
             }
           }
-          if (has_scene_geo_node) {
+          if (found) {
+            dirty.viewer_preview_only = false;
             node_area_tag_image_process_dirty(snode, area);
           }
         }
@@ -1854,7 +1861,11 @@ static void node_area_refresh(const bContext *C, ScrArea *area)
                 }
                 return;
               }
-              ntreeImageNodesInvalidateDirtySimZones(ntree, dirty_ids);
+              /* Parameter edits feed the next simulation step. Keep the committed frame
+               * instead of replaying history on every slider event. */
+              if (topology) {
+                ntreeImageNodesInvalidateDirtySimZones(ntree, dirty_ids);
+              }
               use_terminal_filter = !cook_terminals.is_empty();
             }
             /* else: first cook, or topology with unknown scope (no dirty ids) → full cook. */
@@ -2898,6 +2909,8 @@ static void node_space_blend_read_data(BlendDataReader *reader, SpaceLink *sl)
   BLO_read_struct_list(reader, bNodeTreePath, &snode->treepath);
   snode->edittree = nullptr;
   snode->runtime = MEM_new<SpaceNode_Runtime>(__func__);
+  /* Restoring an editor should not start a simulation just to populate the backdrop. */
+  snode->runtime->image_eval_dirty = false;
 }
 
 static void node_space_blend_write(ScreenBlendWriteData &screen_writer, SpaceLink *sl)

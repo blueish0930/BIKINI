@@ -39,6 +39,7 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_input<decl::Rotation>("Rotation"_ustr)
       .hide_value()
       .optional_label()
+      .description("Input rotation value to pass through when linked")
       .custom_draw([](CustomSocketDrawParams &params) {
         if (input_is_live_linked(params.node)) {
           params.draw_standard(params.layout);
@@ -65,7 +66,10 @@ static void node_declare(NodeDeclarationBuilder &b)
           }
         }
       });
-  b.add_output<decl::Rotation>("Rotation"_ustr).optional_label().align_with_previous();
+  b.add_output<decl::Rotation>("Rotation"_ustr)
+      .optional_label()
+      .align_with_previous()
+      .description("Rotation value from the linked input or Euler fields");
 }
 
 static void node_update(bNodeTree * /*ntree*/, bNode *node)

@@ -61,8 +61,15 @@ static void node_declare(NodeDeclarationBuilder &b)
   /* `node_or_null` marks the declaration context-dependent so custom1 can change the subtype. */
   const bNode *node = b.node_or_null();
   const eNodeSocketCurveSubtype subtype = curve_subtype_from_custom1(node ? node->custom1 : 0);
-  b.add_input<decl::Curve>("Curve"_ustr).subtype(subtype).optional_label(compact);
-  b.add_output<decl::Curve>("Curve"_ustr).subtype(subtype).optional_label(compact).align_with_previous(compact)
+  b.add_input<decl::Curve>("Curve"_ustr)
+      .subtype(subtype)
+      .optional_label(compact)
+      .description("Input curve mapping to pass through or override the widget");
+  b.add_output<decl::Curve>("Curve"_ustr)
+      .subtype(subtype)
+      .optional_label(compact)
+      .align_with_previous(compact)
+      .description("Curve mapping from the linked input or the node's curve widget")
       .custom_draw([](CustomSocketDrawParams &params) {
         if (params.tree.type != NTREE_TASK) params.draw_standard(params.layout);
       });

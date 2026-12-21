@@ -127,7 +127,7 @@ static bool AssertFailedImpl(const char *, const char *, const char *, uint)
 
 static std::once_flag g_init_once;
 static std::mutex g_mu;
-static std::unique_ptr<TempAllocatorImpl> g_temp;
+static std::unique_ptr<TempAllocatorImplWithMallocFallback> g_temp;
 static std::unique_ptr<JobSystemThreadPool> g_jobs;
 
 static void ensure_jolt()
@@ -138,9 +138,11 @@ static void ensure_jolt()
     JPH_IF_ENABLE_ASSERTS(AssertFailed = AssertFailedImpl;)
     Factory::sInstance = new Factory();
     RegisterTypes();
-    g_temp = std::make_unique<TempAllocatorImpl>(32 * 1024 * 1024);
+    /* 128 MB fast arena + automatic malloc fallback so massive scenes never hit std::abort(). */
+    g_temp = std::make_unique<TempAllocatorImplWithMallocFallback>(128 * 1024 * 1024);
     const int threads = std::max(1, int(std::thread::hardware_concurrency()) - 1);
-    g_jobs = std::make_unique<JobSystemThreadPool>(cMaxPhysicsJobs, cMaxPhysicsBarriers, threads);
+    g_jobs = std::make_unique<JobSystemThreadPool>(
+        cMaxPhysicsJobs * 4, cMaxPhysicsBarriers * 2, threads);
   });
 }
 
@@ -218,24 +220,31 @@ static EMotionType motion_from_int(int v)
   }
 }
 
-/** Paper-thin Grid/plane AABBs tunnel. Inflate the thinnest axis to a 5 cm slab. */
-static Vec3 box_half_extents(const JoltBodyDesc &b)
+/**
+ * Keep true thin dimensions down to 2 mm. If a static box is paper-thin (e.g. a Grid plane),
+ * we only pad by 2 mm and shift the collision slab downward so the top surface stays flush
+ * with the visual mesh instead of floating 2.5 cm in the air.
+ */
+static Vec3 box_half_extents(const JoltBodyDesc &b, Vec3 *r_offset = nullptr)
 {
+  if (r_offset) {
+    *r_offset = Vec3::sZero();
+  }
+  constexpr float k_min_half = 0.002f;
   float hx = std::max(b.shape_size.x, 1.0e-4f);
   float hy = std::max(b.shape_size.y, 1.0e-4f);
   float hz = std::max(b.shape_size.z, 1.0e-4f);
-  constexpr float k_min_half = 0.025f;
-  const float mn = std::min(hx, std::min(hy, hz));
-  if (mn < k_min_half) {
-    if (hz <= hx && hz <= hy) {
-      hz = k_min_half;
+  if (hz < k_min_half) {
+    if (r_offset && b.motion_type == JOLT_MOTION_STATIC) {
+      r_offset->SetZ(-(k_min_half - hz));
     }
-    else if (hy <= hx) {
-      hy = k_min_half;
-    }
-    else {
-      hx = k_min_half;
-    }
+    hz = k_min_half;
+  }
+  if (hx < k_min_half) {
+    hx = k_min_half;
+  }
+  if (hy < k_min_half) {
+    hy = k_min_half;
   }
   return Vec3(hx, hy, hz);
 }
@@ -243,18 +252,32 @@ static Vec3 box_half_extents(const JoltBodyDesc &b)
 static float convex_r(const JoltBodyDesc &b)
 {
   const Vec3 h = box_half_extents(b);
-  const float cap = 0.2f * std::min(h.GetX(), std::min(h.GetY(), h.GetZ()));
-  const float r = b.convex_radius > 0.0f ? b.convex_radius : 0.02f;
+  const float min_h = std::min(h.GetX(), std::min(h.GetY(), h.GetZ()));
+  /* Keep edges crisp so stacked boxes sit flat instead of rolling/drifting on rounded corners. */
+  const float cap = 0.05f * min_h;
+  const float r = b.convex_radius >= 0.0f ? b.convex_radius : 0.005f;
   return std::max(0.0f, std::min(r, cap));
 }
 
 static ShapeRefC make_box(const JoltBodyDesc &b)
 {
-  const Vec3 h = box_half_extents(b);
+  Vec3 offset = Vec3::sZero();
+  const Vec3 h = box_half_extents(b, &offset);
   BoxShapeSettings s(h, convex_r(b));
   s.SetDensity(std::max(b.density, 1.0e-4f));
   const Shape::ShapeResult r = s.Create();
-  return r.IsValid() ? r.Get() : ShapeRefC();
+  if (!r.IsValid()) {
+    return ShapeRefC();
+  }
+  ShapeRefC shape = r.Get();
+  if (offset.LengthSq() > 1.0e-12f) {
+    RotatedTranslatedShapeSettings rt(offset, Quat::sIdentity(), shape);
+    const Shape::ShapeResult tr = rt.Create();
+    if (tr.IsValid()) {
+      shape = tr.Get();
+    }
+  }
+  return shape;
 }
 
 static ShapeRefC make_sphere(const JoltBodyDesc &b)
@@ -290,14 +313,24 @@ static ShapeRefC make_capsule(const JoltBodyDesc &b)
 
 static ShapeRefC make_tapered_capsule(const JoltBodyDesc &b)
 {
-  return make_capsule(b);
+  const float r_bot = std::max(b.shape_size.x, 1.0e-4f);
+  const float r_top = b.radius_top > 1.0e-4f ? b.radius_top : r_bot;
+  if (std::fabs(r_top - r_bot) < 1.0e-4f) {
+    return make_capsule(b);
+  }
+  const float half_total = std::max(b.shape_size.y, std::max(r_bot, r_top));
+  const float half_cyl = std::max(half_total - 0.5f * (r_bot + r_top), 1.0e-4f);
+  TaperedCapsuleShapeSettings s(half_cyl, r_top, r_bot);
+  s.SetDensity(std::max(b.density, 1.0e-4f));
+  const Shape::ShapeResult r = s.Create();
+  return r.IsValid() ? rotate_y_to_z(r.Get()) : make_capsule(b);
 }
 
 static ShapeRefC make_cylinder(const JoltBodyDesc &b)
 {
   const float radius = std::max(b.shape_size.x, 1.0e-4f);
   const float half = std::max(b.shape_size.y, 1.0e-4f);
-  const float cr = std::min(convex_r(b), 0.5f * radius);
+  const float cr = std::min(convex_r(b), 0.1f * std::min(radius, half));
   CylinderShapeSettings s(half, radius, cr);
   s.SetDensity(std::max(b.density, 1.0e-4f));
   Shape::ShapeResult r = s.Create();
@@ -310,7 +343,21 @@ static ShapeRefC make_cylinder(const JoltBodyDesc &b)
 
 static ShapeRefC make_tapered_cylinder(const JoltBodyDesc &b)
 {
-  return make_cylinder(b);
+  const float r_bot = std::max(b.shape_size.x, 1.0e-4f);
+  const float r_top = b.radius_top > 1.0e-4f ? b.radius_top : r_bot;
+  if (std::fabs(r_top - r_bot) < 1.0e-4f) {
+    return make_cylinder(b);
+  }
+  const float half = std::max(b.shape_size.y, 1.0e-4f);
+  const float cr = std::min(convex_r(b), 0.1f * std::min(std::min(r_bot, r_top), half));
+  TaperedCylinderShapeSettings s(half, r_top, r_bot, cr);
+  s.SetDensity(std::max(b.density, 1.0e-4f));
+  Shape::ShapeResult r = s.Create();
+  if (!r.IsValid()) {
+    s.mConvexRadius = 0.0f;
+    r = s.Create();
+  }
+  return r.IsValid() ? rotate_y_to_z(r.Get()) : make_cylinder(b);
 }
 
 static Array<Vec3> verts_from(const JoltBodyDesc &b)
@@ -472,11 +519,17 @@ static ShapeRefC make_shape(const JoltBodyDesc &b)
       shape = make_compound(b);
       break;
     case JOLT_SHAPE_PLANE:
-    case JOLT_SHAPE_HEIGHTFIELD:
-    case JOLT_SHAPE_EMPTY:
-      /* Removed from the UI. Old files fall back to a box. */
-      shape = make_box(b);
+      shape = make_plane(b);
       break;
+    case JOLT_SHAPE_HEIGHTFIELD:
+      shape = make_heightfield(b);
+      break;
+    case JOLT_SHAPE_EMPTY: {
+      EmptyShapeSettings es;
+      const Shape::ShapeResult er = es.Create();
+      shape = er.IsValid() ? er.Get() : make_box(b);
+      break;
+    }
     default:
       shape = make_box(b);
       break;
@@ -484,16 +537,10 @@ static ShapeRefC make_shape(const JoltBodyDesc &b)
   if (shape == nullptr) {
     shape = new BoxShape(Vec3(0.25f, 0.25f, 0.25f));
   }
-  /* Body position is COM in Jolt. Snap COM to the instance origin so write-back
-   * matches Geometry Nodes and add/remove does not pop the mesh. */
-  const Vec3 com = shape->GetCenterOfMass();
-  if (com.LengthSq() > 1.0e-12f) {
-    OffsetCenterOfMassShapeSettings off(-com, shape);
-    const Shape::ShapeResult cr = off.Create();
-    if (cr.IsValid()) {
-      shape = cr.Get();
-    }
-  }
+  /* Keep the true physical Center of Mass of the shape!
+   * Jolt's BodyInterface::GetPosition() already returns the shape origin (not COM),
+   * so forcing OffsetCenterOfMassShape(-com) previously corrupted inertia/balance and
+   * caused phantom wobble/drift on asymmetric convex hulls and compounds. */
   return shape;
 }
 
@@ -545,6 +592,14 @@ static void apply_motor(TwoBodyConstraint *c, int type, const JoltConstraintDesc
   }
 }
 
+struct BodyPropCache {
+  float friction = -1.0f;
+  float restitution = -1.0f;
+  float linear_damping = -1.0f;
+  float angular_damping = -1.0f;
+  int ccd = -1;
+};
+
 struct Engine {
   BPLayerInterfaceImpl bp;
   ObjectVsBroadPhaseLayerFilterImpl obj_vs_bp;
@@ -555,6 +610,8 @@ struct Engine {
   std::vector<uint64_t> shape_fp;
   /** Motion type requested by the graph (Jolt may have forced a mesh shape to static). */
   std::vector<int> req_motion;
+  /** Cached body material/damping/ccd so we never spuriously mutate or wake resting bodies. */
+  std::vector<BodyPropCache> prop_cache;
   /** Pose / velocity the last step handed back to Geometry Nodes, per body slot. */
   std::vector<JoltVec3> out_pos;
   std::vector<JoltQuat> out_rot;
@@ -565,6 +622,8 @@ struct Engine {
   std::vector<Ref<VehicleConstraint>> vehicles;
   /** Main constraint per input constraint index, for motor updates. */
   std::vector<Ref<Constraint>> constraint_by_index;
+  /** Internal drive hinge per input constraint index (for Gear / Rack and Pinion motors). */
+  std::vector<Ref<TwoBodyConstraint>> drive_hinge_by_index;
   std::vector<Ref<VehicleConstraint>> vehicle_by_index;
   /**
    * Body A / B world transforms when a constraint was first created. Constraint anchors are
@@ -575,6 +634,8 @@ struct Engine {
   uint64 constraint_fp = 0;
   int n_bodies = 0;
   int n_constraints = 0;
+  uint capacity_bodies = 0;
+  int last_step_index = -1;
   float last_scene_time = -1.0e30f;
   uint64 last_use = 0;
 
@@ -597,6 +658,7 @@ struct Engine {
     vehicles.clear();
     constraints.clear();
     constraint_by_index.clear();
+    drive_hinge_by_index.clear();
     vehicle_by_index.clear();
     constraint_fp = 0;
   }
@@ -616,6 +678,7 @@ struct Engine {
     names.clear();
     shape_fp.clear();
     req_motion.clear();
+    prop_cache.clear();
     out_pos.clear();
     out_rot.clear();
     out_lv.clear();
@@ -624,6 +687,7 @@ struct Engine {
     n_bodies = 0;
     n_constraints = 0;
     topology = 0;
+    last_step_index = -1;
     last_scene_time = -1.0e30f;
   }
 
@@ -632,6 +696,7 @@ struct Engine {
     reset_bodies();
     constraint_ref.clear();
     physics.reset();
+    capacity_bodies = 0;
   }
 
   ~Engine()
@@ -846,33 +911,43 @@ static BodyID spawn_body(Engine &eng,
   return id;
 }
 
-static void apply_physics_quality(PhysicsSystem &physics, const JoltStepSettings &st, bool has_kinematic)
+static void apply_physics_quality(PhysicsSystem &physics,
+                                  const JoltStepSettings &st,
+                                  bool has_kinematic,
+                                  int n_bodies)
 {
   PhysicsSettings ps = physics.GetPhysicsSettings();
-  ps.mNumVelocitySteps = uint(std::max(2, st.velocity_steps));
-  /* Stacks + moving platforms need extra position correction. */
-  ps.mNumPositionSteps = uint(std::max(has_kinematic ? 4 : 2, st.position_steps));
+  ps.mMaxInFlightBodyPairs = std::clamp(std::max(32768, n_bodies * 16), 32768, 262144);
+  ps.mNumVelocitySteps = uint(std::max(10, st.velocity_steps));
+  /* Extra position correction eliminates slow stack creep / sinking. */
+  ps.mNumPositionSteps = uint(std::max(has_kinematic ? 4 : 4, st.position_steps));
   ps.mDeterministicSimulation = true;
+  ps.mConstraintWarmStart = true;
+  ps.mUseBodyPairContactCache = true;
   ps.mUseManifoldReduction = true;
-  /* Persistent world: sleeping is what lets stacks rest. Airborne bodies
-   * stay awake because their velocity is above the sleep threshold. */
-  ps.mAllowSleeping = true;
-  ps.mTimeBeforeSleep = 0.4f;
-  ps.mPointVelocitySleepThreshold = 0.02f;
-  /* Default 2 cm slop looks like tunneling on 8 cm platforms / Grid colliders. */
-  ps.mPenetrationSlop = 0.004f;
-  ps.mSpeculativeContactDistance = has_kinematic ? 0.05f : 0.02f;
-  ps.mMaxPenetrationDistance = 0.08f;
+  ps.mUseLargeIslandSplitter = true;
+  ps.mCheckActiveEdges = true;
+  /* Persistent world: sleeping eliminates micro-drift on resting stacks. */
+  ps.mAllowSleeping = (st.allow_sleeping != 0);
+  ps.mTimeBeforeSleep = (st.time_before_sleep > 0.0f) ? st.time_before_sleep : 0.35f;
+  ps.mPointVelocitySleepThreshold = (st.sleep_threshold > 0.0f) ? st.sleep_threshold : 0.03f;
+  ps.mMinVelocityForRestitution = 1.0f;
+  /* Tight 2 mm penetration slop prevents both visible sinking and Baumgarte chatter. */
+  ps.mPenetrationSlop = (st.penetration_slop > 0.0f) ? st.penetration_slop : 0.002f;
+  ps.mSpeculativeContactDistance = has_kinematic ? 0.03f : 0.01f;
+  ps.mMaxPenetrationDistance = 0.05f;
+  ps.mLinearCastThreshold = 0.75f;
   ps.mBaumgarte = 0.2f;
   physics.SetPhysicsSettings(ps);
 }
 
-/** Keep the BodyID (contacts / sleep) but replace the collision shape when size changes. */
+/** Keep the BodyID (contacts / sleep) and ONLY touch Jolt when a property actually changed. */
 static void refresh_existing_body(PhysicsSystem &physics,
                                   const JoltStepSettings &st,
                                   const JoltBodyDesc &b,
                                   const BodyID id,
-                                  bool shape_changed)
+                                  bool shape_changed,
+                                  BodyPropCache &cache)
 {
   BodyInterface &bi = physics.GetBodyInterface();
   if (shape_changed) {
@@ -882,42 +957,65 @@ static void refresh_existing_body(PhysicsSystem &physics,
       bi.SetShape(id, shape.GetPtr(), true, EActivation::Activate);
     }
   }
-  bi.SetFriction(id, std::max(b.friction, 0.0f));
-  bi.SetRestitution(id, std::max(b.restitution, 0.0f));
+  const float fric = std::max(b.friction, 0.0f);
+  const float rest = std::max(b.restitution, 0.0f);
+  if (std::fabs(fric - cache.friction) > 1.0e-5f) {
+    bi.SetFriction(id, fric);
+    cache.friction = fric;
+  }
+  if (std::fabs(rest - cache.restitution) > 1.0e-5f) {
+    bi.SetRestitution(id, rest);
+    cache.restitution = rest;
+  }
   const EMotionType mt = bi.GetMotionType(id);
   if (mt != EMotionType::Static) {
-    const EMotionQuality q = (b.ccd || st.ccd) && mt == EMotionType::Dynamic ?
-                                 EMotionQuality::LinearCast :
-                                 EMotionQuality::Discrete;
-    bi.SetMotionQuality(id, q);
-    if (mt == EMotionType::Dynamic) {
-      bi.SetGravityFactor(id, 1.0f);
+    const int want_ccd = ((b.ccd || st.ccd) && mt == EMotionType::Dynamic) ? 1 : 0;
+    if (want_ccd != cache.ccd) {
+      bi.SetMotionQuality(id, want_ccd ? EMotionQuality::LinearCast : EMotionQuality::Discrete);
+      cache.ccd = want_ccd;
     }
-    BodyLockWrite lock(physics.GetBodyLockInterface(), id);
-    if (lock.Succeeded()) {
-      MotionProperties *mp = lock.GetBody().GetMotionProperties();
-      if (mp) {
-        mp->SetLinearDamping(std::max(b.linear_damping, 0.0f));
-        mp->SetAngularDamping(std::max(b.angular_damping, 0.0f));
+    const float ld = std::max(b.linear_damping, 0.0f);
+    const float ad = std::max(b.angular_damping, 0.0f);
+    if (std::fabs(ld - cache.linear_damping) > 1.0e-5f ||
+        std::fabs(ad - cache.angular_damping) > 1.0e-5f)
+    {
+      BodyLockWrite lock(physics.GetBodyLockInterface(), id);
+      if (lock.Succeeded()) {
+        MotionProperties *mp = lock.GetBody().GetMotionProperties();
+        if (mp) {
+          mp->SetLinearDamping(ld);
+          mp->SetAngularDamping(ad);
+        }
       }
+      cache.linear_damping = ld;
+      cache.angular_damping = ad;
     }
   }
 }
 
 static bool ensure_world(Engine &eng, int n_bodies)
 {
-  if (eng.physics) {
+  const uint needed = uint(std::max(1, n_bodies));
+  if (eng.physics && needed <= eng.capacity_bodies) {
     return true;
   }
-  const uint max_bodies = uint(std::max(4096, n_bodies * 8));
-  const uint max_pairs = uint(std::max(65536, n_bodies * 32));
-  const uint max_contacts = uint(std::max(20480, n_bodies * 16));
+  if (eng.physics) {
+    eng.clear();
+  }
+  const uint max_bodies = std::clamp(std::max(16384u, needed * 2u), 16384u, 262144u);
+  const uint max_pairs = std::clamp(std::max(131072u, needed * 24u), 131072u, 2097152u);
+  const uint max_contacts = std::clamp(std::max(65536u, needed * 16u), 65536u, 1048576u);
   eng.physics = std::make_unique<PhysicsSystem>();
   eng.physics->Init(max_bodies, 0, max_pairs, max_contacts, eng.bp, eng.obj_vs_bp, eng.obj_vs_obj);
+  eng.capacity_bodies = max_bodies;
   JoltStepSettings dummy{};
-  dummy.velocity_steps = 10;
-  dummy.position_steps = 2;
-  apply_physics_quality(*eng.physics, dummy, false);
+  dummy.velocity_steps = 12;
+  dummy.position_steps = 4;
+  dummy.allow_sleeping = 1;
+  dummy.sleep_threshold = 0.03f;
+  dummy.time_before_sleep = 0.35f;
+  dummy.penetration_slop = 0.002f;
+  apply_physics_quality(*eng.physics, dummy, false, n_bodies);
   return true;
 }
 
@@ -957,6 +1055,7 @@ static void add_constraints(Engine &eng,
 {
   BodyInterface &bi = eng.physics->GetBodyInterface();
   eng.constraint_by_index.assign(size_t(std::max(n_constraints, 0)), Ref<Constraint>());
+  eng.drive_hinge_by_index.assign(size_t(std::max(n_constraints, 0)), Ref<TwoBodyConstraint>());
   eng.vehicle_by_index.assign(size_t(std::max(n_constraints, 0)), Ref<VehicleConstraint>());
   std::unordered_map<std::string, int> seen;
 
@@ -1105,7 +1204,7 @@ static void add_constraints(Engine &eng,
         s.mTwistAxis2 = VB(axis);
         s.mPlaneAxis1 = VA(nrm);
         s.mPlaneAxis2 = VB(nrm);
-        const float swing = d.max_limit > 0.0f ? std::min(d.max_limit, JPH_PI) : 0.5f;
+        const float swing = d.max_limit > 0.0f ? std::min(d.max_limit, JPH_PI) : JPH_PI;
         s.mNormalHalfConeAngle = swing;
         s.mPlaneHalfConeAngle = swing;
         if (has_range(d.min_limit2, d.max_limit2)) {
@@ -1193,7 +1292,17 @@ static void add_constraints(Engine &eng,
         break;
       }
       case JOLT_CONSTRAINT_GEAR: {
+        /* Jolt GearConstraint requires two distinct dynamic bodies (static/world crashes in
+         * SetupVelocityConstraint due to null MotionProperties). */
+        if (ida.IsInvalid() || idb.IsInvalid() || ida == idb ||
+            bi.GetMotionType(ida) != EMotionType::Dynamic ||
+            bi.GetMotionType(idb) != EMotionType::Dynamic)
+        {
+          break;
+        }
         /* Gears turn on world-fixed hinges: A about Axis at Anchor, B about Axis 2 at Anchor 2. */
+        const Vec3 axis_b = safe_axis(d.axis2, axis);
+        const Vec3 nrm_b = perp_axis(axis_b);
         HingeConstraintSettings h1;
         h1.mSpace = EConstraintSpace::WorldSpace;
         h1.mPoint1 = PA(p1);
@@ -1206,25 +1315,39 @@ static void add_constraints(Engine &eng,
         h2.mSpace = EConstraintSpace::WorldSpace;
         h2.mPoint1 = PB(p2);
         h2.mPoint2 = p2;
-        h2.mHingeAxis1 = VB(nrm);
-        h2.mHingeAxis2 = nrm;
-        h2.mNormalAxis1 = VB(axis);
-        h2.mNormalAxis2 = axis;
+        h2.mHingeAxis1 = VB(axis_b);
+        h2.mHingeAxis2 = axis_b;
+        h2.mNormalAxis1 = VB(nrm_b);
+        h2.mNormalAxis2 = nrm_b;
         TwoBodyConstraint *c1 = add_two(h1, d.body_a, -1);
         TwoBodyConstraint *c2 = add_two(h2, d.body_b, -1);
+        if (c1) {
+          apply_motor(c1, JOLT_CONSTRAINT_HINGE, d);
+          eng.drive_hinge_by_index[uint(i)] = c1;
+        }
         GearConstraintSettings g;
         g.mSpace = EConstraintSpace::WorldSpace;
         g.mHingeAxis1 = VA(axis);
-        g.mHingeAxis2 = VB(nrm);
+        g.mHingeAxis2 = VB(axis_b);
         g.mRatio = d.ratio != 0.0f ? d.ratio : 1.0f;
         main = add_two(g, d.body_a, d.body_b);
-        if (main && c1 && c2) {
-          static_cast<GearConstraint *>(main)->SetConstraints(c1, c2);
-        }
+        /* Do NOT call GearConstraint::SetConstraints(c1, c2): Jolt's position-correction term
+         * computes fmod(angle1 + ratio * angle2, 2*pi), which snaps by 180 deg whenever a gear
+         * with a non-integer ratio wraps across +/-pi, and expects (world, body) hinge order.
+         * Without SetConstraints, Jolt solves the exact velocity coupling omega1 + ratio*omega2 = 0
+         * cleanly for any arbitrary float gear ratio. */
         break;
       }
       case JOLT_CONSTRAINT_RACK_AND_PINION: {
+        if (ida.IsInvalid() || idb.IsInvalid() || ida == idb ||
+            bi.GetMotionType(ida) != EMotionType::Dynamic ||
+            bi.GetMotionType(idb) != EMotionType::Dynamic)
+        {
+          break;
+        }
         /* Pinion A turns on a world hinge at Anchor; rack B slides along Axis 2 at Anchor 2. */
+        const Vec3 slide_axis = safe_axis(d.axis2, perp_axis(axis));
+        const Vec3 snrm = perp_axis(slide_axis);
         HingeConstraintSettings h;
         h.mSpace = EConstraintSpace::WorldSpace;
         h.mPoint1 = PA(p1);
@@ -1237,22 +1360,27 @@ static void add_constraints(Engine &eng,
         sl.mSpace = EConstraintSpace::WorldSpace;
         sl.mPoint1 = PB(p2);
         sl.mPoint2 = p2;
-        const Vec3 snrm = perp_axis(nrm);
-        sl.mSliderAxis1 = VB(nrm);
-        sl.mSliderAxis2 = nrm;
+        sl.mSliderAxis1 = VB(slide_axis);
+        sl.mSliderAxis2 = slide_axis;
         sl.mNormalAxis1 = VB(snrm);
         sl.mNormalAxis2 = snrm;
+        if (has_range(d.min_limit, d.max_limit)) {
+          sl.mLimitsMin = d.min_limit;
+          sl.mLimitsMax = d.max_limit;
+        }
         TwoBodyConstraint *ch = add_two(h, d.body_a, -1);
-        TwoBodyConstraint *cs = add_two(sl, d.body_b, -1);
+        add_two(sl, d.body_b, -1);
+        if (ch) {
+          apply_motor(ch, JOLT_CONSTRAINT_HINGE, d);
+          eng.drive_hinge_by_index[uint(i)] = ch;
+        }
         RackAndPinionConstraintSettings rp;
         rp.mSpace = EConstraintSpace::WorldSpace;
         rp.mHingeAxis = VA(axis);
-        rp.mSliderAxis = VB(nrm);
+        rp.mSliderAxis = VB(slide_axis);
         rp.mRatio = d.ratio != 0.0f ? d.ratio : 1.0f;
         main = add_two(rp, d.body_a, d.body_b);
-        if (main && ch && cs) {
-          static_cast<RackAndPinionConstraint *>(main)->SetConstraints(ch, cs);
-        }
+        /* Skip SetConstraints(ch, cs) for the same +/-pi wrap & hinge-order reason as Gear. */
         break;
       }
       case JOLT_CONSTRAINT_PULLEY: {
@@ -1365,6 +1493,12 @@ static void update_constraint_controls(Engine &eng,
         driven = d.motor_state != JOLT_MOTOR_OFF;
       }
     }
+    if (i < int(eng.drive_hinge_by_index.size())) {
+      if (TwoBodyConstraint *dh = eng.drive_hinge_by_index[uint(i)].GetPtr()) {
+        apply_motor(dh, JOLT_CONSTRAINT_HINGE, d);
+        driven = driven || (d.motor_state != JOLT_MOTOR_OFF);
+      }
+    }
     if (VehicleConstraint *vc = eng.vehicle_by_index[uint(i)].GetPtr()) {
       if (WheeledVehicleController *wc = static_cast<WheeledVehicleController *>(
               vc->GetController()))
@@ -1433,6 +1567,17 @@ static BodyID spawn_from_desc(Engine &eng, const JoltStepSettings &st, const Jol
   return id;
 }
 
+static BodyPropCache cache_from_desc(const JoltBodyDesc &b, const JoltStepSettings &st)
+{
+  BodyPropCache c;
+  c.friction = std::max(b.friction, 0.0f);
+  c.restitution = std::max(b.restitution, 0.0f);
+  c.linear_damping = std::max(b.linear_damping, 0.0f);
+  c.angular_damping = std::max(b.angular_damping, 0.0f);
+  c.ccd = ((b.ccd || st.ccd) && b.motion_type == JOLT_MOTION_DYNAMIC) ? 1 : 0;
+  return c;
+}
+
 static bool rebuild(Engine &eng,
                     const JoltStepSettings &st,
                     int n_bodies,
@@ -1442,7 +1587,7 @@ static bool rebuild(Engine &eng,
                     char *error,
                     int error_max)
 {
-  if (eng.physics) {
+  if (eng.physics && uint(std::max(1, n_bodies)) <= eng.capacity_bodies) {
     eng.reset_bodies();
   }
   else {
@@ -1455,13 +1600,14 @@ static bool rebuild(Engine &eng,
       break;
     }
   }
-  apply_physics_quality(*eng.physics, st, has_kinematic);
+  apply_physics_quality(*eng.physics, st, has_kinematic, n_bodies);
   eng.physics->SetGravity(v3(st.gravity));
 
   eng.bodies.resize(uint(n_bodies));
   eng.names.resize(uint(n_bodies));
   eng.shape_fp.resize(uint(n_bodies));
   eng.req_motion.resize(uint(n_bodies));
+  eng.prop_cache.resize(uint(n_bodies));
   for (int i = 0; i < n_bodies; i++) {
     const JoltBodyDesc &b = bodies[i];
     const BodyID id = spawn_from_desc(eng, st, b);
@@ -1475,6 +1621,7 @@ static bool rebuild(Engine &eng,
     eng.names[uint(i)] = key_of(b, i);
     eng.shape_fp[uint(i)] = shape_fp_of(b);
     eng.req_motion[uint(i)] = b.motion_type;
+    eng.prop_cache[uint(i)] = cache_from_desc(b, st);
   }
 
   add_constraints(eng, n_bodies, bodies, n_constraints, constraints);
@@ -1482,6 +1629,7 @@ static bool rebuild(Engine &eng,
   eng.physics->OptimizeBroadPhase();
   eng.n_bodies = n_bodies;
   eng.topology = st.topology_hash;
+  eng.last_scene_time = st.scene_time;
   return true;
 }
 
@@ -1549,10 +1697,18 @@ static bool sync_world(Engine &eng,
                        const JoltBodyDesc *bodies,
                        int n_constraints,
                        const JoltConstraintDesc *constraints,
+                       bool &r_rebuilt,
                        char *error,
                        int error_max)
 {
-  if (!eng.physics) {
+  r_rebuilt = false;
+  const bool bundle_reset =
+      st.force_reset != 0 ||
+      uint(std::max(1, n_bodies)) > eng.capacity_bodies ||
+      (st.step_index == 0 && eng.physics != nullptr) ||
+      (st.step_index > 0 && eng.last_step_index >= 0 && st.step_index != eng.last_step_index + 1);
+  if (!eng.physics || bundle_reset) {
+    r_rebuilt = true;
     return rebuild(eng, st, n_bodies, bodies, n_constraints, constraints, error, error_max);
   }
 
@@ -1563,7 +1719,7 @@ static bool sync_world(Engine &eng,
       break;
     }
   }
-  apply_physics_quality(*eng.physics, st, has_kinematic);
+  apply_physics_quality(*eng.physics, st, has_kinematic, n_bodies);
   eng.physics->SetGravity(v3(st.gravity));
 
   BodyInterface &bi = eng.physics->GetBodyInterface();
@@ -1578,6 +1734,7 @@ static bool sync_world(Engine &eng,
   std::vector<std::string> next_names(static_cast<size_t>(n_bodies));
   std::vector<uint64_t> next_fp(static_cast<size_t>(n_bodies));
   std::vector<int> next_motion(static_cast<size_t>(n_bodies));
+  std::vector<BodyPropCache> next_props(static_cast<size_t>(n_bodies));
   std::vector<int> prev_slot(static_cast<size_t>(n_bodies), -1);
   std::vector<char> spawned(static_cast<size_t>(n_bodies), 0);
   std::vector<char> shape_dirty(static_cast<size_t>(n_bodies), 0);
@@ -1598,6 +1755,8 @@ static bool sync_world(Engine &eng,
     }
     consumed[uint(slot)] = 1;
     next_ids[uint(i)] = id;
+    next_props[uint(i)] = (slot < int(eng.prop_cache.size())) ? eng.prop_cache[uint(slot)] :
+                                                                BodyPropCache{};
     prev_slot[uint(i)] = slot;
     spawned[uint(i)] = 0;
     if (eng.shape_fp[uint(slot)] != next_fp[uint(i)]) {
@@ -1616,8 +1775,6 @@ static bool sync_world(Engine &eng,
     if (it == old_at.end() || consumed[uint(it->second)]) {
       continue;
     }
-    /* Reuse the same BodyID even if size/scale or motion type changed. An unswitchable slot
-     * stays unconsumed, so it is destroyed and a replacement spawned. */
     take_slot(i, it->second);
   }
 
@@ -1637,22 +1794,29 @@ static bool sync_world(Engine &eng,
     }
   }
 
-  if (st.state_from_input) {
-    /* The input is the simulation state. If a dynamic body is not where the last step left
-     * it, the zone was reset, resumed from its cache or edited: start a fresh world from the
-     * input. Deterministic, so a re-run gives the same result as the first run. */
+  /* In legacy non-bundle Simulation Zone mode (step_index < 0), detect full timeline reset /
+   * cache jump only when a majority of dynamic bodies jumped simultaneously. Single-body graph
+   * edits are synced per-body below so warm-starting and sleep of other bodies are preserved! */
+  if (st.state_from_input && st.step_index < 0) {
+    int total_dyn = 0;
+    int jumped_dyn = 0;
     for (int i = 0; i < n_bodies; i++) {
       if (spawned[uint(i)] || switch_motion[uint(i)] ||
           bodies[i].motion_type != JOLT_MOTION_DYNAMIC)
       {
         continue;
       }
+      total_dyn++;
       const int slot = prev_slot[uint(i)];
       if (slot < 0 || slot >= int(eng.has_out.size()) || !eng.has_out[uint(slot)] ||
           pose_differs(bodies[i], eng.out_pos[uint(slot)], eng.out_rot[uint(slot)]))
       {
-        return rebuild(eng, st, n_bodies, bodies, n_constraints, constraints, error, error_max);
+        jumped_dyn++;
       }
+    }
+    if (total_dyn > 0 && jumped_dyn * 2 > total_dyn) {
+      r_rebuilt = true;
+      return rebuild(eng, st, n_bodies, bodies, n_constraints, constraints, error, error_max);
     }
   }
 
@@ -1676,60 +1840,77 @@ static bool sync_world(Engine &eng,
         return false;
       }
       next_ids[uint(i)] = id;
+      next_props[uint(i)] = cache_from_desc(b, st);
       added = true;
       continue;
     }
     const BodyID id = next_ids[uint(i)];
     const EMotionType want = motion_from_int(b.motion_type);
     if (switch_motion[uint(i)]) {
-      /* Same BodyID, so velocity, contacts and constraints carry over (animated → dynamic
-       * hand-off keeps the animation's momentum). */
       bi.SetObjectLayer(id, layer_for(want));
       bi.SetMotionType(id, want, EActivation::Activate);
     }
-    refresh_existing_body(*eng.physics, st, b, id, shape_dirty[uint(i)] != 0);
+    refresh_existing_body(*eng.physics, st, b, id, shape_dirty[uint(i)] != 0, next_props[uint(i)]);
     if (want == EMotionType::Kinematic) {
       Quat q_dst = quat(b.rotation);
       const RVec3 p_dst = rv3(b.position);
       if (b.has_prev) {
-        /* Start the sweep where the graph says the body was last frame. */
         const RVec3 p_prev = rv3(b.prev_position);
         Quat q_prev = quat(b.prev_rotation);
         if (float((bi.GetPosition(id) - p_prev).LengthSq()) > 1.0e-6f ||
             std::fabs(bi.GetRotation(id).Dot(q_prev)) < 0.99999f)
         {
-          bi.SetPositionAndRotation(id, p_prev, q_prev, EActivation::Activate);
+          bi.SetPositionAndRotation(id, p_prev, q_prev, EActivation::DontActivate);
         }
       }
+      const RVec3 p_cur = bi.GetPosition(id);
       const Quat q_cur = bi.GetRotation(id);
       if (q_cur.Dot(q_dst) < 0.0f) {
         q_dst = -q_dst;
       }
-      const float dp2 = float((p_dst - bi.GetPosition(id)).LengthSq());
-      bi.ActivateBody(id);
-      /* Teleport only on a real pop. Always Activate so stacked cubes wake. */
-      if (dp2 > 4.0f || q_cur.Dot(q_dst) < 0.1f) {
+      const float dp2 = float((p_dst - p_cur).LengthSq());
+      const float rot_diff = 1.0f - std::fabs(q_cur.Dot(q_dst));
+      if (dp2 < 1.0e-10f && rot_diff < 1.0e-7f) {
+        /* Stationary kinematic: zero velocity without waking sleeping stacks resting on it. */
+        bi.SetLinearAndAngularVelocity(id, Vec3::sZero(), Vec3::sZero());
+      }
+      else if (dp2 > 4.0f || q_cur.Dot(q_dst) < 0.1f) {
         bi.SetPositionAndRotation(id, p_dst, q_dst, EActivation::Activate);
       }
       else {
+        bi.ActivateBody(id);
         bi.MoveKinematic(id, p_dst, q_dst, kdt);
       }
     }
     else if (want == EMotionType::Static) {
-      bi.SetPositionAndRotationWhenChanged(
-          id, rv3(b.position), quat(b.rotation), EActivation::Activate);
+      /* Only update static transform if it genuinely moved; avoids waking sleeping stacks. */
+      const RVec3 p_dst = rv3(b.position);
+      const Quat q_dst = quat(b.rotation);
+      const RVec3 p_cur = bi.GetPosition(id);
+      const Quat q_cur = bi.GetRotation(id);
+      if (float((p_dst - p_cur).LengthSq()) > 1.0e-8f ||
+          1.0f - std::fabs(q_cur.Dot(q_dst)) > 1.0e-6f)
+      {
+        bi.SetPositionAndRotation(id, p_dst, q_dst, EActivation::Activate);
+      }
     }
     else if (st.state_from_input) {
-      /* Pose matched. A changed velocity is an edit inside the zone (impulse, launch). */
+      /* Per-body graph edit sync (keeps warm-starting and sleep of all other bodies intact). */
       const int slot = prev_slot[uint(i)];
       if (!switch_motion[uint(i)] && slot >= 0 && slot < int(eng.has_out.size()) &&
-          eng.has_out[uint(slot)] &&
-          (vec_differs(b.linear_velocity, eng.out_lv[uint(slot)]) ||
-           vec_differs(b.angular_velocity, eng.out_av[uint(slot)])))
+          eng.has_out[uint(slot)])
       {
-        bi.SetLinearVelocity(id, v3(b.linear_velocity));
-        bi.SetAngularVelocity(id, v3(b.angular_velocity));
-        bi.ActivateBody(id);
+        const bool moved = pose_differs(b, eng.out_pos[uint(slot)], eng.out_rot[uint(slot)]);
+        const bool vel_changed = vec_differs(b.linear_velocity, eng.out_lv[uint(slot)]) ||
+                                 vec_differs(b.angular_velocity, eng.out_av[uint(slot)]);
+        if (moved) {
+          bi.SetPositionAndRotation(id, rv3(b.position), quat(b.rotation), EActivation::Activate);
+        }
+        if (vel_changed || moved) {
+          bi.SetLinearVelocity(id, v3(b.linear_velocity));
+          bi.SetAngularVelocity(id, v3(b.angular_velocity));
+          bi.ActivateBody(id);
+        }
       }
     }
     else if (timeline_reset) {
@@ -1750,12 +1931,11 @@ static bool sync_world(Engine &eng,
   eng.names = std::move(next_names);
   eng.shape_fp = std::move(next_fp);
   eng.req_motion = std::move(next_motion);
+  eng.prop_cache = std::move(next_props);
   eng.n_bodies = n_bodies;
 
   const uint64_t cfp = constraints_fp(n_constraints, constraints);
   if (removed || cfp != eng.constraint_fp || n_constraints != eng.n_constraints) {
-    /* Body indices or constraint settings changed. Bodies stay; only constraints are
-     * re-created, mapped onto the current poses through constraint_ref. */
     eng.clear_constraints_only();
     add_constraints(eng, n_bodies, bodies, n_constraints, constraints);
   }
@@ -1769,11 +1949,18 @@ static bool sync_world(Engine &eng,
   return true;
 }
 
-static void write_states(
-    Engine &eng, int n, const JoltBodyDesc *bodies, JoltBodyState *states, float dt)
+static void write_states(Engine &eng,
+                         int n,
+                         const JoltBodyDesc *bodies,
+                         JoltBodyState *states,
+                         float dt,
+                         int &r_active,
+                         int &r_sleeping)
 {
   BodyInterface &bi = eng.physics->GetBodyInterface();
   const float inv_dt = dt > 1.0e-8f ? (1.0f / dt) : 0.0f;
+  r_active = 0;
+  r_sleeping = 0;
   eng.out_pos.resize(uint(n));
   eng.out_rot.resize(uint(n));
   eng.out_lv.resize(uint(n));
@@ -1789,12 +1976,23 @@ static void write_states(
     states[i].inertia = bodies[i].inertia;
     states[i].linear_acceleration = {0.0f, 0.0f, 0.0f};
     states[i].angular_acceleration = {0.0f, 0.0f, 0.0f};
+    states[i].is_sleeping = 0;
     const EMotionType mt = bi.GetMotionType(id);
     if (mt == EMotionType::Static) {
       states[i].linear_velocity = {0.0f, 0.0f, 0.0f};
       states[i].angular_velocity = {0.0f, 0.0f, 0.0f};
     }
     else {
+      const bool active = bi.IsActive(id);
+      if (mt == EMotionType::Dynamic) {
+        if (active) {
+          r_active++;
+        }
+        else {
+          r_sleeping++;
+          states[i].is_sleeping = 1;
+        }
+      }
       states[i].linear_velocity = jv(bi.GetLinearVelocity(id));
       states[i].angular_velocity = jv(bi.GetAngularVelocity(id));
       if (inv_dt > 0.0f) {
@@ -1875,10 +2073,14 @@ int JOLT_step(const JoltStepSettings *settings,
               JoltBodyState *states,
               int n_constraints,
               const JoltConstraintDesc *constraints,
+              JoltStepStats *stats,
               char *error,
               int error_max)
 {
   ensure_jolt();
+  if (stats) {
+    memset(stats, 0, sizeof(*stats));
+  }
   if (!settings || n_bodies < 0 || (n_bodies > 0 && (!bodies || !states))) {
     if (error && error_max > 0) {
       std::snprintf(error, uint(error_max), "Jolt: invalid arguments");
@@ -1887,8 +2089,13 @@ int JOLT_step(const JoltStepSettings *settings,
   }
   if (settings->dt <= 0.0f) {
     /* First frame of a Simulation Zone (and paused evaluations) use dt = 0: return the input.
-     * Reading the cached world here returned the pose of an earlier run, so a reset
-     * simulation restarted from where the old one ended. */
+     * Invalidate cache when force_reset or step_index == 0 so a fresh run starts clean. */
+    if (settings->force_reset != 0 || settings->step_index == 0) {
+      std::lock_guard<std::mutex> lock(g_mu);
+      if (settings->cache_key && settings->cache_key[0]) {
+        g_engines.erase(settings->cache_key);
+      }
+    }
     for (int i = 0; i < n_bodies; i++) {
       states[i].position = bodies[i].position;
       states[i].rotation = bodies[i].rotation;
@@ -1898,6 +2105,7 @@ int JOLT_step(const JoltStepSettings *settings,
       states[i].inertia = bodies[i].inertia;
       states[i].linear_acceleration = {0.0f, 0.0f, 0.0f};
       states[i].angular_acceleration = {0.0f, 0.0f, 0.0f};
+      states[i].is_sleeping = 0;
     }
     return 1;
   }
@@ -1913,12 +2121,14 @@ int JOLT_step(const JoltStepSettings *settings,
   eng.last_use = ++g_use_counter;
   evict_old_engines(&eng);
 
+  bool rebuilt = false;
   if (!sync_world(eng,
                   *settings,
                   n_bodies,
                   bodies,
                   n_constraints,
                   constraints,
+                  rebuilt,
                   error,
                   error_max))
   {
@@ -1926,12 +2136,23 @@ int JOLT_step(const JoltStepSettings *settings,
     return 0;
   }
 
-  const int steps = std::max(1, settings->collision_steps);
+  /* Enforce <= 1/60s per Jolt substep so 24fps / 30fps frames never drift or tunnel. */
+  const int min_60hz = int(std::ceil(double(settings->dt) * 60.0 - 1.0e-4));
+  const int steps = std::clamp(std::max(settings->collision_steps, min_60hz), 1, 16);
   const float h = settings->dt / float(steps);
   for (int s = 0; s < steps; s++) {
     eng.physics->Update(h, 1, g_temp.get(), g_jobs.get());
   }
 
-  write_states(eng, n_bodies, bodies, states, settings->dt);
+  eng.last_step_index = settings->step_index;
+  int active = 0;
+  int sleeping = 0;
+  write_states(eng, n_bodies, bodies, states, settings->dt, active, sleeping);
+  if (stats) {
+    stats->active_bodies = active;
+    stats->sleeping_bodies = sleeping;
+    stats->substeps_run = steps;
+    stats->world_rebuilt = rebuilt ? 1 : 0;
+  }
   return 1;
 }

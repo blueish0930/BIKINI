@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 #include "BLI_math_matrix.hh"
@@ -69,21 +70,47 @@ static void node_declare(NodeDeclarationBuilder &b)
           "Scene Object with a Volume or Geometry Nodes Pyro modifier to import into GTE");
   b.add_input<decl::Geometry>("Geometry"_ustr)
       .description("Optional direct Geometry input (overrides Object if connected)");
-  b.add_input<decl::Float>("Density Scale"_ustr).default_value(1.0f).min(0.0f).max(100.0f);
-  b.add_input<decl::Float>("Temperature Scale"_ustr).default_value(1.0f).min(0.0f).max(100.0f);
-  b.add_input<decl::Float>("Flame Scale"_ustr).default_value(1.0f).min(0.0f).max(100.0f);
+  b.add_input<decl::Float>("Density Scale"_ustr)
+      .default_value(1.0f)
+      .min(0.0f)
+      .max(100.0f)
+      .description("Multiplier applied to the imported density grid");
+  b.add_input<decl::Float>("Temperature Scale"_ustr)
+      .default_value(1.0f)
+      .min(0.0f)
+      .max(100.0f)
+      .description("Multiplier applied to the imported temperature grid");
+  b.add_input<decl::Float>("Flame Scale"_ustr)
+      .default_value(1.0f)
+      .min(0.0f)
+      .max(100.0f)
+      .description("Multiplier applied to the imported flame grid");
   b.add_input<decl::Bool>("Convert Z-Up to Y-Up"_ustr)
       .default_value(true)
       .description("Rotate Blender Z-up OpenVDB coordinates into GTE Y-up Pyro Light space");
-  b.add_input<decl::Bool>("Apply Transform"_ustr).default_value(true);
-  b.add_input<decl::Int>("Max Resolution"_ustr).default_value(192).min(16).max(512);
-  b.add_input<decl::Float>("Padding"_ustr).default_value(0.05f).min(0.0f).max(0.35f).subtype(
-      PROP_FACTOR);
+  b.add_input<decl::Bool>("Apply Transform"_ustr)
+      .default_value(true)
+      .description("Apply the Object world transform to the imported volume");
+  b.add_input<decl::Int>("Max Resolution"_ustr)
+      .default_value(192)
+      .min(16)
+      .max(512)
+      .description("Maximum voxel resolution along the largest axis of the normalized domain");
+  b.add_input<decl::Float>("Padding"_ustr)
+      .default_value(0.05f)
+      .min(0.0f)
+      .max(0.35f)
+      .subtype(PROP_FACTOR)
+      .description("Normalized margin padding around the volume inside the unit domain");
 
-  b.add_output<decl::Bundle>("Volume"_ustr);
-  b.add_output<decl::Vector>("Bounds Min"_ustr);
-  b.add_output<decl::Vector>("Bounds Max"_ustr);
-  b.add_output<decl::Float>("Voxel Size"_ustr);
+  b.add_output<decl::Bundle>("Volume"_ustr)
+      .description("Output 3D Pyro Volume bundle ready for Pyro Light or simulation nodes");
+  b.add_output<decl::Vector>("Bounds Min"_ustr)
+      .description("Minimum corner of the imported volume world-space bounding box");
+  b.add_output<decl::Vector>("Bounds Max"_ustr)
+      .description("Maximum corner of the imported volume world-space bounding box");
+  b.add_output<decl::Float>("Voxel Size"_ustr)
+      .description("Normalized voxel size in the unit [0..1]^3 volume domain");
 }
 
 static Depsgraph *get_depsgraph_for_context(const Context &context)
@@ -207,6 +234,31 @@ class PyroFromVolumeOperation : public NodeOperation {
 
       const bke::VolumeGridData *ref_g = dg ? dg : (tg ? tg : (flg ? flg : fug));
       if (ref_g != nullptr) {
+        /* Zero-copy GPU sparse brick sharing from Geometry Nodes Pyro (bypasses CPU + OpenVDB). */
+        uint64_t snap_id = 0;
+        if (const auto gsrc = ref_g->gpu_display_source()) {
+          bke::volume_grid::VolumeGpuDisplayDesc gdesc{};
+          if (gsrc->get_desc(gdesc) && gdesc.snapshot_id != 0) {
+            snap_id = gdesc.snapshot_id;
+          }
+        }
+        if (snap_id != 0 && !std::getenv("GN_PYRO_DISABLE_DIRECT_BRICKS")) {
+          out_vol = pyro3d::import_sparse_bricks_3d(snap_id,
+                                                    ob_to_world,
+                                                    convert_z_up,
+                                                    max_res,
+                                                    padding,
+                                                    dens_scale,
+                                                    temp_scale,
+                                                    flame_scale,
+                                                    out_bmin,
+                                                    out_bmax,
+                                                    out_voxel);
+        }
+        if (out_vol) {
+          /* Direct GPU brick pool handoff succeeded; skip OpenVDB materialization & CPU resampling. */
+        }
+        else {
         float3 wmin(1.0e30f), wmax(-1.0e30f);
         float min_vdb_dx = 1.0e30f;
 
@@ -375,6 +427,7 @@ class PyroFromVolumeOperation : public NodeOperation {
           }
 
           out_vol = pyro3d::PyroVolumeDataPtr(vol);
+        }
         }
       }
     }

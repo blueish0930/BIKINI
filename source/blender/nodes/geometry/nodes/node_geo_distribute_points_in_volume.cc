@@ -2,6 +2,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include <cstdlib>
+
 #ifdef WITH_OPENVDB
 #  include <openvdb/openvdb.h>
 #  include <openvdb/tools/Interpolation.h>
@@ -202,8 +204,30 @@ static void node_geo_exec(GeoNodeExecParams params)
 
     for (const int i : IndexRange(BKE_volume_num_grids(volume))) {
       const bke::VolumeGridData *volume_grid = BKE_volume_grid_get(volume, i);
-      if (volume_grid == nullptr) {
+      if (volume_grid == nullptr || volume_grid->grid_type() != VOLUME_GRID_FLOAT) {
         continue;
+      }
+
+      /* Fast path: scatter directly on GPU sparse bricks without triggering CPU OpenVDB readback! */
+      if (std::getenv("GN_PYRO_DISABLE_GPU_SCATTER") == nullptr) {
+        const auto gpu_src = volume_grid->gpu_display_source();
+        if (gpu_src && gpu_src->brick_channel_index() >= 0 && gpu_src->brick_channel_index() < 3) {
+          const int gpu_mode = (mode == GEO_NODE_DISTRIBUTE_POINTS_IN_VOLUME_DENSITY_RANDOM) ? 0 :
+                                                                                               1;
+          const float param_val = (gpu_mode == 0) ? density : threshold;
+          const float sp_arr[3] = {spacing.x, spacing.y, spacing.z};
+          std::vector<float> gpu_pts;
+          if (gpu_src->scatter_points_gpu(
+                  gpu_mode, param_val, sp_arr, seed, 2000000, gpu_pts))
+          {
+            const int64_t n = int64_t(gpu_pts.size() / 3);
+            positions.reserve(positions.size() + n);
+            for (int64_t k = 0; k < n; ++k) {
+              positions.append(float3(gpu_pts[k * 3 + 0], gpu_pts[k * 3 + 1], gpu_pts[k * 3 + 2]));
+            }
+            continue;
+          }
+        }
       }
 
       bke::VolumeTreeAccessToken tree_token;

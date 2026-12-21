@@ -3,8 +3,13 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 #include "infos/compositor_pyro3d_infos.hh"
+#include "gpu_shader_pyro_blocks_lib.glsl"
 
-#ifdef PYRO_VEL_F32
+#if defined(PYRO_MAKE_TILE)
+COMPUTE_SHADER_CREATE_INFO(compositor_pyro3d_hat_tile)
+#elif defined(PYRO_USE_TILE)
+COMPUTE_SHADER_CREATE_INFO(compositor_pyro3d_disturbance_tile)
+#elif defined(PYRO_VEL_F32)
 COMPUTE_SHADER_CREATE_INFO(compositor_pyro3d_disturbance_f32)
 #else
 COMPUTE_SHADER_CREATE_INFO(compositor_pyro3d_disturbance)
@@ -38,6 +43,13 @@ float3 dist_hat3(int3 g, uint s)
   return float3(dist_to_hat(r.x), dist_to_hat(r.y), dist_to_hat(r.z));
 }
 
+#ifdef PYRO_MAKE_TILE
+void main()
+{
+  int3 id = int3(gl_GlobalInvocationID.xyz);
+  imageStore(tile_img, id, float4(dist_hat3(id, 4096u), 0.0f));
+}
+#else
 float3 dist_hash_grad(int3 p, float seed_off)
 {
   uint n = uint(p.x) * 374761393u + uint(p.y) * 668265263u + uint(p.z) * 2147483647u +
@@ -45,18 +57,15 @@ float3 dist_hash_grad(int3 p, float seed_off)
   n = (n ^ (n >> 13u)) * 1274126177u;
   n = n ^ (n >> 16u);
   uint h = n & 15u;
-  float s0 = ((h & 1u) == 0u) ? 1.0f : -1.0f;
-  float s1 = ((h & 2u) == 0u) ? 1.0f : -1.0f;
-  if (h < 4u) {
-    return float3(s0, s1, 0.0f);
-  }
-  if (h < 8u) {
-    return float3(s0, 0.0f, s1);
-  }
-  if (h < 12u) {
-    return float3(0.0f, s0, s1);
-  }
-  return float3((h == 12u) ? 1.0f : -1.0f, (h < 14u) ? 1.0f : -1.0f, 0.0f);
+  /* Signed components of the original 16 gradients, encoded as two bit planes. */
+  uint bit_h = 1u << h;
+  float gx = ((0x1055u & bit_h) != 0u ? 1.0f : 0.0f) -
+             ((0xe0aau & bit_h) != 0u ? 1.0f : 0.0f);
+  float gy = ((0x3503u & bit_h) != 0u ? 1.0f : 0.0f) -
+             ((0xca0cu & bit_h) != 0u ? 1.0f : 0.0f);
+  float gz = ((0x0330u & bit_h) != 0u ? 1.0f : 0.0f) -
+             ((0x0cc0u & bit_h) != 0u ? 1.0f : 0.0f);
+  return float3(gx, gy, gz);
 }
 
 float3 dist_noise_grad(float3 p, float seed_off)
@@ -125,10 +134,15 @@ float3 dist_rot_oct_inv(float3 c)
 
 float3 dist_curl(float3 p, float seed)
 {
+#ifdef PYRO_USE_TILE
+  float3 offset = floor(dist_rand3(int3(int(seed), 1, 7), 3911u) * 32.0f);
+  return texture(curl_tile_tx, (p + offset) / 32.0f).xyz * 1.10f;
+#else
   float3 dPx = dist_noise_grad(p + float3(17.3f, 0.0f, 0.0f), seed + 1.0f);
   float3 dPy = dist_noise_grad(p + float3(0.0f, 43.1f, 0.0f), seed + 7.0f);
   float3 dPz = dist_noise_grad(p + float3(0.0f, 0.0f, 71.7f), seed + 13.0f);
   return float3(dPz.y - dPy.z, dPx.z - dPz.x, dPy.x - dPx.y);
+#endif
 }
 
 float3 dist_rotate_to(float3 v, float3 d, float strength)
@@ -155,6 +169,14 @@ float3 dist_smooth_hat3(float3 p, uint s0, uint s1, float tb)
   float3 f = fract(p);
   float3 u = f * f * (3.0f - 2.0f * f);
 
+#ifdef PYRO_USE_TILE
+  float3 p0 = float3(i) + u + 0.5f;
+  float3 a = floor(dist_rand3(int3(3, 11, 5), s0) * 32.0f);
+  float3 b = floor(dist_rand3(int3(3, 11, 5), s1) * 32.0f);
+  return 1.45f * mix(texture(hat_tile_tx, (p0 + a) / 32.0f).xyz,
+                     texture(hat_tile_tx, (p0 + b) / 32.0f).xyz,
+                     tb);
+#else
   float3 c000 = mix(dist_hat3(i + int3(0, 0, 0), s0), dist_hat3(i + int3(0, 0, 0), s1), tb);
   float3 c100 = mix(dist_hat3(i + int3(1, 0, 0), s0), dist_hat3(i + int3(1, 0, 0), s1), tb);
   float3 c010 = mix(dist_hat3(i + int3(0, 1, 0), s0), dist_hat3(i + int3(0, 1, 0), s1), tb);
@@ -169,11 +191,19 @@ float3 dist_smooth_hat3(float3 p, uint s0, uint s1, float tb)
   float3 cx01 = mix(c001, c101, u.x);
   float3 cx11 = mix(c011, c111, u.x);
   return mix(mix(cx00, cx10, u.y), mix(cx01, cx11, u.y), u.z) * 1.45f;
+#endif
 }
 
 void main()
 {
   int3 texel = int3(gl_GlobalInvocationID.xyz);
+  if (pyro_blocks[0] != 0xffffffffu) {
+    uint brick = gl_WorkGroupID.y * 32u + gl_WorkGroupID.x / 4u;
+    if (brick >= pyro_blocks[0]) {
+      return;
+    }
+    texel = pyro_brick_coord(0, pyro_blocks[4u + brick]);
+  }
   int3 size = imageSize(velocity_img);
   if (any(greaterThanEqual(texel, size))) {
     return;
@@ -186,10 +216,28 @@ void main()
   float dt = disturb_params.w;
 
   float ctrl = 1.0f;
+  float3 edge_normal = float3(0.0f);
   if (control_mode != 0) {
     float cC = texelFetch(control_tx, texel, 0).x;
     /* Smooth density/temperature gate: outer thin wisps receive full tearing power. */
     ctrl = smoothstep(0.003f, 0.14f, cC) * (0.90f + 0.20f * smoothstep(0.14f, 2.0f, cC));
+  }
+  if (control_mode == 3 && ctrl > 1e-4f) {
+    /* Normalized density gradient captures the thin exterior and folds
+     * without injecting grid noise into the bulk or empty air. */
+    float3 delta = float3(0.0f);
+    for (int k = 0; k < 3; k++) {
+      int3 step_axis = int3(0);
+      step_axis[k] = 1;
+      delta[k] = texelFetch(control_tx, min(texel + step_axis, size - 1), 0).x -
+                 texelFetch(control_tx, max(texel - step_axis, int3(0)), 0).x;
+    }
+    float density = max(texelFetch(control_tx, texel, 0).x, 0.0f);
+    float edge = smoothstep(0.06f, 0.85f, length(delta) / (density + 0.035f));
+    edge_normal = delta * inversesqrt(dot(delta, delta) + 1e-7f);
+    float speed_gate = smoothstep(0.015f, 0.32f, length(v));
+    ctrl = smoothstep(0.003f, 0.027f, density) * (0.16f + 0.84f * edge) *
+           (0.54f + 0.76f * speed_gate);
   }
   if (ctrl <= 1e-4f || abs(strength) <= 1e-7f || dt <= 0.0f) {
     imageStore(velocity_img, texel, float4(v, 0.0f));
@@ -226,7 +274,21 @@ void main()
   float eff_strength = strength / (1.0f + 0.025f * abs(strength));
   float amp = eff_strength * ctrl * dt;
 
-  if (rotate_only != 0) {
+  if (control_mode == 3) {
+    /* Bend the interface at two scales. The cross product spins around
+     * the local gradient. The curl component also moves it normally.
+     * Scale the displacement in voxels to keep the forcing bounded. */
+    float3 roll = cross(edge_normal, block0);
+    float3 detail = 0.58f * curl_j + 0.22f * block1 + 0.48f * roll;
+    float kick = min(amp * 0.46f, 2.35f * inv_vres / max(dt, 1e-5f));
+    if (rotate_only != 0) {
+      v = dist_rotate_to(v, detail, min(amp, 0.55f));
+    }
+    else {
+      v += detail * kick;
+    }
+  }
+  else if (rotate_only != 0) {
     v = dist_rotate_to(v, jitter, amp * 0.72f);
     v += curl_divfree * (amp * 0.14f);
   }
@@ -238,3 +300,4 @@ void main()
 
   imageStore(velocity_img, texel, float4(v, 0.0f));
 }
+#endif

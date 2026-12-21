@@ -165,3 +165,44 @@ target_link_libraries(bf_nodes_image_generated bf_nodes_image)
 
 # RNA_prototypes.hh
 add_dependencies(bf_nodes_image bf_rna)
+
+# Optional runtime backend. Keep the portable GTE path for machines without CUDA.
+if(WIN32 AND WITH_VULKAN_BACKEND)
+  set_property(SOURCE nodes/node_image_pyro_volume3d.cc APPEND PROPERTY COMPILE_DEFINITIONS GTE_PYRO_VK)
+endif()
+if(WIN32 AND CUDA_NVCC_EXECUTABLE)
+  set(gte_pool_dir "${EXECUTABLE_OUTPUT_PATH}")
+  if(CMAKE_CONFIGURATION_TYPES)
+    string(APPEND gte_pool_dir "/$<CONFIG>")
+  endif()
+  set(gte_pool_dll "${gte_pool_dir}/gte_pyro_pool.dll")
+  set(gte_pool_src "${CMAKE_CURRENT_SOURCE_DIR}/nodes/pyro_brick_pool.cu")
+  execute_process(COMMAND "${CUDA_NVCC_EXECUTABLE}" --list-gpu-code OUTPUT_VARIABLE gte_pool_codes)
+  string(REGEX MATCHALL "sm_[0-9]+[af]?" gte_pool_code_list "${gte_pool_codes}")
+  set(gte_pool_flags)
+  foreach(arch 75 80 86 89 90 120)
+    if("sm_${arch}" IN_LIST gte_pool_code_list)
+      list(APPEND gte_pool_flags "-gencode=arch=compute_${arch},code=sm_${arch}")
+      if(arch LESS_EQUAL 89)
+        set(gte_pool_ptx_arch ${arch})
+      endif()
+    endif()
+  endforeach()
+  if(DEFINED gte_pool_ptx_arch)
+    list(APPEND gte_pool_flags "-gencode=arch=compute_${gte_pool_ptx_arch},code=compute_${gte_pool_ptx_arch}")
+  endif()
+  add_custom_command(
+    OUTPUT "${gte_pool_dll}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${gte_pool_dir}"
+    COMMAND "${CUDA_NVCC_EXECUTABLE}" --allow-unsupported-compiler -std=c++17 -O3
+            --use_fast_math --threads=0 ${gte_pool_flags} -shared -Xcompiler=/MT
+            "-Xlinker=/IMPLIB:${CMAKE_CURRENT_BINARY_DIR}/gte_pyro_pool.lib"
+            -o "${gte_pool_dll}" "${gte_pool_src}"
+    DEPENDS "${gte_pool_src}" "${CMAKE_CURRENT_SOURCE_DIR}/nodes/pyro_brick_pool.h"
+            "${CMAKE_CURRENT_LIST_FILE}"
+    VERBATIM
+  )
+  add_custom_target(gte_pyro_pool DEPENDS "${gte_pool_dll}")
+  add_dependencies(bf_nodes_image gte_pyro_pool)
+  install(FILES "${gte_pool_dll}" DESTINATION ".")
+endif()

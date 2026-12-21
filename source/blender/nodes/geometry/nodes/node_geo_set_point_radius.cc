@@ -4,6 +4,8 @@
 
 #include "DNA_pointcloud_types.h"
 
+#include "BKE_pointcloud.hh"
+
 #include "GEO_foreach_geometry.hh"
 
 #include "node_geometry_util.hh"
@@ -37,6 +39,15 @@ static void node_geo_exec(GeoNodeExecParams params)
 
   geometry::foreach_real_geometry(geometry_set, [&](GeometrySet &geometry_set) {
     if (PointCloud *pointcloud = geometry_set.get_pointcloud_for_write()) {
+      if (pointcloud->totpoint == 0 && pointcloud->runtime &&
+          pointcloud->runtime->gpu_display_source && selection.is_constant(true) &&
+          !radius.depends_on_input())
+      {
+        const float r = std::max(0.0f, fn::evaluate_constant_field(radius));
+        pointcloud->runtime->gpu_display_source = bke::pointcloud_gpu_source_with_radius(
+            pointcloud->runtime->gpu_display_source, r);
+        return;
+      }
       bke::try_capture_field_on_geometry(pointcloud->attributes_for_write(),
                                          bke::PointCloudFieldContext(*pointcloud),
                                          "radius",

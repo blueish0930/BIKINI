@@ -226,7 +226,8 @@ static void node_geo_exec(GeoNodeExecParams params)
                                                          GeometryComponent::Type::PointCloud,
                                                          GeometryComponent::Type::Curve,
                                                          GeometryComponent::Type::GreasePencil,
-                                                         GeometryComponent::Type::Armature};
+                                                         GeometryComponent::Type::Armature,
+                                                         GeometryComponent::Type::Surface};
 
     geometry::foreach_real_geometry(geometry_set, [&](GeometrySet &geometry_set) {
       for (const GeometryComponent::Type type : types) {

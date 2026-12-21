@@ -10,16 +10,40 @@ namespace ac = blender::geometry::armature_constraints;
 namespace anu = blender::nodes::armature_node_util;
 
 static const EnumPropertyItem channel_items[] = {
-    {int(ac::TransformChannel::Location), "LOCATION", 0, N_("Location"), ""},
-    {int(ac::TransformChannel::Rotation), "ROTATION", 0, N_("Rotation"), ""},
-    {int(ac::TransformChannel::Scale), "SCALE", 0, N_("Scale"), ""},
+    {int(ac::TransformChannel::Location),
+     "LOCATION",
+     0,
+     N_("Location"),
+     N_("Map translation values")},
+    {int(ac::TransformChannel::Rotation),
+     "ROTATION",
+     0,
+     N_("Rotation"),
+     N_("Map Euler rotation values")},
+    {int(ac::TransformChannel::Scale),
+     "SCALE",
+     0,
+     N_("Scale"),
+     N_("Map scale values")},
     {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem mix_items[] = {
-    {int(ac::TransformMixMode::Replace), "REPLACE", 0, N_("Replace"), ""},
-    {int(ac::TransformMixMode::Add), "ADD", 0, N_("Add"), ""},
-    {int(ac::TransformMixMode::Multiply), "MULTIPLY", 0, N_("Multiply"), ""},
+    {int(ac::TransformMixMode::Replace),
+     "REPLACE",
+     0,
+     N_("Replace"),
+     N_("Replace the destination channel with the mapped transform values")},
+    {int(ac::TransformMixMode::Add),
+     "ADD",
+     0,
+     N_("Add"),
+     N_("Add the mapped values to the bone's original transform channel")},
+    {int(ac::TransformMixMode::Multiply),
+     "MULTIPLY",
+     0,
+     N_("Multiply"),
+     N_("Multiply the bone's original transform channel by the mapped values")},
     {0, nullptr, 0, nullptr, nullptr},
 };
 

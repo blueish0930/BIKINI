@@ -12,8 +12,13 @@
 #include "BKE_attribute.hh"
 #include "BKE_geometry_fields.hh"
 #include "BKE_instances.hh"
+#include "BKE_material.hh"
 #include "BKE_mesh.hh"
 #include "BKE_pointcloud.hh"
+
+#ifdef WITH_BULLET
+#  include "RBI_hull_api.h"
+#endif
 
 #include "BLI_array.hh"
 #include "BLI_bounds.hh"
@@ -29,6 +34,7 @@
 #include "GEO_mesh_primitive_uv_sphere.hh"
 
 #include "box_engine_shared.hh"
+#include "node_geo_rbd_world.hh"
 #include "node_geometry_util.hh"
 
 #include <string>
@@ -147,10 +153,10 @@ static void node_declare(NodeDeclarationBuilder &b)
 
   b.add_input<decl::Geometry>("Geometry"_ustr)
       .description("Body geometry: Mesh (→ centered instance), Points, or Instances");
-  b.add_output<decl::Geometry>("Geometry"_ustr)
-      .propagate_all_geometry()
+  b.add_output<decl::Bundle>("World"_ustr)
+      .bundle_type(rbd_bundles::rbd_world_bundle_type())
       .align_with_previous()
-      .description("Original visual geometry + rigid-body attributes");
+      .description("RBD World State Bundle fragment. Combine with Join Bundle → Jolt/Box Solver");
   b.add_output<decl::Geometry>("Collision"_ustr)
       .description("Collision-shape preview. Connect to Viewer");
 
@@ -180,11 +186,6 @@ static void node_declare(NodeDeclarationBuilder &b)
       .default_value(ShapeType::BoundingBox)
       .optional_label()
       .description("Collision shape used by the solver");
-  b.add_input<decl::Menu>("DOFs"_ustr)
-      .static_items(dof_items)
-      .default_value(DOFType::All)
-      .optional_label()
-      .description("Allowed translation/rotation axes");
 
   b.add_input<decl::Geometry>("Proxy"_ustr)
       .description("Compound only: optional collision mesh")
@@ -201,39 +202,58 @@ static void node_declare(NodeDeclarationBuilder &b)
                       int(ShapeType::Capsule),
                       int(ShapeType::Cylinder)});
 
-  b.add_input<decl::Float>("Density"_ustr)
-      .default_value(1.0f)
-      .min(1e-4f)
-      .evaluated_geometry_field()
-      .description("Mass density for Dynamic bodies")
-      .usage_by_menu("Body Type"_ustr, int(BodyType::Dynamic));
-  b.add_input<decl::Float>("Friction"_ustr)
-      .default_value(0.5f)
-      .min(0.0f)
-      .evaluated_geometry_field()
-      .description("Coulomb friction coefficient");
-  b.add_input<decl::Float>("Restitution"_ustr)
-      .default_value(0.0f)
-      .min(0.0f)
-      .max(1.0f)
-      .evaluated_geometry_field()
-      .description("Bounce coefficient (0 = no bounce, 1 = elastic)");
-  b.add_input<decl::Float>("Linear Damping"_ustr)
-      .default_value(0.1f)
-      .min(0.0f)
-      .description("Linear velocity damping");
-  b.add_input<decl::Float>("Angular Damping"_ustr)
-      .default_value(0.25f)
-      .min(0.0f)
-      .description("Higher values stop residual spin so stacks can rest");
-  b.add_input<decl::Float>("Convex Radius"_ustr)
-      .default_value(0.05f)
-      .min(0.0f)
-      .description("Jolt convex radius (rounded edges). 0 = sharp");
-  b.add_input<decl::Bool>("Sensor"_ustr)
-      .default_value(false)
-      .description("Report contacts without resolving them");
-  b.add_input<decl::Bool>("CCD"_ustr).default_value(false).description("LinearCast motion quality");
+  {
+    auto &phys = b.add_panel("Physical"_ustr)
+                    .default_closed(false)
+                    .description("Mass density and surface contact properties");
+    phys.add_input<decl::Float>("Density"_ustr)
+        .default_value(1.0f)
+        .min(1e-4f)
+        .evaluated_geometry_field()
+        .description("Mass density for Dynamic bodies")
+        .usage_by_menu("Body Type"_ustr, int(BodyType::Dynamic));
+    phys.add_input<decl::Float>("Friction"_ustr)
+        .default_value(0.5f)
+        .min(0.0f)
+        .evaluated_geometry_field()
+        .description("Coulomb friction coefficient");
+    phys.add_input<decl::Float>("Restitution"_ustr)
+        .default_value(0.0f)
+        .min(0.0f)
+        .max(1.0f)
+        .evaluated_geometry_field()
+        .description("Bounce coefficient (0 = no bounce, 1 = elastic)");
+  }
+
+  {
+    auto &adv = b.add_panel("Damping & Motion"_ustr)
+                   .default_closed(true)
+                   .description(
+                       "Damping, allowed degrees of freedom, sensor, and CCD settings");
+    adv.add_input<decl::Float>("Linear Damping"_ustr)
+        .default_value(0.02f)
+        .min(0.0f)
+        .description("Linear velocity damping (low values keep falls crisp and natural)");
+    adv.add_input<decl::Float>("Angular Damping"_ustr)
+        .default_value(0.05f)
+        .min(0.0f)
+        .description("Angular velocity damping");
+    adv.add_input<decl::Menu>("DOFs"_ustr)
+        .static_items(dof_items)
+        .default_value(DOFType::All)
+        .optional_label()
+        .description("Allowed translation/rotation axes");
+    adv.add_input<decl::Float>("Convex Radius"_ustr)
+        .default_value(0.005f)
+        .min(0.0f)
+        .description("Jolt convex radius (rounded edges). Small values keep stacked boxes flat");
+    adv.add_input<decl::Bool>("Sensor"_ustr)
+        .default_value(false)
+        .description("Report contacts without resolving them");
+    adv.add_input<decl::Bool>("CCD"_ustr)
+        .default_value(false)
+        .description("LinearCast motion quality for fast-moving bodies");
+  }
 }
 
 static GeometrySet mesh_to_centered_instance(GeometrySet geometry, float3 &r_half_extents)
@@ -502,29 +522,147 @@ static void write_attrs(bke::MutableAttributeAccessor attributes,
   }
 }
 
+#ifdef WITH_BULLET
+static Mesh *hull_mesh_from_bullet(const Span<float3> coords)
+{
+  if (coords.size() < 3) {
+    return nullptr;
+  }
+  plConvexHull hull = plConvexHullCompute((float (*)[3])coords.data(), int(coords.size()));
+  if (!hull) {
+    return nullptr;
+  }
+  const int verts_num = plConvexHullNumVertices(hull);
+  const int faces_num = verts_num <= 2 ? 0 : plConvexHullNumFaces(hull);
+  const int loops_num = verts_num <= 2 ? 0 : plConvexHullNumLoops(hull);
+  const int edges_num = verts_num == 2 ? 1 : verts_num < 2 ? 0 : loops_num / 2;
+  if (verts_num < 3 || faces_num < 1 || loops_num < 3) {
+    plConvexHullDelete(hull);
+    return nullptr;
+  }
+  Mesh *result = BKE_mesh_new_nomain(verts_num, edges_num, faces_num, loops_num);
+  BKE_id_material_eval_ensure_default_slot(&result->id);
+  bke::mesh_smooth_set(*result, false);
+  MutableSpan<float3> dst_positions = result->vert_positions_for_write();
+  for (const int i : IndexRange(verts_num)) {
+    float3 dummy_co;
+    int original_index;
+    plConvexHullGetVertex(hull, i, dummy_co, &original_index);
+    dst_positions[i] = coords.index_range().contains(original_index) ? coords[original_index] :
+                                                                      float3(0.0f);
+  }
+  Array<int> corner_verts(loops_num);
+  Array<int> corner_edges(loops_num);
+  uint edge_index = 0;
+  MutableSpan<int2> edges = result->edges_for_write();
+  for (const int i : IndexRange(loops_num)) {
+    int v_from, v_to;
+    plConvexHullGetLoop(hull, i, &v_from, &v_to);
+    corner_verts[i] = v_from;
+    if (v_from < v_to) {
+      edges[edge_index] = int2(v_from, v_to);
+      const int reverse_index = plConvexHullGetReversedLoopIndex(hull, i);
+      corner_edges[i] = int(edge_index);
+      if (IndexRange(loops_num).contains(reverse_index)) {
+        corner_edges[reverse_index] = int(edge_index);
+      }
+      edge_index++;
+    }
+  }
+  Array<int> loops;
+  int j = 0;
+  MutableSpan<int> face_offsets = result->face_offsets_for_write();
+  MutableSpan<int> mesh_corner_verts = result->corner_verts_for_write();
+  MutableSpan<int> mesh_corner_edges = result->corner_edges_for_write();
+  int dst_corner = 0;
+  for (const int i : IndexRange(faces_num)) {
+    const int len = plConvexHullGetFaceSize(hull, i);
+    loops.reinitialize(len);
+    plConvexHullGetFaceLoops(hull, i, loops.data());
+    face_offsets[i] = j;
+    for (const int k : IndexRange(len)) {
+      mesh_corner_verts[dst_corner] = corner_verts[loops[k]];
+      mesh_corner_edges[dst_corner] = corner_edges[loops[k]];
+      dst_corner++;
+    }
+    j += len;
+  }
+  face_offsets[faces_num] = j;
+  plConvexHullDelete(hull);
+  return result;
+}
+#endif
+
+static Mesh *preview_hull_mesh(const Span<float3> verts, const float3 fallback_half)
+{
+#ifdef WITH_BULLET
+  if (Mesh *hull = hull_mesh_from_bullet(verts)) {
+    return hull;
+  }
+#endif
+  return preview_box_mesh(fallback_half);
+}
+
 static GeometrySet simple_preview(const GeometrySet &geometry, const ShapeType shape, const float3 half)
 {
   GeometrySet preview;
-  auto mesh_for = [&]() -> Mesh * {
+  auto mesh_for = [&](const float3 h) -> Mesh * {
     if (shape == ShapeType::Sphere) {
-      return preview_sphere_mesh(half.x);
+      return preview_sphere_mesh(h.x);
     }
     if (shape == ShapeType::Capsule) {
-      return preview_cylinder_mesh(half.x, math::max(half.y, half.x));
+      return preview_cylinder_mesh(h.x, math::max(h.y, h.x));
     }
     if (shape == ShapeType::Cylinder || shape == ShapeType::TaperedCylinder ||
         shape == ShapeType::TaperedCapsule)
     {
-      return preview_cylinder_mesh(half.x, half.y);
+      return preview_cylinder_mesh(h.x, h.y);
     }
-    return preview_box_mesh(half);
+    return preview_box_mesh(h);
   };
   if (const bke::Instances *src = geometry.get_instances()) {
+    const int n = src->instances_num();
+    if (n == 0) {
+      return preview;
+    }
+    if (ELEM(shape, ShapeType::ConvexHull, ShapeType::TriangleMesh, ShapeType::HeightField)) {
+      const Span<bke::InstanceReference> refs = src->references();
+      const Span<int> src_handles = src->reference_handles();
+      const Span<float4x4> src_tf = src->transforms();
+      std::unique_ptr<bke::Instances> out = std::make_unique<bke::Instances>();
+      Array<int> mapped_handles(refs.size(), -1);
+      for (const int r_i : refs.index_range()) {
+        GeometrySet extracted = box_engine::collision_geometry_from_reference(refs[r_i]);
+        const Mesh *src_mesh = extracted.get_mesh();
+        GeometrySet ref;
+        if (src_mesh && src_mesh->verts_num >= 3) {
+          if (shape == ShapeType::ConvexHull) {
+            ref.replace_mesh(preview_hull_mesh(src_mesh->vert_positions(), half));
+          }
+          else {
+            ref.replace_mesh(BKE_mesh_copy_for_eval(*src_mesh));
+          }
+        }
+        else {
+          ref.replace_mesh(preview_box_mesh(half));
+        }
+        mapped_handles[r_i] = out->add_reference(bke::InstanceReference{std::move(ref)});
+      }
+      out->resize(n);
+      MutableSpan<int> handles = out->reference_handles_for_write();
+      MutableSpan<float4x4> tfs = out->transforms_for_write();
+      for (int i = 0; i < n; i++) {
+        const int r_i = src_handles[i];
+        handles[i] = (r_i >= 0 && r_i < mapped_handles.size()) ? mapped_handles[r_i] : 0;
+        tfs[i] = src_tf[i];
+      }
+      preview.replace_instances(out.release());
+      return preview;
+    }
     std::unique_ptr<bke::Instances> out = std::make_unique<bke::Instances>();
     GeometrySet ref;
-    ref.replace_mesh(mesh_for());
+    ref.replace_mesh(mesh_for(half));
     const int h = out->add_reference(bke::InstanceReference{std::move(ref)});
-    const int n = src->instances_num();
     out->resize(n);
     MutableSpan<int> handles = out->reference_handles_for_write();
     MutableSpan<float4x4> tfs = out->transforms_for_write();
@@ -536,7 +674,30 @@ static GeometrySet simple_preview(const GeometrySet &geometry, const ShapeType s
     preview.replace_instances(out.release());
     return preview;
   }
-  preview.replace_mesh(mesh_for());
+  if (const PointCloud *points = geometry.get_pointcloud()) {
+    if (points->totpoint > 0) {
+      const Span<float3> positions = points->positions();
+      const bke::AttributeAccessor attributes = points->attributes();
+      const VArray<float3> sizes = *attributes.lookup_or_default<float3>(
+          attr::shape_size, bke::AttrDomain::Point, half);
+      std::unique_ptr<bke::Instances> out = std::make_unique<bke::Instances>();
+      out->resize(points->totpoint);
+      MutableSpan<int> handles = out->reference_handles_for_write();
+      MutableSpan<float4x4> tfs = out->transforms_for_write();
+      GeometrySet ref;
+      ref.replace_mesh(mesh_for(float3(1.0f)));
+      const int h = out->add_reference(bke::InstanceReference{std::move(ref)});
+      for (const int i : IndexRange(points->totpoint)) {
+        const float3 s = math::max(sizes[i], float3(1e-5f));
+        handles[i] = h;
+        tfs[i] = math::from_loc_rot_scale<float4x4>(
+            positions[i], math::Quaternion::identity(), s);
+      }
+      preview.replace_instances(out.release());
+      return preview;
+    }
+  }
+  preview.replace_mesh(mesh_for(half));
   return preview;
 }
 
@@ -647,7 +808,10 @@ static void node_geo_exec(GeoNodeExecParams params)
       geometry.replace_pointcloud(pc);
     }
   }
-  params.set_output("Geometry"_ustr, std::move(geometry));
+  if (params.output_is_required("World"_ustr)) {
+    params.set_output("World"_ustr,
+                      rbd_world::make_bodies_world_bundle(params, geometry, "jolt"));
+  }
 }
 
 static void register_jolt_set_rigid_body()

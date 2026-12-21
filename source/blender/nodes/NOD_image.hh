@@ -174,8 +174,7 @@ Vector<int> ntreeImageNodesFrameCookTerminals(const bNodeTree &ntree);
 
 /**
  * Evaluate every ImageNodeTree (GPU Texture Editor) in #bmain.
- * Call after file load so Image Process trees are re-evaluated (runtime GPU/CPU cache is not
- * saved in the blend file).
+ * Only for explicit bulk evaluation. File loading does not schedule live trees.
  */
 void ntreeImageNodesEvaluateAll(Main &bmain, Scene *scene = nullptr, int2 resolution = int2(512, 512));
 

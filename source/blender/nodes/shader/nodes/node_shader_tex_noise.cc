@@ -43,8 +43,12 @@ static void sh_node_tex_noise_declare(NodeDeclarationBuilder &b)
   b.use_custom_socket_order();
   b.allow_any_socket_order();
 
-  b.add_output<decl::Float>("Factor"_ustr, "Fac"_ustr).no_muted_links();
-  b.add_output<decl::Color>("Color"_ustr).no_muted_links();
+  b.add_output<decl::Float>("Factor"_ustr, "Fac"_ustr)
+      .no_muted_links()
+      .description("Fractal Perlin noise value");
+  b.add_output<decl::Color>("Color"_ustr)
+      .no_muted_links()
+      .description("Color with different fractal noise per channel");
 
   b.add_default_layout();
 
@@ -123,7 +127,9 @@ static void sh_node_tex_noise_declare(NodeDeclarationBuilder &b)
       .default_value(0.0f)
       .description("Amount of distortion");
 
-  auto &tiling_panel = b.add_panel("Tiling"_ustr).default_closed(true);
+  auto &tiling_panel = b.add_panel("Tiling"_ustr)
+                             .default_closed(true)
+                             .description("Options for seamlessly tiling noise");
   tiling_panel.add_input<decl::Bool>("Tiling"_ustr)
       .default_value(false)
       .panel_toggle()

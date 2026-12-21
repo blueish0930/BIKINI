@@ -31,6 +31,7 @@
 #include "DNA_pointcloud_types.h"
 
 #include "box_engine_shared.hh"
+#include "node_geo_rbd_world.hh"
 #include "node_geometry_util.hh"
 
 #include <string>
@@ -51,16 +52,18 @@ static void node_declare(NodeDeclarationBuilder &b)
 {
   b.use_custom_socket_order();
   b.allow_any_socket_order();
-  b.add_input<decl::Geometry>("Geometry"_ustr)
-      .description("Simulation state (from Simulation Input)");
-  b.add_output<decl::Geometry>("Geometry"_ustr)
-      .propagate_all_geometry()
+  b.add_input<decl::Bundle>("World"_ustr)
+      .bundle_type(rbd_bundles::rbd_world_bundle_type())
+      .description("RBD World State Bundle from Simulation Input");
+  b.add_output<decl::Bundle>("World"_ustr)
+      .bundle_type(rbd_bundles::rbd_world_bundle_type())
       .align_with_previous()
-      .description("State with animated bodies moved to this frame's pose");
-  b.add_input<decl::Geometry>("Animated"_ustr)
+      .description("World State Bundle with animated bodies updated");
+  b.add_input<decl::Bundle>("Animated World"_ustr)
+      .bundle_type(rbd_bundles::rbd_world_bundle_type())
       .description(
-          "The same tagged bodies, linked from outside the zone so they are evaluated at the "
-          "current frame (keyframes, drivers, constraints, Animated field)");
+          "World Bundle evaluated outside the Simulation Zone at the current frame "
+          "(keyframes, drivers, constraints, Animated field)");
   b.add_input<decl::Bool>("Selection"_ustr)
       .default_value(true)
       .hide_value()
@@ -69,8 +72,8 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_input<decl::Bool>("Body Type"_ustr)
       .default_value(true)
       .description(
-          "Also take body_type from Animated, so switching Static / Kinematic / Dynamic (or the "
-          "Animated field) outside the zone reaches the simulation");
+          "Also take body_type from Animated World, so switching Static / Kinematic / Dynamic "
+          "(or the Animated field) outside the zone reaches the simulation");
 }
 
 struct AnimatedSource {
@@ -242,10 +245,18 @@ static int follow_points(PointCloud &state,
 
 static void node_geo_exec(GeoNodeExecParams params)
 {
-  GeometrySet geometry = params.extract_input<GeometrySet>("Geometry"_ustr);
-  const GeometrySet animated = params.extract_input<GeometrySet>("Animated"_ustr);
+  BundlePtr world_in = params.extract_input<BundlePtr>("World"_ustr);
+  BundlePtr anim_world_in = params.extract_input<BundlePtr>("Animated World"_ustr);
   const fn::Field<bool> selection = params.extract_input<fn::Field<bool>>("Selection"_ustr);
   const bool copy_type = params.extract_input<bool>("Body Type"_ustr);
+
+  rbd_world::RbdWorldExtracted world_ext = rbd_world::extract_rbd_world(world_in.get());
+  GeometrySet geometry = rbd_world::resolve_world_bodies(world_ext, GeometrySet());
+  GeometrySet animated;
+  if (anim_world_in) {
+    rbd_world::RbdWorldExtracted anim_ext = rbd_world::extract_rbd_world(anim_world_in.get());
+    animated = rbd_world::resolve_world_bodies(anim_ext, GeometrySet());
+  }
 
   int bodies = 0;
   int matched = 0;
@@ -262,9 +273,15 @@ static void node_geo_exec(GeoNodeExecParams params)
   if (bodies > 0 && matched == 0) {
     params.error_message_add(
         NodeWarningType::Warning,
-        TIP_("No body of Geometry matches Animated (body_name, or index when names are missing)"));
+        TIP_("No body of World matches Animated World (body_name, or index when names are missing)"));
   }
-  params.set_output("Geometry"_ustr, std::move(geometry));
+  if (params.output_is_required("World"_ustr)) {
+    BundlePtr out_ptr = world_in ? world_in->copy() : Bundle::create();
+    Bundle &w = out_ptr.ensure_mutable_inplace();
+    rbd_world::bundle_set_val<GeometrySet>(w, rbd_world::key_bodies, SOCK_GEOMETRY, geometry);
+    w.ensure_owns_direct_data();
+    params.set_output("World"_ustr, std::move(out_ptr));
+  }
 }
 
 static void register_jolt_follow_animation()

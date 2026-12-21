@@ -80,61 +80,80 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_input<decl::Geometry>("Geometry"_ustr)
       .supported_type({GeometryComponent::Type::Mesh, GeometryComponent::Type::Volume})
       .description("Mesh or SDF volume defining the emitter, sink, or boundary region");
-  b.add_output<decl::Geometry>("Geometry"_ustr).align_with_previous();
-  b.add_output<decl::Bundle>("Boundary"_ustr);
+  b.add_output<decl::Geometry>("Geometry"_ustr)
+      .align_with_previous()
+      .description("Boundary mesh tagged with boundary attributes or rasterized OpenVDB volume");
+  b.add_output<decl::Bundle>("Boundary"_ustr)
+      .description("FLIP Boundary bundle fragment for Join Bundle and FLIP Solver");
 
-  b.add_input<decl::Bool>("Enable"_ustr).default_value(true);
+  b.add_input<decl::Bool>("Enable"_ustr)
+      .default_value(true)
+      .description("Enable this boundary region");
   b.add_input<decl::Menu>("Role"_ustr)
       .static_items(boundary_role_items)
       .default_value(MenuValue(geometry::FlipBoundaryRole::Source))
-      .optional_label();
+      .optional_label()
+      .description("Whether the region acts as a fluid emitter or a drain sink");
   b.add_input<decl::Menu>("Boundary Type"_ustr)
       .static_items(boundary_type_items)
       .default_value(MenuValue(geometry::FlipBoundaryConditionType::Velocity))
       .usage_by_menu("Role"_ustr, int(geometry::FlipBoundaryRole::Source))
-      .optional_label();
+      .optional_label()
+      .description("Grid boundary condition enforced inside the emitter region");
 
   {
-    auto &panel = b.add_panel("Velocity"_ustr).default_closed(false);
+    auto &panel = b.add_panel("Velocity"_ustr)
+                      .default_closed(true)
+                      .description("Target velocity and surface inflow settings for emitter boundaries");
     panel.add_input<decl::Vector>("Velocity"_ustr)
         .default_value(float3(0.0f))
-        .usage_by_menu("Role"_ustr, int(geometry::FlipBoundaryRole::Source));
+        .usage_by_menu("Role"_ustr, int(geometry::FlipBoundaryRole::Source))
+        .description("Constant velocity vector applied inside the emitter region");
     panel.add_input<decl::Bool>("Inherit Geometry Velocity"_ustr)
         .default_value(true)
-        .usage_by_menu("Role"_ustr, int(geometry::FlipBoundaryRole::Source));
+        .usage_by_menu("Role"_ustr, int(geometry::FlipBoundaryRole::Source))
+        .description("Inherit velocity from moving emitter geometry or its velocity attribute");
     panel.add_input<decl::Float>("Geometry Velocity Scale"_ustr)
         .default_value(1.0f)
-        .usage_by_bool("Inherit Geometry Velocity"_ustr, true);
+        .usage_by_bool("Inherit Geometry Velocity"_ustr, true)
+        .description("Multiplier applied to inherited geometry velocity");
     panel.add_input<decl::Float>("Normal Velocity"_ustr)
         .default_value(0.0f)
         .description("Outward speed along grad(SDF) of emitter geometry")
         .usage_by_menu("Role"_ustr, int(geometry::FlipBoundaryRole::Source));
   }
   {
-    auto &panel = b.add_panel("Pressure"_ustr).default_closed(true);
+    auto &panel = b.add_panel("Pressure"_ustr)
+                      .default_closed(true)
+                      .description("Dirichlet pressure boundary settings");
     panel.add_input<decl::Menu>("Pressure Mode"_ustr)
         .static_items(pressure_mode_items)
         .default_value(MenuValue(geometry::FlipPressureBoundaryMode::Uniform))
         .usage_by_menu("Boundary Type"_ustr, int(geometry::FlipBoundaryConditionType::Pressure))
-        .optional_label();
+        .optional_label()
+        .description("Method used to compute target pressure inside the boundary");
     panel.add_input<decl::Float>("Pressure"_ustr)
         .default_value(1000.0f)
         .description("Target Dirichlet pressure in Pa")
         .usage_by_menu("Pressure Mode"_ustr, int(geometry::FlipPressureBoundaryMode::Uniform));
     panel.add_input<decl::Vector>("Waterline Origin"_ustr)
         .default_value(float3(0.0f))
-        .usage_by_menu("Pressure Mode"_ustr, int(geometry::FlipPressureBoundaryMode::Hydrostatic));
+        .usage_by_menu("Pressure Mode"_ustr, int(geometry::FlipPressureBoundaryMode::Hydrostatic))
+        .description("Reference point on the free water surface for hydrostatic depth");
     panel.add_input<decl::Float>("Waterline Offset"_ustr)
         .default_value(0.0f)
         .subtype(PROP_DISTANCE)
-        .usage_by_menu("Pressure Mode"_ustr, int(geometry::FlipPressureBoundaryMode::Hydrostatic));
+        .usage_by_menu("Pressure Mode"_ustr, int(geometry::FlipPressureBoundaryMode::Hydrostatic))
+        .description("Signed height offset added to the waterline reference level");
     panel.add_input<decl::Float>("Density"_ustr)
         .default_value(1000.0f)
         .min(1.0e-3f)
-        .usage_by_menu("Pressure Mode"_ustr, int(geometry::FlipPressureBoundaryMode::Hydrostatic));
+        .usage_by_menu("Pressure Mode"_ustr, int(geometry::FlipPressureBoundaryMode::Hydrostatic))
+        .description("Fluid mass density used to compute hydrostatic pressure");
     panel.add_input<decl::Vector>("Gravity"_ustr)
         .default_value(float3(0.0f, 0.0f, -9.81f))
-        .usage_by_menu("Pressure Mode"_ustr, int(geometry::FlipPressureBoundaryMode::Hydrostatic));
+        .usage_by_menu("Pressure Mode"_ustr, int(geometry::FlipPressureBoundaryMode::Hydrostatic))
+        .description("Gravity vector used to compute hydrostatic pressure depth");
     panel.add_input<decl::Float>("Pressure Band"_ustr)
         .default_value(2.0f)
         .min(0.5f)
@@ -143,9 +162,12 @@ static void node_declare(NodeDeclarationBuilder &b)
         .usage_by_menu("Boundary Type"_ustr, int(geometry::FlipBoundaryConditionType::Pressure));
   }
   {
-    auto &panel = b.add_panel("Volume Bake"_ustr).default_closed(true);
+    auto &panel = b.add_panel("Volume Bake"_ustr)
+                      .default_closed(true)
+                      .description("Immediate OpenVDB rasterization options");
     panel.add_input<decl::Bool>("Bake to Volume"_ustr)
         .default_value(false)
+        .panel_toggle()
         .description(
             "Immediately rasterize to OpenVDB (when off, tags Mesh attributes so Join Geometry "
             "can combine multiple emitters/sinks and FLIP Solver rasterizes at simulation cell "
@@ -154,7 +176,8 @@ static void node_declare(NodeDeclarationBuilder &b)
         .default_value(0.05f)
         .min(1.0e-4f)
         .subtype(PROP_DISTANCE)
-        .usage_by_bool("Bake to Volume"_ustr, true);
+        .usage_by_panel_toggle()
+        .description("Voxel size used when baking the boundary directly to an OpenVDB volume");
   }
 }
 

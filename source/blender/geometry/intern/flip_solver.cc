@@ -33,6 +33,7 @@
 #include "BLI_vector.hh"
 
 #include "BKE_lib_id.hh"
+#include "BKE_pointcloud.hh"
 #include "BKE_volume.hh"
 
 #ifdef WITH_FLIP_CUDA
@@ -1844,10 +1845,10 @@ bool flip_solver_step(const FlipSolverSettings &settings,
       settings, particles, frame_dt, collider, nullptr, nullptr, stats, r_error);
 }
 
-void flip_solver_free_session_caches()
+void flip_solver_free_session_caches(const bool shutting_down)
 {
 #ifdef WITH_FLIP_CUDA
-  cuda::flip_solver_cuda_free_session_caches();
+  cuda::flip_solver_cuda_free_session_caches(shutting_down);
 #endif
 }
 
@@ -2085,6 +2086,166 @@ bool flip_resident_fluid_materialize_volume(const FlipResidentFluidHandle &handl
   r_error = "WITH_FLIP_CUDA is disabled";
   return false;
 #endif
+}
+
+namespace {
+
+class FlipResidentPointCloudDisplaySource final : public bke::PointCloudGpuDisplaySource {
+  std::shared_ptr<const FlipResidentFluidHandle> handle_;
+  float viscosity_ = 0.0f;
+
+#ifdef WITH_FLIP_CUDA
+  static cuda::FlipCudaViewportCamera to_cuda_cam(const bke::PointCloudGpuViewportCamera &cam,
+                                                  const float default_rad,
+                                                  const float viscosity)
+  {
+    cuda::FlipCudaViewportCamera c{};
+    c.w = cam.w;
+    c.h = cam.h;
+    std::memcpy(c.view_mat, cam.view_mat, sizeof(c.view_mat));
+    std::memcpy(c.proj_mat, cam.proj_mat, sizeof(c.proj_mat));
+    std::memcpy(c.inv_proj_mat, cam.inv_proj_mat, sizeof(c.inv_proj_mat));
+    std::memcpy(c.sun_dir_view, cam.sun_dir_view, sizeof(c.sun_dir_view));
+    std::memcpy(c.sun_color, cam.sun_color, sizeof(c.sun_color));
+    std::memcpy(c.ambient_color, cam.ambient_color, sizeof(c.ambient_color));
+    std::memcpy(c.base_color, cam.base_color, sizeof(c.base_color));
+    c.roughness = cam.roughness;
+    c.transmission = cam.transmission;
+    c.ior = cam.ior;
+    c.particle_radius = (cam.particle_radius > 1.0e-5f) ? cam.particle_radius : default_rad;
+    c.viscosity = (cam.viscosity > 0.0f) ? cam.viscosity : viscosity;
+    c.has_material_override = cam.has_material_override ? 1 : 0;
+    c.alpha_is_transmittance = cam.alpha_is_transmittance ? 1 : 0;
+    c.reversed_z = cam.reversed_z ? 1 : 0;
+    c.smooth_surface = cam.smooth_surface ? 1 : 0;
+    return c;
+  }
+#endif
+
+ public:
+  FlipResidentPointCloudDisplaySource(std::shared_ptr<const FlipResidentFluidHandle> handle,
+                                      const float viscosity)
+      : handle_(std::move(handle)), viscosity_(viscosity)
+  {
+  }
+
+  bool get_desc(bke::PointCloudGpuDisplayDesc &r_desc) const override
+  {
+    if (!handle_) {
+      return false;
+    }
+    const FlipResidentFluidInfo info = flip_resident_fluid_get_info(*handle_);
+    r_desc.particle_count = info.particle_count;
+    r_desc.particle_radius = std::max(info.max_particle_radius, info.dx * 0.5f);
+    r_desc.dx = info.dx;
+    r_desc.bounds_min[0] = info.domain_min.x;
+    r_desc.bounds_min[1] = info.domain_min.y;
+    r_desc.bounds_min[2] = info.domain_min.z;
+    r_desc.bounds_max[0] = info.domain_max.x;
+    r_desc.bounds_max[1] = info.domain_max.y;
+    r_desc.bounds_max[2] = info.domain_max.z;
+    r_desc.snapshot_version = info.version;
+    r_desc.has_velocity = info.has_velocity;
+    r_desc.viscosity = viscosity_;
+    return true;
+  }
+
+  bool materialize_particles(bke::PointCloudGpuMaterialized &r_out) const override
+  {
+    if (!handle_) {
+      return false;
+    }
+    FlipParticleData pd;
+    std::string err;
+    if (!flip_resident_fluid_materialize_particles(*handle_, false, pd, err)) {
+      return false;
+    }
+    const FlipResidentFluidInfo info = flip_resident_fluid_get_info(*handle_);
+    r_out.default_radius = std::max(info.max_particle_radius, info.dx * 0.5f);
+    r_out.positions.assign(pd.positions.begin(), pd.positions.end());
+    r_out.velocities.assign(pd.velocities.begin(), pd.velocities.end());
+    r_out.radii.assign(pd.radii.begin(), pd.radii.end());
+    return true;
+  }
+
+  bke::PointCloudGpuInteropOps get_interop_ops() const override
+  {
+    bke::PointCloudGpuInteropOps ops{};
+#ifdef WITH_FLIP_CUDA
+    ops.vk_map_color = cuda::flip_cuda_viewport_vk_map_color;
+    ops.vk_unmap_color = cuda::flip_cuda_viewport_vk_unmap_color;
+    ops.vk_map_depth = cuda::flip_cuda_viewport_vk_map_depth;
+    ops.vk_unmap_depth = cuda::flip_cuda_viewport_vk_unmap_depth;
+    ops.gl_map_image = cuda::flip_cuda_viewport_gl_map_image;
+    ops.gl_unmap_image = cuda::flip_cuda_viewport_gl_unmap_image;
+#endif
+    return ops;
+  }
+
+  bool draw_viewport_vk(const bke::PointCloudGpuViewportCamera &cam,
+                        void *cuda_color,
+                        const uint64_t wait_value,
+                        void *cuda_depth) const override
+  {
+#ifdef WITH_FLIP_CUDA
+    if (!handle_) {
+      return false;
+    }
+    const FlipResidentFluidInfo info = flip_resident_fluid_get_info(*handle_);
+    const float rad = std::max(info.max_particle_radius, info.dx * 0.5f);
+    return cuda::flip_cuda_viewport_draw_vk(
+        *handle_, to_cuda_cam(cam, rad, viscosity_), cuda_color, wait_value, cuda_depth);
+#else
+    UNUSED_VARS(cam, cuda_color, wait_value, cuda_depth);
+    return false;
+#endif
+  }
+
+  bool draw_viewport_gl(const bke::PointCloudGpuViewportCamera &cam,
+                        void *gl_color,
+                        void *gl_depth) const override
+  {
+#ifdef WITH_FLIP_CUDA
+    if (!handle_) {
+      return false;
+    }
+    const FlipResidentFluidInfo info = flip_resident_fluid_get_info(*handle_);
+    const float rad = std::max(info.max_particle_radius, info.dx * 0.5f);
+    return cuda::flip_cuda_viewport_draw_gl(
+        *handle_, to_cuda_cam(cam, rad, viscosity_), gl_color, gl_depth);
+#else
+    UNUSED_VARS(cam, gl_color, gl_depth);
+    return false;
+#endif
+  }
+
+  bool draw_viewport_cpu(const bke::PointCloudGpuViewportCamera &cam,
+                         float *out_rgba) const override
+  {
+#ifdef WITH_FLIP_CUDA
+    if (!handle_) {
+      return false;
+    }
+    const FlipResidentFluidInfo info = flip_resident_fluid_get_info(*handle_);
+    const float rad = std::max(info.max_particle_radius, info.dx * 0.5f);
+    return cuda::flip_cuda_viewport_draw_cpu(
+        *handle_, to_cuda_cam(cam, rad, viscosity_), out_rgba);
+#else
+    UNUSED_VARS(cam, out_rgba);
+    return false;
+#endif
+  }
+};
+
+}  // namespace
+
+std::shared_ptr<const bke::PointCloudGpuDisplaySource> flip_resident_fluid_create_display_source(
+    std::shared_ptr<const FlipResidentFluidHandle> handle, const float viscosity)
+{
+  if (!handle) {
+    return nullptr;
+  }
+  return std::make_shared<FlipResidentPointCloudDisplaySource>(std::move(handle), viscosity);
 }
 
 /** \} */

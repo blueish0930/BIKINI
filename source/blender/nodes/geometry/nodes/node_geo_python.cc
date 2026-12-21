@@ -168,7 +168,10 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description(
           "Input geometry exposed to the script as locals geometry/geo; "
           "script result is written to the output");
-  b.add_output<decl::Geometry>("Geometry"_ustr).propagate_all_geometry().align_with_previous();
+  b.add_output<decl::Geometry>("Geometry"_ustr)
+      .propagate_all_geometry()
+      .align_with_previous()
+      .description("Resulting geometry output after running the Python script");
 }
 
 static void node_layout(ui::Layout &layout, bContext * /*C*/, PointerRNA *ptr)

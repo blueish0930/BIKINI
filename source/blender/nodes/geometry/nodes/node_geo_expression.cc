@@ -586,16 +586,20 @@ static void node_declare(NodeDeclarationBuilder &b)
     b.add_output(socket_type, name, identifier)
         .align_with_previous()
         .propagate_all()
-        .structure_type(StructureType::Dynamic);
+        .structure_type(StructureType::Dynamic)
+        .description("Result evaluated from the corresponding expression");
   }
   b.add_input<decl::Extend>(""_ustr, "__extend__expression_input"_ustr)
       .structure_type(StructureType::Dynamic)
+      .description("Add a new expression output item")
       .custom_draw(socket_items::ui::draw_extend_socket_fn<ExpressionItemsAccessor>());
   b.add_output<decl::Extend>(""_ustr, "__extend__expression_output"_ustr)
       .structure_type(StructureType::Dynamic)
-      .align_with_previous();
+      .align_with_previous()
+      .description("Add a new expression output item");
 
-  auto &inputs_panel = b.add_panel("Inputs"_ustr);
+  auto &inputs_panel = b.add_panel("Inputs"_ustr)
+                           .description("Input sockets exposed as variables in expressions");
   for (const int i : IndexRange(storage.input_items.items_num)) {
     const NodeExpressionInputItem &item = storage.input_items.items[i];
     const eNodeSocketDatatype socket_type = eNodeSocketDatatype(item.socket_type);
@@ -604,12 +608,14 @@ static void node_declare(NodeDeclarationBuilder &b)
     inputs_panel.add_input(socket_type, name, identifier)
         .socket_name_ptr(&tree->id, *ExpressionInputItemsAccessor::item_srna, &item, "name")
         .structure_type(StructureType::Dynamic)
+        .description("Input value exposed to expressions as a variable")
         .custom_draw([i](CustomSocketDrawParams &params) {
           socket_items::ui::draw_item_socket_with_remove<ExpressionInputItemsAccessor>(params, i);
         });
   }
   inputs_panel.add_input<decl::Extend>(""_ustr, "__extend__input"_ustr)
       .structure_type(StructureType::Dynamic)
+      .description("Add a new input variable to the node")
       .custom_draw(socket_items::ui::draw_extend_socket_fn<ExpressionInputItemsAccessor>());
 }
 

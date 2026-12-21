@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 #include "infos/compositor_pyro3d_infos.hh"
+#include "gpu_shader_pyro_blocks_lib.glsl"
 
 #ifdef PYRO_COARSE_SHARED
 COMPUTE_SHADER_CREATE_INFO(compositor_pyro3d_mg_coarse_solve)
@@ -140,6 +141,14 @@ float2 eval_nbr(int3 nbr, int3 size)
 void main()
 {
   int3 gid = int3(gl_GlobalInvocationID.xyz);
+  if (pyro_blocks[0] != 0xffffffffu) {
+    int mode_brick = 1;
+    uint slot = pyro_mg_slot(brick_level, mode_brick);
+    if (slot >= pyro_blocks[0]) {
+      return;
+    }
+    gid = pyro_mg_coord(brick_level, mode_brick, pyro_blocks[4u + slot]);
+  }
   int3 size = imageSize(pressure_img);
   bool zero_init = (rb_phase == 3);
   int eff_phase = zero_init ? 1 : rb_phase;
@@ -223,6 +232,9 @@ void main()
     p_next = mix(pC, p_jac, omega);
   }
 
+  if ((floatBitsToUint(p_next) & 0x7f800000u) == 0x7f800000u) {
+    p_next = 0.0f;
+  }
   imageStore(pressure_img, texel, float4(p_next, 0.0f, 0.0f, 1.0f));
 }
 #endif

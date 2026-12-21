@@ -34,6 +34,7 @@
 #include "GEO_mesh_primitive_uv_sphere.hh"
 
 #include "box_engine_shared.hh"
+#include "node_geo_rbd_world.hh"
 #include "node_geometry_util.hh"
 
 #include <fmt/format.h>
@@ -122,6 +123,9 @@ constexpr StringRefNull density = "density";
 constexpr StringRefNull friction = "friction";
 constexpr StringRefNull restitution = "restitution";
 constexpr StringRefNull radius = "radius";
+constexpr StringRefNull linear_damping = "linear_damping";
+constexpr StringRefNull angular_damping = "angular_damping";
+constexpr StringRefNull ccd = "ccd";
 }  // namespace attr
 
 static void node_declare(NodeDeclarationBuilder &b)
@@ -131,11 +135,10 @@ static void node_declare(NodeDeclarationBuilder &b)
 
   b.add_input<decl::Geometry>("Geometry"_ustr)
       .description("Body geometry: Mesh (→ centered instance), Points, or Instances");
-  b.add_output<decl::Geometry>("Geometry"_ustr)
-      .propagate_all_geometry()
+  b.add_output<decl::Bundle>("World"_ustr)
+      .bundle_type(rbd_bundles::rbd_world_bundle_type())
       .align_with_previous()
-      .description("Original visual geometry + rigid-body attributes (not the collider mesh)");
-
+      .description("RBD World State Bundle fragment. Combine with Join Bundle → Box/Jolt Solver");
   b.add_output<decl::Geometry>("Collision"_ustr)
       .description(
           "Collision-shape preview (matches the solver collider: hull / islands / "
@@ -185,24 +188,46 @@ static void node_declare(NodeDeclarationBuilder &b)
       .usage_by_menu("Shape"_ustr,
                      {int(ShapeType::Box), int(ShapeType::Sphere), int(ShapeType::Capsule)});
 
-  b.add_input<decl::Float>("Density"_ustr)
-      .default_value(1.0f)
-      .min(1e-4f)
-      .evaluated_geometry_field()
-      .description("Mass density for Dynamic bodies only")
-      .usage_by_menu("Body Type"_ustr, int(BodyType::Dynamic));
+  {
+    auto &phys = b.add_panel("Physical"_ustr)
+                    .default_closed(false)
+                    .description("Mass density and surface contact properties");
+    phys.add_input<decl::Float>("Density"_ustr)
+        .default_value(1.0f)
+        .min(1e-4f)
+        .evaluated_geometry_field()
+        .description("Mass density for Dynamic bodies only")
+        .usage_by_menu("Body Type"_ustr, int(BodyType::Dynamic));
 
-  b.add_input<decl::Float>("Friction"_ustr)
-      .default_value(0.4f)
-      .min(0.0f)
-      .evaluated_geometry_field()
-      .description("Coulomb friction coefficient");
-  b.add_input<decl::Float>("Restitution"_ustr)
-      .default_value(0.05f)
-      .min(0.0f)
-      .max(1.0f)
-      .evaluated_geometry_field()
-      .description("Bounce coefficient (0 = no bounce, 1 = elastic)");
+    phys.add_input<decl::Float>("Friction"_ustr)
+        .default_value(0.5f)
+        .min(0.0f)
+        .evaluated_geometry_field()
+        .description("Coulomb friction coefficient");
+    phys.add_input<decl::Float>("Restitution"_ustr)
+        .default_value(0.0f)
+        .min(0.0f)
+        .max(1.0f)
+        .evaluated_geometry_field()
+        .description("Bounce coefficient (0 = no bounce, 1 = elastic)");
+  }
+
+  {
+    auto &adv = b.add_panel("Damping & Motion"_ustr)
+                   .default_closed(true)
+                   .description("Velocity damping and continuous collision detection settings");
+    adv.add_input<decl::Float>("Linear Damping"_ustr)
+        .default_value(0.02f)
+        .min(0.0f)
+        .description("Linear velocity damping");
+    adv.add_input<decl::Float>("Angular Damping"_ustr)
+        .default_value(0.05f)
+        .min(0.0f)
+        .description("Angular velocity damping");
+    adv.add_input<decl::Bool>("CCD"_ustr)
+        .default_value(false)
+        .description("Enable bullet continuous collision detection for fast-moving bodies only");
+  }
 }
 
 static GeometrySet mesh_to_centered_instance(GeometrySet geometry, float3 &r_half_extents)
@@ -272,7 +297,10 @@ static void write_body_attrs(bke::MutableAttributeAccessor attributes,
                              const Field<float> &density_field,
                              const Field<float> &friction_field,
                              const Field<float> &restitution_field,
-                             const float3 mesh_half_extents)
+                             const float3 mesh_half_extents,
+                             const float lin_damp,
+                             const float ang_damp,
+                             const bool ccd)
 {
   if (size <= 0) {
     return;
@@ -332,6 +360,12 @@ static void write_body_attrs(bke::MutableAttributeAccessor attributes,
       attr::restitution, domain);
   bke::SpanAttributeWriter<float> rad_w = attributes.lookup_or_add_for_write_span<float>(
       attr::radius, domain);
+  bke::SpanAttributeWriter<float> ld_w = attributes.lookup_or_add_for_write_span<float>(
+      attr::linear_damping, domain);
+  bke::SpanAttributeWriter<float> ad_w = attributes.lookup_or_add_for_write_span<float>(
+      attr::angular_damping, domain);
+  bke::SpanAttributeWriter<bool> ccd_w = attributes.lookup_or_add_for_write_span<bool>(
+      attr::ccd, domain);
 
   const bool mesh_driven = ELEM(shape_type,
                                 int(ShapeType::BoundingBox),
@@ -367,6 +401,15 @@ static void write_body_attrs(bke::MutableAttributeAccessor attributes,
     if (rad_w) {
       rad_w.span[i] = math::max(half.x, 1e-5f);
     }
+    if (ld_w) {
+      ld_w.span[i] = lin_damp;
+    }
+    if (ad_w) {
+      ad_w.span[i] = ang_damp;
+    }
+    if (ccd_w) {
+      ccd_w.span[i] = ccd;
+    }
   });
 
   if (body_w) {
@@ -389,6 +432,15 @@ static void write_body_attrs(bke::MutableAttributeAccessor attributes,
   }
   if (rad_w) {
     rad_w.finish();
+  }
+  if (ld_w) {
+    ld_w.finish();
+  }
+  if (ad_w) {
+    ad_w.finish();
+  }
+  if (ccd_w) {
+    ccd_w.finish();
   }
 }
 
@@ -701,6 +753,9 @@ static void node_geo_exec(GeoNodeExecParams params)
   const Field<float> density_field = params.extract_input<Field<float>>("Density"_ustr);
   const Field<float> friction = params.extract_input<Field<float>>("Friction"_ustr);
   const Field<float> restitution = params.extract_input<Field<float>>("Restitution"_ustr);
+  const float lin_damp = params.extract_input<float>("Linear Damping"_ustr);
+  const float ang_damp = params.extract_input<float>("Angular Damping"_ustr);
+  const bool ccd = params.extract_input<bool>("CCD"_ustr);
 
   /* Compound: bake one convex-hull source island list onto a sibling Mesh so the solver
    * attaches every island hull to a single body (instances stay visual). */
@@ -764,7 +819,10 @@ static void node_geo_exec(GeoNodeExecParams params)
                      density_field,
                      friction,
                      restitution,
-                     half);
+                     half,
+                     lin_damp,
+                     ang_damp,
+                     ccd);
     {
       const VArray<bool> skip_hull = *instances->attributes().lookup_or_default<bool>(
           box_engine::attr_compound_hull, bke::AttrDomain::Instance, false);
@@ -790,7 +848,10 @@ static void node_geo_exec(GeoNodeExecParams params)
                      density_field,
                      friction,
                      restitution,
-                     mesh_half_extents);
+                     mesh_half_extents,
+                     lin_damp,
+                     ang_damp,
+                     ccd);
     box_engine::ensure_unique_body_names(points->attributes_for_write(),
                                          bke::AttrDomain::Point,
                                          points->totpoint,
@@ -876,7 +937,10 @@ static void node_geo_exec(GeoNodeExecParams params)
     }
   }
 
-  params.set_output("Geometry"_ustr, std::move(geometry));
+  if (params.output_is_required("World"_ustr)) {
+    params.set_output("World"_ustr,
+                      rbd_world::make_bodies_world_bundle(params, geometry, "box"));
+  }
 }
 
 static void register_box_set_rigid_body()

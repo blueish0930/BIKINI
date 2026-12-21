@@ -1280,6 +1280,48 @@ bke::GeometrySet extract_object_geometry_set(const Object &object,
     return geometry;
   }
 
+  /* Fast-path LRU cache for pure Mesh objects (avoids deep-copying + CPU-transforming static
+   * high-poly meshes on every simulation frame). Cleared by image_geometry_cache::clear_all_caches. */
+  const bool can_cache_mesh_obj = geometry.has_mesh() && !geometry.has_instances() &&
+                                  !geometry.has_curves() && !geometry.has_pointcloud() &&
+                                  !geometry.has_volume();
+  image_geometry_cache::GeometryEvalCacheKey obj_cache_key{};
+  if (can_cache_mesh_obj) {
+    const Mesh *src_mesh = geometry.get_mesh();
+    uint64_t h = get_default_hash(eval_ob->id.session_uid,
+                                  src_mesh->verts_num,
+                                  src_mesh->edges_num,
+                                  src_mesh->faces_num,
+                                  src_mesh->corners_num,
+                                  uintptr_t(src_mesh->vert_positions().data()));
+    if (apply_transform) {
+      const float4x4 &mat = eval_ob->object_to_world();
+      for (int c = 0; c < 4; c++) {
+        h = get_default_hash(h, mat[c].x, mat[c].y, mat[c].z, mat[c].w);
+      }
+    }
+    const Span<float3> positions = src_mesh->vert_positions();
+    if (!positions.is_empty()) {
+      const int64_t stride = math::max<int64_t>(1, positions.size() / 64);
+      for (int64_t i = 0; i < positions.size(); i += stride) {
+        const float3 &p = positions[i];
+        h = get_default_hash(h, p.x, p.y, p.z);
+      }
+      const float3 &p_last = positions.last();
+      h = get_default_hash(h, p_last.x, p_last.y, p_last.z);
+    }
+    obj_cache_key.nested_tree_uid = eval_ob->id.session_uid;
+    obj_cache_key.tree_content_hash = 0x4F424A5F47454F55ULL;
+    obj_cache_key.group_input_hash = h;
+    obj_cache_key.scene_deps_hash = (uint64_t(apply_transform) << 1) | uint64_t(realize_instances);
+    obj_cache_key.as_points = false;
+    if (std::optional<bke::GeometrySet> cached = image_geometry_cache::lookup_eval_geometry(
+            obj_cache_key))
+    {
+      return std::move(*cached);
+    }
+  }
+
   /* Materialize GPU Subdivision / BMesh wrappers BEFORE ensure_owns_direct_data() and
    * BKE_mesh_runtime_clear_cache(), otherwise Subsurf modifiers get stripped back to the raw
    * control cage! */
@@ -1313,6 +1355,9 @@ bke::GeometrySet extract_object_geometry_set(const Object &object,
   }
   if (Mesh *mesh = geometry.get_mesh_for_write()) {
     BKE_mesh_runtime_clear_cache(mesh);
+  }
+  if (can_cache_mesh_obj && !geometry.is_empty()) {
+    image_geometry_cache::store_eval_geometry(obj_cache_key, geometry);
   }
   return geometry;
 }

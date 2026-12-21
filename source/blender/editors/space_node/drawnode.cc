@@ -1691,7 +1691,7 @@ static void std_node_socket_draw(
       }
       else {
         ui::Layout *row = &layout->split(ui::Layout::PROPERTY_SPLIT_FACTOR, false);
-        draw_node_socket_name_editable(row, sock, label);
+        draw_node_socket_name_column(row, sock, label);
         row->prop(ptr, "default_value", DEFAULT_FLAGS, "", ICON_NONE);
       }
       break;
@@ -1703,7 +1703,7 @@ static void std_node_socket_draw(
       else {
         /* 0.3 is consistent with image sockets. */
         ui::Layout *row = &layout->split(0.3f, false);
-        draw_node_socket_name_editable(row, sock, label);
+        draw_node_socket_name_column(row, sock, label);
         template_id(row, C, ptr, "default_value", nullptr, "SOUND_OT_open", nullptr);
       }
       break;
@@ -1715,7 +1715,7 @@ static void std_node_socket_draw(
       else {
         /* 0.3 is consistent with image sockets. */
         ui::Layout *row = &layout->split(0.3f, false);
-        draw_node_socket_name_editable(row, sock, label);
+        draw_node_socket_name_column(row, sock, label);
         template_id(row, C, ptr, "default_value", nullptr, "FONT_OT_open", "FONT_OT_unlink");
       }
       break;
@@ -1729,13 +1729,13 @@ static void std_node_socket_draw(
         else {
           /* 0.3 split ratio is inconsistent, but use it here because the "New" button is large. */
           ui::Layout *row = &layout->split(0.3f, false);
-          draw_node_socket_name_editable(row, sock, label);
+          draw_node_socket_name_column(row, sock, label);
           template_id(row, C, ptr, "default_value", "image.new", "image.open", nullptr);
         }
       }
       else if (socket_name_is_editable(sock)) {
         ui::Layout *row = &layout->split(ui::Layout::PROPERTY_SPLIT_FACTOR, false);
-        draw_node_socket_name_editable(row, sock, label);
+        draw_node_socket_name_column(row, sock, label);
         row->prop(ptr, "default_value", DEFAULT_FLAGS, "", ICON_NONE);
       }
       else {
@@ -1750,7 +1750,7 @@ static void std_node_socket_draw(
       else {
         /* 0.3 split ratio is inconsistent, but use it here because the "New" button is large. */
         ui::Layout *row = &layout->split(0.3f, false);
-        draw_node_socket_name_editable(row, sock, label);
+        draw_node_socket_name_column(row, sock, label);
         template_id(row, C, ptr, "default_value", "texture.new", nullptr, nullptr);
       }
 

@@ -139,12 +139,15 @@ Edge Ring ID;
 Dissolve Edges;
 Foreach新增groupID模式
 Rest Rigid Body；
-Developable Surface,Panelization;
 uv unwrap新增bijective，arap；
 几何节点矩阵存储格式改为标准的分量插值；
 新增armature几何数据，object info可直接读取骨架物体；
 完整的骨骼约束，bone capture，bone deform等相关节点64个新节点；
+Flip,Pyro Dynamics System.
+3个new gizmo 节点
 
+GTE：flow，pyro，reaction diffusion， ripple simulation等等
+adjacency相关节点，许多工具类节点等等
 
 着色器：支持全部矩阵类运算，支持读取矩阵属性；
 解除了ev的属性引用数量限制，采用缓冲区来读取更多属性

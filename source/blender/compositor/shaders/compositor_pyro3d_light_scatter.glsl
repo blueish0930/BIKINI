@@ -25,7 +25,7 @@ float4 accum_light_nbr(int3 nbr, int3 size, float D_c, float l_vox)
   {
     return float4(0.0f, 0.0f, 0.0f, D_c);
   }
-  float3 L_n = texelFetch(scatter_tx, nbr, 0).rgb;
+  float3 L_n = imageLoad(scatter_img, nbr).rgb;
   float sig_n = texelFetch(src_tx, nbr, 0).a;
   float D_n = diff_coeff(sig_n, l_vox);
   float D_sum = D_c + D_n;
@@ -36,20 +36,30 @@ float4 accum_light_nbr(int3 nbr, int3 size, float D_c, float l_vox)
 void main()
 {
   int3 texel = int3(gl_GlobalInvocationID.xyz);
+  if (pyro_blocks[0] != 0xffffffffu) {
+    /* Each 128-lane group covers two half-resolution bricks. */
+    int3 lane = int3(gl_LocalInvocationID.xyz);
+    uint brick = gl_WorkGroupID.y * 32u + gl_WorkGroupID.x * 2u + uint(lane.x >> 2);
+    if (brick >= pyro_blocks[0]) {
+      return;
+    }
+    uint word = pyro_blocks[4u + brick];
+    int3 tile = int3(int(word & 1023u), int((word >> 10u) & 1023u), int(word >> 20u));
+    texel = tile * 4 + int3(lane.x & 3, lane.y, lane.z);
+  }
   int3 size = imageSize(scatter_img);
   if (any(greaterThanEqual(texel, size))) {
     return;
   }
 
-  float4 L_cur = texelFetch(scatter_tx, texel, 0);
   if (rb_phase != 0) {
     int parity = (texel.x + texel.y + texel.z) & 1;
     if ((rb_phase == 1 && parity != 0) || (rb_phase == 2 && parity == 0)) {
-      imageStore(scatter_img, texel, L_cur);
       return;
     }
   }
 
+  float4 L_cur = imageLoad(scatter_img, texel);
   float4 src = texelFetch(src_tx, texel, 0);
   float3 emit = src.rgb;
   float sigma_t = src.a;

@@ -473,6 +473,8 @@ set(GLSL_SRC
   shaders/compositor_pyro3d_advect_sl_scalar.glsl
   shaders/compositor_pyro3d_advect_unpack4.glsl
   shaders/compositor_pyro3d_bounds_reduce.glsl
+  shaders/compositor_pyro3d_blocks.glsl
+  shaders/library/gpu_shader_pyro_blocks_lib.glsl
   shaders/compositor_pyro3d_brick_max.glsl
   shaders/compositor_pyro3d_buoyancy.glsl
   shaders/compositor_pyro3d_combustion.glsl

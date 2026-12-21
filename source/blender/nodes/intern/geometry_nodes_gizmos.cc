@@ -37,8 +37,13 @@ namespace blender::nodes::gizmos {
 
 bool is_builtin_gizmo_node(const bNode &node)
 {
-  return ELEM(
-      node.type_legacy, GEO_NODE_GIZMO_LINEAR, GEO_NODE_GIZMO_DIAL, GEO_NODE_GIZMO_TRANSFORM);
+  return ELEM(node.type_legacy,
+              GEO_NODE_GIZMO_LINEAR,
+              GEO_NODE_GIZMO_DIAL,
+              GEO_NODE_GIZMO_TRANSFORM,
+              GEO_NODE_GIZMO_SLIDER,
+              GEO_NODE_GIZMO_TOGGLE,
+              GEO_NODE_GIZMO_JOYSTICK);
 }
 
 /**

@@ -41,6 +41,8 @@
 #include "GPU_batch_utils.hh"
 
 #include "draw_meshlet.hh"
+#include "draw_flip_fluid_viewport.hh"
+#include "draw_pyro_brick_viewport.hh"
 
 #include "eevee_sync.hh"
 #include "eevee_volume_shared.hh"
@@ -66,6 +68,8 @@ class VolumeModule {
   /* Track added/removed volume objects to reset the accumulation history. */
   Set<ObjectKey> previous_objects_;
   Set<ObjectKey> current_objects_;
+  Vector<draw::PyroBrickViewportEntry> brick_volumes_;
+  Vector<draw::FlipFluidViewportEntry> flip_fluids_;
 
   VolumesInfoData &data_;
 
@@ -173,6 +177,17 @@ class VolumeModule {
   void draw_compute(View &main_view, int2 extent);
   /* Final image compositing. */
   void draw_resolve(View &view);
+
+  /* Direct CUDA sparse-brick Pyro raymarch & zero-copy FLIP viewport passes. */
+  void add_brick_volume(draw::PyroBrickViewportEntry entry)
+  {
+    brick_volumes_.append(std::move(entry));
+  }
+  void add_flip_fluid(draw::FlipFluidViewportEntry entry)
+  {
+    flip_fluids_.append(std::move(entry));
+  }
+  void draw_brick_volumes(View &view);
 
   /* Final occupancy after resolve. Used by object volume material evaluation. */
   struct {

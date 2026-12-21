@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 #include "infos/compositor_pyro3d_infos.hh"
+#include "gpu_shader_pyro_blocks_lib.glsl"
 
 COMPUTE_SHADER_CREATE_INFO(compositor_pyro3d_mg_residual)
 
@@ -41,6 +42,14 @@ float2 eval_nbr(int3 nbr, int3 size)
 void main()
 {
   int3 texel = int3(gl_GlobalInvocationID.xyz);
+  if (pyro_blocks[0] != 0xffffffffu) {
+    int mode_brick = 0;
+    uint slot = pyro_mg_slot(brick_level, mode_brick);
+    if (slot >= pyro_blocks[0]) {
+      return;
+    }
+    texel = pyro_mg_coord(brick_level, mode_brick, pyro_blocks[4u + slot]);
+  }
   int3 size = imageSize(residual_img);
   if (any(greaterThanEqual(texel, size))) {
     return;

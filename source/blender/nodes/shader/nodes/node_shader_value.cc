@@ -44,6 +44,7 @@ static void sh_node_value_declare(NodeDeclarationBuilder &b)
   b.add_input<decl::Float>("Value"_ustr)
       .hide_value()
       .optional_label()
+      .description("Input scalar value to pass through when linked")
       .custom_draw([](CustomSocketDrawParams &params) {
         if (input_is_live_linked(params.node)) {
           params.draw_standard(params.layout);
@@ -62,7 +63,10 @@ static void sh_node_value_declare(NodeDeclarationBuilder &b)
           row.prop(&out_ptr, "pin_gizmo", UI_ITEM_NONE, "", ICON_GIZMO);
         }
       });
-  b.add_output<decl::Float>("Value"_ustr).optional_label().align_with_previous();
+  b.add_output<decl::Float>("Value"_ustr)
+      .optional_label()
+      .align_with_previous()
+      .description("Scalar value from the linked input or number field");
 }
 
 static void sh_node_value_update(bNodeTree * /*ntree*/, bNode *node)

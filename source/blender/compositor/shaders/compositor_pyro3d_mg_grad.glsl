@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 #include "infos/compositor_pyro3d_infos.hh"
+#include "gpu_shader_pyro_blocks_lib.glsl"
 
 #ifdef PYRO_VEL_F32
 COMPUTE_SHADER_CREATE_INFO(compositor_pyro3d_mg_grad_f32)
@@ -59,9 +60,27 @@ float fetch_p_bc(int3 nbr, float pC, int3 size, int bmode, int gv, int wmask)
   return texelFetch(pressure_tx, nbr, 0).x;
 }
 
+bool listed_cell(int3 p, int3 size)
+{
+  if (any(lessThan(p, int3(0))) || any(greaterThanEqual(p, size)) || p.y < ground_voxels) {
+    return false;
+  }
+  int3 tile = p / 8;
+  int3 dims = size / 8;
+  return active_flags[(tile.z * dims.y + tile.y) * dims.x + tile.x] != 0u;
+}
+
 void main()
 {
   int3 texel = int3(gl_GlobalInvocationID.xyz);
+  if (pyro_blocks[0] != 0xffffffffu) {
+    int mode_brick = 0;
+    uint brick = gl_WorkGroupID.y * 32u + gl_WorkGroupID.x / (mode_brick == 1 ? 2u : 4u);
+    if (brick >= pyro_blocks[0]) {
+      return;
+    }
+    texel = pyro_brick_coord(mode_brick, pyro_blocks[4u + brick]);
+  }
   int3 size = imageSize(velocity_img);
   if (any(greaterThanEqual(texel, size))) {
     return;
@@ -141,5 +160,44 @@ void main()
     }
   }
 
+  /* Repair only invalid MAC components, retaining the two valid faces.
+   * The half precision output must never store an infinity. */
+  for (int c = 0; c < 3; c++) {
+    if ((floatBitsToUint(v[c]) & 0x7fffffffu) > 0x477fe000u) {
+      v[c] = 0.0f;
+    }
+  }
   imageStore(velocity_img, texel, float4(v, 0.0f));
+
+  /* For a forward divergence, the positive MAC face lives in the
+   * neighbouring cell. Write the exterior face once, including at a
+   * concave brick corner. Omitting it turns a pressure outlet into a wall. */
+  if (pyro_blocks[0] != 0xffffffffu && stencil_dir != 0) {
+    int sign_step = stencil_dir > 0 ? 1 : -1;
+    for (int axis = 0; axis < 3; axis++) {
+      if ((texel[axis] & 7) != (sign_step > 0 ? 7 : 0)) {
+        continue;
+      }
+      int3 outer = texel;
+      outer[axis] += sign_step;
+      if (outer[axis] < 0 || outer[axis] >= size[axis] || outer.y < ground_voxels ||
+          listed_cell(outer, size)) {
+        continue;
+      }
+      int owner = 3;
+      float3 flux = float3(0.0f);
+      for (int j = 0; j < 3; j++) {
+        int3 inner = outer;
+        inner[j] -= sign_step;
+        if (listed_cell(inner, size)) {
+          owner = min(owner, j);
+          float face = float(sign_step) * texelFetch(pressure_tx, inner, 0).x;
+          flux[j] = (floatBitsToUint(face) & 0x7fffffffu) <= 0x477fe000u ? face : 0.0f;
+        }
+      }
+      if (owner == axis) {
+        imageStore(velocity_img, outer, float4(flux, 0.0f));
+      }
+    }
+  }
 }

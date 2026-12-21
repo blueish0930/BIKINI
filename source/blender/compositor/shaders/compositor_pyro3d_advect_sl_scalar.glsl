@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 #include "infos/compositor_pyro3d_infos.hh"
+#include "gpu_shader_pyro_blocks_lib.glsl"
 
 #ifdef PYRO_SCALAR_VEC4
 COMPUTE_SHADER_CREATE_INFO(compositor_pyro3d_advect_sl_vec4)
@@ -85,6 +86,14 @@ float sample_field_bc(float3 p, int bmode, int wmask, int gv, int3 size)
 void main()
 {
   int3 texel = int3(gl_GlobalInvocationID.xyz);
+  if (pyro_blocks[0] != 0xffffffffu) {
+    int mode_brick = 0;
+    uint brick = gl_WorkGroupID.y * 32u + gl_WorkGroupID.x / (mode_brick == 1 ? 2u : 4u);
+    if (brick >= pyro_blocks[0]) {
+      return;
+    }
+    texel = pyro_brick_coord(mode_brick, pyro_blocks[4u + brick]);
+  }
   int3 size = imageSize(out_img);
   if (any(greaterThanEqual(texel, size))) {
     return;
@@ -103,15 +112,17 @@ void main()
   float dt = vel_scale_dt.w;
   float ground_y = (ground_voxels > 0) ? ((float(ground_voxels) + 0.5f) / float(size.y)) : -1.0f;
   float3 p = (float3(texel) + 0.5f) / float3(size);
-  float3 v0 = max(abs(texelFetch(velocity_tx, texel, 0).xyz),
-                  abs(sample_vel_bc(p, boundary_mode, wall_mask, ground_voxels, size)));
+  float3 center_vel = sample_vel_bc(p, boundary_mode, wall_mask, ground_voxels, size);
+  float3 v0 = max(abs(texelFetch(velocity_tx, texel, 0).xyz), abs(center_vel));
 
   float voxel_disp = length(v0 * abs(dt)) / max(inv_vres, 1e-5f);
   int n_sub = clamp(int(ceil(voxel_disp / 1.5f)), 1, 8);
   float h_dt = dt / float(n_sub);
 
   for (int i = 0; i < n_sub; i++) {
-    float3 va = sample_vel_bc(p, boundary_mode, wall_mask, ground_voxels, size) * vel_scale;
+    float3 va = (i == 0 ? center_vel :
+                          sample_vel_bc(p, boundary_mode, wall_mask, ground_voxels, size)) *
+                vel_scale;
     float3 p_mid = p - 0.5f * h_dt * va;
     float3 v_mid = sample_vel_bc(p_mid, boundary_mode, wall_mask, ground_voxels, size) *
                    vel_scale;

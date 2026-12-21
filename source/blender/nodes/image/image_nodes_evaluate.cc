@@ -29,13 +29,18 @@
 #include "BLI_stack.hh"
 #include "BLI_string_utf8.hh"
 #include "BLI_threads.hh"
+#include "BLI_timer.hh"
 #include "BLI_vector.hh"
 
 #include "DNA_ID.h"
+#include "DNA_image_types.h"
+#include "DNA_mesh_types.h"
 #include "DNA_node_types.h"
+#include "DNA_object_types.h"
 #include "DNA_scene_types.h"
 #include "DNA_screen_types.h"
 #include "DNA_space_types.h"
+#include "DNA_text_types.h"
 #include "DNA_windowmanager_types.h"
 
 #include "BKE_anim_data.hh"
@@ -47,16 +52,21 @@
 #include "BKE_global.hh"
 #include "BKE_idprop.hh"
 #include "BKE_image.hh"
+#include "BKE_layer.hh"
+#include "BKE_lib_id.hh"
 #include "BKE_main.hh"
 #include "BKE_main_invariants.hh"
+#include "BKE_mesh.hh"
 #include "BKE_node.hh"
 #include "BKE_node_enum.hh"
 #include "BKE_node_runtime.hh"
 #include "BKE_node_tree_update.hh"
+#include "BKE_object.hh"
 #include "BKE_scene.hh"
 #include "BKE_workspace.hh"
 
 #include "DEG_depsgraph.hh"
+#include "DEG_depsgraph_query.hh"
 #include "DEG_depsgraph_build.hh"
 
 #include "DRW_engine.hh"
@@ -64,6 +74,7 @@
 #include "GPU_context.hh"
 #include "GPU_init_exit.hh"
 #include "GPU_state.hh"
+#include "GPU_compute_batch.hh"
 #include "GPU_texture.hh"
 #include "GPU_texture_pool.hh"
 
@@ -75,6 +86,7 @@
 #include "COM_domain.hh"
 #include "COM_input_descriptor.hh"
 #include "COM_node_group_operation.hh"
+#include "COM_node_operation.hh"
 #include "COM_realize_on_domain_operation.hh"
 #include "COM_result.hh"
 #include "COM_simple_operation.hh"
@@ -237,8 +249,11 @@ ImageProcessDrawViewFn image_process_view3d_fn = nullptr;
 ImageProcessCameraViewRenderGPUFn image_process_camera_view_render_gpu_fn = nullptr;
 ImageProcessOffscreenFreeFn image_process_offscreen_free_fn = nullptr;
 
+static void free_static_frontier_caches();
+
 void image_process_clear_session_caches()
 {
+  free_static_frontier_caches();
   if (compositor::StaticCacheManager *&cache = image_process_persistent_cache_ptr();
       cache != nullptr)
   {
@@ -248,8 +263,10 @@ void image_process_clear_session_caches()
   }
   nodes::node_image_shadertoy_cc::free_session_caches();
   nodes::node_image_wrangle_cc::free_session_caches();
+  free_static_frontier_caches();
   nodes::node_image_fft_cc::free_session_caches();
   nodes::node_image_rasterize_geometry_cc::free_session_caches();
+  nodes::node_image_geo_to_adjacency_cc::free_session_caches();
   nodes::node_image_cache_cc::free_session_caches();
   nodes::node_image_ocean_evaluate_cc::free_session_caches();
   nodes::node_image_write_at_pixel_cc::free_session_caches();
@@ -643,12 +660,16 @@ class ImageNodesContext : public Context {
      * topology rebuild so compositor socket iterators are not stale.
      * Skip during nested TimeShift capture so we never invalidate the outer evaluator's
      * active topology cache on the same thread. */
+    Set<bNodeTree *> visited_trees;
     if (compositor::image_process_timeshift_capture_node_id() == 0) {
-      Set<bNodeTree *> visited_trees;
       this->pin_tree_recursive(node_tree_, visited_trees);
     }
     /* ensure_topology_cache only writes owner_tree for nodes_by_id. Python-added zone
      * nodes can miss that map; pin every ListBase node so pass-through can key caches. */
+    const uint previous_cook_uid = compositor::image_process_cook_tree_session_uid();
+    BLI_SCOPED_DEFER([&]() {
+      compositor::image_process_set_cook_tree_session_uid(previous_cook_uid);
+    });
     compositor::image_process_set_cook_tree_session_uid(node_tree_.id.session_uid);
     for (bNode &node : node_tree_.nodes) {
       if (node.runtime != nullptr) {
@@ -683,7 +704,61 @@ class ImageNodesContext : public Context {
       output_result.set_reference_count(0);
     }
 
-    node_group_operation.evaluate();
+    /* A pure group does not require a CPU fence between independent image outputs.
+     * Reuse the traversal above. Nested writes, readers, captures, linked or unknown
+     * groups still need immediate publication in evaluation order. */
+    Set<StringRef> outputs;
+    const bool batch_outputs = [&]() {
+      if (visited_trees.is_empty()) {
+        return false;
+      }
+      for (const bNodeTree *tree : visited_trees) {
+        for (const bNode &node : tree->nodes) {
+          if (node.is_type("ImageNodeTimeShift"_ustr) || (node.id && GS(node.id->name) == ID_IM)) {
+            return false;
+          }
+          if (node.is_group() &&
+              (!node.id || !visited_trees.contains(reinterpret_cast<bNodeTree *>(node.id))))
+          {
+            return false;
+          }
+          for (const bNodeSocket &input : node.inputs) {
+            if (input.type == SOCK_IMAGE) {
+              return false;
+            }
+          }
+          if (node.is_type("ImageNodeFileOutput"_ustr)) {
+            const bNodeSocket *name = node.input_by_identifier("Name"_ustr);
+            if (tree != &node_tree_ || !name || name->is_directly_linked() ||
+                !outputs.add(name->default_value_typed<bNodeSocketValueString>()->value))
+            {
+              return false;
+            }
+          }
+        }
+      }
+      return true;
+    }();
+    gpu::ComputeBatch *previous = gpu::ComputeBatch::active;
+    const bool profile = compositor::image_process_profile_gpu && eval_log_;
+    auto batch = this->use_gpu() && (profile || (batch_outputs && outputs.size() > 1)) ?
+                     gpu::ComputeBatch::create(profile) : nullptr;
+    if (batch) {
+      batch->allow_readback = batch_outputs && outputs.size() > 1;
+    }
+    {
+      gpu::ComputeBatch::active = batch.get();
+      BLI_SCOPED_DEFER([&]() { gpu::ComputeBatch::active = previous; });
+      node_group_operation.evaluate();
+    }
+    if (batch) {
+      const auto start = nodes::eval_log::Clock::now();
+      batch->finish();
+      if (eval_log_) {
+        auto &logger = eval_log_->get_local_tree_logger(base_compute_context);
+        logger.execution_time += nodes::eval_log::Clock::now() - start;
+      }
+    }
   }
 };
 
@@ -734,132 +809,15 @@ Vector<int2> get_cached_frames_for_tree(const bNodeTree &ntree)
 
 }  // namespace nodes
 
-static bool image_node_is_sim_zone_output(const bNode &node)
-{
-  return node.is_type("ImageNodePyroSimOutput"_ustr) ||
-         node.is_type("ImageNodeFlowSimOutput"_ustr) ||
-         node.is_type("ImageNodeReactionDiffusionOutput"_ustr) ||
-         node.is_type("ImageNodeRippleOutput"_ustr) ||
-         node.is_type("GeometryNodeSimulationOutput"_ustr);
-}
-
-static bool image_group_has_sim_zone(const bNodeTree &ntree, Set<const bNodeTree *> &visited)
-{
-  if (!visited.add(&ntree)) {
-    return false;
-  }
-  ntree.ensure_topology_cache();
-  for (const bNode *node : ntree.all_nodes()) {
-    if (!node || node->is_muted()) {
-      continue;
-    }
-    if (image_node_is_sim_zone_output(*node)) {
-      return true;
-    }
-    if (node->is_group() && node->id && GS(node->id->name) == ID_NT) {
-      const bNodeTree &child = *reinterpret_cast<const bNodeTree *>(node->id);
-      if (child.type == NTREE_IMAGE && image_group_has_sim_zone(child, visited)) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-static bool image_tree_contains_uid(const bNodeTree &ntree,
-                                    const uint target_uid,
-                                    Set<const bNodeTree *> &visited)
-{
-  if (ntree.id.session_uid == target_uid) {
-    return true;
-  }
-  if (!visited.add(&ntree)) {
-    return false;
-  }
-  ntree.ensure_topology_cache();
-  for (const bNode *group : ntree.group_nodes()) {
-    if (!group->is_muted() && group->id && GS(group->id->name) == ID_NT) {
-      const bNodeTree &child = *reinterpret_cast<const bNodeTree *>(group->id);
-      if (child.type == NTREE_IMAGE && image_tree_contains_uid(child, target_uid, visited)) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-static Vector<int> image_active_output_terminals(const bNodeTree &ntree, const bool viewer_only)
-{
-  ntree.ensure_topology_cache();
-  Vector<int> ids;
-  for (const bNode *node : ntree.all_nodes()) {
-    if (!node || node->is_muted()) {
-      continue;
-    }
-    const bool is_viewer = node->is_type("ImageNodeViewer"_ustr) ||
-                           node->is_type("CompositorNodeViewer"_ustr);
-    const bool is_output = node->is_type("ImageNodeFileOutput"_ustr) ||
-                           node->is_type("CompositorNodeOutputFile"_ustr) ||
-                           node->is_type("ImageNodeBakeImage"_ustr);
-    if (is_viewer && (node->flag & NODE_DO_OUTPUT) != 0) {
-      ids.append(node->identifier);
-    }
-    else if (!viewer_only && is_output) {
-      ids.append(node->identifier);
-    }
-  }
-  return ids;
-}
-
-/** True ONLY when at least one unmuted Simulation Zone output is demanded by `terminals`. */
-static bool image_terminals_demand_sim_zone(const bNodeTree &ntree, const Span<int> terminals)
-{
-  if (terminals.is_empty()) {
-    return false;
-  }
-  ntree.ensure_topology_cache();
-  Stack<const bNode *> stack;
-  Set<const bNode *> visited;
-  Set<const bNodeTree *> visited_groups;
-
-  for (const int id : terminals) {
-    if (const bNode *node = ntree.node_by_id(id)) {
-      stack.push(node);
-    }
-  }
-
-  while (!stack.is_empty()) {
-    const bNode *node = stack.pop();
-    if (!node || !visited.add(node) || node->is_muted()) {
-      continue;
-    }
-    if (image_node_is_sim_zone_output(*node)) {
-      return true;
-    }
-    if (node->is_group() && node->id && GS(node->id->name) == ID_NT) {
-      const bNodeTree &group = *reinterpret_cast<const bNodeTree *>(node->id);
-      if (group.type == NTREE_IMAGE && image_group_has_sim_zone(group, visited_groups)) {
-        return true;
-      }
-    }
-    for (const bNodeSocket *input : node->input_sockets()) {
-      if (!input->is_available()) {
-        continue;
-      }
-      for (const bNodeSocket *from : input->logically_linked_sockets()) {
-        stack.push(&from->owner_node());
-      }
-    }
-  }
-  return false;
-}
-
 static bool image_node_is_time_dependent_type(const bNode &node)
 {
   return node.is_type("GeometryNodeSimulationInput"_ustr) ||
          node.is_type("GeometryNodeSimulationOutput"_ustr) ||
          node.is_type("ImageNodePyroSimInput"_ustr) ||
          node.is_type("ImageNodePyroSimOutput"_ustr) ||
+         node.is_type("ImageNodePyroBurstSource"_ustr) ||
+         node.is_type("ImageNodePyroDisturbance"_ustr) ||
+         node.is_type("ImageNodePyroLight"_ustr) ||
          node.is_type("ImageNodeFlowSimInput"_ustr) ||
          node.is_type("ImageNodeFlowSimOutput"_ustr) ||
          node.is_type("ImageNodeReactionDiffusionInput"_ustr) ||
@@ -1024,10 +982,707 @@ bool image_nodes_eval_timeshift_subgraph(Main &bmain,
   return true;
 }
 
+/* -------------------------------------------------------------------- */
+/** \name Automatic Static-Subgraph GPU Frontier Cache
+ *
+ * Memoizes frame-invariant subgraphs feeding into dynamic/simulation nodes across frames.
+ * Any static frontier node whose upstream tree content, resolution, and static object state
+ * are unchanged skips its entire upstream branch in scheduler.cc and serves its cached
+ * GPU-resident textures via zero-copy Result::share_data().
+ * \{ */
+
+struct StaticFrontierOutput {
+  compositor::ResultType type = compositor::ResultType::Color;
+  compositor::ResultPrecision precision = compositor::ResultPrecision::Full;
+  compositor::Domain domain = compositor::Domain::identity();
+  bool is_single_value = false;
+  gpu::Texture *gpu_tex = nullptr;
+  gpu::TextureFormat gpu_fmt = gpu::TextureFormat::SFLOAT_32_32_32_32;
+  alignas(16) uint8_t single_bytes[64] = {};
+
+  void release()
+  {
+    if (gpu_tex) {
+      GPU_texture_free(gpu_tex);
+      gpu_tex = nullptr;
+    }
+  }
+};
+
+struct StaticFrontierKey {
+  uint tree_uid = 0;
+  int32_t node_id = 0;
+
+  uint64_t hash() const
+  {
+    return get_default_hash(tree_uid, node_id);
+  }
+  bool operator==(const StaticFrontierKey &o) const
+  {
+    return tree_uid == o.tree_uid && node_id == o.node_id;
+  }
+};
+
+struct StaticFrontierEntry {
+  uint64_t signature = 0;
+  int2 resolution = int2(0);
+  Map<std::string, StaticFrontierOutput> outputs;
+
+  void release()
+  {
+    for (StaticFrontierOutput &o : outputs.values()) {
+      o.release();
+    }
+    outputs.clear();
+  }
+};
+
+struct StaticFileOutputPublished {
+  uint64_t signature = 0;
+  int2 resolution = int2(0);
+  uint image_uid = 0;
+  std::string image_name;
+};
+
+struct StaticFrontierCacheState {
+  Map<StaticFrontierKey, StaticFrontierEntry> entries;
+  Map<StaticFrontierKey, StaticFileOutputPublished> file_outputs;
+};
+
+static StaticFrontierCacheState &static_frontier_cache()
+{
+  static StaticFrontierCacheState state;
+  return state;
+}
+
+static void free_static_frontier_caches()
+{
+  StaticFrontierCacheState &cache = static_frontier_cache();
+  for (StaticFrontierEntry &entry : cache.entries.values()) {
+    entry.release();
+  }
+  cache.entries.clear();
+  cache.file_outputs.clear();
+}
+
+struct ActiveStaticFrontierPlan {
+  uint tree_uid = 0;
+  uint64_t signature = 0;
+  int2 resolution = int2(0);
+  Main *bmain = nullptr;
+  Set<int32_t> frontier_node_ids;
+  Set<int32_t> hit_node_ids;
+  Set<int32_t> static_file_output_ids;
+  Set<int32_t> hit_file_output_ids;
+};
+
+static thread_local const ActiveStaticFrontierPlan *g_active_static_plan = nullptr;
+
+static bool object_is_potentially_animated(const Object *ob)
+{
+  if (!ob) {
+    return false;
+  }
+  if (BKE_animdata_id_is_animated(&ob->id)) {
+    return true;
+  }
+  if (ob->data && BKE_animdata_id_is_animated(ob->data)) {
+    return true;
+  }
+  if (!BLI_listbase_is_empty(&ob->modifiers) || ob->parent != nullptr ||
+      !BLI_listbase_is_empty(&ob->constraints))
+  {
+    return true;
+  }
+  return false;
+}
+
+static bool image_node_is_intrinsic_dynamic(const bNode &node,
+                                            const bke::bNodeTreeZones *zones,
+                                            const Scene &scene,
+                                            Set<const bNodeTree *> &visited_groups)
+{
+  if (node.is_muted()) {
+    return false;
+  }
+  if (zones && zones->get_zone_by_node(node.identifier) != nullptr) {
+    return true;
+  }
+  if (image_node_is_time_dependent_type(node)) {
+    return true;
+  }
+  if (node.is_type("ImageNodePaint"_ustr) || node.is_type("CompositorNodeImage"_ustr)) {
+    if (node.id && GS(node.id->name) == ID_IM) {
+      const Image *ima = reinterpret_cast<const Image *>(node.id);
+      if (ELEM(ima->source, IMA_SRC_SEQUENCE, IMA_SRC_MOVIE)) {
+        return true;
+      }
+    }
+  }
+  if ((node.is_group() || node.is_type("ImageNodeImportGeo"_ustr) ||
+       node.is_type("ImageNodeImportPoints"_ustr)) &&
+      node.id && GS(node.id->name) == ID_NT)
+  {
+    const bNodeTree &group = *reinterpret_cast<const bNodeTree *>(node.id);
+    if (image_group_needs_frame(group, visited_groups)) {
+      return true;
+    }
+  }
+  if (node.is_type("ImageNodeImportGeo"_ustr)) {
+    /* Collection mode is conservatively treated as dynamic; pure static Object mode is static. */
+    if (node.custom1 == 2 /* Collection */) {
+      return true;
+    }
+    for (const bNodeSocket *s : node.input_sockets()) {
+      if (s && s->is_available() && s->type == SOCK_OBJECT && !s->is_directly_linked() &&
+          s->default_value)
+      {
+        const Object *ob = s->default_value_typed<bNodeSocketValueObject>()->value;
+        if (object_is_potentially_animated(ob)) {
+          return true;
+        }
+      }
+      if (s && s->is_available() && s->type == SOCK_COLLECTION && !s->is_directly_linked() &&
+          s->default_value && s->default_value_typed<bNodeSocketValueCollection>()->value != nullptr)
+      {
+        return true;
+      }
+    }
+  }
+  if (node.is_type("ImageNodePyroFromVolume"_ustr) || node.is_type("ImageNodeRasterizeSetup"_ustr))
+  {
+    for (const bNodeSocket *s : node.input_sockets()) {
+      if (s && s->is_available() && s->type == SOCK_OBJECT && !s->is_directly_linked() &&
+          s->default_value)
+      {
+        const Object *ob = s->default_value_typed<bNodeSocketValueObject>()->value;
+        if (object_is_potentially_animated(ob)) {
+          return true;
+        }
+      }
+    }
+    if (node.is_type("ImageNodeRasterizeSetup"_ustr) && scene.camera &&
+        object_is_potentially_animated(scene.camera))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+static uint64_t compute_static_frontier_signature(const bNodeTree &ntree,
+                                                  const Scene &scene,
+                                                  const int2 resolution)
+{
+  uint64_t h = get_default_hash(ntree.id.session_uid, resolution.x, resolution.y);
+  h = get_default_hash(h, nodes::image_geometry_cache::compute_node_tree_content_hash(ntree));
+  ViewLayer *vl = BKE_view_layer_default_view(&scene);
+  const Depsgraph *depsgraph = vl ? BKE_scene_get_depsgraph(&const_cast<Scene &>(scene), vl) :
+                                    nullptr;
+  for (const bNode *node : ntree.all_nodes()) {
+    if (!node || node->is_muted()) {
+      continue;
+    }
+    h = get_default_hash(h, node->custom3, node->custom4);
+    /* Hash Wrangle Text datablock lines so live script edits invalidate immediately. */
+    if (node->is_type("ImageNodeWrangle"_ustr) && node->id && GS(node->id->name) == ID_TXT) {
+      const Text *txt = reinterpret_cast<const Text *>(node->id);
+      int line_idx = 0;
+      for (const TextLine &tl : txt->lines) {
+        if (tl.line) {
+          h = get_default_hash(h, line_idx, StringRef(tl.line));
+        }
+        line_idx++;
+      }
+    }
+    /* Hash referenced Image datablock dimensions/buffer pointer so repaints invalidate. */
+    if (node->id && GS(node->id->name) == ID_IM) {
+      const Image *ima = reinterpret_cast<const Image *>(node->id);
+      h = get_default_hash(h, ima->id.session_uid, ima->source, ima->flag);
+    }
+    /* Hash static Object transforms + mesh pointer/counts so moving/editing objects invalidates. */
+    for (const bNodeSocket *s : node->input_sockets()) {
+      if (s && s->is_available() && s->type == SOCK_OBJECT && !s->is_directly_linked() &&
+          s->default_value)
+      {
+        const Object *ob = s->default_value_typed<bNodeSocketValueObject>()->value;
+        if (ob) {
+          const Object *eval_ob = depsgraph ? DEG_get_evaluated(depsgraph, ob) : ob;
+          if (!eval_ob) {
+            eval_ob = ob;
+          }
+          h = get_default_hash(h, eval_ob->id.session_uid);
+          const float4x4 &mat = eval_ob->object_to_world();
+          for (int c = 0; c < 4; c++) {
+            h = get_default_hash(h, mat[c].x, mat[c].y, mat[c].z, mat[c].w);
+          }
+          if (eval_ob->type == OB_MESH) {
+            const Mesh *m = BKE_object_get_evaluated_mesh(eval_ob);
+            if (!m) {
+              m = BKE_object_get_original_mesh(const_cast<Object *>(eval_ob));
+            }
+            if (m) {
+              h = get_default_hash(h,
+                                   m->verts_num,
+                                   m->edges_num,
+                                   m->faces_num,
+                                   m->corners_num,
+                                   uintptr_t(m->vert_positions().data()));
+            }
+          }
+        }
+      }
+    }
+  }
+  return h;
+}
+
+static bool is_terminal_node_type(const bNode &node)
+{
+  return node.is_type("ImageNodeViewer"_ustr) || node.is_type("CompositorNodeViewer"_ustr) ||
+         node.is_type("ImageNodeFileOutput"_ustr) || node.is_type("CompositorNodeOutputFile"_ustr) ||
+         node.is_type("ImageNodeBakeImage"_ustr);
+}
+
+static bool is_cacheable_frontier_node(const bNode &node)
+{
+  if (node.is_muted() || node.is_reroute() || node.is_frame() || node.is_group_input() ||
+      node.is_group_output() || is_terminal_node_type(node))
+  {
+    return false;
+  }
+  if (node.is_type("ImageNodeGeoToAdjacency"_ustr) ||
+      node.is_type("ImageNodeRasterizeGeometry"_ustr) ||
+      node.is_type("ImageNodeImportGeo"_ustr) || node.is_type("ImageNodeImportPoints"_ustr) ||
+      node.is_type("ImageNodeCache"_ustr))
+  {
+    /* Already have dedicated zero-copy / geometry caches or output Bundles/Geometry. */
+    return false;
+  }
+  for (const bNodeSocket *out : node.output_sockets()) {
+    if (!out || !out->is_available() || !out->is_directly_linked()) {
+      continue;
+    }
+    if (!ELEM(out->type, SOCK_RGBA, SOCK_FLOAT, SOCK_VECTOR, SOCK_INT, SOCK_BOOLEAN)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool image_exists_with_uid(Main *bmain, const uint image_uid)
+{
+  if (!bmain || image_uid == 0) {
+    return false;
+  }
+  for (Image &ima : bmain->images) {
+    if (ima.id.session_uid == image_uid) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static void build_static_frontier_plan(ActiveStaticFrontierPlan &plan,
+                                       Main &bmain,
+                                       const Scene &scene,
+                                       const bNodeTree &ntree,
+                                       const int2 resolution)
+{
+  plan.tree_uid = ntree.id.session_uid;
+  plan.resolution = resolution;
+  plan.bmain = &bmain;
+  if (BKE_animdata_id_is_animated(&ntree.id) ||
+      compositor::image_process_timeshift_capture_node_id() != 0)
+  {
+    return;
+  }
+
+  ntree.ensure_topology_cache();
+  const Span<const bNode *> topo_nodes = ntree.toposort_left_to_right();
+  const bke::bNodeTreeZones *zones = ntree.zones();
+  Set<const bNodeTree *> visited_groups;
+
+  Set<int32_t> dynamic_ids;
+  bool any_dynamic = false;
+  for (const bNode *node : topo_nodes) {
+    if (!node) {
+      continue;
+    }
+    bool dyn = image_node_is_intrinsic_dynamic(*node, zones, scene, visited_groups);
+    if (!dyn) {
+      for (const bNodeSocket *in : node->input_sockets()) {
+        if (!in || !in->is_available()) {
+          continue;
+        }
+        for (const bNodeSocket *from : in->logically_linked_sockets()) {
+          if (dynamic_ids.contains(from->owner_node().identifier)) {
+            dyn = true;
+            break;
+          }
+        }
+        if (dyn) {
+          break;
+        }
+      }
+    }
+    if (dyn) {
+      dynamic_ids.add(node->identifier);
+      any_dynamic = true;
+    }
+  }
+
+  if (!any_dynamic) {
+    return;
+  }
+
+  plan.signature = compute_static_frontier_signature(ntree, scene, resolution);
+  const StaticFrontierCacheState &cache = static_frontier_cache();
+
+  for (const bNode *node : topo_nodes) {
+    if (!node || node->is_muted() || dynamic_ids.contains(node->identifier)) {
+      continue;
+    }
+    if (node->is_type("ImageNodeFileOutput"_ustr)) {
+      const bNodeSocket *img_in = node->input_by_identifier("Image"_ustr);
+      if (img_in && img_in->is_directly_linked()) {
+        plan.static_file_output_ids.add(node->identifier);
+        const StaticFrontierKey key{plan.tree_uid, node->identifier};
+        if (const StaticFileOutputPublished *pub = cache.file_outputs.lookup_ptr(key)) {
+          if (pub->signature == plan.signature && pub->resolution == plan.resolution &&
+              image_exists_with_uid(&bmain, pub->image_uid))
+          {
+            plan.hit_file_output_ids.add(node->identifier);
+          }
+        }
+      }
+      continue;
+    }
+    if (!is_cacheable_frontier_node(*node)) {
+      continue;
+    }
+    bool feeds_dynamic = false;
+    for (const bNodeSocket *out : node->output_sockets()) {
+      if (!out || !out->is_available()) {
+        continue;
+      }
+      for (const bNodeSocket *to : out->logically_linked_sockets()) {
+        const bNode &to_node = to->owner_node();
+        if (dynamic_ids.contains(to_node.identifier) || is_terminal_node_type(to_node)) {
+          feeds_dynamic = true;
+          break;
+        }
+      }
+      if (feeds_dynamic) {
+        break;
+      }
+    }
+    if (!feeds_dynamic) {
+      continue;
+    }
+    plan.frontier_node_ids.add(node->identifier);
+    const StaticFrontierKey key{plan.tree_uid, node->identifier};
+    if (const StaticFrontierEntry *entry = cache.entries.lookup_ptr(key)) {
+      if (entry->signature == plan.signature && entry->resolution == plan.resolution &&
+          !entry->outputs.is_empty())
+      {
+        plan.hit_node_ids.add(node->identifier);
+      }
+    }
+  }
+}
+
+static bool image_process_static_cache_load(const compositor::Context &context,
+                                            const bNode &node,
+                                            compositor::NodeOperation &operation)
+{
+  const ActiveStaticFrontierPlan *plan = g_active_static_plan;
+  if (!plan || !context.use_gpu() || node.owner_tree().id.session_uid != plan->tree_uid) {
+    return false;
+  }
+  const StaticFrontierKey key{plan->tree_uid, node.identifier};
+  StaticFrontierCacheState &cache = static_frontier_cache();
+
+  if (plan->hit_file_output_ids.contains(node.identifier)) {
+    if (const StaticFileOutputPublished *pub = cache.file_outputs.lookup_ptr(key)) {
+      if (!pub->image_name.empty()) {
+        image_nodes_record_output(pub->image_name.c_str());
+      }
+      return true;
+    }
+    return false;
+  }
+
+  if (!plan->hit_node_ids.contains(node.identifier)) {
+    return false;
+  }
+  const StaticFrontierEntry *entry = cache.entries.lookup_ptr(key);
+  if (!entry || entry->signature != plan->signature || entry->resolution != plan->resolution) {
+    return false;
+  }
+
+  /* Pre-validate every required output socket before mutating any Result. */
+  for (const bNodeSocket *out : node.output_sockets()) {
+    if (!out || !out->is_available() || !operation.has_result(out->identifier)) {
+      continue;
+    }
+    const compositor::Result &res = operation.get_result(out->identifier);
+    if (!res.should_compute()) {
+      continue;
+    }
+    const StaticFrontierOutput *co = entry->outputs.lookup_ptr_as(out->identifier);
+    if (!co || co->type != res.type() || co->precision != res.precision()) {
+      return false;
+    }
+    if (!co->is_single_value) {
+      if (!co->gpu_tex || GPU_texture_format(co->gpu_tex) != res.get_gpu_texture_format()) {
+        return false;
+      }
+    }
+  }
+
+  for (const bNodeSocket *out : node.output_sockets()) {
+    if (!out || !out->is_available() || !operation.has_result(out->identifier)) {
+      continue;
+    }
+    compositor::Result &res = operation.get_result(out->identifier);
+    if (!res.should_compute()) {
+      continue;
+    }
+    const StaticFrontierOutput &co = entry->outputs.lookup_as(out->identifier);
+    if (co.is_single_value) {
+      res.allocate_single_value();
+      switch (co.type) {
+        case compositor::ResultType::Float: {
+          float v = 0.0f;
+          std::memcpy(&v, co.single_bytes, sizeof(v));
+          res.set_single_value(v);
+          break;
+        }
+        case compositor::ResultType::Int: {
+          int v = 0;
+          std::memcpy(&v, co.single_bytes, sizeof(v));
+          res.set_single_value(v);
+          break;
+        }
+        case compositor::ResultType::Bool: {
+          bool v = false;
+          std::memcpy(&v, co.single_bytes, sizeof(v));
+          res.set_single_value(v);
+          break;
+        }
+        case compositor::ResultType::Float2: {
+          float2 v(0.0f);
+          std::memcpy(&v, co.single_bytes, sizeof(v));
+          res.set_single_value(v);
+          break;
+        }
+        case compositor::ResultType::Float3: {
+          float3 v(0.0f);
+          std::memcpy(&v, co.single_bytes, sizeof(v));
+          res.set_single_value(v);
+          break;
+        }
+        case compositor::ResultType::Float4: {
+          float4 v(0.0f);
+          std::memcpy(&v, co.single_bytes, sizeof(v));
+          res.set_single_value(v);
+          break;
+        }
+        case compositor::ResultType::Color: {
+          compositor::Color v(0.0f, 0.0f, 0.0f, 1.0f);
+          std::memcpy(&v, co.single_bytes, sizeof(v));
+          res.set_single_value(v);
+          break;
+        }
+        default:
+          break;
+      }
+    }
+    else {
+      res.share_data(co.gpu_tex, nullptr);
+      res.set_transformation(co.domain.transformation);
+    }
+  }
+  return true;
+}
+
+static void image_process_static_cache_store(const compositor::Context &context,
+                                             const bNode &node,
+                                             compositor::NodeOperation &operation)
+{
+  const ActiveStaticFrontierPlan *plan = g_active_static_plan;
+  if (!plan || !context.use_gpu() || node.owner_tree().id.session_uid != plan->tree_uid) {
+    return;
+  }
+  const StaticFrontierKey key{plan->tree_uid, node.identifier};
+  StaticFrontierCacheState &cache = static_frontier_cache();
+
+  if (plan->static_file_output_ids.contains(node.identifier)) {
+    const Image *ima = (node.id && GS(node.id->name) == ID_IM) ?
+                           reinterpret_cast<const Image *>(node.id) :
+                           nullptr;
+    if (!ima && plan->bmain) {
+      if (const bNodeSocket *name_sock = node.input_by_identifier("Name"_ustr)) {
+        if (!name_sock->is_directly_linked() && name_sock->default_value) {
+          const char *name = name_sock->default_value_typed<bNodeSocketValueString>()->value;
+          if (name && name[0] != '\0') {
+            ima = reinterpret_cast<const Image *>(
+                BKE_libblock_find_name(plan->bmain, ID_IM, name));
+          }
+        }
+      }
+    }
+    if (ima) {
+      StaticFileOutputPublished pub;
+      pub.signature = plan->signature;
+      pub.resolution = plan->resolution;
+      pub.image_uid = ima->id.session_uid;
+      pub.image_name = ima->id.name + 2;
+      cache.file_outputs.add_overwrite(key, std::move(pub));
+    }
+    return;
+  }
+
+  if (!plan->frontier_node_ids.contains(node.identifier)) {
+    return;
+  }
+
+  StaticFrontierEntry new_entry;
+  new_entry.signature = plan->signature;
+  new_entry.resolution = plan->resolution;
+
+  bool all_ok = true;
+  bool any_output = false;
+  for (const bNodeSocket *out : node.output_sockets()) {
+    if (!out || !out->is_available() || !operation.has_result(out->identifier)) {
+      continue;
+    }
+    const compositor::Result &res = operation.get_result(out->identifier);
+    if (!res.should_compute()) {
+      continue;
+    }
+    if (!res.is_allocated()) {
+      all_ok = false;
+      break;
+    }
+    StaticFrontierOutput co;
+    co.type = res.type();
+    co.precision = res.precision();
+    co.domain = res.domain();
+    if (res.is_single_value()) {
+      co.is_single_value = true;
+      switch (co.type) {
+        case compositor::ResultType::Float: {
+          const float v = res.get_single_value<float>();
+          std::memcpy(co.single_bytes, &v, sizeof(v));
+          break;
+        }
+        case compositor::ResultType::Int: {
+          const int v = res.get_single_value<int>();
+          std::memcpy(co.single_bytes, &v, sizeof(v));
+          break;
+        }
+        case compositor::ResultType::Bool: {
+          const bool v = res.get_single_value<bool>();
+          std::memcpy(co.single_bytes, &v, sizeof(v));
+          break;
+        }
+        case compositor::ResultType::Float2: {
+          const float2 v = res.get_single_value<float2>();
+          std::memcpy(co.single_bytes, &v, sizeof(v));
+          break;
+        }
+        case compositor::ResultType::Float3: {
+          const float3 v = res.get_single_value<float3>();
+          std::memcpy(co.single_bytes, &v, sizeof(v));
+          break;
+        }
+        case compositor::ResultType::Float4: {
+          const float4 v = res.get_single_value<float4>();
+          std::memcpy(co.single_bytes, &v, sizeof(v));
+          break;
+        }
+        case compositor::ResultType::Color: {
+          const compositor::Color v = res.get_single_value<compositor::Color>();
+          std::memcpy(co.single_bytes, &v, sizeof(v));
+          break;
+        }
+        default:
+          all_ok = false;
+          break;
+      }
+      if (!all_ok) {
+        break;
+      }
+    }
+    else if (res.is_stored_on_gpu() && res.gpu_texture() != nullptr) {
+      gpu::Texture *src = res.gpu_texture();
+      const int w = GPU_texture_width(src);
+      const int h = GPU_texture_height(src);
+      const gpu::TextureFormat fmt = GPU_texture_format(src);
+      const eGPUTextureUsage usage = GPU_TEXTURE_USAGE_SHADER_READ | GPU_TEXTURE_USAGE_ATTACHMENT;
+      gpu::Texture *dst = GPU_texture_create_2d(
+          "gte_static_frontier", w, h, 1, fmt, usage, nullptr);
+      if (!dst) {
+        all_ok = false;
+        break;
+      }
+      GPU_memory_barrier(GPUBarrier(GPU_BARRIER_SHADER_IMAGE_ACCESS | GPU_BARRIER_TEXTURE_UPDATE));
+      GPU_texture_copy(dst, src);
+      co.gpu_tex = dst;
+      co.gpu_fmt = fmt;
+    }
+    else {
+      all_ok = false;
+      break;
+    }
+    new_entry.outputs.add_overwrite(out->identifier, std::move(co));
+    any_output = true;
+  }
+
+  if (!all_ok || !any_output) {
+    new_entry.release();
+    return;
+  }
+
+  StaticFrontierEntry &slot = cache.entries.lookup_or_add_default(key);
+  slot.release();
+  slot = std::move(new_entry);
+
+  /* Bound VRAM usage by capping cached static frontier nodes. */
+  if (cache.entries.size() > 64) {
+    StaticFrontierKey evict_key{};
+    bool found = false;
+    for (const auto &item : cache.entries.items()) {
+      if (!(item.key == key)) {
+        evict_key = item.key;
+        found = true;
+        break;
+      }
+    }
+    if (found) {
+      cache.entries.lookup(evict_key).release();
+      cache.entries.remove(evict_key);
+    }
+  }
+}
+
+/** \} */
+
 static bool image_process_input_skip_predicate(const compositor::Context &context,
                                                const bNode &node,
                                                const bNodeSocket &input)
 {
+  if (const ActiveStaticFrontierPlan *plan = g_active_static_plan;
+      plan != nullptr && node.owner_tree().id.session_uid == plan->tree_uid)
+  {
+    if (plan->hit_node_ids.contains(node.identifier) ||
+        plan->hit_file_output_ids.contains(node.identifier))
+    {
+      return true;
+    }
+  }
   if (node.is_type("ImageNodeCache"_ustr)) {
     return nodes::node_image_cache_cc::should_skip_upstream_image_input(
         context, node, input.identifier);
@@ -1077,6 +1732,8 @@ bool ntreeImageNodesEvaluate(Main &bmain,
                              const bool viewer_only)
 {
   compositor::image_process_set_input_skip_fn(image_process_input_skip_predicate);
+  compositor::image_process_set_static_cache_fns(image_process_static_cache_load,
+                                                 image_process_static_cache_store);
   if (ntree.type != NTREE_IMAGE) {
     if (r_used_gpu) {
       *r_used_gpu = false;
@@ -1087,10 +1744,6 @@ bool ntreeImageNodesEvaluate(Main &bmain,
   /* Keep the last domain when the editor is switched away or its area is closed. */
   ntree.runtime->image_process_resolution = math::max(resolution, int2(1));
 
-  /* Nested multi-frame sim fill must not re-enter fill logic. */
-  static thread_local int sim_fill_depth = 0;
-
-  const int target_frame = scene.r.cfra;
   bool used_gpu = false;
 
   auto cook_once = [&](nodes::eval_log::NodesEvalLog *eval_log) {
@@ -1119,7 +1772,18 @@ bool ntreeImageNodesEvaluate(Main &bmain,
     active_output_names = &output_names;
     const bool previous_profile = compositor::image_process_profile_gpu;
     compositor::image_process_profile_gpu = profile_gpu && eval_log;
+    ActiveStaticFrontierPlan static_plan;
+    const ActiveStaticFrontierPlan *prev_static_plan = g_active_static_plan;
+    if (gpu_enabled) {
+      build_static_frontier_plan(static_plan, bmain, scene, ntree, resolution);
+      if (!static_plan.frontier_node_ids.is_empty() ||
+          !static_plan.static_file_output_ids.is_empty())
+      {
+        g_active_static_plan = &static_plan;
+      }
+    }
     context.evaluate();
+    g_active_static_plan = prev_static_plan;
     compositor::image_process_profile_gpu = previous_profile;
     active_output_names = previous_output_names;
     io::serialize::ArrayValue names;
@@ -1158,130 +1822,7 @@ bool ntreeImageNodesEvaluate(Main &bmain,
     DRW_gpu_context_disable();
   };
 
-  /* Multi-frame catch-up (start_frame -> target_frame) is STRICTLY restricted to active,
-   * demanded Simulation Zones. Normal non-simulation trees always evaluate only `target_frame`
-   * in a single pass with zero catch-up loop or progress bar.
-   *
-   * NEVER fill while Paint Edit is force-scheduling a single Paint node — fill can re-cook
-   * up to 64 frames and blocks Enter Paint. */
-  if (sim_fill_depth == 0 && !compositor::image_process_paint_force_schedule_active()) {
-    const bool caller_filtered = compositor::image_process_terminal_filter_active();
-    Vector<int> active_terminals;
-    Span<int> demand_terminals;
-    if (caller_filtered) {
-      demand_terminals = compositor::image_process_terminal_filter_get();
-    }
-    else {
-      if (compositor::image_process_cache_bake_active()) {
-        const uint bake_uid = compositor::image_process_cache_bake_tree_session_uid();
-        const int bake_id = compositor::image_process_cache_bake_node_identifier();
-        if (bake_uid == ntree.id.session_uid) {
-          active_terminals.append(bake_id);
-        }
-        else {
-          /* Include group nodes whose subtree holds the active Cache bake target. */
-          for (const bNode *group : ntree.group_nodes()) {
-            if (!group->is_muted() && group->id && GS(group->id->name) == ID_NT) {
-              const bNodeTree &child = *reinterpret_cast<const bNodeTree *>(group->id);
-              Set<const bNodeTree *> visited_sub;
-              if (child.type == NTREE_IMAGE &&
-                  image_tree_contains_uid(child, bake_uid, visited_sub) &&
-                  !active_terminals.contains(group->identifier))
-              {
-                active_terminals.append(group->identifier);
-              }
-            }
-          }
-        }
-      }
-      else {
-        active_terminals = image_active_output_terminals(ntree, viewer_only);
-      }
-      demand_terminals = active_terminals.as_span();
-    }
-
-    if (image_terminals_demand_sim_zone(ntree, demand_terminals)) {
-      if (!caller_filtered) {
-        compositor::image_process_set_terminal_filter(active_terminals);
-      }
-      const int resume = nodes::image_sim_zone::sim_resume_frame(
-          ntree, scene, target_frame, resolution);
-      if (!caller_filtered) {
-        compositor::image_process_clear_terminal_filter();
-      }
-      if (resume < target_frame) {
-        bool sim_fill_aborted = false;
-        sim_fill_depth++;
-        G.is_break = false;
-
-        const int total_steps = std::max(1, target_frame - resume + 1);
-        int last_solved_frame = resume - 1;
-        const bool interactive_ui = !G.background && BLI_thread_is_main();
-
-        BLI_SCOPED_DEFER([&]() {
-          sim_fill_depth--;
-          if (interactive_ui) {
-            WM_statusbar_progress_clear(&bmain);
-            for (wmWindowManager &wm : bmain.wm) {
-              for (wmWindow &win : wm.windows) {
-                WM_cursor_modal_restore(&win);
-              }
-            }
-          }
-        });
-
-        for (int frame = resume; frame < target_frame; frame++) {
-          if (interactive_ui) {
-            const float progress = float(frame - resume) / float(total_steps);
-            char label[128];
-            SNPRINTF_UTF8(label, "Simulating Frame %d / %d (ESC to Cancel)", frame, target_frame);
-            WM_statusbar_progress_set(&bmain, label, progress);
-            for (wmWindowManager &wm : bmain.wm) {
-              for (wmWindow &win : wm.windows) {
-                WM_cursor_time(&win, frame);
-              }
-            }
-            if (WM_event_check_escape()) {
-              sim_fill_aborted = true;
-              break;
-            }
-          }
-          else if (G.is_break) {
-            sim_fill_aborted = true;
-            break;
-          }
-
-          scene.r.cfra = frame;
-          cook_once(nullptr);
-          last_solved_frame = frame;
-
-          if ((interactive_ui && WM_event_check_escape()) || G.is_break) {
-            sim_fill_aborted = true;
-            break;
-          }
-        }
-
-        if (sim_fill_aborted) {
-          G.is_break = false;
-          scene.r.cfra = (last_solved_frame >= resume) ? last_solved_frame : resume;
-        }
-        else {
-          if (interactive_ui) {
-            const float progress = float(total_steps - 1) / float(total_steps);
-            char label[128];
-            SNPRINTF_UTF8(
-                label, "Simulating Frame %d / %d (ESC to Cancel)", target_frame, target_frame);
-            WM_statusbar_progress_set(&bmain, label, progress);
-          }
-          scene.r.cfra = target_frame;
-        }
-        if (interactive_ui) {
-          WM_main_add_notifier(NC_SCENE | ND_FRAME, &scene);
-        }
-      }
-    }
-  }
-
+  /* Preview advances once at the requested frame. Only an explicit bake owns a frame loop. */
   /* Fresh log for the final (view) cook so timings match the latest evaluation.
    * For partial terminal-filtered cooks, chain the previous log so unaffected Viewers keep
    * their on-node preview thumbnails. */
@@ -1525,6 +2066,156 @@ void ntreeImageNodesEvaluateAll(Main &bmain, Scene *scene, const int2 resolution
   }
 }
 
+/* A geometry import can be used by a material even without a visible node editor.
+ * Coalesce transforms and evaluate after the depsgraph callback: importing a mesh
+ * itself updates the graph. Never retain pointers to IDs across event-loop turns. */
+struct PendingImportRefresh {
+  uint scene_uid;
+  uint tree_uid;
+  Set<int> imports;
+};
+
+static Vector<PendingImportRefresh> &pending_import_refreshes()
+{
+  static Vector<PendingImportRefresh> pending;
+  return pending;
+}
+
+static double refresh_import_outputs(uintptr_t /*uuid*/, void * /*data*/)
+{
+  Vector<PendingImportRefresh> pending = std::move(pending_import_refreshes());
+  if (!G_MAIN || G.is_rendering) {
+    return -1.0;
+  }
+  for (const PendingImportRefresh &request : pending) {
+    Scene *scene = nullptr;
+    for (Scene &candidate : G_MAIN->scenes) {
+      if (candidate.id.session_uid == request.scene_uid) {
+        scene = &candidate;
+        break;
+      }
+    }
+    if (!scene) {
+      continue;
+    }
+    for (bNodeTree &tree : G_MAIN->nodetrees) {
+      if (tree.id.session_uid != request.tree_uid || !tree.runtime->image_process_eval_log) {
+        continue;
+      }
+      tree.ensure_topology_cache();
+      Stack<const bNode *> stack;
+      Set<const bNode *> seen;
+      Vector<int> terminals;
+      for (const int id : request.imports) {
+        if (const bNode *node = tree.node_by_id(id)) {
+          stack.push(node);
+        }
+      }
+      while (!stack.is_empty()) {
+        const bNode *node = stack.pop();
+        if (!seen.add(node) || node->is_muted()) {
+          continue;
+        }
+        if (node->is_type("ImageNodeFileOutput"_ustr)) {
+          terminals.append(node->identifier);
+        }
+        for (const bNodeSocket *out : node->output_sockets()) {
+          for (const bNodeSocket *in : out->logically_linked_sockets()) {
+            stack.push(&in->owner_node());
+          }
+        }
+      }
+      if (!terminals.is_empty()) {
+        compositor::image_process_set_terminal_filter(terminals);
+        ntreeImageNodesEvaluate(*G_MAIN, *scene, tree, nullptr, tree.runtime->image_process_resolution);
+        compositor::image_process_clear_terminal_filter();
+      }
+    }
+  }
+  return -1.0;
+}
+
+static void image_process_depsgraph_post_cb(Main *bmain,
+                                            PointerRNA **pointers,
+                                            const int count,
+                                            void * /*arg*/)
+{
+  if (!bmain || count < 2 || !BLI_thread_is_main() || G.background || G.is_rendering ||
+      compositor::image_process_cache_bake_active())
+  {
+    return;
+  }
+  const auto *graph = static_cast<const Depsgraph *>(pointers[1]->data);
+  if (!graph || !DEG_is_active(graph) || !DEG_id_type_updated(graph, ID_OB)) {
+    return;
+  }
+  Set<const bNodeTree *> visible;
+  for (wmWindowManager &wm : bmain->wm) {
+    for (wmWindow &win : wm.windows) {
+      const bScreen *screen = BKE_workspace_active_screen_get(win.workspace_hook);
+      if (!screen) {
+        continue;
+      }
+      if (screen->animtimer) {
+        return;
+      }
+      for (const ScrArea &area : screen->areabase) {
+        if (area.spacetype == SPACE_NODE) {
+          visible.add(reinterpret_cast<const SpaceNode *>(area.spacedata.first())->nodetree);
+        }
+      }
+    }
+  }
+  const uint scene_uid = static_cast<const Scene *>(pointers[0]->data)->id.session_uid;
+  for (bNodeTree &tree : bmain->nodetrees) {
+    if (tree.type != NTREE_IMAGE || ID_IS_LINKED(&tree.id) ||
+        !tree.runtime->image_process_eval_log)
+    {
+      continue;
+    }
+    for (const bNode &node : tree.nodes) {
+      if (node.is_muted() || !(node.is_type("ImageNodeImportGeo"_ustr) ||
+                               node.is_type("ImageNodeImportPoints"_ustr))) {
+        continue;
+      }
+      for (const bNodeSocket &socket : node.inputs) {
+        if (socket.type != SOCK_OBJECT || !socket.is_available() || !socket.default_value) {
+          continue;
+        }
+        const Object *ob = socket.default_value_typed<bNodeSocketValueObject>()->value;
+        const Object *eval = ob ? DEG_get_evaluated(graph, ob) : nullptr;
+        if (!eval || !(eval->id.recalc & (ID_RECALC_TRANSFORM | ID_RECALC_GEOMETRY))) {
+          continue;
+        }
+        if (visible.contains(&tree)) {
+          ImageProcessTreeDirtyState &dirty = image_process_tree_dirty_state(tree.id.session_uid);
+          dirty.dirty_node_ids.add(node.identifier);
+          dirty.viewer_preview_only = false;
+          WM_main_add_notifier(NC_NODE | NA_EDITED, &tree);
+          continue;
+        }
+        auto &pending = pending_import_refreshes();
+        PendingImportRefresh *request = nullptr;
+        for (PendingImportRefresh &item : pending) {
+          if (item.scene_uid == scene_uid && item.tree_uid == tree.id.session_uid) {
+            request = &item;
+            break;
+          }
+        }
+        if (!request) {
+          pending.append(PendingImportRefresh{scene_uid, tree.id.session_uid, {}});
+          request = &pending.last();
+        }
+        request->imports.add(node.identifier);
+        const uintptr_t key = uintptr_t(&pending);
+        if (!BLI_timer_is_registered(key)) {
+          BLI_timer_register(key, refresh_import_outputs, nullptr, nullptr, 0.0, false);
+        }
+      }
+    }
+  }
+}
+
 /** Drive simulation and animated outputs independently of node-editor visibility. */
 static void image_process_frame_change_post_cb(Main *bmain,
                                                PointerRNA **pointers,
@@ -1631,8 +2322,10 @@ static void image_process_clear_undo_caches(const bool loading_file)
     cache->free();
     std::swap(cache->cached_shaders, saved_shaders);
   }
+  free_static_frontier_caches();
   nodes::node_image_fft_cc::free_session_caches();
   nodes::node_image_rasterize_geometry_cc::free_session_caches();
+  nodes::node_image_geo_to_adjacency_cc::free_session_caches();
   nodes::node_image_ocean_evaluate_cc::free_session_caches();
   nodes::node_image_write_at_pixel_cc::free_session_caches();
   gte_free_compute_shader_cache();
@@ -1685,11 +2378,10 @@ static void image_process_load_post_cb(Main *bmain,
   if (!bmain) {
     return;
   }
+  pending_import_refreshes().clear();
   image_process_clear_undo_caches(true);
   nodes::node_image_cache_cc::unpack_caches_after_load(*bmain);
-  /* Defer heavy cooks slightly: LOAD_POST runs before some depsgraph setup, but our evaluate
-   * builds its own GPU context. Still safe to cook Image Outputs for shader reuse. */
-  ntreeImageNodesEvaluateAll(*bmain, nullptr, int2(512, 512));
+  /* Loading restores baked data only. Live outputs are evaluated on demand. */
 }
 
 /** Undo/redo restores node trees but not Image Output pixel buffers written at cook time.
@@ -1742,6 +2434,10 @@ void ntreeImageNodesRegisterLoadHooks()
   store_redo.func = image_process_undo_post_cb;
   store_redo.alloc = 0;
   BKE_callback_add(&store_redo, BKE_CB_EVT_REDO_POST);
+
+  static bCallbackFuncStore store_depsgraph = {nullptr};
+  store_depsgraph.func = image_process_depsgraph_post_cb;
+  BKE_callback_add(&store_depsgraph, BKE_CB_EVT_DEPSGRAPH_UPDATE_POST);
 
   static bCallbackFuncStore store_frame_change = {nullptr};
   store_frame_change.func = image_process_frame_change_post_cb;

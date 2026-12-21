@@ -91,6 +91,10 @@ set(SRC
   intern/draw_view.cc
   intern/draw_view_c.cc
   intern/draw_view_data.cc
+  intern/draw_flip_fluid_viewport.cc
+  intern/draw_flip_fluid_viewport.hh
+  intern/draw_pyro_brick_viewport.cc
+  intern/draw_pyro_brick_viewport.hh
   intern/draw_volume.cc
   engines/compositor/compositor_engine.cc
   engines/image/image_drawing_mode_image_space.cc
@@ -370,6 +374,7 @@ set(SHADER_SRC_DRAW
   intern/shaders/draw_view.bsl.hh
   intern/shaders/draw_viewlayer.bsl.hh
   intern/shaders/draw_visibility.bsl.hh
+  intern/shaders/draw_pyro_composite.bsl.hh
   intern/shaders/draw_volume.bsl.hh
 
   intern/draw_attribute_shader_shared.hh

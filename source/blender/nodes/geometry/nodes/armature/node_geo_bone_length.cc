@@ -67,9 +67,13 @@ NOD_REGISTER_NODE(length_register)
 enum class TransformMode : int { Pose, Rest, Both };
 
 static const EnumPropertyItem mode_items[] = {
-    {int(TransformMode::Pose), "POSE", 0, N_("Pose"), ""},
-    {int(TransformMode::Rest), "REST", 0, N_("Rest"), ""},
-    {int(TransformMode::Both), "BOTH", 0, N_("Pose and Rest"), ""},
+    {int(TransformMode::Pose), "POSE", 0, N_("Pose"), N_("Modify only the posed world transforms")},
+    {int(TransformMode::Rest), "REST", 0, N_("Rest"), N_("Modify only the rest transforms")},
+    {int(TransformMode::Both),
+     "BOTH",
+     0,
+     N_("Pose and Rest"),
+     N_("Modify both the posed and rest transforms")},
     {0, nullptr, 0, nullptr, nullptr},
 };
 

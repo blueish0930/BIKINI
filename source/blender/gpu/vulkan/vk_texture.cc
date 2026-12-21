@@ -587,6 +587,113 @@ void VKTexture::update_sub(int offset[3],
   update_sub(0, offset, extent, format, nullptr, &pixel_buffer);
 }
 
+#ifdef _WIN32
+// Export only dedicated, single-mip 2D textures. The caller owns the NT handle.
+// Reusing an image always waits for earlier consumers on Blender's render graph.
+extern "C" bool gte_vk_export(Texture *tex, uint64_t *handle, uint64_t *size,
+                              void *uuid, uint64_t *external_timeline, uint64_t *win32)
+{
+  auto &device = VKBackend::get().device;
+  auto &fn = device.functions;
+  if (!VKContext::get() || !device.extensions_get().external_memory ||
+      !fn.vkGetSemaphoreWin32HandleKHR || device.is_lost()) {
+    return false;
+  }
+  if (!tex) return true;
+  VkExportSemaphoreCreateInfo export_info = {VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO};
+  export_info.handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+  VkSemaphoreTypeCreateInfo type_info = {VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
+  type_info.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+  type_info.pNext = &export_info;
+  VkSemaphoreCreateInfo info = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+  info.pNext = &type_info;
+  VkSemaphore sem = VK_NULL_HANDLE;
+  if (fn.vkCreateSemaphore(device.vk_handle(), &info, nullptr, &sem) != VK_SUCCESS) return false;
+  VkSemaphoreGetWin32HandleInfoKHR get_info = {VK_STRUCTURE_TYPE_SEMAPHORE_GET_WIN32_HANDLE_INFO_KHR};
+  get_info.semaphore = sem;
+  get_info.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+  HANDLE nt = nullptr;
+  if (fn.vkGetSemaphoreWin32HandleKHR(device.vk_handle(), &get_info, &nt) != VK_SUCCESS || !nt) {
+    fn.vkDestroySemaphore(device.vk_handle(), sem, nullptr);
+    return false;
+  }
+  auto memory = unwrap(tex)->export_memory(VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT);
+  if (!memory.handle || memory.memory_offset) {
+    if (memory.handle) CloseHandle(HANDLE(memory.handle));
+    CloseHandle(nt);
+    fn.vkDestroySemaphore(device.vk_handle(), sem, nullptr);
+    return false;
+  }
+  *external_timeline = uint64_t(sem);
+  *win32 = uint64_t(nt);
+  *handle = memory.handle;
+  *size = memory.memory_size;
+  memcpy(uuid, device.physical_device_id_properties_get().deviceUUID, VK_UUID_SIZE);
+  return true;
+}
+
+extern "C" bool gte_vk_export_memory_only(Texture *tex,
+                                          uint64_t *handle,
+                                          uint64_t *size,
+                                          void *uuid)
+{
+  auto &device = VKBackend::get().device;
+  if (!VKContext::get() || !device.extensions_get().external_memory || device.is_lost() || !tex) {
+    return false;
+  }
+  auto memory = unwrap(tex)->export_memory(VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT);
+  if (!memory.handle || memory.memory_offset) {
+    if (memory.handle) {
+      CloseHandle(HANDLE(memory.handle));
+    }
+    return false;
+  }
+  *handle = memory.handle;
+  *size = memory.memory_size;
+  memcpy(uuid, device.physical_device_id_properties_get().deviceUUID, VK_UUID_SIZE);
+  return true;
+}
+
+extern "C" bool gte_vk_prepare_general(Texture *tex)
+{
+  auto *context = VKContext::get();
+  if (!context || VKBackend::get().device.is_lost() || !tex) {
+    return false;
+  }
+  render_graph::VKSynchronizationNode::CreateInfo sync = {};
+  sync.vk_image = unwrap(tex)->vk_image_handle();
+  sync.vk_image_layout = VK_IMAGE_LAYOUT_GENERAL;
+  sync.vk_image_aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+  sync.vk_access_flags = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+  context->render_graph().add_node(sync);
+  return true;
+}
+
+extern "C" bool gte_vk_handoff(Texture *tex, uint64_t semaphore, uint64_t value, bool acquire)
+{
+  auto *context = VKContext::get();
+  if (!context || VKBackend::get().device.is_lost()) return false;
+  render_graph::VKSynchronizationNode::CreateInfo sync = {};
+  sync.vk_image = unwrap(tex)->vk_image_handle();
+  sync.vk_image_layout = VK_IMAGE_LAYOUT_GENERAL;
+  sync.vk_image_aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+  sync.vk_access_flags = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+  context->render_graph().add_node(sync);
+  const VkSemaphore sem = VkSemaphore(semaphore);
+  return context->flush_render_graph(RenderGraphFlushFlags::SUBMIT |
+                                     RenderGraphFlushFlags::RENEW_RENDER_GRAPH,
+                                     VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                     acquire ? sem : VK_NULL_HANDLE,
+                                     acquire ? VK_NULL_HANDLE : sem,
+                                     VK_NULL_HANDLE, value) != 0;
+}
+
+extern "C" void gte_vk_retire(uint64_t semaphore, void *image, void (*unmap)(void *))
+{
+  VKDiscardPool::discard_pool_get().discard_external_timeline(VkSemaphore(semaphore),image,unmap);
+}
+#endif
+
 VKMemoryExport VKTexture::export_memory(VkExternalMemoryHandleTypeFlagBits handle_type)
 {
   const VKDevice &device = VKBackend::get().device;
@@ -796,6 +903,11 @@ bool VKTexture::allocate()
     image_info.pNext = &external_memory_create_info;
     external_memory_create_info.handleTypes = vk_external_memory_handle_type();
     allocCreateInfo.pool = device.vma_pools.external_memory_image.pool;
+    if (name_ == "GTE Pyro External" || name_ == "PyroBrickViewportColor" ||
+        name_ == "PyroBrickViewportDepth")
+    {
+      allocCreateInfo.flags |= VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+    }
   }
 
   if (G.debug & G_DEBUG_GPU) {

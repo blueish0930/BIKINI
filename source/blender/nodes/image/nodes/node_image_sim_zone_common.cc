@@ -519,7 +519,7 @@ void free_session_caches()
   mg_free_all_pyramids_gpu();
 }
 
-void reset_zone(const uint session_uid, const int32_t output_node_id)
+static void reset_instance(const uint session_uid, const int32_t output_node_id)
 {
   pyro3d::reset_zone(session_uid, output_node_id);
   const SimZoneKey key{session_uid, output_node_id};
@@ -530,98 +530,10 @@ void reset_zone(const uint session_uid, const int32_t output_node_id)
   mg_free_zone_pyramid_gpu(zone_mg_cache_key(session_uid, output_node_id));
 }
 
-static Set<int> frame_cook_dependencies(const bNodeTree &ntree, const Span<int> terminals)
+void reset_zone(const uint session_uid, const int32_t output_node_id)
 {
-  Stack<const bNode *> pending;
-  Set<int> visited;
-  for (const int id : terminals) {
-    if (const bNode *node = ntree.node_by_id(id)) {
-      pending.push(node);
-    }
-  }
-  while (!pending.is_empty()) {
-    const bNode &node = *pending.pop();
-    if (node.is_muted() || !visited.add(node.identifier)) {
-      continue;
-    }
-    /* A terminal can use the input side of a zone. The scheduler also cooks its paired output. */
-    if (node.storage &&
-        (node.is_type("ImageNodePyroSimInput"_ustr) ||
-         node.is_type("ImageNodeFlowSimInput"_ustr) ||
-         node.is_type("ImageNodeReactionDiffusionInput"_ustr) ||
-         node.is_type("ImageNodeRippleInput"_ustr)))
-    {
-      const int id = static_cast<const NodeImageSimZoneInput *>(node.storage)->output_node_id;
-      if (const bNode *output = ntree.node_by_id(id)) {
-        pending.push(output);
-      }
-    }
-    for (const bNodeSocket *input : node.input_sockets()) {
-      if (!input->is_available()) {
-        continue;
-      }
-      for (const bNodeSocket *output : input->logically_linked_sockets()) {
-        pending.push(&output->owner_node());
-      }
-    }
-  }
-  return visited;
-}
-
-int sim_resume_frame(const bNodeTree &ntree,
-                     const Scene &scene,
-                     const int target_frame,
-                     const int2 expected_resolution)
-{
-  const int start_frame = scene_sim_start_frame(scene);
-  if (target_frame <= start_frame) {
-    return target_frame;
-  }
-  ntree.ensure_topology_cache();
-  const Span<int> terminals = image_process_terminal_filter_get();
-  const Set<int> dependencies = terminals.is_empty() ? Set<int>() :
-                                                        frame_cook_dependencies(ntree, terminals);
-  const uint uid = ntree.id.session_uid;
-  int earliest = target_frame;
-  constexpr int k_max_scrub_steps = 64;
-
-  for (const bNode *node : ntree.all_nodes()) {
-    if (!node || node->is_muted() ||
-        (!terminals.is_empty() && !dependencies.contains(node->identifier)))
-    {
-      continue;
-    }
-    if (!node->is_type("ImageNodeFlowSimOutput"_ustr) &&
-        !node->is_type("ImageNodeReactionDiffusionOutput"_ustr) &&
-        !node->is_type("ImageNodeRippleOutput"_ustr))
-    {
-      continue;
-    }
-    SimZoneCache *cache = lookup_cache_ptr(uid, node->identifier);
-    const bool res_mismatch = (cache != nullptr && expected_resolution.x > 0 &&
-                               expected_resolution.y > 0 && cache->eval_resolution.x > 0 &&
-                               cache->eval_resolution != expected_resolution);
-    if (!cache || cache->last_solved == INT_MIN || cache->last_solved > target_frame ||
-        res_mismatch)
-    {
-      if (cache) {
-        clear_cache(*cache);
-        if (res_mismatch) {
-          mg_free_zone_pyramid_gpu(zone_mg_cache_key(uid, node->identifier));
-        }
-      }
-      const int resume = math::max(start_frame, target_frame - k_max_scrub_steps);
-      earliest = math::min(earliest, resume);
-    }
-    else if (cache->last_solved < target_frame) {
-      const int resume = math::max(cache->last_solved + 1, target_frame - k_max_scrub_steps);
-      earliest = math::min(earliest, resume);
-    }
-  }
-  earliest = math::min(earliest,
-                       pyro3d::resume_frame(
-                           ntree, scene, target_frame, terminals.is_empty() ? nullptr : &dependencies));
-  return earliest;
+  compositor::image_process_foreach_instance_uid(
+      session_uid, [&](const uint uid) { reset_instance(uid, output_node_id); });
 }
 
 bool should_hold_solved_frame(const uint session_uid,
@@ -694,6 +606,10 @@ int scene_sim_start_frame(const Scene &scene)
 
 uint node_tree_session_uid(const bNode &node)
 {
+  /* Shared GTE groups have distinct simulation histories in each calling tree. */
+  if (const uint root_uid = compositor::image_process_cook_tree_session_uid()) {
+    return root_uid;
+  }
   if (node.runtime != nullptr && node.runtime->owner_tree != nullptr) {
     return node.runtime->owner_tree->id.session_uid;
   }
@@ -961,14 +877,8 @@ bool begin_input_frame(NodeOperation &op,
     Result &dt_out = op.get_result("Delta Time");
     if (dt_out.should_compute()) {
       const float fps = scene_fps(op.context().get_scene());
-      float dt = 1.0f / fps;
-      if (output_node_id != 0 && !at_start) {
-        if (const SimZoneCache *cache = lookup_cache_ptr(session_uid, output_node_id)) {
-          if (cache->last_solved != INT_MIN && cache->last_solved < frame) {
-            dt = float(frame - cache->last_solved) / fps;
-          }
-        }
-      }
+      /* A timeline jump is a single preview step, never a large solver time step. */
+      const float dt = 1.0f / fps;
       dt_out.allocate_single_value();
       dt_out.set_single_value(dt);
     }
@@ -1233,26 +1143,29 @@ static void mg_smooth_rbgs(gpu::Shader *jac_sh,
                            const float omega,
                            const bool reverse = false)
 {
-  for (int i = 0; i < sweeps; i++) {
-    for (int step = 0; step < 2; step++) {
-      const int phase = reverse ? (2 - step) : (1 + step);
-      GPU_shader_bind(jac_sh);
-      GPU_shader_uniform_1f(jac_sh, "omega", omega);
-      GPU_shader_uniform_1i(jac_sh, "rb_phase", phase);
-      mg_bind_tex(jac_sh, "pressure_tx", lvl.p_a);
-      mg_bind_tex(jac_sh, "rhs_tx", lvl.rhs);
-      mg_bind_tex(jac_sh, "weights_tx", lvl.weights);
-      mg_bind_img(jac_sh, "pressure_img", lvl.p_b);
-      compute_dispatch_threads_at_least(jac_sh, lvl.size);
-      GPU_texture_image_unbind(lvl.p_b);
-      GPU_texture_unbind(lvl.p_a);
-      GPU_texture_unbind(lvl.rhs);
-      GPU_texture_unbind(lvl.weights);
-      GPU_shader_unbind();
-      mg_barrier();
-      std::swap(lvl.p_a, lvl.p_b);
-    }
+  /* A coarse level fits in one workgroup. Keep every red/black half-sweep in
+   * order, but exchange FP32 values through shared memory instead of the queue. */
+  const bool local = sweeps >= 2 && lvl.size.x <= 16 && lvl.size.y <= 16;
+  GPU_shader_bind(jac_sh);
+  GPU_shader_uniform_1f(jac_sh, "omega", omega);
+  mg_bind_tex(jac_sh, "rhs_tx", lvl.rhs);
+  mg_bind_tex(jac_sh, "weights_tx", lvl.weights);
+  const int phases = 2 * sweeps;
+  for (int i = 0; i < phases; i += local ? phases : 1) {
+    const int phase = local ? (reverse ? -phases : phases) :
+                              (reverse ? 2 - (i & 1) : 1 + (i & 1));
+    GPU_shader_uniform_1i(jac_sh, "rb_phase", phase);
+    mg_bind_tex(jac_sh, "pressure_tx", lvl.p_a);
+    mg_bind_img(jac_sh, "pressure_img", lvl.p_b);
+    compute_dispatch_threads_at_least(jac_sh, lvl.size);
+    GPU_texture_image_unbind(lvl.p_b);
+    GPU_texture_unbind(lvl.p_a);
+    mg_barrier();
+    std::swap(lvl.p_a, lvl.p_b);
   }
+  GPU_texture_unbind(lvl.rhs);
+  GPU_texture_unbind(lvl.weights);
+  GPU_shader_unbind();
 }
 
 static void mg_compute_residual_gpu(gpu::Shader *res_sh, MGLevelGPU &lvl)

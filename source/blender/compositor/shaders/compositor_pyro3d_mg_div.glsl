@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 #include "infos/compositor_pyro3d_infos.hh"
+#include "gpu_shader_pyro_blocks_lib.glsl"
 
 COMPUTE_SHADER_CREATE_INFO(compositor_pyro3d_mg_div)
 
@@ -56,6 +57,14 @@ float3 fetch_vel_bc(int3 c, float3 vC, int3 size, int bmode, int gv, int wmask, 
 void main()
 {
   int3 texel = int3(gl_GlobalInvocationID.xyz);
+  if (pyro_blocks[0] != 0xffffffffu) {
+    int mode_brick = 0;
+    uint brick = gl_WorkGroupID.y * 32u + gl_WorkGroupID.x / (mode_brick == 1 ? 2u : 4u);
+    if (brick >= pyro_blocks[0]) {
+      return;
+    }
+    texel = pyro_brick_coord(mode_brick, pyro_blocks[4u + brick]);
+  }
   int3 size = imageSize(rhs_img);
   if (any(greaterThanEqual(texel, size))) {
     return;
@@ -124,6 +133,11 @@ void main()
   float target_div = texelFetch(div_tx, texel, 0).x * cell_h;
   /* Solve SPD (-L) p = target_div - div_v. */
   float rhs = target_div - div_v;
+  /* A bad face must not contaminate the entire elliptic solve. Check the
+   * exponent directly, including when compiling with fast math enabled. */
+  if ((floatBitsToUint(rhs) & 0x7f800000u) == 0x7f800000u) {
+    rhs = 0.0f;
+  }
 
   imageStore(rhs_img, texel, float4(rhs, 0.0f, 0.0f, 1.0f));
 }

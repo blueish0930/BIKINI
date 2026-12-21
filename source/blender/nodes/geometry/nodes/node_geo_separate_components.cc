@@ -18,7 +18,12 @@ static void node_declare(NodeDeclarationBuilder &b)
       .translation_context(BLT_I18NCONTEXT_ID_ID)
       .propagate_all_geometry();
   b.add_output<decl::Geometry>("Instances"_ustr).propagate_all_geometry();
-  b.add_output<decl::Geometry>("Armature"_ustr).propagate_all_geometry();
+  b.add_output<decl::Geometry>("Armature"_ustr)
+      .propagate_all_geometry()
+      .description("Armature component of the geometry");
+  b.add_output<decl::Geometry>("NURBS Surface"_ustr)
+      .propagate_all_geometry()
+      .description("Parametric NURBS surface component of the geometry");
 }
 
 static void node_geo_exec(GeoNodeExecParams params)
@@ -32,6 +37,7 @@ static void node_geo_exec(GeoNodeExecParams params)
   GeometrySet volumes;
   GeometrySet instances;
   GeometrySet armatures;
+  GeometrySet surfaces;
 
   const StringRef name = geometry_set.name();
   if (!name.is_empty()) {
@@ -42,6 +48,7 @@ static void node_geo_exec(GeoNodeExecParams params)
     volumes.set_name(name);
     instances.set_name(name);
     armatures.set_name(name);
+    surfaces.set_name(name);
   }
 
   meshes.copy_bundle_from(geometry_set);
@@ -51,6 +58,7 @@ static void node_geo_exec(GeoNodeExecParams params)
   volumes.copy_bundle_from(geometry_set);
   instances.copy_bundle_from(geometry_set);
   armatures.copy_bundle_from(geometry_set);
+  surfaces.copy_bundle_from(geometry_set);
 
   if (geometry_set.has<MeshComponent>()) {
     meshes.add(*geometry_set.get_component<MeshComponent>());
@@ -73,6 +81,9 @@ static void node_geo_exec(GeoNodeExecParams params)
   if (geometry_set.has<bke::ArmatureComponent>()) {
     armatures.add(*geometry_set.get_component<bke::ArmatureComponent>());
   }
+  if (geometry_set.has<bke::SurfaceComponent>()) {
+    surfaces.add(*geometry_set.get_component<bke::SurfaceComponent>());
+  }
 
   params.set_output("Mesh"_ustr, meshes);
   params.set_output("Curve"_ustr, curves);
@@ -81,6 +92,7 @@ static void node_geo_exec(GeoNodeExecParams params)
   params.set_output("Volume"_ustr, volumes);
   params.set_output("Instances"_ustr, instances);
   params.set_output("Armature"_ustr, armatures);
+  params.set_output("NURBS Surface"_ustr, surfaces);
 }
 
 static void node_register()

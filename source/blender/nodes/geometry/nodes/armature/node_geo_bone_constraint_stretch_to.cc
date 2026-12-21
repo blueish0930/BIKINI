@@ -10,16 +10,40 @@ namespace ac = blender::geometry::armature_constraints;
 namespace anu = blender::nodes::armature_node_util;
 
 static const EnumPropertyItem volume_items[] = {
-    {int(ac::StretchVolumeMode::XZ), "XZ", 0, N_("XZ"), ""},
-    {int(ac::StretchVolumeMode::X), "X", 0, N_("X"), ""},
-    {int(ac::StretchVolumeMode::Z), "Z", 0, N_("Z"), ""},
-    {int(ac::StretchVolumeMode::None), "NONE", 0, N_("None"), ""},
+    {int(ac::StretchVolumeMode::XZ),
+     "XZ",
+     0,
+     N_("XZ"),
+     N_("Preserve volume by scaling both the X and Z axes")},
+    {int(ac::StretchVolumeMode::X),
+     "X",
+     0,
+     N_("X"),
+     N_("Preserve volume by scaling only the X axis")},
+    {int(ac::StretchVolumeMode::Z),
+     "Z",
+     0,
+     N_("Z"),
+     N_("Preserve volume by scaling only the Z axis")},
+    {int(ac::StretchVolumeMode::None),
+     "NONE",
+     0,
+     N_("None"),
+     N_("Do not preserve volume when stretching")},
     {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem rotation_items[] = {
-    {int(ac::StretchRotationMode::XZ), "XZ", 0, N_("XZ"), ""},
-    {int(ac::StretchRotationMode::Swing), "SWING", 0, N_("Swing"), ""},
+    {int(ac::StretchRotationMode::XZ),
+     "XZ",
+     0,
+     N_("XZ"),
+     N_("Rotate to align the Y axis using standard XZ axis tracking")},
+    {int(ac::StretchRotationMode::Swing),
+     "SWING",
+     0,
+     N_("Swing"),
+     N_("Rotate using minimal-twist swing rotation toward the target")},
     {0, nullptr, 0, nullptr, nullptr},
 };
 

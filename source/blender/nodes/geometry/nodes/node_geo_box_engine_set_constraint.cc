@@ -22,6 +22,7 @@
 #include "DNA_pointcloud_types.h"
 
 #include "box_engine_shared.hh"
+#include "node_geo_rbd_world.hh"
 #include "node_geometry_util.hh"
 
 #include <string>
@@ -76,13 +77,9 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.use_custom_socket_order();
   b.allow_any_socket_order();
 
-  b.add_input<decl::Geometry>("Constraints"_ustr)
-      .supported_type(GeometryComponent::Type::PointCloud)
-      .description("Optional existing joints (point cloud) to append to");
-  b.add_output<decl::Geometry>("Constraints"_ustr)
-      .propagate_all_geometry()
-      .align_with_previous()
-      .description("Point cloud of joints → plug into Box Engine Solver · Constraints");
+  b.add_output<decl::Bundle>("World"_ustr)
+      .bundle_type(rbd_bundles::rbd_world_bundle_type())
+      .description("RBD World State Bundle fragment. Combine with Join Bundle → Box/Jolt Solver");
 
   b.add_input<decl::String>("Body A"_ustr)
       .default_value("Body")
@@ -128,7 +125,7 @@ static void ensure_constraint_attrs(PointCloud &points)
 
 static void node_geo_exec(GeoNodeExecParams params)
 {
-  GeometrySet geometry = params.extract_input<GeometrySet>("Constraints"_ustr);
+  GeometrySet geometry;
   const std::string body_a = params.extract_input<std::string>("Body A"_ustr);
   const std::string body_b_in = params.extract_input<std::string>("Body B"_ustr);
   const JointType joint_type = params.extract_input<JointType>("Type"_ustr);
@@ -193,7 +190,10 @@ static void node_geo_exec(GeoNodeExecParams params)
     axis_w.finish();
   }
 
-  params.set_output("Constraints"_ustr, std::move(geometry));
+  if (params.output_is_required("World"_ustr)) {
+    params.set_output("World"_ustr,
+                      rbd_world::make_constraints_world_bundle(params, geometry, "box"));
+  }
 }
 
 static void register_box_set_constraint()

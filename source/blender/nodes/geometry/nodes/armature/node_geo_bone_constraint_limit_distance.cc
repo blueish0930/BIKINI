@@ -10,9 +10,21 @@ namespace ac = blender::geometry::armature_constraints;
 namespace anu = blender::nodes::armature_node_util;
 
 static const EnumPropertyItem clamp_mode_items[] = {
-    {int(ac::LimitDistanceMode::Inside), "INSIDE", 0, N_("Inside"), ""},
-    {int(ac::LimitDistanceMode::Outside), "OUTSIDE", 0, N_("Outside"), ""},
-    {int(ac::LimitDistanceMode::OnSurface), "ONSURFACE", 0, N_("On Surface"), ""},
+    {int(ac::LimitDistanceMode::Inside),
+     "INSIDE",
+     0,
+     N_("Inside"),
+     N_("Keep the bone within the specified distance from the target")},
+    {int(ac::LimitDistanceMode::Outside),
+     "OUTSIDE",
+     0,
+     N_("Outside"),
+     N_("Keep the bone outside the specified distance from the target")},
+    {int(ac::LimitDistanceMode::OnSurface),
+     "ONSURFACE",
+     0,
+     N_("On Surface"),
+     N_("Constrain the bone to lie exactly on the surface of the distance sphere")},
     {0, nullptr, 0, nullptr, nullptr},
 };
 

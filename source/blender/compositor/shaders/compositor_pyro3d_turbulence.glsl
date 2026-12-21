@@ -3,8 +3,13 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 #include "infos/compositor_pyro3d_infos.hh"
+#include "gpu_shader_pyro_blocks_lib.glsl"
 
-#ifdef PYRO_VEL_F32
+#if defined(PYRO_MAKE_TILE)
+COMPUTE_SHADER_CREATE_INFO(compositor_pyro3d_curl_tile)
+#elif defined(PYRO_USE_TILE)
+COMPUTE_SHADER_CREATE_INFO(compositor_pyro3d_turbulence_tile)
+#elif defined(PYRO_VEL_F32)
 COMPUTE_SHADER_CREATE_INFO(compositor_pyro3d_turbulence_f32)
 #else
 COMPUTE_SHADER_CREATE_INFO(compositor_pyro3d_turbulence)
@@ -12,23 +17,23 @@ COMPUTE_SHADER_CREATE_INFO(compositor_pyro3d_turbulence)
 
 float3 turb_hash_grad(int3 p, float seed_off)
 {
+#ifdef PYRO_MAKE_TILE
+  p = p & int3(31);
+#endif
   uint n = uint(p.x) * 374761393u + uint(p.y) * 668265263u + uint(p.z) * 2147483647u +
            uint(int(round(seed_off * 131.0f))) * 1597334677u;
   n = (n ^ (n >> 13u)) * 1274126177u;
   n = n ^ (n >> 16u);
   uint h = n & 15u;
-  float s0 = ((h & 1u) == 0u) ? 1.0f : -1.0f;
-  float s1 = ((h & 2u) == 0u) ? 1.0f : -1.0f;
-  if (h < 4u) {
-    return float3(s0, s1, 0.0f);
-  }
-  if (h < 8u) {
-    return float3(s0, 0.0f, s1);
-  }
-  if (h < 12u) {
-    return float3(0.0f, s0, s1);
-  }
-  return float3((h == 12u) ? 1.0f : -1.0f, (h < 14u) ? 1.0f : -1.0f, 0.0f);
+  /* Signed components of the original 16 gradients, encoded as two bit planes. */
+  uint bit_h = 1u << h;
+  float gx = ((0x1055u & bit_h) != 0u ? 1.0f : 0.0f) -
+             ((0xe0aau & bit_h) != 0u ? 1.0f : 0.0f);
+  float gy = ((0x3503u & bit_h) != 0u ? 1.0f : 0.0f) -
+             ((0xca0cu & bit_h) != 0u ? 1.0f : 0.0f);
+  float gz = ((0x0330u & bit_h) != 0u ? 1.0f : 0.0f) -
+             ((0x0cc0u & bit_h) != 0u ? 1.0f : 0.0f);
+  return float3(gx, gy, gz);
 }
 
 /* Analytical C2 quintic Perlin gradient (dx, dy, dz) in a single lattice pass. */
@@ -86,6 +91,15 @@ float3 turb_curl(float3 p, float seed_off)
   return float3(dPz.y - dPy.z, dPx.z - dPz.x, dPy.x - dPx.y);
 }
 
+#ifdef PYRO_MAKE_TILE
+void main()
+{
+  int3 id = int3(gl_GlobalInvocationID.xyz);
+  /* Four texels per noise cell, periodic on the gradient lattice. */
+  float3 p = (float3(id) + 0.5f) * 0.25f;
+  imageStore(tile_img, id, float4(turb_curl(p, 0.0f), 0.0f));
+}
+#else
 float3 turb_rot_oct(float3 p)
 {
   /* Exact orthonormal SO(3) rotation (quaternion (2, 5, -2, 4)/7) to avoid axis alignment. */
@@ -99,6 +113,13 @@ float3 turb_rot_oct(float3 p)
 void main()
 {
   int3 texel = int3(gl_GlobalInvocationID.xyz);
+  if (pyro_blocks[0] != 0xffffffffu) {
+    uint brick = gl_WorkGroupID.y * 32u + gl_WorkGroupID.x / 4u;
+    if (brick >= pyro_blocks[0]) {
+      return;
+    }
+    texel = pyro_brick_coord(0, pyro_blocks[4u + brick]);
+  }
   int3 size = imageSize(velocity_img);
   if (any(greaterThanEqual(texel, size))) {
     return;
@@ -152,7 +173,12 @@ void main()
     }
     float w = amp * nyq_fade;
     float3 p_oct = float3(dot(r0, p_base), dot(r1, p_base), dot(r2, p_base)) + shift;
+#ifdef PYRO_USE_TILE
+    float3 offset = float(i) * float3(11.0f, 23.0f, 7.0f);
+    float3 c_raw = texture(curl_tile_tx, (p_oct + offset) / 32.0f).xyz * 1.10f;
+#else
     float3 c_raw = turb_curl(p_oct, float(i) * 7.0f);
+#endif
     float3 c_world = r0 * c_raw.x + r1 * c_raw.y + r2 * c_raw.z;
     curl_acc += c_world * w;
     norm2_sum += w * w;
@@ -174,3 +200,4 @@ void main()
   v += curl_acc * (strength_dt * ctrl * 0.65f);
   imageStore(velocity_img, texel, float4(v, 0.0f));
 }
+#endif

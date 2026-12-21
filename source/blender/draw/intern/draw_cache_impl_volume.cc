@@ -8,7 +8,14 @@
  * \brief Volume API for render engines
  */
 
+#include <cstdlib>
 #include <cstring>
+#ifdef _WIN32
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#endif
 
 #include "MEM_guardedalloc.h"
 
@@ -340,6 +347,17 @@ static DRWVolumeGrid *volume_grid_cache_get(const Volume *volume,
               copied = gpu_src->copy_to_gl_pbo(nh.handle, byte_size);
             }
           }
+#ifdef _WIN32
+          else if (GPU_backend_get_type() == GPU_BACKEND_VULKAN && channels == 1 &&
+                   !std::getenv("GN_PYRO_DISABLE_VK_D2D"))
+          {
+            const GPUPixelBufferNativeHandle nh = GPU_pixel_buffer_get_native_handle(pb);
+            if (nh.handle != 0) {
+              copied = gpu_src->copy_to_vk_buffer(nh.handle, size_t(nh.size), byte_size);
+              CloseHandle(reinterpret_cast<HANDLE>(nh.handle));
+            }
+          }
+#endif
           if (!copied) {
             void *mapped = GPU_pixel_buffer_map(pb);
             if (mapped != nullptr) {

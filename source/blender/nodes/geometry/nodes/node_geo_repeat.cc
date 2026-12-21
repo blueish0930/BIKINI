@@ -81,7 +81,8 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_input<decl::Int>("Iterations"_ustr)
       .min(0)
       .default_value(1)
-      .structure_type(StructureType::Single);
+      .structure_type(StructureType::Single)
+      .description("Number of times to execute the repeat zone");
 
   const bNode *node = b.node_or_null();
   const bNodeTree *tree = b.tree_or_null();
@@ -100,6 +101,9 @@ static void node_declare(NodeDeclarationBuilder &b)
                                    &tree->id, *RepeatItemsAccessor::item_srna, &item, "name")
                                .structure_type(StructureType::Dynamic)
                                .compositor_realization_mode(CompositorInputRealizationMode::None)
+                               .description(
+                                   "Initial value passed into the first iteration of the repeat "
+                                   "zone")
                                .custom_draw([i](CustomSocketDrawParams &params) {
                                  socket_items::ui::draw_item_socket_with_remove<RepeatItemsAccessor>(
                                      params, i);
@@ -108,7 +112,8 @@ static void node_declare(NodeDeclarationBuilder &b)
             .align_with_previous()
             .propagate_all({input_decl.index()})
             .inferred_structure_type({input_decl.index()})
-            .structure_type(StructureType::Dynamic);
+            .structure_type(StructureType::Dynamic)
+            .description("Value carried into the current iteration of the repeat zone");
       }
     }
   }
@@ -233,6 +238,7 @@ static void node_declare(NodeDeclarationBuilder &b)
                                  &tree->id, *RepeatItemsAccessor::item_srna, &item, "name")
                              .structure_type(StructureType::Dynamic)
                              .compositor_realization_mode(CompositorInputRealizationMode::None)
+                             .description("Updated value produced at the end of each iteration")
                              .custom_draw([i](CustomSocketDrawParams &params) {
                                socket_items::ui::draw_item_socket_with_remove<RepeatItemsAccessor>(
                                    params, i);
@@ -241,7 +247,8 @@ static void node_declare(NodeDeclarationBuilder &b)
           .align_with_previous()
           .propagate_all({input_decl.index()})
           .inferred_structure_type({input_decl.index()})
-          .structure_type(StructureType::Dynamic);
+          .structure_type(StructureType::Dynamic)
+          .description("Final value after all iterations or early break complete");
     }
   }
   b.add_input<decl::Extend>(""_ustr, "__extend__"_ustr)

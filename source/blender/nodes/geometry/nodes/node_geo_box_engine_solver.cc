@@ -46,6 +46,7 @@
 
 #include "box_engine_shared.hh"
 #include "deformable_solver_shared.hh"
+#include "node_geo_rbd_world.hh"
 #include "node_geometry_util.hh"
 
 #include <algorithm>
@@ -95,6 +96,12 @@ constexpr StringRefNull friction = "friction";
 constexpr StringRefNull restitution = "restitution";
 constexpr StringRefNull velocity = "velocity";
 constexpr StringRefNull angular_velocity = "angular_velocity";
+constexpr StringRefNull linear_damping = "linear_damping";
+constexpr StringRefNull angular_damping = "angular_damping";
+constexpr StringRefNull ccd = "ccd";
+constexpr StringRefNull prev_position = "prev_position";
+constexpr StringRefNull prev_rotation = "prev_rotation";
+constexpr StringRefNull has_prev = "has_prev";
 constexpr StringRefNull radius = "radius";
 constexpr StringRefNull body_a = "body_a";
 constexpr StringRefNull body_b = "body_b";
@@ -118,20 +125,15 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.use_custom_socket_order();
   b.allow_any_socket_order();
 
-  /* No supported_type filter — Instances often carry mesh references and were wrongly rejected. */
-  b.add_input<decl::Geometry>("Geometry"_ustr)
-      .description(
-          "Bodies: Instances (preferred). Join Dynamic boxes with Static walls / "
-          "Kinematic movers. Use Set Rigid Body to tag type and shape");
-  b.add_output<decl::Geometry>("Geometry"_ustr)
-      .propagate_all_geometry()
+  b.add_input<decl::Bundle>("World"_ustr)
+      .bundle_type(rbd_bundles::rbd_world_bundle_type())
+      .description("Combined RBD World State Bundle (bodies, constraints, solver state)");
+  b.add_output<decl::Bundle>("World"_ustr)
+      .bundle_type(rbd_bundles::rbd_world_bundle_type())
       .align_with_previous()
-      .description("Bodies with updated transforms and velocity attributes");
-
-  b.add_input<decl::Geometry>("Constraints"_ustr)
-      .description(
-          "Optional Point Cloud from Set Constraint. Revolute hinges Body A to a world "
-          "Anchor; Distance / Weld / Prismatic join two named bodies");
+      .description("Updated RBD World State Bundle for next Simulation Zone step");
+  b.add_output<decl::Geometry>("Geometry"_ustr)
+      .description("Simulated bodies with updated transforms and velocity attributes");
 
   b.add_input<decl::Menu>("Engine"_ustr)
       .static_items(engine_items)
@@ -151,26 +153,75 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description("Use Scene Time delta inside a Simulation Zone");
 
   b.add_input<decl::Int>("Substeps"_ustr)
-      .default_value(16)
+      .default_value(8)
       .min(1)
-      .max(64)
+      .max(24)
       .description(
-          "Collide/solve slices this frame. 16 means 16 physics steps of dt/16. "
-          "This is the collision rate, not a hidden solver knob");
+          "Box2D/Box3D TGS solver substeps per 60 Hz step (default 8; higher = stiffer deep stacks)");
 
-  /* No Default Density/Radius: shapes and mass come from Set Rigid Body attributes.
-   * Internal fallbacks (density=1, half=0.25) only if attributes are missing. */
+  {
+    auto &panel = b.add_panel("Solver"_ustr)
+                      .default_closed(true)
+                      .description(
+                          "Contact stiffness, sleeping, continuous collision, and reset controls");
+    panel.add_input<decl::Float>("Contact Hertz"_ustr)
+        .default_value(60.0f)
+        .min(5.0f)
+        .max(120.0f)
+        .description("Box2D/Box3D soft contact stiffness in Hz (60 = crisp heavy stacks)");
+    panel.add_input<decl::Float>("Contact Damping"_ustr)
+        .default_value(1.0f)
+        .min(0.1f)
+        .max(10.0f)
+        .description("Contact damping ratio (1.0 = critically damped, no micro-bounce)");
+    panel.add_input<decl::Bool>("CCD"_ustr)
+        .default_value(false)
+        .description("Enable bullet continuous collision on all dynamic bodies (off by default)");
+    panel.add_input<decl::Bool>("Allow Sleeping"_ustr)
+        .default_value(true)
+        .description("Put resting bodies to sleep to eliminate micro-drift");
+    panel.add_input<decl::Float>("Sleep Threshold"_ustr)
+        .default_value(0.05f)
+        .min(0.001f)
+        .max(1.0f)
+        .description("Linear speed (m/s) below which a resting body can sleep");
+    panel.add_input<decl::Bool>("Reset"_ustr)
+        .default_value(false)
+        .description("Force a clean rebuild of the Box2D/Box3D world from current inputs");
+  }
 }
+
+struct BoxStepParams {
+  int step_index = -1;
+  bool force_reset = false;
+  bool allow_sleeping = true;
+  float sleep_threshold = 0.05f;
+  float contact_hertz = 30.0f;
+  float contact_damping = 1.0f;
+  bool global_ccd = false;
+};
+
+struct BoxStepStats {
+  int active_bodies = 0;
+  int sleeping_bodies = 0;
+  int substeps_run = 0;
+};
 
 struct BodyRead {
   float3 position = float3(0.0f);
   float3 velocity = float3(0.0f);
   float3 shape_size = float3(0.25f);
   float density = 1.0f;
-  float friction = 0.3f;
-  float restitution = 0.1f;
+  float friction = 0.5f;
+  float restitution = 0.0f;
+  float linear_damping = 0.02f;
+  float angular_damping = 0.05f;
+  bool ccd = false;
   float angle = 0.0f;
   math::Quaternion rotation = math::Quaternion::identity();
+  float3 prev_position = float3(0.0f);
+  math::Quaternion prev_rotation = math::Quaternion::identity();
+  bool has_prev = false;
   float3 angular_velocity = float3(0.0f);
   int body_type = 2;
   int shape_type = int(ShapeType::BoundingBox);
@@ -340,8 +391,17 @@ static void read_bodies_instances(const GeometrySet &geometry_set,
       attributes, attr::shape_size, domain, float3(0.0f));
   const VArray<float> radii = get_float(attributes, attr::radius, domain, default_radius);
   const VArray<float> densities = get_float(attributes, attr::density, domain, default_density);
-  const VArray<float> frictions = get_float(attributes, attr::friction, domain, 0.4f);
-  const VArray<float> restitutions = get_float(attributes, attr::restitution, domain, 0.05f);
+  const VArray<float> frictions = get_float(attributes, attr::friction, domain, 0.5f);
+  const VArray<float> restitutions = get_float(attributes, attr::restitution, domain, 0.0f);
+  const VArray<float> lin_damp = get_float(attributes, attr::linear_damping, domain, 0.02f);
+  const VArray<float> ang_damp = get_float(attributes, attr::angular_damping, domain, 0.05f);
+  const VArray<bool> ccds = *attributes.lookup_or_default<bool>(attr::ccd, domain, false);
+  const VArray<float3> prev_positions = get_float3(
+      attributes, attr::prev_position, domain, float3(0.0f));
+  const VArray<math::Quaternion> prev_rots = *attributes.lookup_or_default<math::Quaternion>(
+      attr::prev_rotation, domain, math::Quaternion::identity());
+  const VArray<bool> has_prev_flags = *attributes.lookup_or_default<bool>(
+      attr::has_prev, domain, false);
   const VArray<float3> velocities = get_float3(attributes, attr::velocity, domain, float3(0.0f));
   const VArray<float3> ang_vel = get_float3(
       attributes, attr::angular_velocity, domain, float3(0.0f));
@@ -433,6 +493,9 @@ static void read_bodies_instances(const GeometrySet &geometry_set,
                        default_radius,
                        default_density);
       cb.shape_type = int(ShapeType::Compound);
+      cb.linear_damping = lin_damp[attr_i];
+      cb.angular_damping = ang_damp[attr_i];
+      cb.ccd = ccds[attr_i];
       cb.position = compound_center;
       cb.rotation = math::Quaternion::identity();
       cb.angle = 0.0f;
@@ -472,12 +535,18 @@ static void read_bodies_instances(const GeometrySet &geometry_set,
     BodyRead b;
     const float4x4 &tf = transforms[i];
     b.position = tf.location();
-    b.rotation = math::to_quaternion(tf);
+    b.rotation = math::normalize(math::to_quaternion(math::normalize(tf)));
     {
       const math::EulerXYZ e = math::to_euler(b.rotation);
       b.angle = float(e.z());
     }
     b.angular_velocity = ang_vel[i];
+    b.linear_damping = lin_damp[i];
+    b.angular_damping = ang_damp[i];
+    b.ccd = ccds[i];
+    b.prev_position = prev_positions[i];
+    b.prev_rotation = prev_rots[i];
+    b.has_prev = has_prev_flags[i];
     fill_body_common(b,
                      i,
                      body_types,
@@ -544,7 +613,8 @@ static void read_bodies_points(const PointCloud &points,
                                Vector<BodyRead> &r_bodies)
 {
   const int n = points.totpoint;
-  r_bodies.reinitialize(n);
+  const int start = r_bodies.size();
+  r_bodies.resize(start + n);
   const Span<float3> positions = points.positions();
   const bke::AttributeAccessor attributes = points.attributes();
   const bke::AttrDomain domain = bke::AttrDomain::Point;
@@ -555,16 +625,28 @@ static void read_bodies_points(const PointCloud &points,
       attributes, attr::shape_size, domain, float3(0.0f));
   const VArray<float> radii = get_float(attributes, attr::radius, domain, default_radius);
   const VArray<float> densities = get_float(attributes, attr::density, domain, default_density);
-  const VArray<float> frictions = get_float(attributes, attr::friction, domain, 0.3f);
-  const VArray<float> restitutions = get_float(attributes, attr::restitution, domain, 0.1f);
+  const VArray<float> frictions = get_float(attributes, attr::friction, domain, 0.5f);
+  const VArray<float> restitutions = get_float(attributes, attr::restitution, domain, 0.0f);
+  const VArray<float> lin_damp = get_float(attributes, attr::linear_damping, domain, 0.02f);
+  const VArray<float> ang_damp = get_float(attributes, attr::angular_damping, domain, 0.05f);
+  const VArray<bool> ccds = *attributes.lookup_or_default<bool>(attr::ccd, domain, false);
+  const VArray<float3> prev_positions = get_float3(
+      attributes, attr::prev_position, domain, float3(0.0f));
+  const VArray<math::Quaternion> prev_rots = *attributes.lookup_or_default<math::Quaternion>(
+      attr::prev_rotation, domain, math::Quaternion::identity());
+  const VArray<bool> has_prev_flags = *attributes.lookup_or_default<bool>(
+      attr::has_prev, domain, false);
   const VArray<float3> velocities = get_float3(attributes, attr::velocity, domain, float3(0.0f));
   const VArray<float> ang_z = get_float(attributes, attr::angular_velocity, domain, 0.0f);
   const VArray<MStringProperty> body_names = get_mstring(attributes, attr::body_name, domain);
 
   for (const int i : IndexRange(n)) {
-    BodyRead &b = r_bodies[i];
+    BodyRead &b = r_bodies[start + i];
     b.position = positions[i];
     b.angular_velocity = float3(0.0f, 0.0f, ang_z[i]);
+    b.linear_damping = lin_damp[i];
+    b.angular_damping = ang_damp[i];
+    b.ccd = ccds[i];
     b.name = mstring_to_std(body_names[i]);
     fill_body_common(b,
                      i,
@@ -1048,7 +1130,23 @@ static void attach_shape_2d(const b2BodyId body, const BodyRead &src, const Plan
   }
 
   if (ELEM(src.shape_type, int(ShapeType::Box), int(ShapeType::BoundingBox))) {
-    attach_poly_or_box_2d(body, shape_def, src.local_mesh_verts, src.shape_size, plane, true);
+    /* Always build a true rectangular box (never a convex hull of curved mesh verts). */
+    float hx = math::max(src.shape_size.x, 1e-5f);
+    float hy = math::max((plane == PlaneAxis::XY) ? src.shape_size.y : src.shape_size.z, 1e-5f);
+    b2Vec2 local_center = {0.0f, 0.0f};
+    if (!src.local_mesh_verts.is_empty()) {
+      if (const std::optional<Bounds<float3>> bounds = bounds::min_max(
+              src.local_mesh_verts.as_span()))
+      {
+        const float3 c = bounds->center();
+        local_center = (plane == PlaneAxis::XY) ? b2Vec2{c.x, c.y} : b2Vec2{c.x, c.z};
+        const float3 half = math::max(bounds->size() * 0.5f, float3(1e-5f));
+        hx = math::max(half.x, 1e-5f);
+        hy = math::max((plane == PlaneAxis::XY) ? half.y : half.z, 1e-5f);
+      }
+    }
+    const b2Polygon box = b2MakeOffsetBox(hx, hy, local_center, b2Rot_identity);
+    b2CreatePolygonShape(body, &shape_def, &box);
   }
   else if (src.shape_type == int(ShapeType::Capsule)) {
     b2Capsule cap{};
@@ -1090,24 +1188,33 @@ static b2WorldTransform world_tf_2d(const float3 &p,
 
 static b2BodyId create_one_body_2d(const b2WorldId world,
                                    const BodyRead &src,
-                                   const PlaneAxis plane)
+                                   const PlaneAxis plane,
+                                   const BoxStepParams &sp)
 {
   b2BodyDef def = b2DefaultBodyDef();
   def.type = (src.body_type == 0) ? b2_staticBody :
              (src.body_type == 1) ? b2_kinematicBody :
                                     b2_dynamicBody;
-  def.isBullet = (def.type == b2_dynamicBody);
-  def.enableSleep = (def.type == b2_dynamicBody);
+  /* Bullets must be opt-in: setting isBullet on every dynamic body destroys warm-starting
+   * and causes resting stacks to jitter and drift. */
+  def.isBullet = (def.type == b2_dynamicBody) && (src.ccd || sp.global_ccd);
+  def.enableSleep = sp.allow_sleeping && (def.type == b2_dynamicBody);
+  def.sleepThreshold = math::max(sp.sleep_threshold, 1e-4f);
+  def.linearDamping = math::max(src.linear_damping, 0.0f);
+  def.angularDamping = math::max(src.angular_damping, 0.0f);
   def.isAwake = true;
+  const float3 init_pos = (src.body_type == 1 && src.has_prev) ? src.prev_position : src.position;
+  const math::Quaternion init_rot =
+      (src.body_type == 1 && src.has_prev) ? src.prev_rotation : src.rotation;
   if (plane == PlaneAxis::XY) {
-    def.position = {src.position.x, src.position.y};
+    def.position = {init_pos.x, init_pos.y};
     def.linearVelocity = {src.velocity.x, src.velocity.y};
   }
   else {
-    def.position = {src.position.x, src.position.z};
+    def.position = {init_pos.x, init_pos.z};
     def.linearVelocity = {src.velocity.x, src.velocity.z};
   }
-  def.rotation = b2MakeRot(plane_angle_of(src.rotation, plane));
+  def.rotation = b2MakeRot(plane_angle_of(init_rot, plane));
   def.angularVelocity = plane_omega_of(src.angular_velocity, plane);
   const b2BodyId id = b2CreateBody(world, &def);
   if (b2Body_IsValid(id)) {
@@ -1117,11 +1224,12 @@ static b2BodyId create_one_body_2d(const b2WorldId world,
 }
 
 /** Sweep kinematic movers. Static ground stays static so stacks can sleep.
- * Static that actually moved is recreated in place (no sweep) — rain indices change. */
+ * Stationary kinematics do not wake sleeping stacks resting on them. */
 static void drive_or_snap_2d(b2BodyId &id,
                              const b2WorldId world,
                              const BodyRead &src,
                              const PlaneAxis plane,
+                             const BoxStepParams &sp,
                              const float h)
 {
   if (!b2Body_IsValid(id) || src.body_type == 2) {
@@ -1131,6 +1239,25 @@ static void drive_or_snap_2d(b2BodyId &id,
   if (src.body_type == 1) {
     if (b2Body_GetType(id) != b2_kinematicBody) {
       b2Body_SetType(id, b2_kinematicBody);
+    }
+    if (src.has_prev) {
+      const b2WorldTransform prev_tf = world_tf_2d(src.prev_position, src.prev_rotation, plane);
+      const b2Pos cur_p = b2Body_GetPosition(id);
+      const float pdx = float(prev_tf.p.x - cur_p.x);
+      const float pdy = float(prev_tf.p.y - cur_p.y);
+      const float pdang = b2RelativeAngle(b2Body_GetRotation(id), prev_tf.q);
+      if (pdx * pdx + pdy * pdy > 1.0e-6f || math::abs(pdang) > 1.0e-4f) {
+        b2Body_SetTransform(id, prev_tf.p, prev_tf.q);
+      }
+    }
+    const b2Pos pp = b2Body_GetPosition(id);
+    const float dx = float(target.p.x - pp.x);
+    const float dy = float(target.p.y - pp.y);
+    const float dang = b2RelativeAngle(b2Body_GetRotation(id), target.q);
+    if (dx * dx + dy * dy < 1.0e-10f && math::abs(dang) < 1.0e-6f) {
+      b2Body_SetLinearVelocity(id, b2Vec2{0.0f, 0.0f});
+      b2Body_SetAngularVelocity(id, 0.0f);
+      return;
     }
     b2Body_SetTargetTransform(id, target, h, true);
     return;
@@ -1149,7 +1276,7 @@ static void drive_or_snap_2d(b2BodyId &id,
   }
   /* Large jump (recycled rain slot): spawn at the new pose, do not sweep the world. */
   b2DestroyBody(id);
-  id = create_one_body_2d(world, src, plane);
+  id = create_one_body_2d(world, src, plane, sp);
 }
 
 static void destroy_ids_2d(Vector<b2BodyId> &ids)
@@ -1199,6 +1326,7 @@ struct Persist2D {
   Vector<b2BodyId> obs_ids;
   uint64_t dyn_hash = 0;
   uint64_t obs_hash = 0;
+  int last_step_index = -1;
 };
 
 static Map<std::string, Persist2D> &persist_2d_map()
@@ -1221,6 +1349,7 @@ static void persist_2d_reset(Persist2D &p)
   p.obs_ids.clear();
   p.dyn_hash = 0;
   p.obs_hash = 0;
+  p.last_step_index = -1;
 }
 
 static void assemble_body_ids_2d(const Span<BodyRead> bodies,
@@ -1247,19 +1376,24 @@ static bool step_box2d(const Span<BodyRead> bodies,
                        const PlaneAxis plane,
                        const StringRef cache_ns,
                        const bool state_from_input,
+                       const BoxStepParams &sp,
                        MutableSpan<float3> r_positions,
                        MutableSpan<float3> r_velocities,
                        MutableSpan<float> r_ang_z,
                        MutableSpan<math::Quaternion> r_rotations,
+                       BoxStepStats &r_stats,
                        std::string &r_error)
 {
+  r_stats = {};
   if (bodies.is_empty()) {
     r_error = "No bodies";
     return false;
   }
   if (dt <= 0.0f) {
-    std::lock_guard<std::mutex> lock(deformable_solver::box2d_engine_mutex());
-    persist_2d_reset(persist_2d_map().lookup_or_add_default(std::string(cache_ns)));
+    if (sp.force_reset || sp.step_index == 0 || sp.step_index < 0) {
+      std::lock_guard<std::mutex> lock(deformable_solver::box2d_engine_mutex());
+      persist_2d_reset(persist_2d_map().lookup_or_add_default(std::string(cache_ns)));
+    }
     for (const int i : bodies.index_range()) {
       r_positions[i] = bodies[i].position;
       r_velocities[i] = bodies[i].velocity;
@@ -1271,10 +1405,10 @@ static bool step_box2d(const Span<BodyRead> bodies,
 
   /* b2_worlds[] is process-global; depsgraph may step several hosts at once. */
   std::lock_guard<std::mutex> lock(deformable_solver::box2d_engine_mutex());
-  /* Long frames (low fps, slow motion) get extra slices instead of losing time. */
+  /* Keep each b2World_Step <= 1/60s and use TGS subStepCount (4..24) for crisp, drift-free stacks. */
   const float h = dt;
-  const int slices = math::clamp(
-      math::max(substeps, int(std::ceil(dt / 0.05f - 1.0e-4f))), 1, 64);
+  const int outer_steps = math::clamp(int(std::ceil(double(dt) * 60.0 - 1.0e-4)), 1, 8);
+  const int tgs_substeps = math::clamp(substeps, 4, 24);
 
   b2Vec2 g2;
   if (plane == PlaneAxis::XY) {
@@ -1294,33 +1428,36 @@ static bool step_box2d(const Span<BodyRead> bodies,
   const uint64_t dyn_hash = hash_body_indices(bodies, dyn_idx) ^ joints_layout_hash(joints);
   const uint64_t obs_hash = hash_body_indices(bodies, obs_idx);
 
-  bool reuse_dyn = b2World_IsValid(persist.world) && persist.dyn_hash == dyn_hash &&
-                   persist.dyn_ids.size() == dyn_idx.size();
+  const bool bundle_reset =
+      sp.force_reset || (sp.step_index == 0) ||
+      (sp.step_index > 0 && persist.last_step_index >= 0 &&
+       sp.step_index != persist.last_step_index + 1);
+
+  bool reuse_dyn = !bundle_reset && b2World_IsValid(persist.world) &&
+                   persist.dyn_hash == dyn_hash && persist.dyn_ids.size() == dyn_idx.size();
   if (reuse_dyn) {
+    int jumped_dyn = 0;
     for (const int k : dyn_idx.index_range()) {
       if (!b2Body_IsValid(persist.dyn_ids[k])) {
         reuse_dyn = false;
         break;
       }
-      const int i = dyn_idx[k];
-      const b2Pos pp = b2Body_GetPosition(persist.dyn_ids[k]);
-      const float3 gn = bodies[i].position;
-      if (state_from_input) {
+      if (state_from_input && sp.step_index < 0) {
+        const int i = dyn_idx[k];
         if (k >= persist.dyn_out_pos.size() ||
-            state_pose_differs(
-                gn, bodies[i].rotation, persist.dyn_out_pos[k], persist.dyn_out_rot[k]))
+            state_pose_differs(bodies[i].position,
+                               bodies[i].rotation,
+                               persist.dyn_out_pos[k],
+                               persist.dyn_out_rot[k]))
         {
-          reuse_dyn = false;
-          break;
+          jumped_dyn++;
         }
-        continue;
       }
-      const float3 phys = (plane == PlaneAxis::XY) ? float3(float(pp.x), float(pp.y), gn.z) :
-                                                     float3(float(pp.x), gn.y, float(pp.y));
-      if (math::distance_squared(phys, gn) > 4.0f) {
-        reuse_dyn = false;
-        break;
-      }
+    }
+    if (reuse_dyn && state_from_input && sp.step_index < 0 && !dyn_idx.is_empty() &&
+        jumped_dyn * 2 > dyn_idx.size())
+    {
+      reuse_dyn = false;
     }
   }
 
@@ -1330,7 +1467,11 @@ static bool step_box2d(const Span<BodyRead> bodies,
     persist_2d_reset(persist);
     b2WorldDef world_def = b2DefaultWorldDef();
     world_def.workerCount = 1;
+    world_def.enableSleep = sp.allow_sleeping;
     world_def.enableContinuous = true;
+    world_def.contactHertz = math::clamp(sp.contact_hertz, 5.0f, 120.0f);
+    world_def.contactDampingRatio = math::clamp(sp.contact_damping, 0.1f, 10.0f);
+    world_def.restitutionThreshold = 1.0f;
     world_def.gravity = g2;
     world = b2CreateWorld(&world_def);
     if (!b2World_IsValid(world)) {
@@ -1341,7 +1482,7 @@ static bool step_box2d(const Span<BodyRead> bodies,
     persist.dyn_ids.reserve(dyn_idx.size());
     persist.obs_ids.reserve(obs_idx.size());
     for (const int i : bodies.index_range()) {
-      const b2BodyId id = create_one_body_2d(world, bodies[i], plane);
+      const b2BodyId id = create_one_body_2d(world, bodies[i], plane, sp);
       if (bodies[i].body_type == 2) {
         persist.dyn_ids.append(id);
       }
@@ -1367,19 +1508,20 @@ static bool step_box2d(const Span<BodyRead> bodies,
     }
     if (reuse_obs) {
       for (const int k : obs_idx.index_range()) {
-        drive_or_snap_2d(persist.obs_ids[k], world, bodies[obs_idx[k]], plane, h);
+        drive_or_snap_2d(persist.obs_ids[k], world, bodies[obs_idx[k]], plane, sp, h);
       }
     }
     else {
       destroy_ids_2d(persist.obs_ids);
       persist.obs_ids.reserve(obs_idx.size());
       for (const int i : obs_idx) {
-        persist.obs_ids.append(create_one_body_2d(world, bodies[i], plane));
+        b2BodyId id = create_one_body_2d(world, bodies[i], plane, sp);
+        if (bodies[i].body_type == 1 && bodies[i].has_prev) {
+          drive_or_snap_2d(id, world, bodies[i], plane, sp, h);
+        }
+        persist.obs_ids.append(id);
       }
       persist.obs_hash = obs_hash;
-    }
-    for (const int k : dyn_idx.index_range()) {
-      drive_or_snap_2d(persist.dyn_ids[k], world, bodies[dyn_idx[k]], plane, h);
     }
   }
 
@@ -1494,13 +1636,22 @@ static bool step_box2d(const Span<BodyRead> bodies,
   } /* create joints */
 
   if (state_from_input && reuse_dyn) {
-    /* Pose matched: a changed velocity is an edit inside the zone (impulse, launch). */
+    /* Per-body pose or velocity edit inside the Simulation Zone: update only that body. */
     for (const int k : dyn_idx.index_range()) {
       const BodyRead &src = bodies[dyn_idx[k]];
-      if (k < persist.dyn_out_vel.size() && b2Body_IsValid(persist.dyn_ids[k]) &&
-          (state_vec_differs(src.velocity, persist.dyn_out_vel[k]) ||
-           state_vec_differs(src.angular_velocity, persist.dyn_out_ang[k])))
-      {
+      if (k >= persist.dyn_out_pos.size() || !b2Body_IsValid(persist.dyn_ids[k])) {
+        continue;
+      }
+      const bool moved = state_pose_differs(
+          src.position, src.rotation, persist.dyn_out_pos[k], persist.dyn_out_rot[k]);
+      const bool vel_changed =
+          state_vec_differs(src.velocity, persist.dyn_out_vel[k]) ||
+          state_vec_differs(src.angular_velocity, persist.dyn_out_ang[k]);
+      if (moved) {
+        const b2WorldTransform xf = world_tf_2d(src.position, src.rotation, plane);
+        b2Body_SetTransform(persist.dyn_ids[k], xf.p, xf.q);
+      }
+      if (vel_changed || moved) {
         const b2Vec2 v = (plane == PlaneAxis::XY) ? b2Vec2{src.velocity.x, src.velocity.y} :
                                                     b2Vec2{src.velocity.x, src.velocity.z};
         b2Body_SetLinearVelocity(persist.dyn_ids[k], v);
@@ -1511,10 +1662,21 @@ static bool step_box2d(const Span<BodyRead> bodies,
     }
   }
 
-  /* Substeps = collide/solve slices this frame (dt/N each). Inner 4 is Box2D's solver. */
-  const float step_h = h / float(slices);
-  for (int s = 0; s < slices; s++) {
-    b2World_Step(world, step_h, 4);
+  const float step_h = h / float(outer_steps);
+  for (int s = 0; s < outer_steps; s++) {
+    b2World_Step(world, step_h, tgs_substeps);
+  }
+  persist.last_step_index = sp.step_index;
+  r_stats.substeps_run = outer_steps * tgs_substeps;
+  for (const b2BodyId id : persist.dyn_ids) {
+    if (b2Body_IsValid(id)) {
+      if (b2Body_IsAwake(id)) {
+        r_stats.active_bodies++;
+      }
+      else {
+        r_stats.sleeping_bodies++;
+      }
+    }
   }
 
   for (const int i : bodies.index_range()) {
@@ -1777,7 +1939,31 @@ static void attach_shape_3d(const b3BodyId body,
   }
 
   if (ELEM(src.shape_type, int(ShapeType::Box), int(ShapeType::BoundingBox))) {
-    attach_hull_3d(body, shape_def, src.local_mesh_verts, src.shape_size);
+    /* Always build a true box hull (never pass curved mesh verts to b3CreateHull).
+     * Pad paper-thin static floors (e.g. Blender Grid with Z=0) downward by 5 mm so the top
+     * surface stays flush at Z=0 while preventing thin-plane tunneling. */
+    float3 half = math::max(src.shape_size, float3(1e-5f));
+    float3 center(0.0f);
+    if (!src.local_mesh_verts.is_empty()) {
+      if (const std::optional<Bounds<float3>> bounds = bounds::min_max(
+              src.local_mesh_verts.as_span()))
+      {
+        center = bounds->center();
+        half = math::max(bounds->size() * 0.5f, float3(1e-5f));
+      }
+    }
+    constexpr float k_min_half = 0.005f;
+    if (half.z < k_min_half) {
+      if (src.body_type == 0) {
+        center.z -= (k_min_half - half.z);
+      }
+      half.z = k_min_half;
+    }
+    half.x = math::max(half.x, 0.002f);
+    half.y = math::max(half.y, 0.002f);
+    b3BoxHull box = b3MakeOffsetBoxHull(
+        half.x, half.y, half.z, {center.x, center.y, center.z});
+    b3CreateHullShape(body, &shape_def, &box.base);
   }
   else if (src.shape_type == int(ShapeType::Capsule)) {
     b3Capsule cap{};
@@ -1806,19 +1992,27 @@ static b3WorldTransform world_tf_3d(const BodyRead &src)
 
 static b3BodyId create_one_body_3d(const b3WorldId world,
                                    const BodyRead &src,
+                                   const BoxStepParams &sp,
                                    Vector<b3MeshData *> &r_meshes)
 {
   b3BodyDef def = b3DefaultBodyDef();
   def.type = (src.body_type == 0) ? b3_staticBody :
              (src.body_type == 1) ? b3_kinematicBody :
                                     b3_dynamicBody;
-  def.isBullet = (def.type == b3_dynamicBody);
-  def.enableSleep = (def.type == b3_dynamicBody);
+  /* Bullets must be opt-in: always-bullet breaks warm-starting and causes resting drift. */
+  def.isBullet = (def.type == b3_dynamicBody) && (src.ccd || sp.global_ccd);
+  def.enableSleep = sp.allow_sleeping && (def.type == b3_dynamicBody);
+  def.sleepThreshold = math::max(sp.sleep_threshold, 1e-4f);
+  def.linearDamping = math::max(src.linear_damping, 0.0f);
+  def.angularDamping = math::max(src.angular_damping, 0.0f);
   def.isAwake = true;
-  def.position = {src.position.x, src.position.y, src.position.z};
+  const float3 init_pos = (src.body_type == 1 && src.has_prev) ? src.prev_position : src.position;
+  const math::Quaternion init_rot =
+      (src.body_type == 1 && src.has_prev) ? src.prev_rotation : src.rotation;
+  def.position = {init_pos.x, init_pos.y, init_pos.z};
   def.linearVelocity = {src.velocity.x, src.velocity.y, src.velocity.z};
   def.angularVelocity = {src.angular_velocity.x, src.angular_velocity.y, src.angular_velocity.z};
-  def.rotation = {{src.rotation.x, src.rotation.y, src.rotation.z}, src.rotation.w};
+  def.rotation = {{init_rot.x, init_rot.y, init_rot.z}, init_rot.w};
   const b3BodyId id = b3CreateBody(world, &def);
   if (b3Body_IsValid(id)) {
     attach_shape_3d(id, src, r_meshes);
@@ -1839,6 +2033,7 @@ static void destroy_meshes_3d(Vector<b3MeshData *> &meshes)
 static void drive_or_snap_3d(b3BodyId &id,
                              const b3WorldId world,
                              const BodyRead &src,
+                             const BoxStepParams &sp,
                              Vector<b3MeshData *> &r_meshes,
                              const float h)
 {
@@ -1849,6 +2044,30 @@ static void drive_or_snap_3d(b3BodyId &id,
   if (src.body_type == 1) {
     if (b3Body_GetType(id) != b3_kinematicBody) {
       b3Body_SetType(id, b3_kinematicBody);
+    }
+    if (src.has_prev) {
+      const b3Pos prev_p = {src.prev_position.x, src.prev_position.y, src.prev_position.z};
+      const b3Quat prev_q = {
+          {src.prev_rotation.x, src.prev_rotation.y, src.prev_rotation.z}, src.prev_rotation.w};
+      const b3Pos cur_p = b3Body_GetPosition(id);
+      const float3 pd(
+          float(prev_p.x - cur_p.x), float(prev_p.y - cur_p.y), float(prev_p.z - cur_p.z));
+      const b3Quat cq = b3Body_GetRotation(id);
+      const float pqdot = cq.s * prev_q.s + cq.v.x * prev_q.v.x + cq.v.y * prev_q.v.y +
+                          cq.v.z * prev_q.v.z;
+      if (math::length_squared(pd) > 1.0e-6f || (1.0f - math::abs(pqdot)) > 1.0e-5f) {
+        b3Body_SetTransform(id, prev_p, prev_q);
+      }
+    }
+    const b3Pos pp = b3Body_GetPosition(id);
+    const float3 d(float(target.p.x - pp.x), float(target.p.y - pp.y), float(target.p.z - pp.z));
+    const b3Quat q = b3Body_GetRotation(id);
+    const float qdot = q.s * target.q.s + q.v.x * target.q.v.x + q.v.y * target.q.v.y +
+                       q.v.z * target.q.v.z;
+    if (math::length_squared(d) < 1.0e-10f && (1.0f - math::abs(qdot)) < 1.0e-7f) {
+      b3Body_SetLinearVelocity(id, b3Vec3{0.0f, 0.0f, 0.0f});
+      b3Body_SetAngularVelocity(id, b3Vec3{0.0f, 0.0f, 0.0f});
+      return;
     }
     b3Body_SetTargetTransform(id, target, h, true);
     return;
@@ -1866,7 +2085,7 @@ static void drive_or_snap_3d(b3BodyId &id,
     return;
   }
   b3DestroyBody(id);
-  id = create_one_body_3d(world, src, r_meshes);
+  id = create_one_body_3d(world, src, sp, r_meshes);
 }
 
 static void destroy_ids_3d(Vector<b3BodyId> &ids)
@@ -1892,6 +2111,7 @@ struct Persist3D {
   Vector<b3MeshData *> obs_meshes;
   uint64_t dyn_hash = 0;
   uint64_t obs_hash = 0;
+  int last_step_index = -1;
 };
 
 static Map<std::string, Persist3D> &persist_3d_map()
@@ -1916,6 +2136,7 @@ static void persist_3d_reset(Persist3D &p)
   destroy_meshes_3d(p.obs_meshes);
   p.dyn_hash = 0;
   p.obs_hash = 0;
+  p.last_step_index = -1;
 }
 
 static void assemble_body_ids_3d(const Span<BodyRead> bodies,
@@ -1941,19 +2162,24 @@ static bool step_box3d(const Span<BodyRead> bodies,
                        const int substeps,
                        const StringRef cache_ns,
                        const bool state_from_input,
+                       const BoxStepParams &sp,
                        MutableSpan<float3> r_positions,
                        MutableSpan<float3> r_velocities,
                        MutableSpan<float3> r_ang,
                        MutableSpan<math::Quaternion> r_rotations,
+                       BoxStepStats &r_stats,
                        std::string &r_error)
 {
+  r_stats = {};
   if (bodies.is_empty()) {
     r_error = "No bodies";
     return false;
   }
   if (dt <= 0.0f) {
-    std::lock_guard<std::mutex> lock(deformable_solver::box3d_engine_mutex());
-    persist_3d_reset(persist_3d_map().lookup_or_add_default(std::string(cache_ns)));
+    if (sp.force_reset || sp.step_index == 0 || sp.step_index < 0) {
+      std::lock_guard<std::mutex> lock(deformable_solver::box3d_engine_mutex());
+      persist_3d_reset(persist_3d_map().lookup_or_add_default(std::string(cache_ns)));
+    }
     for (const int i : bodies.index_range()) {
       r_positions[i] = bodies[i].position;
       r_velocities[i] = bodies[i].velocity;
@@ -1965,10 +2191,10 @@ static bool step_box3d(const Span<BodyRead> bodies,
 
   /* b3_worlds[] is process-global; same race as Box2D under parallel GN eval. */
   std::lock_guard<std::mutex> lock(deformable_solver::box3d_engine_mutex());
-  /* Long frames (low fps, slow motion) get extra slices instead of losing time. */
+  /* Keep each b3World_Step <= 1/60s and use TGS subStepCount (4..24) for crisp, drift-free stacks. */
   const float h = dt;
-  const int slices = math::clamp(
-      math::max(substeps, int(std::ceil(dt / 0.05f - 1.0e-4f))), 1, 64);
+  const int outer_steps = math::clamp(int(std::ceil(double(dt) * 60.0 - 1.0e-4)), 1, 8);
+  const int tgs_substeps = math::clamp(substeps, 4, 24);
   const b3Vec3 g3 = {gravity.x, gravity.y, gravity.z};
 
   const std::string ns(cache_ns);
@@ -1979,31 +2205,34 @@ static bool step_box3d(const Span<BodyRead> bodies,
   const uint64_t dyn_hash = hash_body_indices(bodies, dyn_idx) ^ joints_layout_hash(joints);
   const uint64_t obs_hash = hash_body_indices(bodies, obs_idx);
 
-  bool reuse_dyn = b3World_IsValid(persist.world) && persist.dyn_hash == dyn_hash &&
-                   persist.dyn_ids.size() == dyn_idx.size();
+  const bool bundle_reset =
+      sp.force_reset || (sp.step_index == 0) ||
+      (sp.step_index > 0 && persist.last_step_index >= 0 &&
+       sp.step_index != persist.last_step_index + 1);
+
+  bool reuse_dyn = !bundle_reset && b3World_IsValid(persist.world) &&
+                   persist.dyn_hash == dyn_hash && persist.dyn_ids.size() == dyn_idx.size();
   if (reuse_dyn) {
+    int jumped_dyn = 0;
     for (const int k : dyn_idx.index_range()) {
       if (!b3Body_IsValid(persist.dyn_ids[k])) {
         reuse_dyn = false;
         break;
       }
-      if (state_from_input) {
+      if (state_from_input && sp.step_index < 0) {
         const BodyRead &src = bodies[dyn_idx[k]];
         if (k >= persist.dyn_out_pos.size() ||
             state_pose_differs(
                 src.position, src.rotation, persist.dyn_out_pos[k], persist.dyn_out_rot[k]))
         {
-          reuse_dyn = false;
-          break;
+          jumped_dyn++;
         }
-        continue;
       }
-      const b3Pos pp = b3Body_GetPosition(persist.dyn_ids[k]);
-      const float3 phys(float(pp.x), float(pp.y), float(pp.z));
-      if (math::distance_squared(phys, bodies[dyn_idx[k]].position) > 4.0f) {
-        reuse_dyn = false;
-        break;
-      }
+    }
+    if (reuse_dyn && state_from_input && sp.step_index < 0 && !dyn_idx.is_empty() &&
+        jumped_dyn * 2 > dyn_idx.size())
+    {
+      reuse_dyn = false;
     }
   }
 
@@ -2013,7 +2242,11 @@ static bool step_box3d(const Span<BodyRead> bodies,
     persist_3d_reset(persist);
     b3WorldDef world_def = b3DefaultWorldDef();
     world_def.workerCount = 1;
+    world_def.enableSleep = sp.allow_sleeping;
     world_def.enableContinuous = true;
+    world_def.contactHertz = math::clamp(sp.contact_hertz, 5.0f, 120.0f);
+    world_def.contactDampingRatio = math::clamp(sp.contact_damping, 0.1f, 10.0f);
+    world_def.restitutionThreshold = 1.0f;
     world_def.gravity = g3;
     world = b3CreateWorld(&world_def);
     if (!b3World_IsValid(world)) {
@@ -2026,7 +2259,7 @@ static bool step_box3d(const Span<BodyRead> bodies,
     for (const int i : bodies.index_range()) {
       Vector<b3MeshData *> &meshes = (bodies[i].body_type == 2) ? persist.dyn_meshes :
                                                                  persist.obs_meshes;
-      const b3BodyId id = create_one_body_3d(world, bodies[i], meshes);
+      const b3BodyId id = create_one_body_3d(world, bodies[i], sp, meshes);
       if (bodies[i].body_type == 2) {
         persist.dyn_ids.append(id);
       }
@@ -2052,7 +2285,7 @@ static bool step_box3d(const Span<BodyRead> bodies,
     }
     if (reuse_obs) {
       for (const int k : obs_idx.index_range()) {
-        drive_or_snap_3d(persist.obs_ids[k], world, bodies[obs_idx[k]], persist.obs_meshes, h);
+        drive_or_snap_3d(persist.obs_ids[k], world, bodies[obs_idx[k]], sp, persist.obs_meshes, h);
       }
     }
     else {
@@ -2060,7 +2293,11 @@ static bool step_box3d(const Span<BodyRead> bodies,
       destroy_meshes_3d(persist.obs_meshes);
       persist.obs_ids.reserve(obs_idx.size());
       for (const int i : obs_idx) {
-        persist.obs_ids.append(create_one_body_3d(world, bodies[i], persist.obs_meshes));
+        b3BodyId id = create_one_body_3d(world, bodies[i], sp, persist.obs_meshes);
+        if (bodies[i].body_type == 1 && bodies[i].has_prev) {
+          drive_or_snap_3d(id, world, bodies[i], sp, persist.obs_meshes, h);
+        }
+        persist.obs_ids.append(id);
       }
       persist.obs_hash = obs_hash;
     }
@@ -2179,13 +2416,22 @@ static bool step_box3d(const Span<BodyRead> bodies,
   } /* create joints */
 
   if (state_from_input && reuse_dyn) {
-    /* Pose matched: a changed velocity is an edit inside the zone (impulse, launch). */
+    /* Per-body pose or velocity edit inside the Simulation Zone: update only that body. */
     for (const int k : dyn_idx.index_range()) {
       const BodyRead &src = bodies[dyn_idx[k]];
-      if (k < persist.dyn_out_vel.size() && b3Body_IsValid(persist.dyn_ids[k]) &&
-          (state_vec_differs(src.velocity, persist.dyn_out_vel[k]) ||
-           state_vec_differs(src.angular_velocity, persist.dyn_out_ang[k])))
-      {
+      if (k >= persist.dyn_out_pos.size() || !b3Body_IsValid(persist.dyn_ids[k])) {
+        continue;
+      }
+      const bool moved = state_pose_differs(
+          src.position, src.rotation, persist.dyn_out_pos[k], persist.dyn_out_rot[k]);
+      const bool vel_changed =
+          state_vec_differs(src.velocity, persist.dyn_out_vel[k]) ||
+          state_vec_differs(src.angular_velocity, persist.dyn_out_ang[k]);
+      if (moved) {
+        const b3WorldTransform xf = world_tf_3d(src);
+        b3Body_SetTransform(persist.dyn_ids[k], xf.p, xf.q);
+      }
+      if (vel_changed || moved) {
         b3Body_SetLinearVelocity(persist.dyn_ids[k],
                                  {src.velocity.x, src.velocity.y, src.velocity.z});
         b3Body_SetAngularVelocity(
@@ -2196,9 +2442,21 @@ static bool step_box3d(const Span<BodyRead> bodies,
     }
   }
 
-  const float step_h = h / float(slices);
-  for (int s = 0; s < slices; s++) {
-    b3World_Step(world, step_h, 4);
+  const float step_h = h / float(outer_steps);
+  for (int s = 0; s < outer_steps; s++) {
+    b3World_Step(world, step_h, tgs_substeps);
+  }
+  persist.last_step_index = sp.step_index;
+  r_stats.substeps_run = outer_steps * tgs_substeps;
+  for (const b3BodyId id : persist.dyn_ids) {
+    if (b3Body_IsValid(id)) {
+      if (b3Body_IsAwake(id)) {
+        r_stats.active_bodies++;
+      }
+      else {
+        r_stats.sleeping_bodies++;
+      }
+    }
   }
 
   for (const int i : bodies.index_range()) {
@@ -2247,67 +2505,99 @@ static bool step_box3d(const Span<BodyRead> bodies,
 
 static void node_geo_exec(GeoNodeExecParams params)
 {
-  GeometrySet geometry_set = params.extract_input<GeometrySet>("Geometry"_ustr);
-  GeometrySet constraints_set = params.extract_input<GeometrySet>("Constraints"_ustr);
+  BundlePtr world_in = params.extract_input<BundlePtr>("World"_ustr);
   const EngineKind engine = params.extract_input<EngineKind>("Engine"_ustr);
   constexpr PlaneAxis plane = PlaneAxis::XY;
   const float3 gravity = params.extract_input<float3>("Gravity"_ustr);
   const float dt = params.extract_input<float>("Delta Time"_ustr);
   const int substeps = params.extract_input<int>("Substeps"_ustr);
+
+  BoxStepParams sp;
+  sp.allow_sleeping = params.extract_input<bool>("Allow Sleeping"_ustr);
+  sp.sleep_threshold = params.extract_input<float>("Sleep Threshold"_ustr);
+  sp.contact_hertz = params.extract_input<float>("Contact Hertz"_ustr);
+  sp.contact_damping = params.extract_input<float>("Contact Damping"_ustr);
+  sp.global_ccd = params.extract_input<bool>("CCD"_ustr);
+  sp.force_reset = params.extract_input<bool>("Reset"_ustr);
+
+  rbd_world::RbdWorldExtracted world_ext = rbd_world::extract_rbd_world(world_in.get());
+  GeometrySet geometry_set = rbd_world::resolve_world_bodies(world_ext, GeometrySet());
+  GeometrySet constraints_set = rbd_world::resolve_world_constraints(world_ext, GeometrySet());
+
+  const bool has_world_in = (world_in != nullptr);
+  rbd_world::RbdWorldState rbd_state = world_ext.state;
+  rbd_state.present = true;
+  rbd_state.engine = (engine == EngineKind::Box2D) ? "Box2D" : "Box3D";
+  sp.step_index = has_world_in ? rbd_state.step_index : -1;
+
   /* Fallbacks only if Set Rigid Body attributes are missing. */
   const float default_radius = 0.25f;
   const float default_density = 1.0f;
   const std::string cache_ns = box_engine::solver_cache_key(params, "box");
   const bool in_zone = box_engine::in_simulation_zone(params);
+  if (rbd_state.world_token.empty()) {
+    rbd_state.world_token = cache_ns;
+  }
+
+  auto finish_outputs = [&]() {
+    if (params.output_is_required("World"_ustr)) {
+      params.set_output("World"_ustr,
+                        rbd_world::build_output_world_bundle(
+                            world_in.get(), geometry_set, constraints_set, rbd_state));
+    }
+    params.set_output("Geometry"_ustr, std::move(geometry_set));
+  };
 
   if (geometry_set.is_empty()) {
-    params.set_output("Geometry"_ustr, std::move(geometry_set));
+    finish_outputs();
     return;
   }
 
   Vector<BodyRead> bodies;
-  enum class DomainKind { None, Points, Instances, Mesh } domain = DomainKind::None;
+  IndexRange instance_bodies(0, 0);
+  IndexRange point_bodies(0, 0);
+  int bare_mesh_body = -1;
 
-  /* Prefer Instances — common case after Set Rigid Body / Instance on Points.
-   * Optional Mesh component = Compound collision proxy (visual stays on instances). */
+  /* Read both Instances and PointCloud bodies if present so mixed setups (e.g. Static Instance
+   * colliders + PointCloud dynamic spheres) simulate together in one world. */
   if (const bke::Instances *instances = geometry_set.get_instances()) {
     if (instances->instances_num() > 0) {
-      domain = DomainKind::Instances;
+      const int start = bodies.size();
       read_bodies_instances(geometry_set, default_radius, default_density, bodies);
-      if (const Mesh *mesh = geometry_set.get_mesh()) {
-        if (box_engine::mesh_is_compound_proxy(*mesh)) {
-          /* Drop collision-proxy mesh so Geometry output is visual instances only. */
-          geometry_set.keep_only({GeometryComponent::Type::Instance});
-        }
-        else if (mesh->verts_num > 0) {
-          /* Join Geometry(instances, static wall mesh). Tag walls with Set Rigid Body Static. */
-          append_mesh_as_collider(*mesh, bodies);
-        }
-      }
+      instance_bodies = IndexRange(start, bodies.size() - start);
     }
   }
-  if (domain == DomainKind::None) {
-    if (const PointCloud *points = geometry_set.get_pointcloud()) {
-      if (points->totpoint > 0) {
-        domain = DomainKind::Points;
-        read_bodies_points(*points, default_radius, default_density, bodies);
-      }
+  if (const PointCloud *points = geometry_set.get_pointcloud()) {
+    if (points->totpoint > 0) {
+      const int start = bodies.size();
+      read_bodies_points(*points, default_radius, default_density, bodies);
+      point_bodies = IndexRange(start, bodies.size() - start);
     }
   }
-  if (domain == DomainKind::None) {
-    if (const Mesh *mesh = geometry_set.get_mesh()) {
-      if (mesh->verts_num > 0) {
-        domain = DomainKind::Mesh;
+  if (const Mesh *mesh = geometry_set.get_mesh()) {
+    if (box_engine::mesh_is_compound_proxy(*mesh)) {
+      if (!instance_bodies.is_empty()) {
+        /* Drop collision-proxy mesh so Geometry output keeps visual instances & any points. */
+        geometry_set.remove(GeometryComponent::Type::Mesh);
+      }
+    }
+    else if (mesh->verts_num > 0) {
+      if (!bodies.is_empty()) {
+        /* Join Geometry(instances/points, static wall mesh). */
+        append_mesh_as_collider(*mesh, bodies);
+      }
+      else {
+        bare_mesh_body = bodies.size();
         read_bodies_mesh(*mesh, default_radius, default_density, bodies);
       }
     }
   }
 
-  if (domain == DomainKind::None || bodies.is_empty()) {
+  if (bodies.is_empty()) {
     params.error_message_add(
         NodeWarningType::Error,
-        TIP_("Box Engine: no bodies. Use Instances, Points, or Mesh (try Set Rigid Body)"));
-    params.set_output("Geometry"_ustr, std::move(geometry_set));
+        TIP_("Box Engine: no bodies. Use World Bundle, Instances, Points, or Mesh (try Set Rigid Body)"));
+    finish_outputs();
     return;
   }
 
@@ -2360,8 +2650,10 @@ static void node_geo_exec(GeoNodeExecParams params)
   Array<float> new_ang_z(bodies.size());
   Array<float3> new_ang(bodies.size());
   Array<math::Quaternion> new_rots(bodies.size());
+  BoxStepStats step_stats{};
   std::string error;
   bool ok = false;
+  const bool state_from_input = in_zone || has_world_in;
 
   if (engine == EngineKind::Box2D) {
 #if defined(WITH_BOX2D)
@@ -2372,11 +2664,13 @@ static void node_geo_exec(GeoNodeExecParams params)
                     substeps,
                     plane,
                     cache_ns,
-                    in_zone,
+                    state_from_input,
+                    sp,
                     new_positions,
                     new_velocities,
                     new_ang_z,
                     new_rots,
+                    step_stats,
                     error);
     /* XY: ω about world Z. XZ: ω about world Y. */
     for (const int i : bodies.index_range()) {
@@ -2399,11 +2693,13 @@ static void node_geo_exec(GeoNodeExecParams params)
                     dt,
                     substeps,
                     cache_ns,
-                    in_zone,
+                    state_from_input,
+                    sp,
                     new_positions,
                     new_velocities,
                     new_ang,
                     new_rots,
+                    step_stats,
                     error);
     for (const int i : bodies.index_range()) {
       new_ang_z[i] = new_ang[i].z;
@@ -2415,25 +2711,32 @@ static void node_geo_exec(GeoNodeExecParams params)
 
   if (!ok) {
     params.error_message_add(NodeWarningType::Error, error.c_str());
-    params.set_output("Geometry"_ustr, std::move(geometry_set));
+    finish_outputs();
     return;
   }
 
-  if (domain == DomainKind::Instances) {
+  if (!instance_bodies.is_empty()) {
     if (bke::Instances *instances = geometry_set.get_instances_for_write()) {
-      write_instance_results(
-          *instances, bodies, new_positions, new_rots, new_velocities, new_ang);
+      write_instance_results(*instances,
+                             bodies.as_span().slice(instance_bodies),
+                             new_positions.as_span().slice(instance_bodies),
+                             new_rots.as_span().slice(instance_bodies),
+                             new_velocities.as_span().slice(instance_bodies),
+                             new_ang.as_span().slice(instance_bodies));
     }
   }
-  else if (domain == DomainKind::Points) {
+  if (!point_bodies.is_empty()) {
     if (PointCloud *points = geometry_set.get_pointcloud_for_write()) {
-      write_point_results(*points, new_positions, new_velocities, new_ang_z);
+      write_point_results(*points,
+                          new_positions.as_span().slice(point_bodies),
+                          new_velocities.as_span().slice(point_bodies),
+                          new_ang_z.as_span().slice(point_bodies));
     }
   }
-  else if (domain == DomainKind::Mesh) {
+  if (bare_mesh_body >= 0 && bare_mesh_body < bodies.size()) {
     /* Mesh-as-single-body: only write velocity attrs if present; transform via points not mesh. */
     if (Mesh *mesh = geometry_set.get_mesh_for_write()) {
-      const float3 delta = new_positions[0] - bodies[0].position;
+      const float3 delta = new_positions[bare_mesh_body] - bodies[bare_mesh_body].position;
       MutableSpan<float3> verts = mesh->vert_positions_for_write();
       for (float3 &v : verts) {
         v += delta;
@@ -2442,7 +2745,30 @@ static void node_geo_exec(GeoNodeExecParams params)
     }
   }
 
-  params.set_output("Geometry"_ustr, std::move(geometry_set));
+  if (dt > 0.0f) {
+    if (sp.force_reset) {
+      rbd_state.step_index = 1;
+      rbd_state.sim_time = dt;
+      rbd_state.total_substeps = step_stats.substeps_run;
+    }
+    else {
+      rbd_state.step_index += 1;
+      rbd_state.sim_time += dt;
+      rbd_state.total_substeps += step_stats.substeps_run;
+    }
+  }
+  else if (sp.force_reset) {
+    rbd_state.step_index = 0;
+    rbd_state.sim_time = 0.0f;
+    rbd_state.total_substeps = 0;
+  }
+  if (const Depsgraph *depsgraph = params.depsgraph()) {
+    rbd_state.last_scene_time = float(DEG_get_ctime(depsgraph));
+  }
+  rbd_state.active_bodies = step_stats.active_bodies;
+  rbd_state.sleeping_bodies = step_stats.sleeping_bodies;
+
+  finish_outputs();
 }
 
 static void register_box_solver()

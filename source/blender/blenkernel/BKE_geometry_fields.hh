@@ -160,6 +160,28 @@ class ArmatureFieldContext : public fn::FieldContext {
   }
 };
 
+class SurfaceFieldContext : public fn::FieldContext {
+ private:
+  const SurfaceGeometry &surface_;
+  AttrDomain domain_;
+
+ public:
+  SurfaceFieldContext(const SurfaceGeometry &surface, AttrDomain domain)
+      : surface_(surface), domain_(domain)
+  {
+  }
+
+  const SurfaceGeometry &surface() const
+  {
+    return surface_;
+  }
+
+  AttrDomain domain() const
+  {
+    return domain_;
+  }
+};
+
 /**
  * A field context that can represent meshes, curves, point clouds, instances or grease pencil
  * layers, used for field inputs that can work for multiple geometry types.
@@ -198,6 +220,7 @@ class GeometryFieldContext : public fn::FieldContext {
   GeometryFieldContext(const PointCloud &points);
   GeometryFieldContext(const Instances &instances);
   GeometryFieldContext(const ArmatureGeometry &armature);
+  GeometryFieldContext(const SurfaceGeometry &surface, AttrDomain domain);
 
   const void *geometry() const
   {
@@ -229,6 +252,7 @@ class GeometryFieldContext : public fn::FieldContext {
   const greasepencil::Drawing *grease_pencil_layer_drawing() const;
   const Instances *instances() const;
   const ArmatureGeometry *armature() const;
+  const SurfaceGeometry *surface() const;
   const CurvesGeometry *curves_or_strokes() const;
   const Curves *curves_id() const;
 };

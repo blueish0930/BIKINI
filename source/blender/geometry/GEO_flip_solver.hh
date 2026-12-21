@@ -22,6 +22,9 @@ namespace blender {
 struct Mesh;
 struct PointCloud;
 struct Volume;
+namespace bke {
+class PointCloudGpuDisplaySource;
+}
 }  // namespace blender
 
 namespace blender::geometry::cuda {
@@ -505,7 +508,7 @@ bool flip_solver_step(const FlipSolverSettings &settings,
                       std::string &r_error);
 
 /** Free all cross-frame persistent GPU/CPU FLIP solver caches before GPU/process shutdown. */
-void flip_solver_free_session_caches();
+void flip_solver_free_session_caches(bool shutting_down = false);
 
 using FlipResidentFluidHandle = cuda::FlipCudaResidentFluidHandle;
 
@@ -591,5 +594,10 @@ bool flip_resident_fluid_materialize_volume(const FlipResidentFluidHandle &handl
                                             bool want_vel,
                                             bool want_pressure,
                                             std::string &r_error);
+
+/** Wrap an immutable CUDA FLIP resident fluid snapshot as a zero-copy PointCloud display source
+ * for direct Vulkan/OpenGL Screen-Space Fluid viewport rendering & lazy Cycles materialization. */
+std::shared_ptr<const bke::PointCloudGpuDisplaySource> flip_resident_fluid_create_display_source(
+    std::shared_ptr<const FlipResidentFluidHandle> handle, float viscosity);
 
 }  // namespace blender::geometry

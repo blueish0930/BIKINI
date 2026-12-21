@@ -2,8 +2,13 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include "BKE_material.hh"
 #include "BKE_mesh.h"
 #include "BKE_mesh.hh"
+#include "BKE_volume.hh"
+
+#include "DNA_object_types.h"
+#include "DNA_volume_types.h"
 
 #include "GEO_join_geometries.hh"
 
@@ -45,10 +50,15 @@ static Mesh *create_domain_wire_box(const float3 &min_v, const float3 &max_v)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.add_input<decl::Bundle>("World"_ustr).bundle_type(pyro_bundles::pyro_world_bundle_type());
-  b.add_output<decl::Geometry>("Volume"_ustr);
-  b.add_output<decl::Geometry>("Colliders"_ustr);
-  b.add_output<decl::Geometry>("Domain"_ustr);
+  b.add_input<decl::Bundle>("World"_ustr)
+      .bundle_type(pyro_bundles::pyro_world_bundle_type())
+      .description("Pyro World bundle output from the Pyro Solver");
+  b.add_output<decl::Geometry>("Volume"_ustr)
+      .description("Simulated OpenVDB Volume containing density, temperature, fuel, flame, and velocity grids");
+  b.add_output<decl::Geometry>("Colliders"_ustr)
+      .description("Combined geometry of all enabled colliders stored in the Pyro World");
+  b.add_output<decl::Geometry>("Domain"_ustr)
+      .description("Domain bounds geometry or wireframe bounding box extracted from the Pyro World");
 }
 
 static void node_geo_exec(GeoNodeExecParams params)
@@ -62,6 +72,21 @@ static void node_geo_exec(GeoNodeExecParams params)
   pyro_world::PyroWorldExtracted extracted = pyro_world::extract_pyro_world(world.get());
 
   if (params.output_is_required("Volume"_ustr)) {
+    /* Inherit the modifier object's Slot 1 material when the extracted Volume has no material
+     * assigned yet, so Shader Editor edits (Principled Volume) work immediately in Cycles,
+     * Material Preview, and EEVEE without requiring an explicit Set Material node. */
+    if (extracted.volume.has_volume()) {
+      const Volume *vol_r = extracted.volume.get_volume();
+      if (vol_r != nullptr && vol_r->totcol == 0) {
+        if (const Object *self_ob = params.self_object()) {
+          if (Material *ob_mat = BKE_object_material_get(const_cast<Object *>(self_ob), 1)) {
+            if (Volume *vol_w = extracted.volume.get_volume_for_write()) {
+              BKE_id_material_eval_assign(&vol_w->id, 1, ob_mat);
+            }
+          }
+        }
+      }
+    }
     params.set_output("Volume"_ustr, std::move(extracted.volume));
   }
 

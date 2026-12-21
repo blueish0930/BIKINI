@@ -19,6 +19,8 @@ struct VKResetQueryPoolData {
   VkQueryPool vk_query_pool;
   uint32_t first_query;
   uint32_t query_count;
+  /* A zero count is never a valid reset. Use a separate flag so the command is explicit. */
+  bool write_timestamp;
 };
 
 /**
@@ -64,6 +66,10 @@ class VKResetQueryPoolNode : public VKNodeInfo<VKNodeType::RESET_QUERY_POOL,
                       Span<uint8_t> /*storage_push_constants*/,
                       VKBoundPipelines & /*r_bound_pipelines*/) override
   {
+    if (data.write_timestamp) {
+      command_buffer.write_timestamp(data.vk_query_pool, data.first_query);
+      return;
+    }
     command_buffer.reset_query_pool(data.vk_query_pool, data.first_query, data.query_count);
   }
 };

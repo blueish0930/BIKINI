@@ -47,6 +47,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .optional_label()
       .structure_type(StructureType::Dynamic)
       .compositor_realization_mode(CompositorInputRealizationMode::None)
+      .description("Input color value to pass through when linked")
       .custom_draw([](CustomSocketDrawParams &params) {
         if (input_is_live_linked(params.node)) {
           params.draw_standard(params.layout);
@@ -70,7 +71,8 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_output<decl::Color>("Color"_ustr)
       .default_value({0.5f, 0.5f, 0.5f, 1.0f})
       .optional_label()
-      .align_with_previous();
+      .align_with_previous()
+      .description("Color value from the linked input or color picker");
 }
 
 static void node_update(bNodeTree * /*ntree*/, bNode *node)

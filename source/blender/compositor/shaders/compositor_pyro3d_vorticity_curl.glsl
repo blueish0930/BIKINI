@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 #include "infos/compositor_pyro3d_infos.hh"
+#include "gpu_shader_pyro_blocks_lib.glsl"
 
 COMPUTE_SHADER_CREATE_INFO(compositor_pyro3d_vorticity_curl)
 
@@ -68,12 +69,36 @@ void main()
   barrier();
 
   int3 texel = int3(gl_GlobalInvocationID.xyz);
+  if (pyro_blocks[0] != 0xffffffffu) {
+    int mode_brick = 0;
+    uint brick = gl_WorkGroupID.y * 32u + gl_WorkGroupID.x / (mode_brick == 1 ? 2u : 4u);
+    if (brick >= pyro_blocks[0]) {
+      return;
+    }
+    texel = pyro_brick_coord(mode_brick, pyro_blocks[4u + brick]);
+  }
   if (any(greaterThanEqual(texel, size))) {
     return;
   }
 
   if (ground_voxels > 0 && texel.y < ground_voxels) {
     imageStore(curl_img, texel, float4(0.0f));
+    return;
+  }
+
+  /* Only transverse components enter the curl. For interior cells the
+   * six staggered samples have fixed strides in the shared tile. */
+  if (all(greaterThan(texel, int3(0, min_y, 0))) && all(lessThan(texel, size - 1))) {
+    int3 l = texel - base;
+    int j = (l.z * 7 + l.y) * 11 + l.x;
+    float dzy = (s_vz[j + 11] + s_vz[j + 88]) - (s_vz[j - 11] + s_vz[j + 66]);
+    float dyz = (s_vy[j + 77] + s_vy[j + 88]) - (s_vy[j - 77] + s_vy[j - 66]);
+    float dxz = (s_vx[j + 77] + s_vx[j + 78]) - (s_vx[j - 77] + s_vx[j - 76]);
+    float dzx = (s_vz[j + 1] + s_vz[j + 78]) - (s_vz[j - 1] + s_vz[j + 76]);
+    float dyx = (s_vy[j + 1] + s_vy[j + 12]) - (s_vy[j - 1] + s_vy[j + 10]);
+    float dxy = (s_vx[j + 11] + s_vx[j + 12]) - (s_vx[j - 11] + s_vx[j - 10]);
+    float3 spin = 0.25f * float3(dzy - dyz, dxz - dzx, dyx - dxy);
+    imageStore(curl_img, texel, float4(spin, length(spin)));
     return;
   }
 

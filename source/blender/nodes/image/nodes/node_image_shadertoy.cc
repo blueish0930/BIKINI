@@ -6,7 +6,7 @@
  * GPU Texture Editor ShaderToy node.
  *
  * Paste Common / Buffer A–D / Image GLSL in the N-panel, Compile, ping-pong buffers,
- * output Color. iTime is Scene Time. #define scalars become N-panel sliders.
+ * output Color. iTime is Scene Time. #define scalars appear on the node and in the sidebar.
  */
 
 #include <cctype>
@@ -79,6 +79,8 @@
 #include "GPU_texture.hh"
 
 #include "gpu_shader_create_info.hh"
+
+#include "NOD_socket.hh"
 
 #include "node_image_util.hh"
 
@@ -1200,8 +1202,27 @@ static std::string apply_param_values(const StringRef src, const Span<ShaderPara
 /** \name Declare / UI / DNA
  * \{ */
 
+static void draw_parameters(ui::Layout &layout, bContext * /*C*/, PointerRNA *ptr)
+{
+  const NodeImageShaderToy &storage = node_storage(*static_cast<const bNode *>(ptr->data));
+  PropertyRNA *value_prop = RNA_struct_find_property(ptr, "param_value");
+  const int count = math::clamp(int(storage.param_count), 0, MAX_SHADER_PARAMS);
+  for (int i = 0; i < count; i++) {
+    if (storage.param_name[i][0] == '\0' || value_prop == nullptr) {
+      continue;
+    }
+    layout.prop(ptr, value_prop, i, 0, UI_ITEM_NONE, storage.param_name[i], ICON_NONE);
+  }
+}
+
 static void node_declare(NodeDeclarationBuilder &b)
 {
+  b.use_custom_socket_order();
+  b.add_output<decl::Color>("Color"_ustr)
+      .structure_type(StructureType::Dynamic)
+      .description("ShaderToy Image pass output");
+  b.add_default_layout();
+
   b.add_input<decl::Float>("Time Scale"_ustr)
       .default_value(1.0f)
       .min(0.0f)
@@ -1242,9 +1263,12 @@ static void node_declare(NodeDeclarationBuilder &b)
       .compositor_realization_mode(CompositorInputRealizationMode::None)
       .description("Texture for iChannel3 (Buffer and Image can both sample this)");
 
-  b.add_output<decl::Color>("Color"_ustr)
-      .structure_type(StructureType::Dynamic)
-      .description("ShaderToy Image pass output");
+  const bNode *node = b.node_or_null();
+  if (node && node->storage && node_storage(*node).param_count > 0) {
+    b.add_panel("Parameters"_ustr)
+        .description("Exposed #define, const, and #iUniform parameters from the ShaderToy GLSL code")
+        .add_layout(draw_parameters);
+  }
 }
 
 static void node_layout(ui::Layout &layout, bContext * /*C*/, PointerRNA * /*ptr*/)
@@ -1275,14 +1299,7 @@ static void node_layout_ex(ui::Layout &layout, bContext * /*C*/, PointerRNA *ptr
 
   if (storage.param_count > 0) {
     layout.separator();
-    PropertyRNA *value_prop = RNA_struct_find_property(ptr, "param_value");
-    const int count = math::clamp(int(storage.param_count), 0, MAX_SHADER_PARAMS);
-    for (int i = 0; i < count; i++) {
-      if (storage.param_name[i][0] == '\0' || value_prop == nullptr) {
-        continue;
-      }
-      layout.prop(ptr, value_prop, i, 0, UI_ITEM_NONE, storage.param_name[i], ICON_NONE);
-    }
+    draw_parameters(layout, nullptr, ptr);
   }
 
   layout.separator();
@@ -6208,7 +6225,11 @@ static wmOperatorStatus shadertoy_compile_exec(bContext *C, wmOperator *op)
     return OPERATOR_CANCELLED;
   }
   NodeImageShaderToy &storage = node_storage(*node);
+  const bool had_parameters = storage.param_count > 0;
   sync_params_from_code(storage);
+  if (had_parameters != (storage.param_count > 0)) {
+    update_node_declaration_and_sockets(*snode->edittree, *node);
+  }
   storage.reset_buffers = 1;
   {
     std::lock_guard lock(buffer_cache_mutex());
@@ -6240,7 +6261,7 @@ static void NODE_OT_shadertoy_compile(wmOperatorType *ot)
   ot->name = "Compile ShaderToy";
   ot->idname = "NODE_OT_shadertoy_compile";
   ot->description =
-      "Scan #define parameters into the sidebar and compile Common / Buffer / Image GLSL";
+      "Expose parameters on the node and in the sidebar and compile Common / Buffer / Image GLSL";
   ot->exec = shadertoy_compile_exec;
   ot->poll = shadertoy_node_poll;
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;

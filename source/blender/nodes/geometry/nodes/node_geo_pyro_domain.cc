@@ -52,45 +52,94 @@ static Mesh *create_box_wireframe(const float3 &bmin, const float3 &bmax)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
+  b.use_custom_socket_order();
+
+  b.add_output<decl::Bundle>("Domain"_ustr)
+      .description("Domain configuration bundle to join into the Pyro World");
+  b.add_output<decl::Geometry>("Bounds"_ustr)
+      .description("Wireframe bounding box mesh visualizing the resolved domain bounds");
+
   b.add_input<decl::Menu>("Bounds Mode"_ustr)
       .static_items(bounds_mode_items)
       .default_value(MenuValue(0))
-      .optional_label();
+      .optional_label()
+      .description("Method used to determine the 3D simulation domain bounding box");
   b.add_input<decl::Vector>("Size"_ustr)
       .default_value(float3(4.0f, 4.0f, 4.0f))
       .min(0.05f)
-      .subtype(PROP_XYZ);
-  b.add_input<decl::Vector>("Center"_ustr).default_value(float3(0.0f, 0.0f, 2.0f)).subtype(PROP_XYZ);
+      .subtype(PROP_XYZ)
+      .description("Dimensions of the domain bounding box in meters")
+      .usage_by_menu("Bounds Mode"_ustr, 0);
+  b.add_input<decl::Vector>("Center"_ustr)
+      .default_value(float3(0.0f, 0.0f, 2.0f))
+      .subtype(PROP_XYZ)
+      .description("Center position of the domain bounding box in world space")
+      .usage_by_menu("Bounds Mode"_ustr, 0);
   b.add_input<decl::Geometry>("Geometry"_ustr)
       .supported_type({GeometryComponent::Type::Mesh, GeometryComponent::Type::Volume})
-      .description("Optional bounds geometry when Bounds Mode is Geometry Bounds");
-  b.add_input<decl::Vector>("Min"_ustr).default_value(float3(-2.0f, -2.0f, 0.0f));
-  b.add_input<decl::Vector>("Max"_ustr).default_value(float3(2.0f, 2.0f, 4.0f));
+      .description("Optional bounds geometry when Bounds Mode is Geometry Bounds")
+      .usage_by_menu("Bounds Mode"_ustr, 1);
+  b.add_input<decl::Vector>("Min"_ustr)
+      .default_value(float3(-2.0f, -2.0f, 0.0f))
+      .description("Minimum corner of the domain bounding box in world space")
+      .usage_by_menu("Bounds Mode"_ustr, 2);
+  b.add_input<decl::Vector>("Max"_ustr)
+      .default_value(float3(2.0f, 2.0f, 4.0f))
+      .description("Maximum corner of the domain bounding box in world space")
+      .usage_by_menu("Bounds Mode"_ustr, 2);
   b.add_input<decl::Float>("Voxel Size"_ustr)
       .default_value(0.05f)
       .min(0.002f)
       .max(2.0f)
-      .subtype(PROP_DISTANCE);
-
-  b.add_input<decl::Bool>("Ground Collision"_ustr)
-      .default_value(true)
-      .description("Treat the floor plane at Ground Height as a solid no-penetration collider");
-  b.add_input<decl::Float>("Ground Height"_ustr).default_value(0.0f).subtype(PROP_DISTANCE);
+      .subtype(PROP_DISTANCE)
+      .description("Simulation grid cell size in meters (smaller values increase detail and memory usage)");
 
   {
-    auto &walls = b.add_panel("Boundary Walls"_ustr).default_closed(true);
-    walls.add_input<decl::Bool>("Closed -X"_ustr).default_value(false);
-    walls.add_input<decl::Bool>("Closed +X"_ustr).default_value(false);
-    walls.add_input<decl::Bool>("Closed -Y"_ustr).default_value(false);
-    walls.add_input<decl::Bool>("Closed +Y"_ustr).default_value(false);
-    walls.add_input<decl::Bool>("Closed -Z"_ustr).default_value(false);
-    walls.add_input<decl::Bool>("Closed +Z"_ustr).default_value(false);
-    walls.add_input<decl::Bool>("Clip to Domain"_ustr).default_value(true);
-    walls.add_input<decl::Int>("Tile Padding"_ustr).default_value(1).min(0).max(3);
+    auto &ground = b.add_panel("Ground"_ustr)
+                       .default_closed(true)
+                       .description("Horizontal ground plane collision settings at Z = Ground Height");
+    ground.add_input<decl::Bool>("Ground Collision"_ustr)
+        .default_value(true)
+        .panel_toggle()
+        .description("Treat the floor plane at Ground Height as a solid no-penetration collider");
+    ground.add_input<decl::Float>("Ground Height"_ustr)
+        .default_value(0.0f)
+        .subtype(PROP_DISTANCE)
+        .description("World Z elevation of the solid ground collision plane")
+        .usage_by_panel_toggle();
   }
 
-  b.add_output<decl::Bundle>("Domain"_ustr);
-  b.add_output<decl::Geometry>("Bounds"_ustr);
+  {
+    auto &walls = b.add_panel("Boundary Walls"_ustr)
+                      .default_closed(true)
+                      .description("Closed domain wall boundaries, domain clipping, and sparse tile padding");
+    walls.add_input<decl::Bool>("Closed -X"_ustr)
+        .default_value(false)
+        .description("Treat the -X domain boundary as a solid closed wall");
+    walls.add_input<decl::Bool>("Closed +X"_ustr)
+        .default_value(false)
+        .description("Treat the +X domain boundary as a solid closed wall");
+    walls.add_input<decl::Bool>("Closed -Y"_ustr)
+        .default_value(false)
+        .description("Treat the -Y domain boundary as a solid closed wall");
+    walls.add_input<decl::Bool>("Closed +Y"_ustr)
+        .default_value(false)
+        .description("Treat the +Y domain boundary as a solid closed wall");
+    walls.add_input<decl::Bool>("Closed -Z"_ustr)
+        .default_value(false)
+        .description("Treat the -Z domain boundary as a solid closed wall");
+    walls.add_input<decl::Bool>("Closed +Z"_ustr)
+        .default_value(false)
+        .description("Treat the +Z domain boundary as a solid closed wall");
+    walls.add_input<decl::Bool>("Clip to Domain"_ustr)
+        .default_value(true)
+        .description("Restrict simulation cells and boundaries strictly inside the domain bounding box");
+    walls.add_input<decl::Int>("Tile Padding"_ustr)
+        .default_value(1)
+        .min(0)
+        .max(3)
+        .description("Number of surrounding 8x8x8 sparse tile layers to keep active around fluid and sources");
+  }
 }
 
 static void node_geo_exec(GeoNodeExecParams params)

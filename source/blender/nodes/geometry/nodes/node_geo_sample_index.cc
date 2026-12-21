@@ -26,7 +26,7 @@ static void node_declare(NodeDeclarationBuilder &b)
                        GeometryComponent::Type::Curve,
                        GeometryComponent::Type::Instance,
                        GeometryComponent::Type::GreasePencil,
-                       GeometryComponent::Type::Armature})
+                       GeometryComponent::Type::Armature, GeometryComponent::Type::Surface})
       .description("Geometry to sample a value on");
   if (node != nullptr) {
     const eCustomDataType data_type = eCustomDataType(node_storage(*node).data_type);

@@ -166,6 +166,7 @@ void ShadingView::render()
   inst_.volume.draw_compute(main_view_, extent_);
 
   inst_.volume.draw_resolve(main_view_);
+  inst_.volume.draw_brick_volumes(render_view_);
 
   inst_.ambient_occlusion.render_pass(render_view_);
 

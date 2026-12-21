@@ -402,6 +402,14 @@ class Instance : public DrawEngine {
 
   void pointcloud_sync(Manager &manager, ObjectRef &ob_ref, const ObjectState &object_state)
   {
+    {
+      draw::FlipFluidViewportEntry flip_entry;
+      if (draw::flip_fluid_try_extract(ob_ref.object, flip_entry)) {
+        volume_ps_.add_flip_fluid(std::move(flip_entry));
+        return;
+      }
+    }
+
     ResourceHandleRange handle = manager.unique_handle(ob_ref);
 
     Material mat = this->get_material(ob_ref, object_state.color_type);

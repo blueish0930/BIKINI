@@ -17,6 +17,7 @@
 
 #include "BLI_bounds.hh"
 #include "BLI_index_range.hh"
+#include "BLI_math_matrix.hh"
 #include "BLI_math_vector.hh"
 #include "BLI_resource_scope.hh"
 #include "BLI_span.hh"
@@ -78,6 +79,7 @@ static void pointcloud_copy_data(Main * /*bmain*/,
   pointcloud_dst->runtime->bounds_with_radius_cache =
       pointcloud_src->runtime->bounds_with_radius_cache;
   pointcloud_dst->runtime->bvh_cache = pointcloud_src->runtime->bvh_cache;
+  pointcloud_dst->runtime->gpu_display_source = pointcloud_src->runtime->gpu_display_source;
   if (pointcloud_src->runtime->bake_materials) {
     pointcloud_dst->runtime->bake_materials = std::make_unique<bke::bake::BakeMaterialsList>(
         *pointcloud_src->runtime->bake_materials);
@@ -258,6 +260,7 @@ void BKE_pointcloud_nomain_to_pointcloud(PointCloud *pointcloud_src, PointCloud 
   pointcloud_dst->runtime->bounds_with_radius_cache =
       pointcloud_src->runtime->bounds_with_radius_cache;
   pointcloud_dst->runtime->bvh_cache = pointcloud_src->runtime->bvh_cache;
+  pointcloud_dst->runtime->gpu_display_source = pointcloud_src->runtime->gpu_display_source;
 
   BKE_id_free(nullptr, pointcloud_src);
 }
@@ -266,6 +269,17 @@ std::optional<Bounds<float3>> PointCloud::bounds_min_max(const bool use_radius) 
 {
   using namespace blender::bke;
   if (this->totpoint == 0) {
+    if (this->runtime && this->runtime->gpu_display_source) {
+      PointCloudGpuDisplayDesc desc{};
+      if (this->runtime->gpu_display_source->get_desc(desc) && desc.particle_count > 0) {
+        Bounds<float3> b(float3(desc.bounds_min[0], desc.bounds_min[1], desc.bounds_min[2]),
+                         float3(desc.bounds_max[0], desc.bounds_max[1], desc.bounds_max[2]));
+        if (use_radius) {
+          b.pad(desc.particle_radius);
+        }
+        return b;
+      }
+    }
     return std::nullopt;
   }
   if (use_radius) {
@@ -505,6 +519,13 @@ void pointcloud_translate(PointCloud &pointcloud, const float3 &translation)
     return;
   }
 
+  if (pointcloud.totpoint == 0 && pointcloud.runtime && pointcloud.runtime->gpu_display_source) {
+    pointcloud.runtime->gpu_display_source = pointcloud_gpu_source_with_transform(
+        pointcloud.runtime->gpu_display_source, math::from_location<float4x4>(translation));
+    pointcloud.tag_positions_changed();
+    return;
+  }
+
   std::optional<Bounds<float3>> bounds;
   if (pointcloud.runtime->bounds_cache.is_cached()) {
     bounds = pointcloud.runtime->bounds_cache.data();
@@ -521,6 +542,162 @@ void pointcloud_translate(PointCloud &pointcloud, const float3 &translation)
     bounds->max += translation;
     pointcloud.runtime->bounds_cache.ensure([&](Bounds<float3> &r_data) { r_data = *bounds; });
   }
+}
+
+namespace {
+
+class DecoratedPointCloudGpuDisplaySource final : public PointCloudGpuDisplaySource {
+  std::shared_ptr<const PointCloudGpuDisplaySource> inner_;
+  float4x4 transform_ = float4x4::identity();
+  bool has_transform_ = false;
+  bool has_radius_override_ = false;
+  float radius_override_ = 0.0f;
+
+  PointCloudGpuViewportCamera adjust_cam(const PointCloudGpuViewportCamera &cam) const
+  {
+    PointCloudGpuViewportCamera out = cam;
+    if (has_transform_) {
+      float4x4 vm;
+      std::memcpy(vm.ptr(), cam.view_mat, sizeof(cam.view_mat));
+      const float4x4 combined = vm * transform_;
+      std::memcpy(out.view_mat, combined.ptr(), sizeof(out.view_mat));
+    }
+    if (has_radius_override_) {
+      out.particle_radius = radius_override_;
+    }
+    else if (has_transform_) {
+      const float sx = math::length(float3(transform_[0][0], transform_[0][1], transform_[0][2]));
+      const float sy = math::length(float3(transform_[1][0], transform_[1][1], transform_[1][2]));
+      const float sz = math::length(float3(transform_[2][0], transform_[2][1], transform_[2][2]));
+      const float sc = (sx + sy + sz) * (1.0f / 3.0f);
+      if (sc > 1.0e-5f) {
+        out.particle_radius *= sc;
+      }
+    }
+    return out;
+  }
+
+ public:
+  DecoratedPointCloudGpuDisplaySource(std::shared_ptr<const PointCloudGpuDisplaySource> inner,
+                                      const float4x4 &transform,
+                                      const bool has_transform,
+                                      const bool has_radius_override,
+                                      const float radius_override)
+      : inner_(std::move(inner)),
+        transform_(transform),
+        has_transform_(has_transform),
+        has_radius_override_(has_radius_override),
+        radius_override_(radius_override)
+  {
+  }
+
+  bool get_desc(PointCloudGpuDisplayDesc &r_desc) const override
+  {
+    if (!inner_ || !inner_->get_desc(r_desc)) {
+      return false;
+    }
+    if (has_transform_) {
+      const float3 bmin(r_desc.bounds_min[0], r_desc.bounds_min[1], r_desc.bounds_min[2]);
+      const float3 bmax(r_desc.bounds_max[0], r_desc.bounds_max[1], r_desc.bounds_max[2]);
+      Bounds<float3> nb(math::transform_point(transform_, bmin));
+      for (int c = 1; c < 8; ++c) {
+        const float3 corner((c & 1) ? bmax.x : bmin.x,
+                            (c & 2) ? bmax.y : bmin.y,
+                            (c & 4) ? bmax.z : bmin.z);
+        nb.min = math::min(nb.min, math::transform_point(transform_, corner));
+        nb.max = math::max(nb.max, math::transform_point(transform_, corner));
+      }
+      r_desc.bounds_min[0] = nb.min.x;
+      r_desc.bounds_min[1] = nb.min.y;
+      r_desc.bounds_min[2] = nb.min.z;
+      r_desc.bounds_max[0] = nb.max.x;
+      r_desc.bounds_max[1] = nb.max.y;
+      r_desc.bounds_max[2] = nb.max.z;
+    }
+    if (has_radius_override_) {
+      r_desc.particle_radius = radius_override_;
+    }
+    else if (has_transform_) {
+      const float sx = math::length(float3(transform_[0][0], transform_[0][1], transform_[0][2]));
+      const float sy = math::length(float3(transform_[1][0], transform_[1][1], transform_[1][2]));
+      const float sz = math::length(float3(transform_[2][0], transform_[2][1], transform_[2][2]));
+      const float sc = (sx + sy + sz) * (1.0f / 3.0f);
+      if (sc > 1.0e-5f) {
+        r_desc.particle_radius *= sc;
+      }
+    }
+    return true;
+  }
+
+  bool materialize_particles(PointCloudGpuMaterialized &r_out) const override
+  {
+    if (!inner_ || !inner_->materialize_particles(r_out)) {
+      return false;
+    }
+    if (has_transform_) {
+      for (float3 &p : r_out.positions) {
+        p = math::transform_point(transform_, p);
+      }
+      for (float3 &v : r_out.velocities) {
+        v = math::transform_direction(transform_, v);
+      }
+    }
+    if (has_radius_override_) {
+      r_out.default_radius = radius_override_;
+      if (!r_out.radii.empty()) {
+        std::fill(r_out.radii.begin(), r_out.radii.end(), radius_override_);
+      }
+    }
+    return true;
+  }
+
+  PointCloudGpuInteropOps get_interop_ops() const override
+  {
+    return inner_ ? inner_->get_interop_ops() : PointCloudGpuInteropOps{};
+  }
+
+  bool draw_viewport_vk(const PointCloudGpuViewportCamera &cam,
+                        void *cuda_color,
+                        const uint64_t wait_value,
+                        void *cuda_depth) const override
+  {
+    return inner_ ? inner_->draw_viewport_vk(adjust_cam(cam), cuda_color, wait_value, cuda_depth) :
+                    false;
+  }
+
+  bool draw_viewport_gl(const PointCloudGpuViewportCamera &cam,
+                        void *gl_color,
+                        void *gl_depth) const override
+  {
+    return inner_ ? inner_->draw_viewport_gl(adjust_cam(cam), gl_color, gl_depth) : false;
+  }
+
+  bool draw_viewport_cpu(const PointCloudGpuViewportCamera &cam, float *out_rgba) const override
+  {
+    return inner_ ? inner_->draw_viewport_cpu(adjust_cam(cam), out_rgba) : false;
+  }
+};
+
+}  // namespace
+
+std::shared_ptr<const PointCloudGpuDisplaySource> pointcloud_gpu_source_with_transform(
+    std::shared_ptr<const PointCloudGpuDisplaySource> inner, const float4x4 &transform)
+{
+  if (!inner) {
+    return nullptr;
+  }
+  return std::make_shared<DecoratedPointCloudGpuDisplaySource>(
+      std::move(inner), transform, true, false, 0.0f);
+}
+
+std::shared_ptr<const PointCloudGpuDisplaySource> pointcloud_gpu_source_with_radius(
+    std::shared_ptr<const PointCloudGpuDisplaySource> inner, const float radius)
+{
+  if (!inner) {
+    return nullptr;
+  }
+  return std::make_shared<DecoratedPointCloudGpuDisplaySource>(
+      std::move(inner), float4x4::identity(), false, true, radius);
 }
 
 }  // namespace bke

@@ -433,7 +433,7 @@ static void node_rna(StructRNA *srna)
   RNA_def_node_enum(srna,
                     "data_type",
                     "Data Type",
-                    "",
+                    "Type of data passed through this node",
                     rna_enum_node_socket_data_type_items,
                     NOD_inline_enum_accessors(custom1),
                     SOCK_GEOMETRY,

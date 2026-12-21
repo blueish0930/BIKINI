@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 #include "infos/compositor_pyro3d_infos.hh"
+#include "gpu_shader_pyro_blocks_lib.glsl"
 
 COMPUTE_SHADER_CREATE_INFO(compositor_pyro3d_mg_restrict)
 
@@ -14,9 +15,46 @@ bool is_open_buf(int3 c, int3 size, int obmask)
           ((obmask & 16) != 0 && c.y == 0) || ((obmask & 32) != 0 && c.z == 0));
 }
 
+/* Pair the four taps on one axis. XY are normalized sampling coordinates,
+ * ZW carry the two weight sums. Keep the open-buffer and wall masks separate:
+ * an open buffer removes its tap, the adjacent fluid tap gets half weight. */
+float4 mg_axis(int c, int n, int nc, int floor_f, int floor_c,
+               bool buf_lo, bool buf_hi, bool open_lo, bool open_hi)
+{
+  int lo = buf_lo ? 1 : 0;
+  int hi = n - (buf_hi ? 2 : 1);
+  int start = c * 2 - 1;
+  float4 w = float4(0.25f, c == floor_c ? 1.0f : 0.75f,
+                    c == nc - 1 ? 1.0f : 0.75f, 0.25f);
+  for (int j = 0; j < 4; ++j) {
+    int x = start + j;
+    if (x < max(lo, floor_f) || x > hi) {
+      w[j] = 0.0f;
+    }
+    if (x == lo && open_lo) {
+      w[j] *= 0.5f;
+    }
+    if (x == hi && open_hi) {
+      w[j] *= 0.5f;
+    }
+  }
+  float2 sums = w.xz + w.yw;
+  float2 pos = (float2(float(start) + 0.5f, float(start) + 2.5f) +
+                w.yw / max(sums, float2(0.125f))) / float(n);
+  return float4(pos, sums);
+}
+
 void main()
 {
   int3 texel = int3(gl_GlobalInvocationID.xyz);
+  if (pyro_blocks[0] != 0xffffffffu) {
+    int mode_brick = 0;
+    uint slot = pyro_mg_slot(brick_level, mode_brick);
+    if (slot >= pyro_blocks[0]) {
+      return;
+    }
+    texel = pyro_mg_coord(brick_level, mode_brick, pyro_blocks[4u + slot]);
+  }
   int3 coarse_sz = imageSize(coarse_img);
   if (any(greaterThanEqual(texel, coarse_sz))) {
     return;
@@ -36,6 +74,28 @@ void main()
   bool open_pos_y = (boundary_mode == 0 || (wall_mask & 8) == 0);
   bool open_neg_z = (boundary_mode == 0 || (wall_mask & 16) == 0);
   bool open_pos_z = (boundary_mode == 0 || (wall_mask & 32) == 0);
+
+  if (filter_transfer != 0) {
+    float4 ax = mg_axis(texel.x, fine_sz.x, coarse_sz.x, 0, 0,
+                        (open_buf_mask & 8) != 0, (open_buf_mask & 1) != 0,
+                        open_neg_x, open_pos_x);
+    float4 ay = mg_axis(texel.y, fine_sz.y, coarse_sz.y, max(ground_voxels, 0), coarse_gv,
+                        (open_buf_mask & 16) != 0, (open_buf_mask & 2) != 0,
+                        open_neg_y, open_pos_y);
+    float4 az = mg_axis(texel.z, fine_sz.z, coarse_sz.z, 0, 0,
+                        (open_buf_mask & 32) != 0, (open_buf_mask & 4) != 0,
+                        open_neg_z, open_pos_z);
+    float v = 0.0f;
+    for (int k = 0; k < 2; k++) {
+      for (int j = 0; j < 2; j++) {
+        float left = textureLod(fine_tx, float3(ax.x, ay[j], az[k]), 0.0f).x;
+        float right = textureLod(fine_tx, float3(ax.y, ay[j], az[k]), 0.0f).x;
+        v += (left * ax.z + right * ax.w) * ay[j + 2] * az[k + 2];
+      }
+    }
+    imageStore(coarse_img, texel, float4(v * rhs_scale, 0.0f, 0.0f, 1.0f));
+    return;
+  }
 
   int nx_b = ((open_buf_mask & 8) != 0) ? 1 : 0;
   int px_b = ((open_buf_mask & 1) != 0) ? (fine_sz.x - 2) : (fine_sz.x - 1);

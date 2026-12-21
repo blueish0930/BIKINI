@@ -12,6 +12,7 @@
 #include <string>
 
 #include "BLI_array.hh"
+#include "BLI_hash.hh"
 #include "BLI_map.hh"
 #include "BLI_math_base.hh"
 #include "BLI_math_vector.hh"
@@ -31,6 +32,8 @@
 #include "COM_node_operation.hh"
 #include "COM_result.hh"
 
+#include "GPU_context.hh"
+#include "GPU_state.hh"
 #include "GPU_texture.hh"
 
 #include "NOD_geometry_nodes_bundle_signature.hh"
@@ -109,6 +112,83 @@ static inline float cross2(const float2 a, const float2 b)
   return a.x * b.y - a.y * b.x;
 }
 
+/* -------------------------------------------------------------------- */
+/*  Standalone Cross-Cook GPU Result Cache                              */
+/* -------------------------------------------------------------------- */
+
+struct GeoToAdjacencyGPUCacheEntry {
+  uint64_t key = 0;
+  int2 res = int2(0);
+  gpu::Texture *adj_tex = nullptr;
+  gpu::Texture *mask_tex = nullptr;
+  gpu::Texture *seam_mask_tex = nullptr;
+  gpu::Texture *seam_angle_tex = nullptr;
+
+  void release()
+  {
+    const bool gpu_alive = GPU_context_active_get() != nullptr;
+    auto drop = [&](gpu::Texture *&t) {
+      if (t) {
+        if (gpu_alive) {
+          GPU_texture_free(t);
+        }
+        t = nullptr;
+      }
+    };
+    drop(adj_tex);
+    drop(mask_tex);
+    drop(seam_mask_tex);
+    drop(seam_angle_tex);
+    key = 0;
+    res = int2(0);
+  }
+};
+
+struct GeoToAdjacencyGPUCacheState {
+  Map<int32_t, GeoToAdjacencyGPUCacheEntry> entries;
+};
+
+static GeoToAdjacencyGPUCacheState &geo_to_adjacency_gpu_cache()
+{
+  static GeoToAdjacencyGPUCacheState *state = new GeoToAdjacencyGPUCacheState();
+  return *state;
+}
+
+static uint64_t compute_adjacency_cache_key(const Mesh *mesh,
+                                            const StringRef uv_name,
+                                            const int2 res,
+                                            const int padding)
+{
+  uint64_t h = get_default_hash(res.x, res.y, padding, uv_name);
+  if (!mesh || mesh->faces_num == 0 || mesh->corners_num == 0) {
+    return get_default_hash(h, uint64_t(0xdeadbeefULL));
+  }
+  h = get_default_hash(h, mesh->verts_num, mesh->edges_num, mesh->faces_num, mesh->corners_num);
+  const bke::AttributeAccessor attrs = mesh->attributes();
+  std::string resolved_uv = std::string(uv_name);
+  if (resolved_uv.empty() || !attrs.contains(resolved_uv)) {
+    const StringRef active = mesh->active_uv_map_name();
+    if (!active.is_empty() && attrs.contains(active)) {
+      resolved_uv = std::string(active);
+    }
+  }
+  h = get_default_hash(h, resolved_uv);
+  const VArray<float2> uv_map = *attrs.lookup_or_default<float2>(
+      resolved_uv, bke::AttrDomain::Corner, float2(0.0f));
+  const int64_t n = uv_map.size();
+  if (n > 0) {
+    const int64_t stride = math::max<int64_t>(1, n / 2048);
+    for (int64_t i = 0; i < n; i += stride) {
+      const float2 uv = uv_map[i];
+      h = get_default_hash(h, uv.x, uv.y);
+    }
+    const float2 uv_first = uv_map[0];
+    const float2 uv_last = uv_map[n - 1];
+    h = get_default_hash(h, uv_first.x, uv_first.y, uv_last.x, uv_last.y);
+  }
+  return h;
+}
+
 class GeoToAdjacencyOperation : public NodeOperation {
  public:
   GeoToAdjacencyOperation(Context &context, const bNode &node) : NodeOperation(context, node)
@@ -137,6 +217,68 @@ class GeoToAdjacencyOperation : public NodeOperation {
     if (geo_in.type() == ResultType::Geometry && geo_in.is_allocated()) {
       if (const bke::GeometrySet *gs = geo_in.get_single_value<GeometryPtr>().get()) {
         mesh = gs->get_mesh();
+      }
+    }
+
+    auto publish_results = [&](Result &adj_res,
+                               Result &mask_res,
+                               Result &seam_mask_res,
+                               Result &seam_angle_res) {
+      Result &bundle_out = this->get_result("Adjacency");
+      if (bundle_out.should_compute()) {
+        BundlePtr bundle = Bundle::create();
+        auto add_item = [&](const StringRef key_str, Result &val) {
+          if (const std::optional<BundleKey> key = BundleKey::from_str(key_str)) {
+            bundle.ensure_mutable_inplace().add(
+                *key, BundleItem::new_bundle_item_value(this->context(), val));
+          }
+        };
+        add_item("AdjacencyUV", adj_res);
+        add_item("Mask", mask_res);
+        add_item("SeamMask", seam_mask_res);
+        add_item("SeamAngle", seam_angle_res);
+        bundle_out.allocate_single_value();
+        bundle_out.set_single_value(std::move(bundle));
+      }
+
+      Result &mask_out = this->get_result("Mask");
+      if (mask_out.should_compute()) {
+        mask_out.share_data(mask_res);
+      }
+
+      Result &seam_out = this->get_result("Seam Mask");
+      if (seam_out.should_compute()) {
+        seam_out.share_data(seam_mask_res);
+      }
+    };
+
+    /* Fast path: reuse GPU-resident standalone Adjacency textures across frames when mesh UV
+     * topology, resolution, and padding are unchanged (avoids ~200 ms/frame CPU rebuild + upload). */
+    const bool use_gpu = this->context().use_gpu();
+    const uint64_t gkey = use_gpu ? compute_adjacency_cache_key(mesh, uv_name, res, padding) : 0;
+    if (use_gpu) {
+      GeoToAdjacencyGPUCacheState &gcache = geo_to_adjacency_gpu_cache();
+      GeoToAdjacencyGPUCacheEntry &centry = gcache.entries.lookup_or_add_default(
+          this->node().identifier);
+      if (centry.key == gkey && centry.res == res && centry.adj_tex && centry.mask_tex &&
+          centry.seam_mask_tex && centry.seam_angle_tex)
+      {
+        auto share_from_cache = [&](ResultType rtype, gpu::Texture *src) -> Result {
+          Result r = this->context().create_result(rtype, ResultPrecision::Full);
+          r.share_data(src, nullptr);
+          return r;
+        };
+        Result adj_res = share_from_cache(ResultType::Float3, centry.adj_tex);
+        Result mask_res = share_from_cache(ResultType::Float, centry.mask_tex);
+        Result seam_mask_res = share_from_cache(ResultType::Float, centry.seam_mask_tex);
+        Result seam_angle_res = share_from_cache(ResultType::Float, centry.seam_angle_tex);
+
+        publish_results(adj_res, mask_res, seam_mask_res, seam_angle_res);
+        adj_res.release();
+        mask_res.release();
+        seam_mask_res.release();
+        seam_angle_res.release();
+        return;
       }
     }
 
@@ -364,9 +506,11 @@ class GeoToAdjacencyOperation : public NodeOperation {
         r.allocate_texture(domain, true, ResultStorageType::GPUImage);
         if (r.gpu_texture()) {
           Array<float4> padded(data.size());
-          for (const int i : data.index_range()) {
-            padded[i] = float4(data[i].x, data[i].y, data[i].z, 1.0f);
-          }
+          threading::parallel_for(data.index_range(), 16384, [&](const IndexRange range) {
+            for (const int64_t i : range) {
+              padded[i] = float4(data[i].x, data[i].y, data[i].z, 1.0f);
+            }
+          });
           GPU_texture_update(r.gpu_texture(), GPU_DATA_FLOAT, padded.data());
         }
       }
@@ -397,32 +541,49 @@ class GeoToAdjacencyOperation : public NodeOperation {
     Result seam_mask_res = upload_float(seam_mask_buf);
     Result seam_angle_res = upload_float(seam_angle_buf);
 
-    Result &bundle_out = this->get_result("Adjacency");
-    if (bundle_out.should_compute()) {
-      BundlePtr bundle = Bundle::create();
-      auto add_item = [&](const StringRef key_str, Result &val) {
-        if (const std::optional<BundleKey> key = BundleKey::from_str(key_str)) {
-          bundle.ensure_mutable_inplace().add(
-              *key, BundleItem::new_bundle_item_value(this->context(), val));
+    /* Store standalone GPU copies into cross-cook cache for instant reuse on subsequent frames. */
+    if (use_gpu) {
+      GeoToAdjacencyGPUCacheState &gcache = geo_to_adjacency_gpu_cache();
+      GeoToAdjacencyGPUCacheEntry &centry = gcache.entries.lookup_or_add_default(
+          this->node().identifier);
+      centry.release();
+      const eGPUTextureUsage usage = GPU_TEXTURE_USAGE_SHADER_READ |
+                                     GPU_TEXTURE_USAGE_ATTACHMENT;
+      auto clone_standalone = [&](gpu::Texture *src) -> gpu::Texture * {
+        if (!src) {
+          return nullptr;
         }
+        gpu::Texture *dst = GPU_texture_create_2d(
+            "gte_adj_cache", res.x, res.y, 1, GPU_texture_format(src), usage, nullptr);
+        if (dst) {
+          GPU_texture_copy(dst, src);
+        }
+        return dst;
       };
-      add_item("AdjacencyUV", adj_res);
-      add_item("Mask", mask_res);
-      add_item("SeamMask", seam_mask_res);
-      add_item("SeamAngle", seam_angle_res);
-      bundle_out.allocate_single_value();
-      bundle_out.set_single_value(std::move(bundle));
+      centry.key = gkey;
+      centry.res = res;
+      centry.adj_tex = clone_standalone(adj_res.gpu_texture());
+      centry.mask_tex = clone_standalone(mask_res.gpu_texture());
+      centry.seam_mask_tex = clone_standalone(seam_mask_res.gpu_texture());
+      centry.seam_angle_tex = clone_standalone(seam_angle_res.gpu_texture());
+      if (gcache.entries.size() > 16) {
+        int32_t evict_key = 0;
+        bool found_evict = false;
+        for (const auto &item : gcache.entries.items()) {
+          if (item.key != this->node().identifier) {
+            evict_key = item.key;
+            found_evict = true;
+            break;
+          }
+        }
+        if (found_evict) {
+          gcache.entries.lookup(evict_key).release();
+          gcache.entries.remove(evict_key);
+        }
+      }
     }
 
-    Result &mask_out = this->get_result("Mask");
-    if (mask_out.should_compute()) {
-      mask_out.share_data(mask_res);
-    }
-
-    Result &seam_out = this->get_result("Seam Mask");
-    if (seam_out.should_compute()) {
-      seam_out.share_data(seam_mask_res);
-    }
+    publish_results(adj_res, mask_res, seam_mask_res, seam_angle_res);
 
     adj_res.release();
     mask_res.release();
@@ -450,5 +611,14 @@ static void node_register()
   bke::node_register_type(ntype);
 }
 NOD_REGISTER_NODE(node_register)
+
+void free_session_caches()
+{
+  GeoToAdjacencyGPUCacheState &gcache = geo_to_adjacency_gpu_cache();
+  for (GeoToAdjacencyGPUCacheEntry &entry : gcache.entries.values()) {
+    entry.release();
+  }
+  gcache.entries.clear();
+}
 
 }  // namespace blender::nodes::node_image_geo_to_adjacency_cc

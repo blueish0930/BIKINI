@@ -172,6 +172,11 @@ class GeometryInfoLog : public ValueLog {
   struct ArmatureInfo {
     int bones_num;
   };
+  struct SurfaceInfo {
+    int surfaces_num;
+    int control_points_num;
+    int edges_num;
+  };
   struct InstancesInfo {
     int instances_num;
   };
@@ -189,6 +194,7 @@ class GeometryInfoLog : public ValueLog {
   std::optional<PointCloudInfo> pointcloud_info;
   std::optional<GreasePencilInfo> grease_pencil_info;
   std::optional<ArmatureInfo> armature_info;
+  std::optional<SurfaceInfo> surface_info;
   std::optional<InstancesInfo> instances_info;
   std::optional<EditDataInfo> edit_data_info;
   std::optional<VolumeInfo> volume_info;
@@ -417,6 +423,8 @@ class NodeTreeLogger {
     int32_t node_id;
     TimePoint start;
     TimePoint end;
+    /* Device timeline interval, separate from the host evaluation span. */
+    int64_t gpu_ns = -1;
   };
   struct ViewerNodeLogWithNode {
     int32_t node_id;
@@ -486,6 +494,8 @@ class NodeLog {
   VectorSet<NodeWarning> warnings;
   /** Time spent in this node. */
   std::chrono::nanoseconds execution_time{0};
+  /** Sum of measured device intervals, unset for CPU-only operations. */
+  std::optional<std::chrono::nanoseconds> gpu_time;
   /** Maps from socket indices to their values. */
   Map<int, ValueLog *> input_values_;
   Map<int, ValueLog *> output_values_;

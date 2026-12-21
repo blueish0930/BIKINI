@@ -47,7 +47,13 @@ def main():
     add.inputs[1].default_value = 0.125
     tree.links.new(sim_in.outputs['Value'], add.inputs[0])
     tree.links.new(add.outputs[0], sim_out.inputs['Value'])
-    output(tree, sim_out.outputs['Value'], 'TimelineSimulationResult')
+    # File Output stores uniform values as a single pixel. Give the scalar a raster
+    # so the size assertion also checks that frame updates preserve its domain.
+    raster = tree.nodes.new('ImageNodeSetResolution')
+    raster.inputs['Width'].default_value = 8
+    raster.inputs['Height'].default_value = 8
+    tree.links.new(sim_out.outputs['Value'], raster.inputs['Image'])
+    output(tree, raster.outputs['Image'], 'TimelineSimulationResult')
 
     # An independent static output must not be rewritten by frame-only evaluation.
     rgb = tree.nodes.new('CompositorNodeRGB')
@@ -59,7 +65,7 @@ def main():
     space = area.spaces.active
     space.tree_type = 'ImageNodeTree'
     space.selected_node_group = tree
-    space.image_resolution = (8, 8)
+    tree.image_resolution = (8, 8)
     with bpy.context.temp_override(area=area):
         result, used_gpu = tree.evaluate()
     assert result

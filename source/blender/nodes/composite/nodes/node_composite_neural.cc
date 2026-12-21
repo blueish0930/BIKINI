@@ -52,10 +52,12 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_input<decl::Color>("Image"_ustr)
       .default_value({1.0f, 1.0f, 1.0f, 1.0f})
       .hide_value()
-      .structure_type(StructureType::Dynamic);
+      .structure_type(StructureType::Dynamic)
+      .description("Input color image to process with DLSS Neural Rendering");
   b.add_output<decl::Color>("Image"_ustr)
       .structure_type(StructureType::Dynamic)
-      .align_with_previous();
+      .align_with_previous()
+      .description("Image processed by DLSS Neural Rendering");
 
   b.add_input<decl::Float>("Depth"_ustr)
       .default_value(1.0f)
@@ -78,13 +80,15 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_input<decl::Color>("Albedo"_ustr)
       .default_value({1.0f, 1.0f, 1.0f, 1.0f})
       .hide_value()
-      .structure_type(StructureType::Dynamic);
+      .structure_type(StructureType::Dynamic)
+      .description("Diffuse albedo guiding pass for neural rendering");
   b.add_input<decl::Vector>("Normal"_ustr)
       .default_value({0.0f, 0.0f, 1.0f})
       .min(-1.0f)
       .max(1.0f)
       .hide_value()
-      .structure_type(StructureType::Dynamic);
+      .structure_type(StructureType::Dynamic)
+      .description("Surface normal guiding pass for neural rendering");
 
   b.add_input<decl::Float>("Intensity"_ustr)
       .default_value(1.0f)

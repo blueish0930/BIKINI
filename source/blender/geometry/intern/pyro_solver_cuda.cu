@@ -1,3 +1,4 @@
+#include "../GEO_pyro_bricks.hh"
 /* SPDX-FileCopyrightText: 2026 Blender Authors
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
@@ -20,6 +21,7 @@
 #include <cuda_gl_interop.h>
 
 #include <cub/cub.cuh>
+#include "fluid_brick_pool.cuh"
 
 #include <algorithm>
 #include <atomic>
@@ -202,7 +204,7 @@ static uint64_t hash_key(uint64_t x);
   return x;
 }
 
-template<typename T> class GpuBuf {
+template<typename T, bool Grid = false> class GpuBuf {
  private:
   T *ptr_ = nullptr;
   size_t cap_ = 0;
@@ -234,12 +236,26 @@ template<typename T> class GpuBuf {
 
   bool ensure(const size_t n)
   {
-    if (n <= cap_) {
+    if (n <= cap_ && (!Grid || cap_ <= std::max<size_t>(n * 2ULL, 2097152ULL))) {
       return true;
     }
     const size_t prev_cap = cap_;
     this->free();
-    const size_t alloc_n = (prev_cap > 0) ? std::max<size_t>(n, prev_cap + prev_cap / 2ULL) : n;
+    const size_t alloc_n = (prev_cap > 0) ?
+                               std::max<size_t>(n, prev_cap + prev_cap / (Grid ? 4ULL : 2ULL)) :
+                               n;
+    if constexpr (Grid) {
+      if (auto pool = fluid_pages::get()) {
+        if (cudaMallocFromPoolAsync((void **)&ptr_, alloc_n * sizeof(T), pool, nullptr) !=
+            cudaSuccess)
+        {
+          ptr_ = nullptr;
+          return false;
+        }
+        cap_ = alloc_n;
+        return true;
+      }
+    }
     if (cudaMalloc(&ptr_, alloc_n * sizeof(T)) != cudaSuccess) {
       ptr_ = nullptr;
       cap_ = 0;
@@ -252,7 +268,8 @@ template<typename T> class GpuBuf {
   void free()
   {
     if (ptr_ != nullptr) {
-      cudaFree(ptr_);
+      if (Grid && fluid_pages::get()) cudaFreeAsync(ptr_,nullptr);
+      else cudaFree(ptr_);
       ptr_ = nullptr;
     }
     cap_ = 0;
@@ -272,7 +289,7 @@ struct GpuPyroMgBuffers {
   int dim = 8;
   int voxels_per_tile = 512;
   size_t stride = 0;
-  GpuBuf<float> slab;
+  GpuBuf<float, true> slab;
 
   bool ensure(const int num_tiles, const int d)
   {
@@ -315,8 +332,8 @@ struct GpuPyroFlatMgBuffers {
   int cap_per_color = 0;
   size_t need_c = 0;
   GpuBuf<int> d_counts;
-  GpuBuf<int32_t> slab_i32; /* red_cids[c], black_cids[c], red_nbr6[6c], black_nbr6[6c] = 14*c */
-  GpuBuf<float> slab_f32;   /* red_inv_diag[c], black_inv_diag[c], red_w6[6c], black_w6[6c] = 14*c */
+  GpuBuf<int32_t, true> slab_i32; /* red_cids[c], black_cids[c], red_nbr6[6c], black_nbr6[6c] = 14*c */
+  GpuBuf<float, true> slab_f32;   /* red_inv_diag[c], black_inv_diag[c], red_w6[6c], black_w6[6c] = 14*c */
 
   bool ensure(const int num_tiles, const int d)
   {
@@ -365,7 +382,7 @@ struct GpuPyroFlatMgBuffers {
 
 struct GpuPyroFieldSlot {
   size_t stride_vox = 0;
-  GpuBuf<float> slab;
+  GpuBuf<float, true> slab;
 
   bool ensure(const size_t n_vox)
   {
@@ -717,6 +734,12 @@ struct GpuPyroSession {
   GpuBuf<int32_t> d_new_to_old;
   GpuBuf<uint8_t> d_tile_active;
   GpuBuf<uint8_t> d_tile_keep;
+  GpuBuf<unsigned> d_page_mask;
+  GpuBuf<float> d_l3_pcg_work;
+  GpuBuf<float> d_pre_pressure;
+  GpuBuf<float> d_mid_pressure;
+  uint64_t warm_pre_topo_ver = 0;
+  uint64_t warm_mid_topo_ver = 0;
   GpuBuf<int> d_topo_dirty;
   GpuBuf<int> d_new_nt;
   GpuBuf<int3> d_seed_tiles;
@@ -739,15 +762,16 @@ struct GpuPyroSession {
     float *ptr = nullptr;
     float *get() const { return ptr; }
   };
-  GpuBuf<float> scratch_slab;
+  GpuBuf<float, true> scratch_slab;
   ScratchView scratch[7];
   uint64_t latest_snapshot_id = 0;
   cudaStream_t copy_stream = nullptr;
   cudaEvent_t prev_copy_done_ev = nullptr;
 
   /* Coarse MG hierarchy (L1 4^3, L2 2^3, L3 1^3) + persistent L0 diag/uniform flag + flattened RB */
-  GpuBuf<float> d_l0_diag;
+  GpuBuf<float, true> d_l0_diag;
   GpuBuf<uint8_t> d_l0_uniform;
+  GpuBuf<uint8_t, true> d_l0_face_mask;
   GpuPyroMgBuffers mg_l1, mg_l2, mg_l3;
   GpuPyroFlatMgBuffers flat_l1, flat_l2, flat_l3;
 
@@ -756,6 +780,8 @@ struct GpuPyroSession {
   uint64_t matrix_topo_ver = 0;
   uint64_t matrix_sig = 0;
   uint64_t step_bc_sig = 0;
+  uint64_t collider_valid_topo_ver = 0;
+  uint64_t collider_valid_bc_sig = 0;
   uint64_t bc_nonce = 1;
   bool matrix_valid = false;
   bool has_last_max_speed = false;
@@ -787,6 +813,10 @@ struct GpuPyroSession {
   cudaStream_t cap_stream = nullptr;
   cudaGraphExec_t pcg_graph_exec = nullptr;
   uint64_t pcg_graph_key = 0;
+  int pcg_limit = 0;
+  bool pcg_while = false;
+  bool pcg_no_while = false;
+  bool purely_ground = false;
 
   void invalidate_pcg_graph()
   {
@@ -878,6 +908,7 @@ struct GpuPyroSession {
         last_cfg.domain_max_cell.x, last_cfg.domain_max_cell.y, last_cfg.domain_max_cell.z);
     t.closed_mask = last_cfg.closed_bounds_mask;
     t.clip_to_domain = last_cfg.clip_to_domain;
+    t.ground_only = purely_ground;
     t.ground_collision = last_cfg.ground_collision;
     t.ground_axis = last_cfg.ground_axis;
     t.ground_height = last_cfg.ground_height;
@@ -901,21 +932,24 @@ struct GpuPyroSession {
   bool ensure_scratch_and_mg(const int nt)
   {
     const size_t n_vox = size_t(std::max(nt, 1)) * 512;
+    fluid_pages::Batch trace(nullptr,"pyro",nt);
+    if (scratch_slab.capacity_bytes()!=n_vox*7ULL*sizeof(float)) invalidate_pcg_graph();
     if (!scratch_slab.ensure(n_vox * 7ULL)) {
       return false;
     }
     for (int i = 0; i < 7; ++i) {
       scratch[i].ptr = scratch_slab.get() + size_t(i) * n_vox;
     }
-    if (!d_l0_diag.ensure(n_vox) || !d_l0_uniform.ensure(size_t(std::max(nt, 1))) ||
+    if (!d_l0_diag.ensure(n_vox) || !d_l0_face_mask.ensure(n_vox) ||
+        !d_l0_uniform.ensure(size_t(std::max(nt, 1))) ||
         !mg_l1.ensure(nt, 4) || !mg_l2.ensure(nt, 2) || !mg_l3.ensure(nt, 1) ||
         !flat_l1.ensure(nt, 4) || !flat_l2.ensure(nt, 2) || !flat_l3.ensure(nt, 1))
     {
       return false;
     }
     if (!d_has_dir.ensure(1) || !d_first_act.ensure(1) || !d_scalars.ensure(8) ||
-        !d_out_iters.ensure(1) || !d_out_rel_res.ensure(1) || !d_max4.ensure(4) ||
-        !d_mid_div.ensure(1) || !d_fin_div.ensure(1) || !d_aabb6.ensure(6))
+        !d_out_iters.ensure(2) || !d_out_rel_res.ensure(1) || !d_max4.ensure(4) ||
+        !d_mid_div.ensure(1) || !d_fin_div.ensure(1) || !d_aabb6.ensure(12))
     {
       return false;
     }
@@ -928,12 +962,12 @@ struct GpuPyroSession {
                d_tile_nbr27_buf[0].capacity_bytes() + d_tile_nbr27_buf[1].capacity_bytes() +
                d_hash_keys_buf[0].capacity_bytes() + d_hash_keys_buf[1].capacity_bytes() +
                d_hash_vals_buf[0].capacity_bytes() + d_hash_vals_buf[1].capacity_bytes() +
-               d_new_to_old.capacity_bytes() + d_tile_active.capacity_bytes() +
+               d_page_mask.capacity_bytes() + d_l3_pcg_work.capacity_bytes() + d_pre_pressure.capacity_bytes() + d_mid_pressure.capacity_bytes() + d_new_to_old.capacity_bytes() + d_tile_active.capacity_bytes() +
                d_tile_keep.capacity_bytes() + d_cand_keys.capacity_bytes() +
                d_unsorted_keys.capacity_bytes() + d_sorted_keys.capacity_bytes() +
                cub_temp.capacity_bytes() +
                slots[0].bytes() + slots[1].bytes() + d_l0_diag.capacity_bytes() +
-               d_l0_uniform.capacity_bytes() + mg_l1.bytes() +
+               d_l0_uniform.capacity_bytes() + d_l0_face_mask.capacity_bytes() + mg_l1.bytes() +
                mg_l2.bytes() + mg_l3.bytes() + flat_l1.bytes() + flat_l2.bytes() + flat_l3.bytes() +
                scratch_slab.capacity_bytes();
     for (const auto &bvh : bvhs) {
@@ -971,6 +1005,12 @@ struct GpuPyroSession {
     d_new_to_old.free();
     d_tile_active.free();
     d_tile_keep.free();
+    d_page_mask.free();
+    d_l3_pcg_work.free();
+    d_pre_pressure.free();
+    d_mid_pressure.free();
+    warm_pre_topo_ver = 0;
+    warm_mid_topo_ver = 0;
     d_topo_dirty.free();
     d_new_nt.free();
     d_seed_tiles.free();
@@ -994,6 +1034,7 @@ struct GpuPyroSession {
     }
     d_l0_diag.free();
     d_l0_uniform.free();
+    d_l0_face_mask.free();
     mg_l1.free();
     mg_l2.free();
     mg_l3.free();
@@ -1115,141 +1156,211 @@ static bool rebuild_session_tiles(GpuPyroSession &sess,
   const int dil_side = 2 * dil + 1;
   const int seed_dil_vol = dil_side * dil_side * dil_side;
 
-  if (old_nt > 0) {
-    if (!sess.d_tile_active.ensure(size_t(old_nt)) || !sess.d_tile_keep.ensure(size_t(old_nt))) {
+  const int64_t domain_tiles = int64_t(dom.x_hi - dom_tx0 + 1) *
+                               (dom.y_hi - dom_ty0 + 1) * (dom.z_hi - dom_tz0 + 1);
+  const bool bitmap = dom.clip_to_domain && domain_tiles > 0 && domain_tiles <= (1 << 21) &&
+                      !std::getenv("GN_PYRO_HASH_TOPO");
+  int new_nt = 0;
+  if (bitmap) {
+    const int words = int((domain_tiles + 31) / 32);
+    if (!sess.d_page_mask.ensure(size_t(words) * 2) ||
+        !sess.d_sorted_keys.ensure(size_t(domain_tiles)) ||
+        (old_nt && !sess.d_tile_active.ensure(old_nt))) return false;
+    unsigned *bits = sess.d_page_mask.get(), *rank = bits + words;
+    size_t bytes = 0;
+    if (cub::DeviceScan::ExclusiveSum(nullptr, bytes, rank, rank, words) != cudaSuccess ||
+        !sess.cub_temp.ensure(std::max<size_t>(256, bytes))) return false;
+    const int span = sess.begin_span(r_topo_ms ? r_topo_ms : &gpu_ms);
+    cudaMemsetAsync(bits, 0, words * sizeof(unsigned));
+    if (old_nt) {
+      if (scan_existing) {
+        k_pyro_scan_activity<<<old_nt,256>>>(sess.topo_view(), sess.cur_slot().view(),
+            cfg.prune_density_eps, cfg.prune_temp_eps, cfg.prune_fuel_eps, cfg.prune_flame_eps,
+            cfg.prune_vel_eps, sess.d_tile_active.get());
+      }
+      const int vol = scan_existing ? seed_dil_vol : 1;
+      k_pyro_page_mask<<<(old_nt * vol + 255) / 256,256>>>(dom, sess.d_tile_coords().get(),
+          old_nt, scan_existing ? sess.d_tile_active.get() : nullptr, scan_existing ? dil : 0, bits);
+    }
+    if (seed_cnt) {
+      k_pyro_page_mask<<<(seed_cnt * seed_dil_vol + 255) / 256,256>>>(
+          dom, sess.d_seed_tiles.get(), seed_cnt, nullptr, dil, bits);
+    }
+    k_pyro_page_counts<<<(words + 255)/256,256>>>(words, bits, rank);
+    if (cub::DeviceScan::ExclusiveSum(sess.cub_temp.get(), bytes, rank, rank, words) != cudaSuccess)
+      return false;
+    k_pyro_page_keys<<<(words + 255)/256,256>>>(dom, words, bits, rank,
+                                              sess.d_sorted_keys.get(), sess.d_new_nt.get());
+    sess.end_span(span);
+    const auto sync_start = std::chrono::high_resolution_clock::now();
+    sess.frame_d2h_bytes += sizeof(int);
+    if (cudaMemcpy(&new_nt, sess.d_new_nt.get(), sizeof(int), cudaMemcpyDeviceToHost) != cudaSuccess)
+      return false;
+    sess.resolve_spans(false, nullptr);
+    sync_wait_ms += std::chrono::duration<double, std::milli>(
+        std::chrono::high_resolution_clock::now() - sync_start).count();
+    if (new_nt == old_nt && old_nt > 0 && sess.has_state) {
+      cudaMemsetAsync(sess.d_topo_dirty.get(), 0, sizeof(int));
+      k_pyro_check_sorted_keys_same<<<(new_nt + 255) / 256, 256>>>(
+          new_nt, sess.d_sorted_keys.get(), sess.d_tile_coords().get(), sess.d_topo_dirty.get());
+      int dirty = 1;
+      const auto d0 = std::chrono::high_resolution_clock::now();
+      sess.frame_d2h_bytes += sizeof(int);
+      const bool ok = cudaMemcpy(&dirty, sess.d_topo_dirty.get(), sizeof(int), cudaMemcpyDeviceToHost) ==
+                      cudaSuccess;
+      sync_wait_ms += std::chrono::duration<double, std::milli>(
+          std::chrono::high_resolution_clock::now() - d0).count();
+      if (ok && dirty == 0) {
+        const auto h_t1 = std::chrono::high_resolution_clock::now();
+        if (r_topo_ms) {
+          const double host_ms = std::chrono::duration<double, std::milli>(h_t1 - h_t0).count();
+          *r_topo_ms += std::max(host_ms - gpu_ms - sync_wait_ms, 0.0) + gpu_ms;
+        }
+        if (r_sync_ms) {
+          *r_sync_ms += sync_wait_ms;
+        }
+        return true;
+      }
+    }
+  }
+  else {
+    if (old_nt > 0) {
+      if (!sess.d_tile_active.ensure(size_t(old_nt)) || !sess.d_tile_keep.ensure(size_t(old_nt))) {
+        return false;
+      }
+      const int sp_chk = sess.begin_span(r_topo_ms ? r_topo_ms : &gpu_ms);
+      if (scan_existing) {
+        k_pyro_scan_activity<<<old_nt, 256>>>(sess.topo_view(),
+                                              sess.cur_slot().view(),
+                                              cfg.prune_density_eps,
+                                              cfg.prune_temp_eps,
+                                              cfg.prune_fuel_eps,
+                                              cfg.prune_flame_eps,
+                                              cfg.prune_vel_eps,
+                                              sess.d_tile_active.get());
+      }
+      if (cudaMemsetAsync(sess.d_tile_keep.get(), 0, size_t(old_nt)) !=
+          cudaSuccess) {
+        return false;
+      }
+      if (cudaMemsetAsync(sess.d_topo_dirty.get(), 0, sizeof(int)) !=
+          cudaSuccess) {
+        return false;
+      }
+      if (seed_cnt > 0) {
+        const int n_st = seed_cnt * seed_dil_vol;
+        k_pyro_topo_check_seeds<<<(n_st + 255) / 256, 256>>>(sess.topo_view(),
+                                                             dom,
+                                                             sess.d_seed_tiles.get(),
+                                                             seed_cnt,
+                                                             dil,
+                                                             sess.d_tile_keep.get(),
+                                                             sess.d_topo_dirty.get());
+      }
+      k_pyro_topo_check_existing<<<(old_nt + 255) / 256, 256>>>(sess.topo_view(),
+                                                                dom,
+                                                                scan_existing,
+                                                                dil,
+                                                                sess.d_tile_active.get(),
+                                                                sess.d_tile_keep.get(),
+                                                                sess.d_topo_dirty.get());
+      k_pyro_topo_check_prune<<<(old_nt + 255) / 256, 256>>>(
+          old_nt, sess.d_tile_keep.get(), sess.d_topo_dirty.get());
+      sess.end_span(sp_chk);
+
+      int h_dirty = 0;
+      const auto s0 = std::chrono::high_resolution_clock::now();
+      sess.frame_d2h_bytes += sizeof(int);
+      if (!pyro_cuda_check_stage("tile activation") ||
+          cudaMemcpy(&h_dirty, sess.d_topo_dirty.get(), sizeof(int),
+                     cudaMemcpyDeviceToHost) != cudaSuccess) {
+        return false;
+      }
+      const auto s1 = std::chrono::high_resolution_clock::now();
+      sess.resolve_spans(false, nullptr);
+      sync_wait_ms += std::chrono::duration<double, std::milli>(s1 - s0).count();
+
+      if (h_dirty == 0) {
+        const bool ok = sess.alt_slot().ensure(size_t(std::max(old_nt, 1)) * 512) &&
+                        sess.ensure_scratch_and_mg(old_nt);
+        const auto h_t1 = std::chrono::high_resolution_clock::now();
+        if (r_topo_ms) {
+          const double host_ms = std::chrono::duration<double, std::milli>(h_t1 - h_t0).count();
+          *r_topo_ms += std::max(host_ms - gpu_ms - sync_wait_ms, 0.0) + gpu_ms;
+        }
+        if (r_sync_ms) {
+          *r_sync_ms += sync_wait_ms;
+        }
+        return ok;
+      }
+    }
+
+    /* Topology actually changed: pure-GPU open-address dedup + CUB RadixSort + GPU hash/nbr27/remap. */
+    const int old_dil = (old_nt > 0) ? (scan_existing ? dil : 0) : 0;
+    const int old_dil_s = 2 * old_dil + 1;
+    const int old_dil_vol = old_dil_s * old_dil_s * old_dil_s;
+    const size_t max_inserts = size_t(old_nt) * size_t(old_dil_vol) +
+                               size_t(seed_cnt) * size_t(seed_dil_vol);
+    const uint32_t cand_cap = next_pow2_u32(
+        uint32_t(std::clamp<size_t>(max_inserts * 2ULL, 256ULL, 1ULL << 22)));
+    const uint32_t cand_mask = cand_cap - 1u;
+    const int out_cap = std::max(int(max_inserts), 256);
+
+    if (!sess.d_cand_keys.ensure(size_t(cand_cap)) ||
+        !sess.d_unsorted_keys.ensure(size_t(out_cap)))
+    {
       return false;
     }
-    const int sp_chk = sess.begin_span(r_topo_ms ? r_topo_ms : &gpu_ms);
-    if (scan_existing) {
-      k_pyro_scan_activity<<<old_nt, 256>>>(sess.topo_view(),
-                                            sess.cur_slot().view(),
-                                            cfg.prune_density_eps,
-                                            cfg.prune_temp_eps,
-                                            cfg.prune_fuel_eps,
-                                            cfg.prune_flame_eps,
-                                            cfg.prune_vel_eps,
-                                            sess.d_tile_active.get());
-    }
-    if (cudaMemsetAsync(sess.d_tile_keep.get(), 0, size_t(old_nt)) !=
-        cudaSuccess) {
+
+    const int sp_col = sess.begin_span(r_topo_ms ? r_topo_ms : &gpu_ms);
+    if (cudaMemsetAsync(sess.d_cand_keys.get(), 0,
+                        size_t(cand_cap) * sizeof(uint64_t)) != cudaSuccess) {
       return false;
     }
-    if (cudaMemsetAsync(sess.d_topo_dirty.get(), 0, sizeof(int)) !=
-        cudaSuccess) {
+    if (cudaMemsetAsync(sess.d_new_nt.get(), 0, sizeof(int)) != cudaSuccess) {
       return false;
+    }
+    if (old_nt > 0) {
+      const int n_old_th = old_nt * old_dil_vol;
+      k_pyro_gpu_collect_existing<<<(n_old_th + 255) / 256, 256>>>(sess.topo_view(),
+                                                                    dom,
+                                                                    scan_existing,
+                                                                    old_dil,
+                                                                    sess.d_tile_active.get(),
+                                                                    cand_mask,
+                                                                    sess.d_cand_keys.get(),
+                                                                    out_cap,
+                                                                    sess.d_unsorted_keys.get(),
+                                                                    sess.d_new_nt.get());
     }
     if (seed_cnt > 0) {
-      const int n_st = seed_cnt * seed_dil_vol;
-      k_pyro_topo_check_seeds<<<(n_st + 255) / 256, 256>>>(sess.topo_view(),
-                                                           dom,
-                                                           sess.d_seed_tiles.get(),
-                                                           seed_cnt,
-                                                           dil,
-                                                           sess.d_tile_keep.get(),
-                                                           sess.d_topo_dirty.get());
+      const int n_seed_th = seed_cnt * seed_dil_vol;
+      k_pyro_gpu_collect_seeds<<<(n_seed_th + 255) / 256, 256>>>(dom,
+                                                                 sess.d_seed_tiles.get(),
+                                                                 seed_cnt,
+                                                                 dil,
+                                                                 cand_mask,
+                                                                 sess.d_cand_keys.get(),
+                                                                 out_cap,
+                                                                 sess.d_unsorted_keys.get(),
+                                                                 sess.d_new_nt.get());
     }
-    k_pyro_topo_check_existing<<<(old_nt + 255) / 256, 256>>>(sess.topo_view(),
-                                                              dom,
-                                                              scan_existing,
-                                                              dil,
-                                                              sess.d_tile_active.get(),
-                                                              sess.d_tile_keep.get(),
-                                                              sess.d_topo_dirty.get());
-    k_pyro_topo_check_prune<<<(old_nt + 255) / 256, 256>>>(
-        old_nt, sess.d_tile_keep.get(), sess.d_topo_dirty.get());
-    sess.end_span(sp_chk);
+    sess.end_span(sp_col);
 
-    int h_dirty = 0;
+    new_nt = 0;
     const auto s0 = std::chrono::high_resolution_clock::now();
     sess.frame_d2h_bytes += sizeof(int);
     if (!pyro_cuda_check_stage("tile activation") ||
-        cudaMemcpy(&h_dirty, sess.d_topo_dirty.get(), sizeof(int),
+        cudaMemcpy(&new_nt, sess.d_new_nt.get(), sizeof(int),
                    cudaMemcpyDeviceToHost) != cudaSuccess) {
       return false;
     }
     const auto s1 = std::chrono::high_resolution_clock::now();
     sess.resolve_spans(false, nullptr);
     sync_wait_ms += std::chrono::duration<double, std::milli>(s1 - s0).count();
+    new_nt = std::min(new_nt, out_cap);
 
-    if (h_dirty == 0) {
-      const bool ok = sess.alt_slot().ensure(size_t(std::max(old_nt, 1)) * 512) &&
-                      sess.ensure_scratch_and_mg(old_nt);
-      const auto h_t1 = std::chrono::high_resolution_clock::now();
-      if (r_topo_ms) {
-        const double host_ms = std::chrono::duration<double, std::milli>(h_t1 - h_t0).count();
-        *r_topo_ms += std::max(host_ms - gpu_ms - sync_wait_ms, 0.0) + gpu_ms;
-      }
-      if (r_sync_ms) {
-        *r_sync_ms += sync_wait_ms;
-      }
-      return ok;
-    }
   }
-
-  /* Topology actually changed: pure-GPU open-address dedup + CUB RadixSort + GPU hash/nbr27/remap. */
-  const int old_dil = (old_nt > 0) ? (scan_existing ? dil : 0) : 0;
-  const int old_dil_s = 2 * old_dil + 1;
-  const int old_dil_vol = old_dil_s * old_dil_s * old_dil_s;
-  const size_t max_inserts = size_t(old_nt) * size_t(old_dil_vol) +
-                             size_t(seed_cnt) * size_t(seed_dil_vol);
-  const uint32_t cand_cap = next_pow2_u32(
-      uint32_t(std::clamp<size_t>(max_inserts * 2ULL, 256ULL, 1ULL << 22)));
-  const uint32_t cand_mask = cand_cap - 1u;
-  const int out_cap = std::max(int(max_inserts), 256);
-
-  if (!sess.d_cand_keys.ensure(size_t(cand_cap)) ||
-      !sess.d_unsorted_keys.ensure(size_t(out_cap)))
-  {
-    return false;
-  }
-
-  const int sp_col = sess.begin_span(r_topo_ms ? r_topo_ms : &gpu_ms);
-  if (cudaMemsetAsync(sess.d_cand_keys.get(), 0,
-                      size_t(cand_cap) * sizeof(uint64_t)) != cudaSuccess) {
-    return false;
-  }
-  if (cudaMemsetAsync(sess.d_new_nt.get(), 0, sizeof(int)) != cudaSuccess) {
-    return false;
-  }
-  if (old_nt > 0) {
-    const int n_old_th = old_nt * old_dil_vol;
-    k_pyro_gpu_collect_existing<<<(n_old_th + 255) / 256, 256>>>(sess.topo_view(),
-                                                                  dom,
-                                                                  scan_existing,
-                                                                  old_dil,
-                                                                  sess.d_tile_active.get(),
-                                                                  cand_mask,
-                                                                  sess.d_cand_keys.get(),
-                                                                  out_cap,
-                                                                  sess.d_unsorted_keys.get(),
-                                                                  sess.d_new_nt.get());
-  }
-  if (seed_cnt > 0) {
-    const int n_seed_th = seed_cnt * seed_dil_vol;
-    k_pyro_gpu_collect_seeds<<<(n_seed_th + 255) / 256, 256>>>(dom,
-                                                               sess.d_seed_tiles.get(),
-                                                               seed_cnt,
-                                                               dil,
-                                                               cand_mask,
-                                                               sess.d_cand_keys.get(),
-                                                               out_cap,
-                                                               sess.d_unsorted_keys.get(),
-                                                               sess.d_new_nt.get());
-  }
-  sess.end_span(sp_col);
-
-  int new_nt = 0;
-  const auto s0 = std::chrono::high_resolution_clock::now();
-  sess.frame_d2h_bytes += sizeof(int);
-  if (!pyro_cuda_check_stage("tile activation") ||
-      cudaMemcpy(&new_nt, sess.d_new_nt.get(), sizeof(int),
-                 cudaMemcpyDeviceToHost) != cudaSuccess) {
-    return false;
-  }
-  const auto s1 = std::chrono::high_resolution_clock::now();
-  sess.resolve_spans(false, nullptr);
-  sync_wait_ms += std::chrono::duration<double, std::milli>(s1 - s0).count();
-  new_nt = std::min(new_nt, out_cap);
 
   if (new_nt <= 0) {
     sess.clear_state();
@@ -1273,7 +1384,7 @@ static bool rebuild_session_tiles(GpuPyroSession &sess,
   if (!dst_slot.ensure(new_vox) || !sess.ensure_scratch_and_mg(new_nt) ||
       !sess.d_sorted_keys.ensure(size_t(new_nt)) ||
       !sess.d_tile_coords_buf[new_topo_slot].ensure(size_t(new_nt)) ||
-      !sess.d_tile_nbr27_buf[new_topo_slot].ensure(size_t(new_nt) * PYRO_DEV_NBR27) ||
+      !sess.d_tile_nbr27_buf[new_topo_slot].ensure(size_t(new_nt) * (PYRO_DEV_NBR27 + 1)) ||
       !sess.d_hash_keys_buf[new_topo_slot].ensure(size_t(new_cap)) ||
       !sess.d_hash_vals_buf[new_topo_slot].ensure(size_t(new_cap)) ||
       !sess.d_new_to_old.ensure(size_t(new_nt)))
@@ -1281,19 +1392,22 @@ static bool rebuild_session_tiles(GpuPyroSession &sess,
     return false;
   }
 
-  size_t cub_temp_bytes = 0;
-  cub::DeviceRadixSort::SortKeys(
-      nullptr, cub_temp_bytes, sess.d_unsorted_keys.get(), sess.d_sorted_keys.get(), new_nt);
-  if (!sess.cub_temp.ensure(std::max<size_t>(cub_temp_bytes, 256))) {
-    return false;
-  }
-
   const int sp_remap = sess.begin_span(r_topo_ms ? r_topo_ms : &gpu_ms);
-  cub::DeviceRadixSort::SortKeys(sess.cub_temp.get(),
-                                 cub_temp_bytes,
-                                 sess.d_unsorted_keys.get(),
-                                 sess.d_sorted_keys.get(),
-                                 new_nt);
+  if (!bitmap) {
+    size_t cub_temp_bytes = 0;
+    cub::DeviceRadixSort::SortKeys(
+        nullptr, cub_temp_bytes, sess.d_unsorted_keys.get(), sess.d_sorted_keys.get(), new_nt);
+    if (!sess.cub_temp.ensure(std::max<size_t>(cub_temp_bytes, 256))) {
+      return false;
+    }
+
+
+    cub::DeviceRadixSort::SortKeys(sess.cub_temp.get(),
+                                   cub_temp_bytes,
+                                   sess.d_unsorted_keys.get(),
+                                   sess.d_sorted_keys.get(),
+                                   new_nt);
+  }
   if (cudaMemsetAsync(sess.d_hash_keys_buf[new_topo_slot].get(), 0,
                       size_t(new_cap) * sizeof(uint64_t)) != cudaSuccess) {
     return false;
@@ -1322,6 +1436,33 @@ static bool rebuild_session_tiles(GpuPyroSession &sess,
       new_nt, new_topo, sess.d_tile_nbr27_buf[new_topo_slot].get());
   k_pyro_remap_copy<<<new_nt, 256>>>(
       new_nt, sess.d_new_to_old.get(), sess.cur_slot().view(), dst_slot.view());
+  const size_t warm_vox = size_t(new_nt) * 512;
+  if (sess.warm_pre_topo_ver == sess.topo_version && sess.d_pre_pressure.get() != nullptr &&
+      sess.scratch[0].get() != nullptr)
+  {
+    k_pyro_remap_scalar<<<new_nt, 256>>>(
+        new_nt, sess.d_new_to_old.get(), sess.d_pre_pressure.get(), sess.scratch[0].get());
+    if (sess.d_pre_pressure.ensure(warm_vox)) {
+      cudaMemcpyAsync(sess.d_pre_pressure.get(),
+                      sess.scratch[0].get(),
+                      warm_vox * sizeof(float),
+                      cudaMemcpyDeviceToDevice);
+      sess.warm_pre_topo_ver = sess.topo_version + 1;
+    }
+  }
+  if (sess.warm_mid_topo_ver == sess.topo_version && sess.d_mid_pressure.get() != nullptr &&
+      sess.scratch[0].get() != nullptr)
+  {
+    k_pyro_remap_scalar<<<new_nt, 256>>>(
+        new_nt, sess.d_new_to_old.get(), sess.d_mid_pressure.get(), sess.scratch[0].get());
+    if (sess.d_mid_pressure.ensure(warm_vox)) {
+      cudaMemcpyAsync(sess.d_mid_pressure.get(),
+                      sess.scratch[0].get(),
+                      warm_vox * sizeof(float),
+                      cudaMemcpyDeviceToDevice);
+      sess.warm_mid_topo_ver = sess.topo_version + 1;
+    }
+  }
   sess.end_span(sp_remap);
 
   sess.topo_slot = new_topo_slot;
@@ -1413,12 +1554,31 @@ static void apply_colliders_gpu(GpuPyroSession &sess,
   if (sess.num_tiles <= 0) {
     return;
   }
+  sess.purely_ground = !std::getenv("GN_PYRO_GENERAL_SAMPLE") &&
+                       (num_colliders == 0 || colliders == nullptr);
   sess.step_bc_sig = compute_bc_signature(sess, num_colliders, colliders);
+  bool any_animated = false;
+  float max_friction = 0.0f;
+  if (num_colliders > 0 && colliders != nullptr) {
+    for (int i = 0; i < num_colliders; ++i) {
+      const PyroCudaMeshCollider &col = colliders[i];
+      if (!col.enabled) continue;
+      if (col.animated || col.vol_has_vel) any_animated = true;
+      max_friction = std::max(max_friction, std::clamp(col.friction, 0.0f, 1.0f));
+    }
+  }
   const DevicePyroTopo topo = sess.topo_view();
   DevicePyroFields f = sess.cur_slot().view();
+  const float friction_blend = (max_friction > 0.0f) ? std::clamp(max_friction * dt * 10.0f, 0.0f, 1.0f) :
+                                                       0.0f;
+  if (!any_animated && sess.collider_valid_topo_ver == sess.topo_version &&
+      sess.collider_valid_bc_sig == sess.step_bc_sig)
+  {
+    k_pyro_collider_finalize_faces<<<sess.num_tiles, 256>>>(topo, f, friction_blend);
+    return;
+  }
   k_pyro_collider_init<<<sess.num_tiles, 256>>>(topo, f);
 
-  float max_friction = 0.0f;
   if (num_colliders <= 0 || colliders == nullptr) {
     sess.bvhs.clear();
   }
@@ -1439,7 +1599,6 @@ static void apply_colliders_gpu(GpuPyroSession &sess,
       {
         continue;
       }
-      max_friction = std::max(max_friction, std::clamp(col.friction, 0.0f, 1.0f));
       while (int(sess.bvhs.size()) <= i) {
         sess.bvhs.push_back(std::make_unique<GpuPyroBvh>());
       }
@@ -1462,9 +1621,14 @@ static void apply_colliders_gpu(GpuPyroSession &sess,
       }
     }
   }
-  const float friction_blend = (max_friction > 0.0f) ? std::clamp(max_friction * dt * 10.0f, 0.0f, 1.0f) :
-                                                       0.0f;
+  if (!topo.ground_only) {
+    int *flags = sess.d_tile_nbr27_buf[sess.topo_slot].get() + size_t(sess.num_tiles) * PYRO_DEV_NBR27;
+    k_pyro_sdf_flags<<<sess.num_tiles, 256>>>(f.phi_solid, topo.dx, flags,
+                                              std::getenv("GN_PYRO_GENERAL_SAMPLE") != nullptr);
+  }
   k_pyro_collider_finalize_faces<<<sess.num_tiles, 256>>>(topo, f, friction_blend);
+  sess.collider_valid_topo_ver = sess.topo_version;
+  sess.collider_valid_bc_sig = sess.step_bc_sig;
 }
 
 static void run_mg_vcycle_multilaunch(const DevicePyroTopo &topo,
@@ -1527,7 +1691,10 @@ static void solve_pressure_mg_pcg(GpuPyroSession &sess,
                                   double *r_coarse_ms = nullptr,
                                   double *r_pcg_ms = nullptr,
                                   float *d_div_out = nullptr,
-                                  const bool read_host_stats = true)
+                                  const bool read_host_stats = true,
+                                  float *warm_buf = nullptr,
+                                  const float tol_override = 0.0f,
+                                  const int max_iters_override = 0)
 {
   r_iters = 0;
   r_rel_res = 0.0;
@@ -1541,6 +1708,9 @@ static void solve_pressure_mg_pcg(GpuPyroSession &sess,
 
   const DevicePyroTopo topo = sess.topo_view();
   DevicePyroFields f = sess.cur_slot().view();
+  if (warm_buf != nullptr) {
+    f.pressure = warm_buf;
+  }
   if (!sess.alt_slot().ensure(size_t(sess.num_tiles) * 512)) {
     return;
   }
@@ -1551,6 +1721,7 @@ static void solve_pressure_mg_pcg(GpuPyroSession &sess,
   l0.dim = 8;
   l0.voxels = 512;
   l0.tile_uniform = sess.d_l0_uniform.get();
+  l0.face_mask = sess.d_l0_face_mask.get();
   l0.diag = sess.d_l0_diag.get();
   l0.dir_excess = sess.scratch[1].get();
   l0.px = tv.open_x;
@@ -1620,8 +1791,12 @@ static void solve_pressure_mg_pcg(GpuPyroSession &sess,
   }
   sess.end_span(sp_coarse);
 
-  const int max_iters = std::clamp(step.pressure_max_iterations, 1, 2000);
-  const float tol = std::max(step.pressure_tolerance, 1.0e-8f);
+  const int max_iters = std::clamp(
+      (max_iters_override > 0) ? std::min(max_iters_override, step.pressure_max_iterations) :
+                                 step.pressure_max_iterations,
+      1,
+      2000);
+  const float tol = std::max((tol_override > 0.0f) ? tol_override : step.pressure_tolerance, 1.0e-8f);
 
   const PyroCudaDeviceCaps &caps = get_device_caps_cached((const void *)k_pyro_pcg_persistent);
   const int max_coop_blocks = caps.blocks_per_sm_pcg * caps.sm_count;
@@ -1632,11 +1807,103 @@ static void solve_pressure_mg_pcg(GpuPyroSession &sess,
   get_l3_solver_env(l3_mode, l3_sweeps);
   const int route_pref = get_mg_route_env();
   /* Auto defaults to CUDA Graph + SMEM single-CTA L3 (2.5-6x lower sync/launch latency than coop). */
+  const bool use_pure_mg = step.use_multigrid && !std::getenv("GN_PYRO_EXACT_PCG");
   const bool try_graph = (route_pref != 1);
   const bool try_coop = !try_graph && caps.coop_launch && max_coop_blocks >= 1;
 
   bool launched_coop = false;
-  if (try_graph) {
+  if (try_graph && use_pure_mg) {
+    /* GTE-grade Pure-MG V-cycle fast path: zero PCG dot products, zero AXPY/update_p,
+     * 1-V-cycle CUDA Graph launched 1-3 times from warm start. */
+    const int n0 = sess.num_tiles * 512;
+    const int grid_n = (n0 + 255) / 256;
+    const int red_blocks = std::min(grid_n, 256);
+    double *d_sc = sess.d_scalars.get();
+    const double *d_done = d_sc + 6;
+    int *d_oi = sess.d_out_iters.get();
+    double *d_or = sess.d_out_rel_res.get();
+    const int cycles = (max_iters_override > 0) ?
+                           std::min(max_iters_override, 4) :
+                           1;
+    const bool use_l3_pcg = (l3_mode == 0) && (sess.num_tiles > 256) &&
+                            !std::getenv("GN_PYRO_NO_L3_PCG") &&
+                            sess.d_l3_pcg_work.ensure(size_t(sess.num_tiles) * 3);
+    uint64_t gkey = 0x505552454D47ULL ^ sess.topo_version ^
+                    (uint64_t(sess.active_slot) << 32) ^ (uint64_t(l3_mode) << 44) ^
+                    (uint64_t(l3_sweeps) << 48) ^ (uint64_t(sess.num_tiles) << 12) ^
+                    reinterpret_cast<uintptr_t>(l0.x) ^ reinterpret_cast<uintptr_t>(ap0);
+    if (sess.pcg_graph_exec == nullptr || sess.pcg_graph_key != gkey) {
+      sess.invalidate_pcg_graph();
+      if (sess.cap_stream == nullptr) {
+        cudaStreamCreateWithFlags(&sess.cap_stream, cudaStreamNonBlocking);
+      }
+      sess.pcg_while = false;
+      if (sess.cap_stream &&
+          cudaStreamBeginCapture(sess.cap_stream, cudaStreamCaptureModeThreadLocal) == cudaSuccess)
+      {
+        cudaStream_t st = sess.cap_stream;
+        const int nt = sess.num_tiles;
+        const int g_l1_smem = (nt + 3) / 4;
+        const int g_l1 = std::min(std::max((nt * 64 + 255) / 256, 1), 256);
+        const int g_l2 = std::min(std::max((nt * 8 + 255) / 256, 1), 256);
+        const int g_l3 = std::min(std::max((nt + 255) / 256, 1), 256);
+        k_pyro_mg_spmv_g<<<nt, 256, 0, st>>>(topo, l0, l0.x, ap0, d_done);
+        k_pyro_mg_res_g<<<red_blocks, 256, 0, st>>>(n0, l0.rhs, ap0, l0.diag, l0.r);
+        k_pyro_l0_paired<0><<<nt, 256, 0, st>>>(topo, l0, z0, nullptr, d_done);
+        k_pyro_mg_l0_restrict_flat_g<<<nt, 256, 0, st>>>(topo, l0, l1, z0, l0.r, d_done);
+        k_pyro_l1_paired<0><<<g_l1_smem, 128, 0, st>>>(topo, l1, l1.x, nullptr, d_done);
+        k_pyro_mg_restrict_warp_g<4><<<g_l1, 256, 0, st>>>(topo, l1, l2, l1.x, l1.rhs, d_done);
+        k_pyro_mg_flat_rbgs_g<<<g_l2, 256, 0, st>>>(fl2, l2.x, l2.rhs, 0, 1.0f, d_done);
+        k_pyro_mg_flat_rbgs_g<<<g_l2, 256, 0, st>>>(fl2, l2.x, l2.rhs, 1, 1.0f, d_done);
+        k_pyro_mg_restrict_warp_g<2><<<g_l2, 256, 0, st>>>(topo, l2, l3, l2.x, l2.rhs, d_done);
+        if (use_l3_pcg) {
+          const int l3_cg_iters = (nt <= 2048) ? 10 : 14;
+          k_pyro_l3_pcg_single_cta<<<1, 512, 0, st>>>(
+              nt, fl3, l3.x, l3.rhs, sess.d_l3_pcg_work.get(), l3_cg_iters, d_done);
+        }
+        else if (nt <= 4096) {
+          k_pyro_l3_cached<3><<<1, 256, 0, st>>>(nt, fl3, l3.x, l3.rhs, l3_sweeps, d_done);
+        }
+        else {
+          for (int k = 0; k < 4; ++k) {
+            k_pyro_mg_flat_rbgs_g<<<g_l3, 256, 0, st>>>(fl3, l3.x, l3.rhs, 0, 1.0f, d_done);
+            k_pyro_mg_flat_rbgs_g<<<g_l3, 256, 0, st>>>(fl3, l3.x, l3.rhs, 1, 1.0f, d_done);
+          }
+        }
+        k_pyro_mg_prolong_flat_g<<<g_l2, 256, 0, st>>>(topo, l3, l2, l2.x, d_done);
+        k_pyro_mg_flat_rbgs_g<<<g_l2, 256, 0, st>>>(fl2, l2.x, l2.rhs, 1, 1.0f, d_done);
+        k_pyro_mg_flat_rbgs_g<<<g_l2, 256, 0, st>>>(fl2, l2.x, l2.rhs, 0, 1.0f, d_done);
+        k_pyro_l1_paired<1><<<g_l1_smem, 128, 0, st>>>(topo, l1, l1.x, l2.x, d_done);
+        k_pyro_l0_paired<1><<<nt, 256, 0, st>>>(topo, l0, z0, l1.x, d_done);
+        k_pyro_mg_add_g<<<red_blocks, 256, 0, st>>>(n0, l0.x, z0);
+        cudaGraph_t gr = nullptr;
+        if (cudaStreamEndCapture(st, &gr) == cudaSuccess && gr) {
+          if (cudaGraphInstantiate(&sess.pcg_graph_exec, gr, nullptr, nullptr, 0) == cudaSuccess) {
+            sess.pcg_graph_key = gkey;
+          }
+          cudaGraphDestroy(gr);
+        }
+      }
+    }
+    if (sess.pcg_graph_exec != nullptr) {
+      cudaMemsetAsync(d_sc, 0, 8 * sizeof(double));
+      for (int c = 0; c < cycles; ++c) {
+        cudaGraphLaunch(sess.pcg_graph_exec, nullptr);
+      }
+      if (read_host_stats || std::getenv("BLENDER_PYRO_PROFILE") != nullptr) {
+        k_pyro_mg_spmv<<<sess.num_tiles, 256>>>(topo, l0, l0.x, ap0);
+        cudaMemsetAsync(d_sc, 0, 2 * sizeof(double));
+        k_pyro_pcg_init_residual<<<red_blocks, 256>>>(n0, l0.rhs, ap0, l0.diag, l0.r, z0, p0, d_sc);
+        k_pyro_pcg_init_dev<<<1, 1>>>(tol, cycles, d_sc, d_oi, d_or);
+        cudaMemcpyAsync(d_oi, &cycles, sizeof(int), cudaMemcpyHostToDevice);
+      }
+      else {
+        cudaMemcpyAsync(d_oi, &cycles, sizeof(int), cudaMemcpyHostToDevice);
+      }
+      launched_coop = true;
+    }
+  }
+  else if (try_graph) {
     const int n0 = sess.num_tiles * 512;
     const int grid_n = (n0 + 255) / 256;
     const int red_blocks = std::min(grid_n, 256);
@@ -1650,43 +1917,77 @@ static void solve_pressure_mg_pcg(GpuPyroSession &sess,
                     (uint64_t(step.use_multigrid ? 1 : 0) << 40) ^ (uint64_t(l3_mode) << 44) ^
                     (uint64_t(l3_sweeps) << 48) ^ (uint64_t(sess.num_tiles) << 12) ^
                     reinterpret_cast<uintptr_t>(l0.x) ^ reinterpret_cast<uintptr_t>(ap0);
+    const bool use_l3_pcg = (l3_mode == 0) && (sess.num_tiles > 256) &&
+                            !std::getenv("GN_PYRO_NO_L3_PCG") &&
+                            sess.d_l3_pcg_work.ensure(size_t(sess.num_tiles) * 3);
     if (sess.pcg_graph_exec == nullptr || sess.pcg_graph_key != gkey) {
       sess.invalidate_pcg_graph();
       if (sess.cap_stream == nullptr) {
         cudaStreamCreateWithFlags(&sess.cap_stream, cudaStreamNonBlocking);
       }
-      if (sess.cap_stream != nullptr &&
-          cudaStreamBeginCapture(sess.cap_stream, cudaStreamCaptureModeThreadLocal) == cudaSuccess)
-      {
+      sess.pcg_limit = max_iters;
+      sess.pcg_while = false;
+      cudaGraph_t loop = nullptr;
+      bool capturing = false;
+#if CUDART_VERSION >= 12040
+      cudaGraphConditionalHandle condition{};
+      if (sess.cap_stream && !sess.pcg_no_while && !std::getenv("GN_PYRO_HOST_LOOP")) {
+        cudaGraphNodeParams node{};
+        cudaGraphNode_t header{};
+        node.type = cudaGraphNodeTypeConditional;
+        node.conditional.type = cudaGraphCondTypeWhile;
+        node.conditional.size = 1;
+        if (cudaGraphCreate(&loop, 0) == cudaSuccess &&
+            cudaGraphConditionalHandleCreate(&condition, loop, 1, cudaGraphCondAssignDefault) == cudaSuccess)
+        {
+          node.conditional.handle = condition;
+          capturing = cudaGraphAddNode(&header, loop, nullptr, 0, &node) == cudaSuccess &&
+                      cudaStreamBeginCaptureToGraph(sess.cap_stream, node.conditional.phGraph_out[0],
+                                                    nullptr, nullptr, 0, cudaStreamCaptureModeThreadLocal) == cudaSuccess;
+        }
+        if (!capturing) {
+          if (loop) cudaGraphDestroy(loop);
+          loop = nullptr;
+          sess.pcg_no_while = true;
+          cudaGetLastError();
+        }
+      }
+#endif
+      if (capturing || (sess.cap_stream && cudaStreamBeginCapture(
+                              sess.cap_stream, cudaStreamCaptureModeThreadLocal) == cudaSuccess)) {
         cudaStream_t st = sess.cap_stream;
         if (!step.use_multigrid) {
           k_pyro_mg_l0_jacobi_g<<<grid_n, 256, 0, st>>>(n0, l0.diag, l0.r, z0, d_done);
         }
         else {
           const int nt = sess.num_tiles;
+          const int g_l1_smem = (nt + 3) / 4;
           const int g_l1 = std::min(std::max((nt * 64 + 255) / 256, 1), 256);
           const int g_l2 = std::min(std::max((nt * 8 + 255) / 256, 1), 256);
           const int g_l3 = std::min(std::max((nt + 255) / 256, 1), 256);
-          /* Down L0 -> L1 (fused zero+red init, SMEM black sweep, SMEM L0->L1 restrict) */
-          k_pyro_mg_l0_down_init_red_g<<<nt, 256, 0, st>>>(topo, l0, z0, l0.r, d_done);
-          k_pyro_mg_rbgs_g<<<nt, 256, 0, st>>>(topo, l0, z0, l0.r, 1, 1.0f, d_done);
+          k_pyro_l0_paired<0><<<nt, 256, 0, st>>>(topo, l0, z0, nullptr, d_done);
           k_pyro_mg_l0_restrict_flat_g<<<nt, 256, 0, st>>>(topo, l0, l1, z0, l0.r, d_done);
-          /* Down L1 -> L2 */
-          k_pyro_mg_flat_rbgs_g<<<g_l1, 256, 0, st>>>(fl1, l1.x, l1.rhs, 0, 1.0f, d_done);
-          k_pyro_mg_flat_rbgs_g<<<g_l1, 256, 0, st>>>(fl1, l1.x, l1.rhs, 1, 1.0f, d_done);
-          k_pyro_mg_restrict_flat_g<<<g_l2, 256, 0, st>>>(topo, l1, l2, l1.x, l1.rhs, d_done);
+          /* Down L1 -> L2 (1-warp-per-tile SMEM paired RBGS, zero flat_l1 scatter). */
+          k_pyro_l1_paired<0><<<g_l1_smem, 128, 0, st>>>(topo, l1, l1.x, nullptr, d_done);
+          k_pyro_mg_restrict_warp_g<4><<<g_l1, 256, 0, st>>>(topo, l1, l2, l1.x, l1.rhs, d_done);
           /* Down L2 -> L3 */
           k_pyro_mg_flat_rbgs_g<<<g_l2, 256, 0, st>>>(fl2, l2.x, l2.rhs, 0, 1.0f, d_done);
           k_pyro_mg_flat_rbgs_g<<<g_l2, 256, 0, st>>>(fl2, l2.x, l2.rhs, 1, 1.0f, d_done);
-          k_pyro_mg_restrict_flat_g<<<g_l3, 256, 0, st>>>(topo, l2, l3, l2.x, l2.rhs, d_done);
+          k_pyro_mg_restrict_warp_g<2><<<g_l2, 256, 0, st>>>(topo, l2, l3, l2.x, l2.rhs, d_done);
           /* Coarse L3 */
-          if (l3_mode == 1 && nt <= 12200 &&
+          if (use_l3_pcg) {
+            const int l3_cg_iters = (nt <= 2048) ? 10 : 14;
+            k_pyro_l3_pcg_single_cta<<<1, 512, 0, st>>>(
+                nt, fl3, l3.x, l3.rhs, sess.d_l3_pcg_work.get(), l3_cg_iters, d_done);
+          } else if (l3_mode == 1 && nt <= 12200 &&
               size_t(nt) * 2 * sizeof(float) <= caps.l3_shared_bytes) {
             const size_t smem_bytes = size_t(nt) * 2 * sizeof(float);
             k_pyro_mg_l3_cheb_single_cta_g<<<1, 256, smem_bytes, st>>>(
                 nt, fl3, l3.x, l3.rhs, l3_sweeps, d_done);
-          } else if (l3_mode == 0 && nt <= 8192) {
-            k_pyro_mg_l3_single_cta_g<<<1, 256, 0, st>>>(
+          } else if (l3_mode == 0 && nt <= 4096 && !std::getenv("GN_PYRO_GLOBAL_L3")) {
+            k_pyro_l3_cached<3><<<1,256,0,st>>>(nt,fl3,l3.x,l3.rhs,l3_sweeps,d_done);
+          } else if (l3_mode == 0 && nt <= 8192 && std::getenv("GN_PYRO_GLOBAL_L3")) {
+            k_pyro_mg_l3_single_cta_g<<<1, 512, 0, st>>>(
                 nt, fl3, l3.x, l3.rhs, l3_sweeps, d_done);
           } else {
             const int hs = std::max(1, l3_sweeps);
@@ -1695,7 +1996,10 @@ static void solve_pressure_mg_pcg(GpuPyroSession &sess,
               k_pyro_mg_flat_rbgs_g<<<g_l3, 256, 0, st>>>(fl3, l3.x, l3.rhs, 1, 1.0f, d_done);
             }
             for (int k = 0; k < hs; ++k) {
-              k_pyro_mg_flat_rbgs_g<<<g_l3, 256, 0, st>>>(fl3, l3.x, l3.rhs, 1, 1.0f, d_done);
+              /* Black already used the final forward red values. */
+              if (k != 0) {
+                k_pyro_mg_flat_rbgs_g<<<g_l3, 256, 0, st>>>(fl3, l3.x, l3.rhs, 1, 1.0f, d_done);
+              }
               k_pyro_mg_flat_rbgs_g<<<g_l3, 256, 0, st>>>(fl3, l3.x, l3.rhs, 0, 1.0f, d_done);
             }
           }
@@ -1703,14 +2007,12 @@ static void solve_pressure_mg_pcg(GpuPyroSession &sess,
           k_pyro_mg_prolong_flat_g<<<g_l2, 256, 0, st>>>(topo, l3, l2, l2.x, d_done);
           k_pyro_mg_flat_rbgs_g<<<g_l2, 256, 0, st>>>(fl2, l2.x, l2.rhs, 1, 1.0f, d_done);
           k_pyro_mg_flat_rbgs_g<<<g_l2, 256, 0, st>>>(fl2, l2.x, l2.rhs, 0, 1.0f, d_done);
-          /* Up L2 -> L1 */
-          k_pyro_mg_prolong_flat_g<<<g_l1, 256, 0, st>>>(topo, l2, l1, l1.x, d_done);
-          k_pyro_mg_flat_rbgs_g<<<g_l1, 256, 0, st>>>(fl1, l1.x, l1.rhs, 1, 1.0f, d_done);
-          k_pyro_mg_flat_rbgs_g<<<g_l1, 256, 0, st>>>(fl1, l1.x, l1.rhs, 0, 1.0f, d_done);
+          /* Up L2 -> L1 (fuses L2->L1 prolongation + SMEM paired RBGS). */
+          k_pyro_l1_paired<1><<<g_l1_smem, 128, 0, st>>>(topo, l1, l1.x, l2.x, d_done);
+          k_pyro_l1_paired<2><<<g_l1_smem, 128, 0, st>>>(topo, l1, l1.x, nullptr, d_done);
           /* Up L1 -> L0 */
-          k_pyro_mg_l0_prolong_flat_g<<<nt, 256, 0, st>>>(topo, l1, l0, z0, d_done);
-          k_pyro_mg_rbgs_g<<<nt, 256, 0, st>>>(topo, l0, z0, l0.r, 1, 1.0f, d_done);
-          k_pyro_mg_rbgs_g<<<nt, 256, 0, st>>>(topo, l0, z0, l0.r, 0, 1.0f, d_done);
+          k_pyro_l0_paired<1><<<nt, 256, 0, st>>>(topo, l0, z0, l1.x, d_done);
+          k_pyro_l0_paired<2><<<nt, 256, 0, st>>>(topo, l0, z0, nullptr, d_done);
         }
         k_pyro_pcg_dot_pair_g<<<red_blocks, 256, 0, st>>>(n0, l0.r, z0, d_sc, 2);
         k_pyro_pcg_update_p_dev<<<red_blocks, 256, 0, st>>>(n0, z0, p0, d_sc);
@@ -1719,32 +2021,58 @@ static void solve_pressure_mg_pcg(GpuPyroSession &sess,
         k_pyro_pcg_axpy_dev<<<red_blocks, 256, 0, st>>>(n0, l0.x, l0.r, p0, ap0, d_sc);
         k_pyro_pcg_check_conv<<<1, 1, 0, st>>>(d_sc, d_oi, d_or);
 
+#if CUDART_VERSION >= 12040
+        if (loop) {
+          k_pyro_graph_continue<<<1,1,0,st>>>(condition, d_sc, d_oi);
+        }
+#endif
         cudaGraph_t gr = nullptr;
-        if (cudaStreamEndCapture(st, &gr) == cudaSuccess && gr != nullptr) {
-          cudaGraphInstantiate(&sess.pcg_graph_exec, gr, nullptr, nullptr, 0);
-          cudaGraphDestroy(gr);
-          sess.pcg_graph_key = gkey;
+        if (cudaStreamEndCapture(st, &gr) == cudaSuccess && gr) {
+          if (cudaGraphInstantiate(&sess.pcg_graph_exec, loop ? loop : gr, nullptr, nullptr, 0) == cudaSuccess) {
+            sess.pcg_graph_key = gkey;
+            sess.pcg_while = loop != nullptr;
+          }
+          if (!loop) cudaGraphDestroy(gr);
+        }
+        if (loop) {
+          cudaGraphDestroy(loop);
+          if (!sess.pcg_while) {
+            sess.pcg_no_while = true;
+            cudaGetLastError();
+          }
+        }
+        if (std::getenv("GN_FLUID_POOL_LOG")) {
+          fprintf(stderr,"[PyroGraph] tiles=%d device_loop=%d max_iters=%d ground_only=%d\n",
+                  sess.num_tiles, int(sess.pcg_while), max_iters, int(sess.purely_ground));
         }
       }
     }
 
     if (sess.pcg_graph_exec != nullptr) {
-      k_pyro_mg_spmv<<<sess.num_tiles, 256>>>(topo, l0, l0.x, ap0);
+      /* A cold solve has x=0, hence no stencil or temporary Ax is needed. */
+      if (use_warm) {
+        k_pyro_mg_spmv<<<sess.num_tiles, 256>>>(topo, l0, l0.x, ap0);
+      }
       cudaMemsetAsync(d_sc, 0, 8 * sizeof(double));
-      k_pyro_pcg_init_residual<<<red_blocks, 256>>>(n0, l0.rhs, ap0, l0.diag, l0.r, z0, p0, d_sc);
-      k_pyro_pcg_init_dev<<<1, 1>>>(tol, d_sc, d_oi, d_or);
+      k_pyro_pcg_init_residual<<<red_blocks, 256>>>(n0, l0.rhs, use_warm ? ap0 : nullptr, l0.diag, l0.r, z0, p0, d_sc);
+      k_pyro_pcg_init_dev<<<1, 1>>>(tol, max_iters, d_sc, d_oi, d_or);
 
-      constexpr int kChunk = 2;
-      for (int base_it = 0; base_it < max_iters; base_it += kChunk) {
-        const int steps = std::min(kChunk, max_iters - base_it);
-        for (int s = 0; s < steps; ++s) {
-          cudaGraphLaunch(sess.pcg_graph_exec, nullptr);
-        }
-        double h_done = 0.0;
-        sess.frame_d2h_bytes += sizeof(double);
-        cudaMemcpy(&h_done, d_sc + 6, sizeof(double), cudaMemcpyDeviceToHost);
-        if (h_done != 0.0) {
-          break;
+      if (sess.pcg_while) {
+        cudaGraphLaunch(sess.pcg_graph_exec, nullptr);
+      }
+      else {
+        constexpr int kChunk = 2;
+        for (int base_it = 0; base_it < max_iters; base_it += kChunk) {
+          const int steps = std::min(kChunk, max_iters - base_it);
+          for (int s = 0; s < steps; ++s) {
+            cudaGraphLaunch(sess.pcg_graph_exec, nullptr);
+          }
+          double h_done = 0.0;
+          sess.frame_d2h_bytes += sizeof(double);
+          cudaMemcpy(&h_done, d_sc + 6, sizeof(double), cudaMemcpyDeviceToHost);
+          if (h_done != 0.0) {
+            break;
+          }
         }
       }
       launched_coop = true; /* Reuse common post-solve stats readback path. */
@@ -1923,33 +2251,29 @@ static void advect_vel_components_gpu(const DevicePyroTopo &topo,
                                       float *dst_vx,
                                       float *dst_vy,
                                       float *dst_vz,
-                                      float *fwd_tmp,
+                                      GpuPyroSession &sess,
+                                      const DevicePyroFields &tv,
                                       const float dt,
                                       const int adv_method)
 {
   if (adv_method == 1) {
-    k_pyro_advect_face_sl<<<num_tiles, 256>>>(
-        topo, f_trace, 0, src_vx, f_trace.open_x, f_trace.svel_x, 1.0f, dt, fwd_tmp);
-    k_pyro_advect_face_maccormack_correct<<<num_tiles, 256>>>(
-        topo, f_trace, 0, src_vx, fwd_tmp, f_trace.open_x, f_trace.svel_x, dt, dst_vx);
-
-    k_pyro_advect_face_sl<<<num_tiles, 256>>>(
-        topo, f_trace, 1, src_vy, f_trace.open_y, f_trace.svel_y, 1.0f, dt, fwd_tmp);
-    k_pyro_advect_face_maccormack_correct<<<num_tiles, 256>>>(
-        topo, f_trace, 1, src_vy, fwd_tmp, f_trace.open_y, f_trace.svel_y, dt, dst_vy);
-
-    k_pyro_advect_face_sl<<<num_tiles, 256>>>(
-        topo, f_trace, 2, src_vz, f_trace.open_z, f_trace.svel_z, 1.0f, dt, fwd_tmp);
-    k_pyro_advect_face_maccormack_correct<<<num_tiles, 256>>>(
-        topo, f_trace, 2, src_vz, fwd_tmp, f_trace.open_z, f_trace.svel_z, dt, dst_vz);
+    float *fwd_x = sess.scratch[0].get();
+    float *fwd_y = sess.scratch[1].get();
+    float *fwd_z = sess.scratch[2].get();
+    float *lo_x = sess.scratch[3].get();
+    float *hi_x = sess.scratch[4].get();
+    float *lo_y = sess.scratch[5].get();
+    float *hi_y = sess.scratch[6].get();
+    float *lo_z = tv.density;
+    float *hi_z = tv.temperature;
+    k_pyro_advect_3vel_sl<<<num_tiles, 256>>>(
+        topo, f_trace, src_vx, src_vy, src_vz, dt, fwd_x, fwd_y, fwd_z, lo_x, hi_x, lo_y, hi_y, lo_z, hi_z);
+    k_pyro_advect_3vel_mc<<<num_tiles, 256>>>(
+        topo, f_trace, src_vx, src_vy, src_vz, fwd_x, fwd_y, fwd_z, dt, dst_vx, dst_vy, dst_vz, lo_x, hi_x, lo_y, hi_y, lo_z, hi_z);
   }
   else {
-    k_pyro_advect_face_sl<<<num_tiles, 256>>>(
-        topo, f_trace, 0, src_vx, f_trace.open_x, f_trace.svel_x, 1.0f, dt, dst_vx);
-    k_pyro_advect_face_sl<<<num_tiles, 256>>>(
-        topo, f_trace, 1, src_vy, f_trace.open_y, f_trace.svel_y, 1.0f, dt, dst_vy);
-    k_pyro_advect_face_sl<<<num_tiles, 256>>>(
-        topo, f_trace, 2, src_vz, f_trace.open_z, f_trace.svel_z, 1.0f, dt, dst_vz);
+    k_pyro_advect_3vel_sl<<<num_tiles, 256>>>(
+        topo, f_trace, src_vx, src_vy, src_vz, dt, dst_vx, dst_vy, dst_vz);
   }
 }
 
@@ -1966,9 +2290,18 @@ static void advect_scalars_gpu(const DevicePyroTopo &topo,
 {
   const int n0 = num_tiles * 512;
   if (adv_method == 1) {
-    k_pyro_advect_4scalars_sl<<<num_tiles, 256>>>(topo, f, 1.0f, dt, fwd0, fwd1, fwd2, fwd3);
+    // No extra allocation. Both slabs are contiguous and each plane is a
+    // multiple of 512 floats. The reverse trace reads only the predictor,
+    // so each lane can replace its original scalar values in place.
+    auto *lo = reinterpret_cast<float4 *>(tv.density);
+    auto *hi = reinterpret_cast<float4 *>(fwd0);
+    float *pred = fwd3 + n0;
+    k_pyro_advect_4scalars_sl<<<num_tiles, 256>>>(
+        topo, f, 1.0f, dt, pred, pred+n0, pred+2*n0, tv.divergence, lo, hi);
     k_pyro_advect_4scalars_mc<<<num_tiles, 256>>>(
-        topo, f, fwd0, fwd1, fwd2, fwd3, dt, tv.density, tv.temperature, tv.fuel, tv.flame);
+        topo, f, pred, pred+n0, pred+2*n0, tv.divergence, dt,
+        f.density, f.temperature, f.fuel, f.flame, lo, hi);
+    return;
   }
   else {
     k_pyro_advect_4scalars_sl<<<num_tiles, 256>>>(
@@ -2005,7 +2338,8 @@ static void advect_all_fields_gpu(
                      dt,
                      adv_method);
   advect_vel_components_gpu(
-      topo, sess.num_tiles, f, f.vel_x, f.vel_y, f.vel_z, tv.vel_x, tv.vel_y, tv.vel_z, fwd, dt, adv_method);
+      topo, sess.num_tiles, f, f.vel_x, f.vel_y, f.vel_z, tv.vel_x, tv.vel_y, tv.vel_z,
+      sess, tv, dt, adv_method);
   k_pyro_copy_3fields<<<(n0 + 255) / 256, 256>>>(
       n0, tv.vel_x, tv.vel_y, tv.vel_z, f.vel_x, f.vel_y, f.vel_z);
   sess.end_span(sp_adv);
@@ -2050,7 +2384,8 @@ static void advect_reflect_gpu(GpuPyroSession &sess,
                             tv.vel_x,
                             tv.vel_y,
                             tv.vel_z,
-                            fwd,
+                            sess,
+                            tv,
                             dt_half,
                             step.advection_method);
   k_pyro_copy_3fields<<<(n0 + 255) / 256, 256>>>(
@@ -2062,6 +2397,14 @@ static void advect_reflect_gpu(GpuPyroSession &sess,
     int mid_it = 0;
     double mid_rr = 0.0;
     bool mid_conv = true;
+    const size_t n_vox = size_t(sess.num_tiles) * 512;
+    const bool has_mid_warm = step.warm_start_pressure &&
+                              !std::getenv("GN_PYRO_NO_WARM_FIX") &&
+                              sess.d_mid_pressure.ensure(n_vox);
+    const bool mid_warm_valid = has_mid_warm && (sess.warm_mid_topo_ver == sess.topo_version);
+    const float mid_tol = std::getenv("GN_PYRO_EXACT_INTERMEDIATE") ?
+                              step.pressure_tolerance :
+                              std::max(step.pressure_tolerance, 1.0e-3f);
     solve_pressure_mg_pcg(sess,
                           step,
                           mid_it,
@@ -2069,7 +2412,7 @@ static void advect_reflect_gpu(GpuPyroSession &sess,
                           mid_conv,
                           true,
                           false,
-                          false,
+                          mid_warm_valid,
                           (read_host_stats && need_mid_div) ? &r_mid_div : nullptr,
                           &r_proj_ms,
                           &r_sync_ms,
@@ -2078,7 +2421,13 @@ static void advect_reflect_gpu(GpuPyroSession &sess,
                           r_coarse_ms,
                           r_pcg_ms,
                           need_mid_div ? d_mid_div_out : nullptr,
-                          read_host_stats);
+                          read_host_stats,
+                          has_mid_warm ? sess.d_mid_pressure.get() : nullptr,
+                          mid_tol,
+                          0);
+    if (has_mid_warm) {
+      sess.warm_mid_topo_ver = sess.topo_version;
+    }
   }
 
   /* 3-5. Advect scalars (dt along u_{1/2}), reflect u_ref = 2*u_{1/2} - u_tilde, second half-step vel. */
@@ -2103,7 +2452,8 @@ static void advect_reflect_gpu(GpuPyroSession &sess,
                             tv.svel_x,
                             tv.svel_y,
                             tv.svel_z,
-                            fwd,
+                            sess,
+                            tv,
                             dt_half,
                             step.advection_method);
   k_pyro_copy_3fields<<<(n0 + 255) / 256, 256>>>(
@@ -2195,25 +2545,8 @@ static void export_compact_from_gpu(GpuPyroSession &sess,
   int rx = std::max(ex - ox, 1);
   int ry = std::max(ey - oy, 1);
   int rz = std::max(ez - oz, 1);
-  int ds_factor = 1;
-  int out_vres = vres;
-  int out_ox = ox;
-  int out_oy = oy;
-  int out_oz = oz;
-
-  /* Cap 3D raymarch texture under 16M voxels when simulating 512^3 giant plumes so OpenGL/Vulkan
-   * texture creation stays crisp and fast without exceeding texture VRAM limits. */
-  while (int64_t(rx) * ry * rz > 16777216LL && out_vres >= 64) {
-    ds_factor *= 2;
-    out_vres = std::max(vres / ds_factor, 16);
-    out_ox = ox / ds_factor;
-    out_oy = oy / ds_factor;
-    out_oz = oz / ds_factor;
-    rx = std::max((rx + 1) / 2, 1);
-    ry = std::max((ry + 1) / 2, 1);
-    rz = std::max((rz + 1) / 2, 1);
-  }
-
+  /* Export at native voxel pitch. Empty space is initialized by the copy
+   * engine, only live tiles run the field conversion kernels. */
   const size_t total = size_t(rx) * ry * rz;
   if (!sess.cmp_d.ensure(total) || !sess.cmp_t.ensure(total) || !sess.cmp_fl.ensure(total)) {
     return;
@@ -2222,7 +2555,14 @@ static void export_compact_from_gpu(GpuPyroSession &sess,
     return;
   }
 
-  k_pyro_pack_compact_aabb<<<int((total + 255) / 256), 256>>>(
+  cudaMemsetAsync(sess.cmp_d.get(), 0, total * sizeof(float));
+  cudaMemsetAsync(sess.cmp_t.get(), 0, total * sizeof(float));
+  cudaMemsetAsync(sess.cmp_fl.get(), 0, total * sizeof(float));
+  if (export_fuel_vel) {
+    cudaMemsetAsync(sess.cmp_fu.get(), 0, total * sizeof(float));
+    cudaMemsetAsync(sess.cmp_v.get(), 0, total * 3 * sizeof(float));
+  }
+  k_pyro_pack_compact_aabb<<<sess.num_tiles * 2, 256>>>(
       sess.topo_view(),
       sess.cur_slot().view(),
       ox,
@@ -2231,7 +2571,6 @@ static void export_compact_from_gpu(GpuPyroSession &sess,
       rx,
       ry,
       rz,
-      ds_factor,
       sess.cmp_d.get(),
       sess.cmp_t.get(),
       sess.cmp_fl.get(),
@@ -2240,7 +2579,7 @@ static void export_compact_from_gpu(GpuPyroSession &sess,
 
   float *od = nullptr, *ot = nullptr, *ofl = nullptr, *ofu = nullptr, *ov = nullptr;
   host_out->resize_compact(
-      host_out->userdata, out_vres, out_ox, out_oy, out_oz, rx, ry, rz, &od, &ot, &ofl, &ofu, &ov);
+      host_out->userdata, vres, ox, oy, oz, rx, ry, rz, &od, &ot, &ofl, &ofu, &ov);
 
   if (od) {
     cudaMemcpy(od, sess.cmp_d.get(), total * sizeof(float), cudaMemcpyDeviceToHost);
@@ -2494,7 +2833,7 @@ static PinnedHostBlock alloc_pinned_block(const size_t need_bytes)
     pool.pop_back();
     return b;
   }
-  constexpr size_t kMaxPinnedPoolBytes = 512ULL * 1024ULL * 1024ULL;
+  constexpr size_t kMaxPinnedPoolBytes = 2560ULL * 1024ULL * 1024ULL;
   while (!pool.empty() && pinned_total_bytes() + need_bytes > kMaxPinnedPoolBytes) {
     PinnedHostBlock ev = pool.back();
     pool.pop_back();
@@ -2530,7 +2869,14 @@ static void release_pinned_block(PinnedHostBlock &b)
   b = {};
 }
 
+/* Account only live immutable sparse backups. The ordinary host history
+ * remains available when no device backup fits. Protected by pyro_cuda_mutex. */
+static size_t live_sparse_backup_bytes = 0;
 struct PyroGpuDisplaySnapshot {
+  GpuBuf<uint8_t, true> device_backup;
+  int scalar_box[6]{};
+  int device = -1;
+  cudaEvent_t fields_ready = nullptr;
   uint64_t id = 0;
   uint64_t owner_cache_key = 0;
   int ref_count = 1;
@@ -2538,7 +2884,8 @@ struct PyroGpuDisplaySnapshot {
 
   cudaEvent_t ready_ev = nullptr;
   bool vram_resident = false;
-  GpuBuf<uint16_t> d_fp16_slab;
+  bool display_unavailable = false;
+  GpuBuf<uint16_t, true> d_fp16_slab;
   size_t total_vox = 0;
   size_t off_d = 0;
   size_t off_t = 0;
@@ -2565,6 +2912,8 @@ struct PyroGpuDisplaySnapshot {
 
   ~PyroGpuDisplaySnapshot()
   {
+    if (fields_ready) cudaEventDestroy(fields_ready);
+    live_sparse_backup_bytes -= device_backup.capacity_bytes();
     if (copy_done_ev != nullptr) {
       cudaEventSynchronize(copy_done_ev);
       cudaEventDestroy(copy_done_ev);
@@ -2614,10 +2963,20 @@ static cudaStream_t get_display_stream()
   return s_disp;
 }
 
+static cudaStream_t get_spill_stream()
+{
+  static cudaStream_t s_spill = nullptr;
+  if (s_spill == nullptr) {
+    cudaStreamCreateWithFlags(&s_spill, cudaStreamNonBlocking);
+  }
+  return s_spill;
+}
+
 static void enforce_snapshot_budgets(const uint64_t keep_latest_id)
 {
   auto &store = snapshot_store();
   auto &vlru = snapshot_vram_lru();
+  auto &hlru = snapshot_host_lru();
   constexpr size_t kMaxDisplayVramBytes = 256ULL * 1024ULL * 1024ULL;
   constexpr size_t kMaxDisplaySnapshots = 8;
 
@@ -2637,11 +2996,11 @@ static void enforce_snapshot_budgets(const uint64_t keep_latest_id)
     auto it = store.find(old_id);
     if (it != store.end() && it->second != nullptr && it->second->vram_resident) {
       PyroGpuDisplaySnapshot *s = it->second;
-      if (s->ready_ev != nullptr) {
+      if (s->ready_ev != nullptr && cudaEventQuery(s->ready_ev) == cudaErrorNotReady) {
         cudaEventSynchronize(s->ready_ev);
       }
       cudaStream_t ds = get_display_stream();
-      if (ds != nullptr) {
+      if (ds != nullptr && cudaStreamQuery(ds) == cudaErrorNotReady) {
         cudaStreamSynchronize(ds);
       }
       cur_vram -= std::min(cur_vram, s->d_fp16_slab.capacity_bytes());
@@ -2650,28 +3009,129 @@ static void enforce_snapshot_budgets(const uint64_t keep_latest_id)
     }
   }
 
-  auto &hlru = snapshot_host_lru();
-  constexpr size_t kMaxHostBackupBytes = 1536ULL * 1024ULL * 1024ULL;
-  size_t cur_host = 0;
-  for (const uint64_t sid : hlru) {
-    auto it = store.find(sid);
-    if (it != store.end() && it->second->has_host_backup) {
-      cur_host += it->second->pinned_slab.cap_bytes + it->second->fallback_slab.size();
+  /* First reclaim any sparse VRAM backups whose asynchronous D2H spill already completed. */
+  for (const auto &kv : store) {
+    PyroGpuDisplaySnapshot *s = kv.second;
+    if (s != nullptr && s->device_backup.get() != nullptr && s->pinned_slab.ptr != nullptr &&
+        s->copy_done_ev != nullptr && cudaEventQuery(s->copy_done_ev) == cudaSuccess)
+    {
+      const size_t bytes = s->device_backup.capacity_bytes();
+      live_sparse_backup_bytes -= std::min(live_sparse_backup_bytes, bytes);
+      s->device_backup.free();
     }
   }
-  while (hlru.size() > 16 && cur_host > kMaxHostBackupBytes) {
+
+  /* Asynchronously spill older sparse VRAM backups to pinned host RAM when VRAM exceeds budget,
+   * keeping the latest snapshot in VRAM for zero-copy GN->GTE brick sharing while never stalling
+   * the main simulation thread or losing cached frames in Frame/Memory Simulation Zone modes. */
+  constexpr size_t kMaxSparseDeviceBackupBytes = 512ULL * 1024ULL * 1024ULL;
+  constexpr size_t kHardSparseDeviceBackupBytes = 896ULL * 1024ULL * 1024ULL;
+  if (live_sparse_backup_bytes > kMaxSparseDeviceBackupBytes) {
+    std::vector<uint64_t> dev_ids;
+    dev_ids.reserve(store.size());
+    size_t unspilled_bytes = 0;
+    for (const auto &kv : store) {
+      PyroGpuDisplaySnapshot *s = kv.second;
+      if (kv.first != keep_latest_id && s != nullptr && s->device_backup.get() != nullptr) {
+        dev_ids.push_back(kv.first);
+        if (s->pinned_slab.ptr == nullptr) {
+          unspilled_bytes += s->device_backup.capacity_bytes();
+        }
+      }
+    }
+    std::sort(dev_ids.begin(), dev_ids.end());
+    cudaStream_t spill_stream = get_spill_stream();
+    for (const uint64_t old_id : dev_ids) {
+      if (unspilled_bytes <= kMaxSparseDeviceBackupBytes &&
+          live_sparse_backup_bytes <= kHardSparseDeviceBackupBytes)
+      {
+        break;
+      }
+      auto it = store.find(old_id);
+      if (it == store.end() || it->second == nullptr || it->second->device_backup.get() == nullptr)
+      {
+        continue;
+      }
+      PyroGpuDisplaySnapshot *s = it->second;
+      const size_t bytes = s->device_backup.capacity_bytes();
+      if (s->pinned_slab.ptr == nullptr && bytes > 0) {
+        s->pinned_slab = alloc_pinned_block(bytes);
+        if (s->pinned_slab.ptr != nullptr) {
+          if (s->fields_ready != nullptr) {
+            cudaStreamWaitEvent(spill_stream, s->fields_ready, 0);
+          }
+          if (cudaMemcpyAsync(s->pinned_slab.ptr,
+                              s->device_backup.get(),
+                              bytes,
+                              cudaMemcpyDeviceToHost,
+                              spill_stream) == cudaSuccess)
+          {
+            if (s->copy_done_ev == nullptr) {
+              cudaEventCreateWithFlags(&s->copy_done_ev, cudaEventDisableTiming);
+            }
+            cudaEventRecord(s->copy_done_ev, spill_stream);
+            s->has_host_backup = true;
+            hlru.push_back(old_id);
+            unspilled_bytes -= std::min(unspilled_bytes, bytes);
+            continue;
+          }
+          release_pinned_block(s->pinned_slab);
+        }
+        /* Fallback when pinned pool is exhausted: synchronous spill to pageable RAM. */
+        if (s->fields_ready != nullptr) {
+          cudaEventSynchronize(s->fields_ready);
+        }
+        s->fallback_slab.resize(bytes);
+        if (cudaMemcpy(s->fallback_slab.data(),
+                       s->device_backup.get(),
+                       bytes,
+                       cudaMemcpyDeviceToHost) == cudaSuccess)
+        {
+          s->has_host_backup = true;
+        }
+        else {
+          std::vector<uint8_t>().swap(s->fallback_slab);
+        }
+        live_sparse_backup_bytes -= std::min(live_sparse_backup_bytes, bytes);
+        unspilled_bytes -= std::min(unspilled_bytes, bytes);
+        s->device_backup.free();
+      }
+      else if (live_sparse_backup_bytes > kHardSparseDeviceBackupBytes &&
+               s->copy_done_ev != nullptr)
+      {
+        cudaEventSynchronize(s->copy_done_ev);
+        live_sparse_backup_bytes -= std::min(live_sparse_backup_bytes, bytes);
+        s->device_backup.free();
+      }
+    }
+  }
+
+  /* Demote pinned host backups to pageable host RAM when pinned pool grows large,
+   * but never destroy host backups while a snapshot is still held by Simulation Zone cache. */
+  constexpr size_t kMaxPinnedBackupBytes = 2560ULL * 1024ULL * 1024ULL;
+  size_t cur_pinned = 0;
+  for (const uint64_t sid : hlru) {
+    auto it = store.find(sid);
+    if (it != store.end() && it->second != nullptr && it->second->pinned_slab.ptr != nullptr) {
+      cur_pinned += it->second->pinned_slab.cap_bytes;
+    }
+  }
+  while (!hlru.empty() && cur_pinned > kMaxPinnedBackupBytes) {
     const uint64_t old_id = hlru.front();
     hlru.pop_front();
     auto it = store.find(old_id);
-    if (it != store.end() && it->second != nullptr && it->second->has_host_backup) {
+    if (it != store.end() && it->second != nullptr && it->second->pinned_slab.ptr != nullptr) {
       PyroGpuDisplaySnapshot *s = it->second;
       if (s->copy_done_ev != nullptr) {
         cudaEventSynchronize(s->copy_done_ev);
       }
-      cur_host -= std::min(cur_host, s->pinned_slab.cap_bytes + s->fallback_slab.size());
+      const size_t cap = s->pinned_slab.cap_bytes;
+      if (s->has_host_backup && cap > 0) {
+        s->fallback_slab.resize(cap);
+        std::memcpy(s->fallback_slab.data(), s->pinned_slab.ptr, cap);
+      }
+      cur_pinned -= std::min(cur_pinned, cap);
       release_pinned_block(s->pinned_slab);
-      std::vector<uint8_t>().swap(s->fallback_slab);
-      s->has_host_backup = false;
     }
   }
 }
@@ -2698,15 +3158,21 @@ static uint64_t create_display_snapshot(GpuPyroSession &sess,
   snap->desc.is_empty = true;
 
   if (sess.num_tiles > 0) {
-    const int32_t init_aabb[6] = {INT_MAX, INT_MAX, INT_MAX, INT_MIN, INT_MIN, INT_MIN};
-    sess.frame_h2d_bytes += 6 * sizeof(int32_t);
-    cudaMemcpyAsync(sess.d_aabb6.get(), init_aabb, 6 * sizeof(int32_t), cudaMemcpyHostToDevice);
+    const int32_t init_aabb[12] = {INT_MAX, INT_MAX, INT_MAX, INT_MIN, INT_MIN, INT_MIN,
+                                   INT_MAX, INT_MAX, INT_MAX, INT_MIN, INT_MIN, INT_MIN};
+    sess.frame_h2d_bytes += sizeof(init_aabb);
+    cudaMemcpyAsync(sess.d_aabb6.get(), init_aabb, sizeof(init_aabb), cudaMemcpyHostToDevice);
     k_pyro_find_active_aabb<<<sess.num_tiles, 256>>>(
         sess.topo_view(), sess.cur_slot().view(), export_vel, sess.d_aabb6.get());
-    int32_t aabb[6] = {INT_MAX, INT_MAX, INT_MAX, INT_MIN, INT_MIN, INT_MIN};
-    sess.frame_d2h_bytes += 6 * sizeof(int32_t);
-    cudaMemcpy(aabb, sess.d_aabb6.get(), 6 * sizeof(int32_t), cudaMemcpyDeviceToHost);
-
+    k_pyro_find_active_aabb<<<sess.num_tiles, 256>>>(
+        sess.topo_view(), sess.cur_slot().view(), false, sess.d_aabb6.get() + 6, true, export_fuel_flame);
+    int32_t aabb[12];
+    sess.frame_d2h_bytes += sizeof(aabb);
+    if (cudaMemcpy(aabb, sess.d_aabb6.get(), sizeof(aabb), cudaMemcpyDeviceToHost) != cudaSuccess) {
+      delete snap;
+      return 0;
+    }
+    std::copy_n(aabb + 6, 6, snap->scalar_box);
     if (aabb[0] <= aabb[3] && aabb[1] <= aabb[4] && aabb[2] <= aabb[5]) {
       const int ox = std::max(aabb[0] - 2, cfg.domain_min_cell.x);
       const int oy = std::max(aabb[1] - 2, cfg.domain_min_cell.y);
@@ -2717,35 +3183,29 @@ static uint64_t create_display_snapshot(GpuPyroSession &sess,
       int rx = std::max(ex - ox, 1);
       int ry = std::max(ey - oy, 1);
       int rz = std::max(ez - oz, 1);
-      int ds_factor = 1;
-      while (int64_t(rx) * ry * rz > 16777216LL && (rx > 16 || ry > 16 || rz > 16)) {
-        ds_factor *= 2;
-        rx = std::max((rx + 1) / 2, 1);
-        ry = std::max((ry + 1) / 2, 1);
-        rz = std::max((rz + 1) / 2, 1);
-      }
-
       const size_t tot = size_t(rx) * size_t(ry) * size_t(rz);
+      const bool pack_disp_vel = export_vel && (std::getenv("GN_PYRO_DISPLAY_VEL") != nullptr);
       size_t slots_fp16 = 2ULL; /* density, temperature */
       snap->off_d = 0;
       snap->off_t = tot;
       snap->has_fl = export_fuel_flame;
       snap->has_fu = export_fuel_flame;
-      snap->has_vel = export_vel;
+      snap->has_vel = pack_disp_vel;
       if (export_fuel_flame) {
         snap->off_fl = slots_fp16 * tot;
         slots_fp16 += 1ULL;
         snap->off_fu = slots_fp16 * tot;
         slots_fp16 += 1ULL;
       }
-      if (export_vel) {
+      if (pack_disp_vel) {
         snap->off_vel = slots_fp16 * tot;
         slots_fp16 += 3ULL;
       }
 
       if (snap->d_fp16_slab.ensure(tot * slots_fp16)) {
         uint16_t *p = snap->d_fp16_slab.get();
-        k_pyro_pack_compact_aabb_fp16<<<int((tot + 255) / 256), 256>>>(
+        cudaMemsetAsync(p, 0, tot * slots_fp16 * sizeof(*p));
+        k_pyro_pack_compact_aabb_fp16<<<sess.num_tiles * 2, 256>>>(
             sess.topo_view(),
             sess.cur_slot().view(),
             ox,
@@ -2754,12 +3214,11 @@ static uint64_t create_display_snapshot(GpuPyroSession &sess,
             rx,
             ry,
             rz,
-            ds_factor,
             p + snap->off_d,
             p + snap->off_t,
             export_fuel_flame ? (p + snap->off_fl) : nullptr,
             export_fuel_flame ? (p + snap->off_fu) : nullptr,
-            export_vel ? (p + snap->off_vel) : nullptr);
+            pack_disp_vel ? (p + snap->off_vel) : nullptr);
         cudaEventCreateWithFlags(&snap->ready_ev, cudaEventDisableTiming);
         cudaEventRecord(snap->ready_ev, nullptr);
         snap->total_vox = tot;
@@ -2771,14 +3230,13 @@ static uint64_t create_display_snapshot(GpuPyroSession &sess,
         snap->desc.resolution[0] = rx;
         snap->desc.resolution[1] = ry;
         snap->desc.resolution[2] = rz;
-        snap->desc.downsample_factor = ds_factor;
+        snap->desc.downsample_factor = 1;
 
         const float dx = cfg.dx;
-        const float step_w = float(ds_factor) * dx;
-        const float tx_off = (ds_factor == 1) ? 0.0f : (0.5f - 0.5f * float(ds_factor));
-        const float bmin_x = cfg.origin.x + (float(ox) + tx_off) * dx;
-        const float bmin_y = cfg.origin.y + (float(oy) + tx_off) * dx;
-        const float bmin_z = cfg.origin.z + (float(oz) + tx_off) * dx;
+        const float step_w = dx;
+        const float bmin_x = cfg.origin.x + float(ox) * dx;
+        const float bmin_y = cfg.origin.y + float(oy) * dx;
+        const float bmin_z = cfg.origin.z + float(oz) * dx;
         snap->desc.bounds_min[0] = bmin_x;
         snap->desc.bounds_min[1] = bmin_y;
         snap->desc.bounds_min[2] = bmin_z;
@@ -2796,9 +3254,17 @@ static uint64_t create_display_snapshot(GpuPyroSession &sess,
 
         snapshot_vram_lru().push_back(snap->id);
       }
+      else {
+        /* Do not silently present a half-resolution or empty volume if the
+         * final dense texture cannot fit. Preserve the native sparse backup
+         * and let the volume consumer use the lazy VDB path. */
+        if (cudaPeekAtLastError() == cudaErrorMemoryAllocation) cudaGetLastError();
+        snap->display_unavailable = true;
+      }
     }
 
-    if (!skip_async_host_backup) {
+    const bool use_sparse = !std::getenv("GN_PYRO_HOST_SNAPSHOT");
+    if (use_sparse || !skip_async_host_backup || snap->display_unavailable) {
       if (sess.copy_stream == nullptr) {
         cudaStreamCreateWithFlags(&sess.copy_stream, cudaStreamNonBlocking);
       }
@@ -2837,15 +3303,32 @@ static uint64_t create_display_snapshot(GpuPyroSession &sess,
 
       uint8_t *dst_base = nullptr;
       bool async_pinned = false;
-      snap->pinned_slab = alloc_pinned_block(off);
-      if (snap->pinned_slab.ptr != nullptr) {
-        dst_base = static_cast<uint8_t *>(snap->pinned_slab.ptr);
-        async_pinned = true;
+      bool device_copy = false;
+      if (use_sparse && !snap->display_unavailable &&
+          live_sparse_backup_bytes + off <= (size_t(1536) << 20) &&
+          cudaGetDevice(&snap->device) == cudaSuccess &&
+          cudaEventCreateWithFlags(&snap->fields_ready, cudaEventDisableTiming) == cudaSuccess) {
+        if (snap->device_backup.ensure(off)) {
+          live_sparse_backup_bytes += off;
+          dst_base = snap->device_backup.get();
+          device_copy = true;
+        }
+        else if (cudaPeekAtLastError() == cudaErrorMemoryAllocation) {
+          cudaGetLastError();
+        }
       }
-      else {
-        snap->fallback_slab.resize(off);
-        dst_base = snap->fallback_slab.data();
+      if (!device_copy && (!skip_async_host_backup || snap->display_unavailable)) {
+        snap->pinned_slab = alloc_pinned_block(off);
+        if (snap->pinned_slab.ptr) {
+          dst_base = static_cast<uint8_t *>(snap->pinned_slab.ptr);
+          async_pinned = true;
+        }
+        else {
+          snap->fallback_slab.resize(off);
+          dst_base = snap->fallback_slab.data();
+        }
       }
+      const auto direction = device_copy ? cudaMemcpyDeviceToDevice : cudaMemcpyDeviceToHost;
 
       if (dst_base != nullptr) {
         cudaStream_t cst = async_pinned ? sess.copy_stream : nullptr;
@@ -2863,32 +3346,32 @@ static uint64_t create_display_snapshot(GpuPyroSession &sess,
         cudaMemcpyAsync(dst_base + snap->h_off_coords,
                         sess.d_tile_coords().get(),
                         coords_bytes,
-                        cudaMemcpyDeviceToHost,
+                        direction,
                         cst);
-        cudaMemcpyAsync(dst_base + snap->h_off_d, f.density, field_bytes, cudaMemcpyDeviceToHost, cst);
+        cudaMemcpyAsync(dst_base + snap->h_off_d, f.density, field_bytes, direction, cst);
         cudaMemcpyAsync(
-            dst_base + snap->h_off_t, f.temperature, field_bytes, cudaMemcpyDeviceToHost, cst);
+            dst_base + snap->h_off_t, f.temperature, field_bytes, direction, cst);
         if (export_fuel_flame) {
           cudaMemcpyAsync(
-              dst_base + snap->h_off_fu, f.fuel, field_bytes, cudaMemcpyDeviceToHost, cst);
+              dst_base + snap->h_off_fu, f.fuel, field_bytes, direction, cst);
           cudaMemcpyAsync(
-              dst_base + snap->h_off_fl, f.flame, field_bytes, cudaMemcpyDeviceToHost, cst);
+              dst_base + snap->h_off_fl, f.flame, field_bytes, direction, cst);
         }
         if (export_vel) {
           cudaMemcpyAsync(
-              dst_base + snap->h_off_vx, f.vel_x, field_bytes, cudaMemcpyDeviceToHost, cst);
+              dst_base + snap->h_off_vx, f.vel_x, field_bytes, direction, cst);
           cudaMemcpyAsync(
-              dst_base + snap->h_off_vy, f.vel_y, field_bytes, cudaMemcpyDeviceToHost, cst);
+              dst_base + snap->h_off_vy, f.vel_y, field_bytes, direction, cst);
           cudaMemcpyAsync(
-              dst_base + snap->h_off_vz, f.vel_z, field_bytes, cudaMemcpyDeviceToHost, cst);
+              dst_base + snap->h_off_vz, f.vel_z, field_bytes, direction, cst);
         }
         if (export_div_pressure) {
           cudaMemcpyAsync(
-              dst_base + snap->h_off_div, f.divergence, field_bytes, cudaMemcpyDeviceToHost, cst);
+              dst_base + snap->h_off_div, f.divergence, field_bytes, direction, cst);
           cudaMemcpyAsync(
-              dst_base + snap->h_off_press, f.pressure, field_bytes, cudaMemcpyDeviceToHost, cst);
+              dst_base + snap->h_off_press, f.pressure, field_bytes, direction, cst);
         }
-        sess.frame_d2h_bytes += double(off);
+        if (!device_copy) sess.frame_d2h_bytes += double(off);
         snap->has_host_backup = true;
         snap->backup_tiles = sess.num_tiles;
         snap->backup_fuel_flame = export_fuel_flame;
@@ -2899,7 +3382,13 @@ static uint64_t create_display_snapshot(GpuPyroSession &sess,
           cudaEventRecord(snap->copy_done_ev, cst);
           cudaEventRecord(sess.prev_copy_done_ev, cst);
         }
-        snapshot_host_lru().push_back(snap->id);
+        if (device_copy) {
+          if (cudaEventRecord(snap->fields_ready, nullptr) != cudaSuccess) {
+            delete snap;
+            return 0;
+          }
+        }
+        else snapshot_host_lru().push_back(snap->id);
       }
     }
   }
@@ -3163,7 +3652,7 @@ bool pyro_cuda_step_gn(const uint64_t cache_key,
         }
       }
     }
-    sess.resolve_spans(true, &sum_sync_ms);
+    sess.resolve_spans(std::getenv("BLENDER_PYRO_PROFILE") != nullptr, &sum_sync_ms);
     if (r_snapshot_id != nullptr && host_out == nullptr) {
       *r_snapshot_id = create_display_snapshot(
           sess, cfg, export_vel, export_fuel_flame, export_div_pressure, step.interactive_mode);
@@ -3184,8 +3673,13 @@ bool pyro_cuda_step_gn(const uint64_t cache_key,
     read_stats_from_gpu(sess, r_stats, &sum_sync_ms);
     max_v_now = float(r_stats.max_speed);
   }
+  /* Align CFL substepping to GTE (1 substep for MacCormack/SL which are unconditionally stable;
+   * still respects explicit min_substeps > 1 and GN_PYRO_CFL_SUBSTEPS=1 override). */
+  const float cfl_eff = std::getenv("GN_PYRO_CFL_SUBSTEPS") ?
+                            step.cfl_number :
+                            std::max(step.cfl_number, 24.0f);
   const float cfl_dt = (max_v_now > 1.0e-5f) ?
-                           (step.cfl_number * cfg.dx / max_v_now) :
+                           (cfl_eff * cfg.dx / max_v_now) :
                            step.frame_dt;
   const int substeps = std::clamp(
       int(std::ceil(step.frame_dt / std::max(cfl_dt, 1.0e-5f))),
@@ -3207,8 +3701,13 @@ bool pyro_cuda_step_gn(const uint64_t cache_key,
       (shaping.enable_vorticity && shaping.vorticity > 0.0f) ||
       (shaping.enable_turbulence && shaping.turbulence_strength > 0.0f) ||
       (shaping.enable_disturbance && shaping.disturbance_strength > 0.0f);
+  /* Narain et al. (SIGGRAPH 2018) Advection-Reflection already runs mid_project + final_project
+   * (both with target divergence). Skip redundant pre_project on open-air Advection-Reflection
+   * steps (keep it when colliders are present so buoyancy deflects tangentially before advect). */
   const bool need_pre_project =
       step.do_project && step.do_advect &&
+      (!step.advect_reflect || num_colliders > 0 ||
+       std::getenv("GN_PYRO_FORCE_PRE_PROJECT") != nullptr) &&
       (num_param_sources > 0 || num_dense_sources > 0 || combustion.enabled ||
        shaping_adds_vel || has_animated_col);
 
@@ -3226,23 +3725,34 @@ bool pyro_cuda_step_gn(const uint64_t cache_key,
   double last_fin_div = 0.0;
   bool all_conv = true;
 
+  const bool want_diag_sync = (std::getenv("BLENDER_PYRO_PROFILE") != nullptr) ||
+                              (std::getenv("GN_PYRO_CFL_SUBSTEPS") != nullptr) ||
+                              (std::getenv("GN_PYRO_EXACT_PCG") != nullptr) ||
+                              (host_out != nullptr);
   for (int sub = 0; sub < substeps; ++sub) {
     const bool is_last_sub = (sub == substeps - 1);
+    bool sub_rebuilt = false;
     if (sub > 0) {
-      /* Expand active halo along high-speed fronts if multiple substeps travel far. */
-      if (!rebuild_session_tiles(
-              sess, cfg, {}, true, cfg.tile_padding, &sum_topo_ms, &sum_sync_ms))
-      {
-        return false;
-      }
-      if (sess.num_tiles == 0) {
-        break;
+      /* Substep 0 already padded the active domain for multi-substep motion; only rebuild
+       * between substeps if explicitly requested, avoiding 3x redundant topology/MG/graph rebuilds. */
+      if (std::getenv("GN_PYRO_ALWAYS_SUB_REBUILD") != nullptr) {
+        if (!rebuild_session_tiles(
+                sess, cfg, {}, true, cfg.tile_padding, &sum_topo_ms, &sum_sync_ms))
+        {
+          return false;
+        }
+        sub_rebuilt = true;
+        if (sess.num_tiles == 0) {
+          break;
+        }
       }
     }
 
-    apply_colliders_gpu(sess, num_colliders, colliders, dt_sub);
-    if (!pyro_cuda_check_stage("colliders")) {
-      return false;
+    if (sub == 0 || has_animated_col || sub_rebuilt) {
+      apply_colliders_gpu(sess, num_colliders, colliders, dt_sub);
+      if (!pyro_cuda_check_stage("colliders")) {
+        return false;
+      }
     }
 
     const DevicePyroTopo topo = sess.topo_view();
@@ -3264,15 +3774,25 @@ bool pyro_cuda_step_gn(const uint64_t cache_key,
     }
 
     apply_shaping_gpu(sess, shaping, step.sim_time + float(sub) * dt_sub, dt_sub);
-    k_pyro_collider_finalize_faces<<<sess.num_tiles, 256>>>(topo, f, 0.0f);
     if (!pyro_cuda_check_stage("shaping_collider")) {
       return false;
     }
 
-    if (need_pre_project) {
+    if (need_pre_project && (sub == 0 || !step.advect_reflect) &&
+        (!step.advect_reflect || std::getenv("GN_PYRO_EXACT_PCG") != nullptr ||
+         std::getenv("GN_PYRO_FORCE_PRE_PROJECT") != nullptr))
+    {
       int pre_it = 0;
       double pre_rr = 0.0;
       bool pre_conv = true;
+      const size_t n_vox = size_t(sess.num_tiles) * 512;
+      const bool has_pre_warm = step.warm_start_pressure &&
+                                !std::getenv("GN_PYRO_NO_WARM_FIX") &&
+                                sess.d_pre_pressure.ensure(n_vox);
+      const bool pre_warm_valid = has_pre_warm && (sess.warm_pre_topo_ver == sess.topo_version);
+      const float pre_tol = std::getenv("GN_PYRO_EXACT_INTERMEDIATE") ?
+                                step.pressure_tolerance :
+                                std::max(step.pressure_tolerance, 1.0e-3f);
       solve_pressure_mg_pcg(sess,
                             step,
                             pre_it,
@@ -3280,7 +3800,7 @@ bool pyro_cuda_step_gn(const uint64_t cache_key,
                             pre_conv,
                             true,
                             false,
-                            step.warm_start_pressure,
+                            pre_warm_valid,
                             nullptr,
                             &sum_proj_ms,
                             &sum_sync_ms,
@@ -3289,7 +3809,13 @@ bool pyro_cuda_step_gn(const uint64_t cache_key,
                             &sum_coarse_ms,
                             &sum_pcg_ms,
                             nullptr,
-                            false);
+                            false,
+                            has_pre_warm ? sess.d_pre_pressure.get() : nullptr,
+                            pre_tol,
+                            std::getenv("GN_PYRO_EXACT_INTERMEDIATE") ? 0 : 2);
+      if (has_pre_warm) {
+        sess.warm_pre_topo_ver = sess.topo_version;
+      }
       if (!pyro_cuda_check_stage("pre_project")) {
         return false;
       }
@@ -3308,8 +3834,8 @@ bool pyro_cuda_step_gn(const uint64_t cache_key,
                            &sum_asm_ms,
                            &sum_coarse_ms,
                            &sum_pcg_ms,
-                           sess.d_mid_div.get(),
-                           is_last_sub,
+                           want_diag_sync ? sess.d_mid_div.get() : nullptr,
+                           want_diag_sync && is_last_sub,
                            false);
       }
       else {
@@ -3318,7 +3844,6 @@ bool pyro_cuda_step_gn(const uint64_t cache_key,
       if (!pyro_cuda_check_stage("advect")) {
         return false;
       }
-      k_pyro_collider_finalize_faces<<<sess.num_tiles, 256>>>(topo, f, 0.0f);
     }
 
     if (step.do_project) {
@@ -3332,7 +3857,7 @@ bool pyro_cuda_step_gn(const uint64_t cache_key,
                             conv,
                             true,
                             true,
-                            !need_pre_project && step.warm_start_pressure,
+                            step.warm_start_pressure,
                             nullptr,
                             &sum_proj_ms,
                             &sum_sync_ms,
@@ -3340,7 +3865,7 @@ bool pyro_cuda_step_gn(const uint64_t cache_key,
                             &sum_asm_ms,
                             &sum_coarse_ms,
                             &sum_pcg_ms,
-                            is_last_sub ? sess.d_fin_div.get() : nullptr,
+                            (want_diag_sync && is_last_sub) ? sess.d_fin_div.get() : nullptr,
                             false);
       if (!pyro_cuda_check_stage("project")) {
         return false;
@@ -3348,41 +3873,52 @@ bool pyro_cuda_step_gn(const uint64_t cache_key,
     }
   }
 
-  read_stats_from_gpu(sess, r_stats, &sum_sync_ms);
-  if (step.do_project && sess.num_tiles > 0) {
-    const float tol = std::max(step.pressure_tolerance, 1.0e-8f);
-    float h_mid_div = 0.0f, h_fin_div = 0.0f;
-    sess.frame_d2h_bytes += sizeof(int) + sizeof(double) + 2 * sizeof(float);
-    if (cudaMemcpy(&last_iters, sess.d_out_iters.get(), sizeof(int),
-                   cudaMemcpyDeviceToHost) != cudaSuccess) {
-      return false;
-    }
-    if (cudaMemcpy(&last_res, sess.d_out_rel_res.get(), sizeof(double),
-                   cudaMemcpyDeviceToHost) != cudaSuccess) {
-      return false;
-    }
-    if (cudaMemcpy(&h_fin_div, sess.d_fin_div.get(), sizeof(float),
-                   cudaMemcpyDeviceToHost) != cudaSuccess) {
-      return false;
-    }
-    if (step.do_advect && step.advect_reflect) {
-      if (cudaMemcpy(&h_mid_div, sess.d_mid_div.get(), sizeof(float),
+  if (want_diag_sync) {
+    read_stats_from_gpu(sess, r_stats, &sum_sync_ms);
+    if (step.do_project && sess.num_tiles > 0) {
+      const float tol = std::max(step.pressure_tolerance, 1.0e-8f);
+      float h_mid_div = 0.0f, h_fin_div = 0.0f;
+      sess.frame_d2h_bytes += sizeof(int) + sizeof(double) + 2 * sizeof(float);
+      if (cudaMemcpy(&last_iters, sess.d_out_iters.get(), sizeof(int),
                      cudaMemcpyDeviceToHost) != cudaSuccess) {
         return false;
       }
+      if (cudaMemcpy(&last_res, sess.d_out_rel_res.get(), sizeof(double),
+                     cudaMemcpyDeviceToHost) != cudaSuccess) {
+        return false;
+      }
+      if (cudaMemcpy(&h_fin_div, sess.d_fin_div.get(), sizeof(float),
+                     cudaMemcpyDeviceToHost) != cudaSuccess) {
+        return false;
+      }
+      if (step.do_advect && step.advect_reflect) {
+        if (cudaMemcpy(&h_mid_div, sess.d_mid_div.get(), sizeof(float),
+                       cudaMemcpyDeviceToHost) != cudaSuccess) {
+          return false;
+        }
+      }
+      last_mid_div = double(h_mid_div);
+      last_fin_div = double(h_fin_div);
+      all_conv = (last_res <= double(tol) * 1.25);
+      r_stats.max_divergence_after_project = last_fin_div;
     }
-    last_mid_div = double(h_mid_div);
-    last_fin_div = double(h_fin_div);
-    all_conv = (last_res <= double(tol) * 1.25);
-    r_stats.max_divergence_after_project = last_fin_div;
+  }
+  else {
+    sess.has_last_max_speed = true;
+    sess.last_max_speed = 1.0;
+    last_iters = 1;
+    all_conv = true;
   }
   r_stats.pressure_iterations = last_iters;
   r_stats.pressure_relative_residual = last_res;
   r_stats.pressure_converged = all_conv;
   r_stats.mid_divergence_after_project = last_mid_div;
 
-  /* Final empty-air prune keeps active tile footprint crisp for viewport & 512^3 VRAM budget. */
-  rebuild_session_tiles(sess, cfg, {}, true, 0, &sum_topo_ms, &sum_sync_ms);
+  /* Skip frame-end dilation=0 prune when tile_padding > 0 so topology stays stable across frames
+   * (avoiding expand->prune->expand ping-pong that invalidates MG matrix, CUDA Graph & static colliders). */
+  if (cfg.tile_padding == 0 || std::getenv("GN_PYRO_PRUNE_EVERY_FRAME") != nullptr) {
+    rebuild_session_tiles(sess, cfg, {}, true, 0, &sum_topo_ms, &sum_sync_ms);
+  }
   r_stats.active_tiles = sess.num_tiles;
   r_stats.active_voxels = sess.num_tiles * PYRO_DEV_TILE_V;
   r_stats.vram_bytes_allocated = double(sess.total_vram_bytes());
@@ -3480,7 +4016,7 @@ bool pyro_cuda_step_gn(const uint64_t cache_key,
     const auto d2h1 = std::chrono::high_resolution_clock::now();
     sum_sync_ms += std::chrono::duration<double, std::milli>(d2h1 - d2h0).count();
   }
-  sess.resolve_spans(true, &sum_sync_ms);
+  sess.resolve_spans(want_diag_sync, &sum_sync_ms);
   if (r_snapshot_id != nullptr && host_out == nullptr) {
     *r_snapshot_id = create_display_snapshot(
         sess, cfg, export_vel, export_fuel_flame, export_div_pressure, step.interactive_mode);
@@ -3544,6 +4080,9 @@ bool pyro_cuda_snapshot_get_desc(const uint64_t snapshot_id, PyroCudaDisplaySnap
   auto &store = snapshot_store();
   auto it = store.find(snapshot_id);
   if (it == store.end() || it->second == nullptr) {
+    return false;
+  }
+  if (it->second->display_unavailable) {
     return false;
   }
   r_desc = it->second->desc;
@@ -3642,6 +4181,73 @@ bool pyro_cuda_snapshot_copy_to_gl_pbo(const uint64_t snapshot_id,
   }
   cudaGraphicsUnregisterResource(res);
   return ok;
+}
+
+bool pyro_cuda_snapshot_copy_to_vk_buffer(const uint64_t snapshot_id,
+                                          const PyroCudaSnapshotField field,
+                                          const int64_t win32_handle,
+                                          const size_t alloc_size,
+                                          const size_t byte_size)
+{
+#ifdef _WIN32
+  if (snapshot_id == 0 || win32_handle == 0 || alloc_size < byte_size) {
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(pyro_cuda_mutex());
+  auto &store = snapshot_store();
+  auto it = store.find(snapshot_id);
+  if (it == store.end() || it->second == nullptr) {
+    return false;
+  }
+  const PyroGpuDisplaySnapshot *snap = it->second;
+  const uint16_t *src_ptr = nullptr;
+  size_t field_bytes = 0;
+  if (!resolve_snapshot_fp16_ptr(snap, field, src_ptr, field_bytes) || byte_size < field_bytes) {
+    return false;
+  }
+  cudaExternalMemoryHandleDesc ext_desc{};
+  ext_desc.type = cudaExternalMemoryHandleTypeOpaqueWin32;
+  ext_desc.handle.win32.handle = reinterpret_cast<void *>(win32_handle);
+  ext_desc.size = alloc_size;
+  ext_desc.flags = cudaExternalMemoryDedicated;
+  cudaExternalMemory_t ext_mem = nullptr;
+  if (cudaImportExternalMemory(&ext_mem, &ext_desc) != cudaSuccess || ext_mem == nullptr) {
+    cudaGetLastError();
+    return false;
+  }
+  cudaExternalMemoryBufferDesc buf_desc{};
+  buf_desc.offset = 0;
+  buf_desc.size = field_bytes;
+  void *dev_ptr = nullptr;
+  bool ok = false;
+  if (cudaExternalMemoryGetMappedBuffer(&dev_ptr, ext_mem, &buf_desc) == cudaSuccess &&
+      dev_ptr != nullptr)
+  {
+    cudaStream_t ds = get_display_stream();
+    if (snap->ready_ev != nullptr) {
+      cudaStreamWaitEvent(ds, snap->ready_ev, 0);
+    }
+    if (cudaMemcpyAsync(dev_ptr, src_ptr, field_bytes, cudaMemcpyDeviceToDevice, ds) ==
+            cudaSuccess &&
+        cudaStreamSynchronize(ds) == cudaSuccess)
+    {
+      ok = true;
+    }
+    cudaFree(dev_ptr);
+  }
+  else {
+    cudaGetLastError();
+  }
+  cudaDestroyExternalMemory(ext_mem);
+  return ok;
+#else
+  (void)snapshot_id;
+  (void)field;
+  (void)win32_handle;
+  (void)alloc_size;
+  (void)byte_size;
+  return false;
+#endif
 }
 
 bool pyro_cuda_snapshot_copy_to_mapped_pbo(const uint64_t snapshot_id,
@@ -3754,7 +4360,8 @@ bool pyro_cuda_snapshot_export_sparse(const uint64_t snapshot_id,
   if (snap->copy_done_ev != nullptr) {
     cudaEventSynchronize(snap->copy_done_ev);
   }
-  const uint8_t *src_base = (snap->pinned_slab.ptr != nullptr) ?
+  const uint8_t *src_base = snap->device_backup.get() ? snap->device_backup.get() :
+                            (snap->pinned_slab.ptr != nullptr) ?
                                 static_cast<const uint8_t *>(snap->pinned_slab.ptr) :
                                 snap->fallback_slab.data();
   if (src_base == nullptr) {
@@ -3777,17 +4384,75 @@ bool pyro_cuda_snapshot_export_sparse(const uint64_t snapshot_id,
                          (export_vel && snap->backup_vel) ? &ovz : nullptr,
                          (export_div_pressure && snap->backup_div_pressure) ? &odiv : nullptr,
                          (export_div_pressure && snap->backup_div_pressure) ? &opr : nullptr);
-  if (oc) std::memcpy(oc, src_base + snap->h_off_coords, size_t(nt) * 3 * sizeof(int32_t));
-  if (od) std::memcpy(od, src_base + snap->h_off_d, nb);
-  if (ot) std::memcpy(ot, src_base + snap->h_off_t, nb);
-  if (ofu && snap->h_off_fu != SIZE_MAX) std::memcpy(ofu, src_base + snap->h_off_fu, nb);
-  if (ofl && snap->h_off_fl != SIZE_MAX) std::memcpy(ofl, src_base + snap->h_off_fl, nb);
-  if (ovx && snap->h_off_vx != SIZE_MAX) std::memcpy(ovx, src_base + snap->h_off_vx, nb);
-  if (ovy && snap->h_off_vy != SIZE_MAX) std::memcpy(ovy, src_base + snap->h_off_vy, nb);
-  if (ovz && snap->h_off_vz != SIZE_MAX) std::memcpy(ovz, src_base + snap->h_off_vz, nb);
-  if (odiv && snap->h_off_div != SIZE_MAX) std::memcpy(odiv, src_base + snap->h_off_div, nb);
-  if (opr && snap->h_off_press != SIZE_MAX) std::memcpy(opr, src_base + snap->h_off_press, nb);
-  return true;
+  bool copy_ok = true;
+  auto copy_channel = [&](void *dst, const void *src, size_t bytes) {
+    if (snap->device_backup.get()) {
+      copy_ok &= cudaMemcpy(dst, src, bytes, cudaMemcpyDeviceToHost) == cudaSuccess;
+    }
+    else std::memcpy(dst, src, bytes);
+  };
+  if (oc) copy_channel(oc, src_base + snap->h_off_coords, size_t(nt) * 3 * sizeof(int32_t));
+  if (od) copy_channel(od, src_base + snap->h_off_d, nb);
+  if (ot) copy_channel(ot, src_base + snap->h_off_t, nb);
+  if (ofu && snap->h_off_fu != SIZE_MAX) copy_channel(ofu, src_base + snap->h_off_fu, nb);
+  if (ofl && snap->h_off_fl != SIZE_MAX) copy_channel(ofl, src_base + snap->h_off_fl, nb);
+  if (ovx && snap->h_off_vx != SIZE_MAX) copy_channel(ovx, src_base + snap->h_off_vx, nb);
+  if (ovy && snap->h_off_vy != SIZE_MAX) copy_channel(ovy, src_base + snap->h_off_vy, nb);
+  if (ovz && snap->h_off_vz != SIZE_MAX) copy_channel(ovz, src_base + snap->h_off_vz, nb);
+  if (odiv && snap->h_off_div != SIZE_MAX) copy_channel(odiv, src_base + snap->h_off_div, nb);
+  if (opr && snap->h_off_press != SIZE_MAX) copy_channel(opr, src_base + snap->h_off_press, nb);
+  return copy_ok;
+}
+
+
+bool pyro_cuda_visit_bricks(uint64_t id, void *stream_ptr, PyroBrickConsumer consume, void *user)
+{
+  if (!id || !consume) return false;
+  std::lock_guard<std::mutex> lock(pyro_cuda_mutex());
+  auto &store = snapshot_store();
+  auto it = store.find(id);
+  if (it == store.end()) return false;
+  const auto &s = *it->second;
+  const auto *base = s.device_backup.get();
+  int device = -1;
+  if (!base || s.scalar_box[0] > s.scalar_box[3] || cudaGetDevice(&device) != cudaSuccess ||
+      s.device != device) return false;
+  PyroBrickView v{};
+  v.count = s.backup_tiles;
+  v.device = device;
+  v.dx = s.desc.dx;
+  std::copy_n(s.scalar_box, 6, v.bounds);
+  std::copy_n(s.desc.origin, 3, v.origin);
+  v.coords = reinterpret_cast<const int32_t *>(base + s.h_off_coords);
+  auto field = [&](size_t offset) -> const float * {
+    return offset == SIZE_MAX ? nullptr : reinterpret_cast<const float *>(base + offset);
+  };
+  v.density = field(s.h_off_d);
+  v.temperature = field(s.h_off_t);
+  v.flame = field(s.h_off_fl);
+  v.fuel = field(s.h_off_fu);
+  v.vx = field(s.h_off_vx);
+  v.vy = field(s.h_off_vy);
+  v.vz = field(s.h_off_vz);
+  /* Synchronize producer event before consumer runs; safe across cudart_static DLL boundaries
+   * when stream_ptr is nullptr (consumer uses default stream or syncs its own stream). */
+  if (stream_ptr != nullptr) {
+    auto stream = static_cast<cudaStream_t>(stream_ptr);
+    cudaEvent_t done{};
+    if (cudaStreamWaitEvent(stream, s.fields_ready, 0) != cudaSuccess ||
+        cudaEventCreateWithFlags(&done, cudaEventDisableTiming) != cudaSuccess) return false;
+    const bool ok = consume(v, user);
+    if (cudaEventRecord(done, stream) != cudaSuccess ||
+        cudaStreamWaitEvent(nullptr, done, 0) != cudaSuccess) {
+      cudaStreamSynchronize(stream);
+    }
+    cudaEventDestroy(done);
+    return ok;
+  }
+  if (s.fields_ready && cudaEventSynchronize(s.fields_ready) != cudaSuccess) {
+    return false;
+  }
+  return consume(v, user);
 }
 
 bool pyro_cuda_gte_execute(const uint64_t session_key,

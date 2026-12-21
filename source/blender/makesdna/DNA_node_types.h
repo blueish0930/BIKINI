@@ -4649,6 +4649,15 @@ struct NodeShaderMix {
   char _pad[2] = {};
 };
 
+struct NodeGeometryControlGizmo {
+  DNA_DEFINE_CXX_METHODS(NodeGeometryControlGizmo)
+
+  GeometryNodeGizmoColor color_id = GEO_NODE_GIZMO_COLOR_PRIMARY;
+  int data_type = SOCK_FLOAT;
+  int space = 0;
+  int flag = 1;
+};
+
 struct NodeGeometryLinearGizmo {
   DNA_DEFINE_CXX_METHODS(NodeGeometryLinearGizmo)
 

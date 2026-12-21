@@ -22,6 +22,7 @@
 #include "DNA_pointcloud_types.h"
 
 #include "BKE_armature_geometry.hh"
+#include "BKE_surface_geometry.hh"
 #include "BKE_attribute.hh"
 #include "BKE_curves.hh"
 #include "BKE_geometry_nodes_gizmos_transforms.hh"
@@ -36,6 +37,12 @@ namespace blender::geometry {
 
 static void transform_pointcloud(PointCloud &pointcloud, const float4x4 &transform)
 {
+  if (pointcloud.totpoint == 0 && pointcloud.runtime && pointcloud.runtime->gpu_display_source) {
+    pointcloud.runtime->gpu_display_source = bke::pointcloud_gpu_source_with_transform(
+        pointcloud.runtime->gpu_display_source, transform);
+    pointcloud.tag_positions_changed();
+    return;
+  }
   bke::MutableAttributeAccessor attributes = pointcloud.attributes_for_write();
   bke::SpanAttributeWriter position = attributes.ensure_for_write_span<float3>(
       "position", bke::AttrDomain::Point);
@@ -284,6 +291,9 @@ void translate_geometry(bke::GeometrySet &geometry, const float3 translation)
   if (bke::ArmatureGeometry *armature = geometry.get_armature_for_write()) {
     translate_armature(*armature, translation);
   }
+  if (bke::SurfaceGeometry *surface = geometry.get_surface_for_write()) {
+    surface->translate(translation);
+  }
   if (GreasePencil *grease_pencil = geometry.get_grease_pencil_for_write()) {
     translate_greasepencil_layers(*grease_pencil, translation);
   }
@@ -325,6 +335,9 @@ std::optional<TransformGeometryErrors> transform_geometry(bke::GeometrySet &geom
   }
   if (bke::ArmatureGeometry *armature = geometry.get_armature_for_write()) {
     transform_armature(*armature, transform);
+  }
+  if (bke::SurfaceGeometry *surface = geometry.get_surface_for_write()) {
+    surface->transform(transform);
   }
   if (bke::CurvesEditHints *curve_edit_hints = geometry.get_curve_edit_hints_for_write()) {
     transform_curve_edit_hints(*curve_edit_hints, transform);

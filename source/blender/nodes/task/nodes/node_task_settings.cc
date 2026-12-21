@@ -115,7 +115,12 @@ static const EnumPropertyItem *socket_enum_items(PointerRNA &ptr, PropertyRNA &p
       item.identifier = owned->strings.back().c_str();
       item.name = item.identifier;
       if (RNA_property_flag(&prop) & PROP_ENUM_FLAG) item.value = i;
-      owned->strings.emplace_back(valid_items[i].description ? valid_items[i].description : "");
+      const char *item_desc = (valid_items[i].description && valid_items[i].description[0] != '\0') ?
+                                  valid_items[i].description :
+                                  (valid_items[i].name && valid_items[i].name[0] != '\0' ?
+                                       valid_items[i].name :
+                                       valid_items[i].identifier);
+      owned->strings.emplace_back(item_desc);
       item.description = owned->strings.back().c_str();
     }
     owned->items[valid_items.size()] = {0, nullptr, 0, nullptr, nullptr};
@@ -252,7 +257,9 @@ static void reflect(NodeDeclarationBuilder &b, StructRNA &type, const char *pref
         key += "/" + path[depth];
         auto found = panels.find(key);
         if (found == panels.end()) {
-          auto &panel = group->add_panel(UString(path[depth]), panel_index++).default_closed(depth > 0 || !panels.empty());
+          auto &panel = group->add_panel(UString(path[depth]), panel_index++)
+                            .default_closed(depth > 0 || !panels.empty())
+                            .description(path[depth] + " settings");
           panels[key] = &panel;
           group = &panel;
         }

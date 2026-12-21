@@ -12,10 +12,14 @@ namespace ac = blender::geometry::armature_constraints;
 namespace anu = blender::nodes::armature_node_util;
 
 static const EnumPropertyItem main_axis_items[] = {
-    {int(ac::ClampToAxis::Auto), "AUTO", 0, N_("Auto"), ""},
-    {int(ac::ClampToAxis::X), "X", 0, N_("X"), ""},
-    {int(ac::ClampToAxis::Y), "Y", 0, N_("Y"), ""},
-    {int(ac::ClampToAxis::Z), "Z", 0, N_("Z"), ""},
+    {int(ac::ClampToAxis::Auto),
+     "AUTO",
+     0,
+     N_("Auto"),
+     N_("Automatically choose the main axis based on the curve's longest dimension")},
+    {int(ac::ClampToAxis::X), "X", 0, N_("X"), N_("Map the bone's X position along the curve")},
+    {int(ac::ClampToAxis::Y), "Y", 0, N_("Y"), N_("Map the bone's Y position along the curve")},
+    {int(ac::ClampToAxis::Z), "Z", 0, N_("Z"), N_("Map the bone's Z position along the curve")},
     {0, nullptr, 0, nullptr, nullptr},
 };
 

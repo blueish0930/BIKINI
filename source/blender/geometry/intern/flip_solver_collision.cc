@@ -311,7 +311,8 @@ static float3 apply_contact_velocity_response(const float3 &dynamic_vel,
   }
   else {
     v_rel_n_new = vn * normal;
-    v_rel_t_new = (1.0f - s) * (1.0f - std::min(f, 1.0f)) * v_rel_t;
+    const float drag_f = std::clamp(f * 0.25f, 0.0f, 1.0f);
+    v_rel_t_new = (1.0f - s) * (1.0f - drag_f) * v_rel_t;
   }
 
   return solid_vel + v_rel_n_new + v_rel_t_new;

@@ -271,7 +271,17 @@ void NodeTreeEvaluator::evaluate_node(const bNode &node)
 
   operation->compute_results_reference_counts(this->schedule());
 
-  operation->evaluate();
+  if (this->context().is_image_process() &&
+      image_process_try_load_static_cache(this->context(), node, *operation))
+  {
+    operation->release_mapped_inputs();
+  }
+  else {
+    operation->evaluate();
+    if (this->context().is_image_process()) {
+      image_process_store_static_cache(this->context(), node, *operation);
+    }
+  }
 }
 
 void NodeTreeEvaluator::map_unlinked_input(const bNodeSocket &input, Operation *operation)

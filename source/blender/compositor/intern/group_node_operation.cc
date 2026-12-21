@@ -5,6 +5,7 @@
 #include <memory>
 
 #include "BLI_assert.hh"
+#include "BLI_memory_utils.hh"
 #include "BLI_vector.hh"
 
 #include "BLT_translation.hh"
@@ -19,7 +20,9 @@
 
 #include "DEG_depsgraph_query.hh"
 
+#include "COM_context.hh"
 #include "COM_group_node_operation.hh"
+#include "COM_undefined_node_operation.hh"
 #include "COM_node_group_operation.hh"
 #include "COM_node_operation.hh"
 #include "COM_result.hh"
@@ -72,7 +75,17 @@ class GroupNodeOperation : public NodeOperation {
 
     this->set_reference_counts(operation);
     Vector<std::unique_ptr<Result>> temporary_inputs = this->map_inputs(operation);
-    operation.evaluate();
+    if (this->context().is_image_process()) {
+      const uint parent = image_process_cook_tree_session_uid();
+      const uint instance = image_process_group_instance_uid(
+          parent, this->node().identifier, original_node_group->id.session_uid);
+      image_process_set_cook_tree_session_uid(instance);
+      BLI_SCOPED_DEFER([&]() { image_process_set_cook_tree_session_uid(parent); });
+      operation.evaluate();
+    }
+    else {
+      operation.evaluate();
+    }
     this->write_outputs(operation);
   }
 

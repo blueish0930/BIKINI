@@ -18,23 +18,29 @@ static const EnumPropertyItem flip_force_mode_items[] = {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.add_input<decl::Bool>("Enable"_ustr).default_value(true);
+  b.add_input<decl::Bool>("Enable"_ustr)
+      .default_value(true)
+      .description("Enable this force contribution");
   b.add_input<decl::Menu>("Mode"_ustr)
       .static_items(flip_force_mode_items)
-      .default_value(MenuValue(0));
+      .default_value(MenuValue(0))
+      .description("Type of force applied to the fluid simulation");
   b.add_input<decl::Vector>("Gravity"_ustr)
       .default_value(float3(0.0f, 0.0f, -9.81f))
-      .usage_by_menu("Mode"_ustr, 0);
+      .usage_by_menu("Mode"_ustr, 0)
+      .description("Uniform gravitational acceleration vector");
   b.add_input<decl::Float>("Drag"_ustr)
       .default_value(0.0f)
       .min(0.0f)
       .max(50.0f)
-      .usage_by_menu("Mode"_ustr, 0);
+      .usage_by_menu("Mode"_ustr, 0)
+      .description("Linear velocity damping coefficient applied during the step");
   b.add_input<decl::Float>("Vorticity Confinement"_ustr)
       .default_value(0.0f)
       .min(0.0f)
       .max(20.0f)
-      .usage_by_menu("Mode"_ustr, 0);
+      .usage_by_menu("Mode"_ustr, 0)
+      .description("Strength of vorticity confinement restoring swirling detail lost to numerical dissipation");
   b.add_input<decl::Vector>("Custom Force"_ustr)
       .default_value(float3(0.0f))
       .structure_type(StructureType::Dynamic)
@@ -42,14 +48,16 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description("Procedural acceleration vector field evaluated on each particle");
   b.add_input<decl::Geometry>("Volume Force"_ustr)
       .supported_type(GeometryComponent::Type::Volume)
-      .usage_by_menu("Mode"_ustr, 2);
+      .usage_by_menu("Mode"_ustr, 2)
+      .description("Volume containing an external force or velocity vector grid");
   b.add_input<decl::Float>("Strength"_ustr)
       .default_value(1.0f)
       .min(-1000.0f)
       .max(1000.0f)
       .description("Scale multiplier for Custom Field or Volume Force");
 
-  b.add_output<decl::Bundle>("Force"_ustr);
+  b.add_output<decl::Bundle>("Force"_ustr)
+      .description("FLIP Force bundle fragment for Join Bundle and FLIP Solver");
 }
 
 static void node_geo_exec(GeoNodeExecParams params)

@@ -21,32 +21,86 @@ static const EnumPropertyItem flip_collide_motion_items[] = {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
+  b.use_custom_socket_order();
+  b.allow_any_socket_order();
+
+  b.add_output<decl::Bundle>("Collider"_ustr)
+      .description("FLIP Collider bundle fragment for Join Bundle and FLIP Solver");
   b.add_input<decl::Geometry>("Geometry"_ustr)
       .supported_type({GeometryComponent::Type::Mesh, GeometryComponent::Type::Volume})
       .description("Collider mesh or SDF volume");
-  b.add_input<decl::Bool>("Enable"_ustr).default_value(true);
+  b.add_output<decl::Geometry>("Geometry"_ustr)
+      .align_with_previous()
+      .description("Collider geometry tagged with collision attributes or rasterized to SDF volume");
+  b.add_input<decl::Bool>("Enable"_ustr)
+      .default_value(true)
+      .description("Enable collision handling for this collider");
   b.add_input<decl::Menu>("Motion Mode"_ustr)
       .static_items(flip_collide_motion_items)
-      .default_value(MenuValue(0));
-  b.add_input<decl::Float>("Friction"_ustr).default_value(0.0f).min(0.0f).max(10.0f);
-  b.add_input<decl::Float>("Bounce"_ustr).default_value(0.0f).min(0.0f).max(2.0f);
-  b.add_input<decl::Float>("Stick"_ustr).default_value(0.0f).min(0.0f).max(1.0f).subtype(PROP_FACTOR);
-  b.add_input<decl::Bool>("Kill Particles"_ustr).default_value(false);
+      .default_value(MenuValue(0))
+      .optional_label()
+      .usage_by_bool("Enable"_ustr, true)
+      .description("How collider motion and surface velocity are determined");
+  b.add_input<decl::Float>("Friction"_ustr)
+      .default_value(0.0f)
+      .min(0.0f)
+      .max(10.0f)
+      .usage_by_bool("Enable"_ustr, true)
+      .description("Tangential velocity damping applied when particles contact the collider");
 
   {
-    auto &panel = b.add_panel("Advanced"_ustr).default_closed(true);
-    panel.add_input<decl::Geometry>("Previous Geometry"_ustr)
-        .supported_type(GeometryComponent::Type::Mesh);
-    panel.add_input<decl::Float>("Solid Offset"_ustr).default_value(0.0f).min(-0.5f).max(0.5f);
-    panel.add_input<decl::Bool>("Volume Collide"_ustr).default_value(false);
-    panel.add_input<decl::Float>("Voxel Size"_ustr)
-        .default_value(0.05f)
-        .min(0.001f)
-        .usage_by_bool("Volume Collide"_ustr, true);
+    auto &resp = b.add_panel("Surface Response"_ustr)
+                     .default_closed(true)
+                     .description("Bounce restitution, surface adhesion, and particle culling on contact");
+    resp.add_input<decl::Float>("Bounce"_ustr)
+        .default_value(0.0f)
+        .min(0.0f)
+        .max(2.0f)
+        .usage_by_bool("Enable"_ustr, true)
+        .description("Normal restitution coefficient for particle collisions");
+    resp.add_input<decl::Float>("Stick"_ustr)
+        .default_value(0.0f)
+        .min(0.0f)
+        .max(1.0f)
+        .subtype(PROP_FACTOR)
+        .usage_by_bool("Enable"_ustr, true)
+        .description("Adhesion factor pulling nearby particles toward the collider surface");
+    resp.add_input<decl::Bool>("Kill Particles"_ustr)
+        .default_value(false)
+        .usage_by_bool("Enable"_ustr, true)
+        .description("Delete liquid particles that enter or collide with this geometry");
   }
 
-  b.add_output<decl::Bundle>("Collider"_ustr);
-  b.add_output<decl::Geometry>("Geometry"_ustr);
+  {
+    auto &vol = b.add_panel("Volume Collide"_ustr)
+                    .default_closed(true)
+                    .description("Optional SDF volume rasterization for collider meshes");
+    vol.add_input<decl::Bool>("Volume Collide"_ustr)
+        .default_value(false)
+        .panel_toggle()
+        .description("Rasterize the mesh into a collision SDF volume in addition to surface collision");
+    vol.add_input<decl::Float>("Voxel Size"_ustr)
+        .default_value(0.05f)
+        .min(0.001f)
+        .usage_by_panel_toggle()
+        .description("Voxel size used when Volume Collide rasterizes the collider mesh");
+  }
+
+  {
+    auto &panel = b.add_panel("Advanced"_ustr)
+                      .default_closed(true)
+                      .description("Explicit previous-frame mesh override and collision surface offset");
+    panel.add_input<decl::Geometry>("Previous Geometry"_ustr)
+        .supported_type(GeometryComponent::Type::Mesh)
+        .usage_by_menu("Motion Mode"_ustr, 2)
+        .description("Previous-frame collider mesh used to compute surface velocity in Animated mode");
+    panel.add_input<decl::Float>("Solid Offset"_ustr)
+        .default_value(0.0f)
+        .min(-0.5f)
+        .max(0.5f)
+        .usage_by_bool("Enable"_ustr, true)
+        .description("Surface thickness offset applied to the collider");
+  }
 }
 
 static void node_geo_exec(GeoNodeExecParams params)

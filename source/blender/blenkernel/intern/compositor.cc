@@ -819,6 +819,10 @@ const ComputeContext *get_zone_viewer_compute_context(
       current_context = &compute_context_cache.for_repeat_zone(
           current_context, *current_zone->output_node(), inspection_index);
     }
+    else if (output_node.is_type("ImageNodeFlowSimOutput"_ustr)) {
+      /* Flow has no inspectable iteration context. Skip viewer discovery inside it. */
+      return nullptr;
+    }
     else if (output_node.is_type("NodeClosureOutput"_ustr)) {
       /* Viewers inside closures are not supported and are ignored. */
       return nullptr;

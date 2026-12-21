@@ -133,7 +133,13 @@ void Manager::load_deferred_textures()
       DeferredTexture &deferred = *deferred_textures_[i];
       BKE_image_get_tile(deferred.image, 0);
       threading::isolate_task([&]() {
-        ImBuf *imbuf = BKE_image_acquire_ibuf(deferred.image, deferred.image_user, nullptr);
+        ImBuf *imbuf = BKE_image_acquire_ibuf_gpu(deferred.image, deferred.image_user, nullptr);
+        if (imbuf != nullptr && imbuf->gpu.texture != nullptr) {
+          BKE_image_release_ibuf(deferred.image, imbuf, nullptr);
+          return;
+        }
+        BKE_image_release_ibuf(deferred.image, imbuf, nullptr);
+        imbuf = BKE_image_acquire_ibuf(deferred.image, deferred.image_user, nullptr);
         BKE_image_release_ibuf(deferred.image, imbuf, nullptr);
       });
     }

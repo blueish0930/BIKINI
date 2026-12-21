@@ -15,6 +15,8 @@
 #include "GPU_shader.hh"
 #include "draw_manager.hh"
 #include "draw_pass.hh"
+#include "draw_flip_fluid_viewport.hh"
+#include "draw_pyro_brick_viewport.hh"
 
 #include "workbench_defines.hh"
 #include "workbench_enums.hh"
@@ -493,9 +495,17 @@ class VolumePass {
   Texture dummy_coba_tx_ = {"Volume.Dummy Coba Tx"};
 
   gpu::Texture *stencil_tx_ = nullptr;
+  Vector<draw::PyroBrickViewportEntry> brick_volumes_;
+  Vector<draw::FlipFluidViewportEntry> flip_fluids_;
 
  public:
   void sync(SceneResources &resources);
+
+  void add_flip_fluid(draw::FlipFluidViewportEntry entry)
+  {
+    flip_fluids_.append(std::move(entry));
+    active_ = true;
+  }
 
   void object_sync_volume(Manager &manager,
                           SceneResources &resources,

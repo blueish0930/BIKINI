@@ -14,6 +14,7 @@
 #include "BKE_node_runtime.hh"
 
 #include "GPU_debug.hh"
+#include "GPU_compute_batch.hh"
 #include "GPU_state.hh"
 
 #include "NOD_compositor_gizmos.hh"
@@ -75,6 +76,7 @@ class ScopedNodeTimer {
   nodes::eval_log::NodesEvalLog *log_;
 
   nodes::eval_log::TimePoint start_;
+  int gpu_start_ = -1;
 
  public:
   ScopedNodeTimer(const bNode &node,
@@ -84,6 +86,9 @@ class ScopedNodeTimer {
   {
     if (log_) {
       start_ = nodes::eval_log::Clock::now();
+      if (gpu::ComputeBatch::active && image_process_profile_gpu) {
+        gpu_start_ = gpu::ComputeBatch::active->timestamp();
+      }
     }
   }
 
@@ -95,6 +100,23 @@ class ScopedNodeTimer {
     const nodes::eval_log::TimePoint now = nodes::eval_log::Clock::now();
     const nodes::eval_log::TimePoint end = std::max(now, start_ + std::chrono::nanoseconds(1));
     nodes::eval_log::NodeTreeLogger &tree_logger = log_->get_local_tree_logger(compute_context_);
+    if (gpu_start_ >= 0) {
+      /* The logger outlives this evaluation. Do not retain the operation or its context. */
+      static const bool trace = std::getenv("GTE_TRACE_BATCH") != nullptr;
+      gpu::ComputeBatch::active->measure(
+          gpu_start_,
+          [&tree_logger, id = node_.identifier, start = start_, end, name = node_.name](int64_t ns) {
+            if (trace) {
+              fprintf(stderr,
+                      "GTE node %s: %.4f ms GPU, %.4f ms CPU\n",
+                      name,
+                      double(ns) * 1e-6,
+                      std::chrono::duration<double, std::milli>(end - start).count());
+            }
+            tree_logger.node_execution_times.append(*tree_logger.allocator, {id, start, end, ns});
+          });
+      return;
+    }
     tree_logger.node_execution_times.append(*tree_logger.allocator,
                                             {node_.identifier, start_, end});
   }
@@ -102,7 +124,7 @@ class ScopedNodeTimer {
 
 void NodeOperation::evaluate()
 {
-  if (image_process_profile_gpu && this->context().is_image_process() &&
+  if (!gpu::ComputeBatch::active && image_process_profile_gpu && this->context().is_image_process() &&
       this->context().use_gpu() &&
       (this->node().is_group() || this->node().is_type("ImageNodeFileOutput"_ustr)))
   {

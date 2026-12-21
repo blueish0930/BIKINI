@@ -21,7 +21,11 @@
 namespace blender::nodes::node_geo_resting_bodies_cc {
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.add_input<decl::Geometry>("Mesh"_ustr).supported_type(GeometryComponent::Type::Mesh).only_realized_data();
+  b.add_input<decl::Geometry>("Mesh"_ustr)
+      .supported_type(GeometryComponent::Type::Mesh)
+      .only_realized_data()
+      .description(
+          "Closed volumetric mesh to analyze for resting poses and rolling trajectories");
   /* Retain the identifier so links in existing node groups survive the label change. */
   b.add_input<decl::Vector>("Gravity"_ustr, "Initial Down"_ustr).default_value(float3(0,0,-1))
       .description("Downward direction in the input mesh coordinates; negligible-momentum rolling onto the local Z=0 plane");

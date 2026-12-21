@@ -99,8 +99,12 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.allow_any_socket_order();
 
   /* Outputs. */
-  b.add_output<decl::Geometry>("Points"_ustr);
-  b.add_output<decl::Int>("Curve Index"_ustr).anonymous_attribute_output().usage_inference(enable_output);
+  b.add_output<decl::Geometry>("Points"_ustr)
+      .description("Point cloud of computed intersection locations");
+  b.add_output<decl::Int>("Curve Index"_ustr)
+      .anonymous_attribute_output()
+      .usage_inference(enable_output)
+      .description("Index of the curve at each intersection point");
   b.add_output<decl::Vector>("Direction"_ustr)
       .anonymous_attribute_output()
       .usage_inference(enable_output)
@@ -124,13 +128,15 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_input<decl::Menu>("Mode"_ustr)
       .static_items(mode_items)
       .default_value(MenuValue(IntersectionMode::Curve))
-      .optional_label();
+      .optional_label()
+      .description("Target geometry or plane to intersect the curves against");
   b.add_input<decl::Menu>("Paired Data Mode"_ustr)
       .static_items(pair_data_mode_items)
       .default_value(MenuValue(PairData::PointsOnly))
       .usage_by_menu("Mode"_ustr,
                      {int(IntersectionMode::Curve), int(IntersectionMode::Curve_Project)})
-      .optional_label();
+      .optional_label()
+      .description("Whether to output only intersection points or include opposing pair data");
 
   /* Pair data outputs. */
   PanelDeclarationBuilder &pair_data = b.add_panel("Pair Data"_ustr)
@@ -156,11 +162,14 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description("Unique ID value for each pair");
 
   /* Inputs. */
-  b.add_input<decl::Geometry>("Curve"_ustr).supported_type(GeometryComponent::Type::Curve);
+  b.add_input<decl::Geometry>("Curve"_ustr)
+      .supported_type(GeometryComponent::Type::Curve)
+      .description("Curves to test for intersections");
   b.add_input<decl::Geometry>("Mesh"_ustr)
       .only_realized_data()
       .supported_type(GeometryComponent::Type::Mesh)
-      .usage_by_menu("Mode"_ustr, int(IntersectionMode::Surface));
+      .usage_by_menu("Mode"_ustr, int(IntersectionMode::Surface))
+      .description("Mesh surface to intersect the curves against");
   b.add_input<decl::Bool>("Self Intersections"_ustr)
       .default_value(false)
       .usage_by_menu("Mode"_ustr,

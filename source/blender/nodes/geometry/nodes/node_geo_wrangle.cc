@@ -775,7 +775,10 @@ static void node_declare(NodeDeclarationBuilder &b)
 
   b.add_input<decl::Geometry>("0"_ustr, "Geometry"_ustr)
       .description("Geometry to run the wrangle script over (geo 0)");
-  b.add_output<decl::Geometry>("Geometry"_ustr).propagate_all_geometry().align_with_previous();
+  b.add_output<decl::Geometry>("Geometry"_ustr)
+      .propagate_all_geometry()
+      .align_with_previous()
+      .description("Geometry modified by the wrangle script");
 
   const bNode *node = b.node_or_null();
   const bNodeTree *tree = b.tree_or_null();
@@ -793,11 +796,13 @@ static void node_declare(NodeDeclarationBuilder &b)
     const UString name{item.name ? item.name : ""};
     b.add_input(SOCK_GEOMETRY, name, identifier)
         .socket_name_ptr(&tree->id, *WrangleGeoItemsAccessor::item_srna, &item, "name")
+        .description("Additional input geometry sampled by the wrangle script")
         .custom_draw([i](CustomSocketDrawParams &params) {
           socket_items::ui::draw_item_socket_with_remove<WrangleGeoItemsAccessor>(params, i);
         });
   }
   b.add_input<decl::Extend>(""_ustr, "__extend__wrangle_geo"_ustr)
+      .description("Add an additional geometry input to the wrangle node")
       .custom_draw(draw_geo_extend_socket);
 
   b.add_input<decl::Bool>("Selection"_ustr)
@@ -876,6 +881,8 @@ static void node_declare(NodeDeclarationBuilder &b)
       input = &constant_panel.add_input(socket_type, name, identifier);
     }
     input->socket_name_ptr(&tree->id, *WrangleInputItemsAccessor::item_srna, &item, "name");
+    input->description(
+        "Constant or list parameter referenced by channel functions in the wrangle script");
     if (wrangle_channel_is_list(parm)) {
       input->structure_type(StructureType::List).hide_value();
     }

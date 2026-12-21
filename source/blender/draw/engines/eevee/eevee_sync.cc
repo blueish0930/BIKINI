@@ -344,6 +344,14 @@ bool SyncModule::sync_sculpt(const ObjectRef &ob_ref)
 
 void SyncModule::sync_pointcloud(const ObjectRef &ob_ref)
 {
+  {
+    draw::FlipFluidViewportEntry flip_entry;
+    if (draw::flip_fluid_try_extract(ob_ref.object, flip_entry, true)) {
+      inst_.volume.add_flip_fluid(std::move(flip_entry));
+      return;
+    }
+  }
+
   const int material_slot = POINTCLOUD_MATERIAL_NR;
 
   ObjectHandle ob_handle = sync_object(ob_ref, inst_.manager->unique_handle(ob_ref));
@@ -407,6 +415,14 @@ void SyncModule::sync_volume(const ObjectRef &ob_ref)
 {
   if (!inst_.use_volumes) {
     return;
+  }
+
+  {
+    draw::PyroBrickViewportEntry brick_entry;
+    if (draw::pyro_brick_try_extract(ob_ref.object, brick_entry, true)) {
+      inst_.volume.add_brick_volume(std::move(brick_entry));
+      return;
+    }
   }
 
   ObjectHandle ob_handle = sync_object(ob_ref, inst_.manager->unique_handle(ob_ref));

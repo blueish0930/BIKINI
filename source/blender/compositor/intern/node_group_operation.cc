@@ -22,6 +22,7 @@
 #include "NOD_eval_log.hh"
 
 #include "GPU_state.hh"
+#include "GPU_compute_batch.hh"
 
 #include "COM_context.hh"
 #include "COM_input_descriptor.hh"
@@ -92,7 +93,7 @@ class ScopedNodeGroupTimer {
     if (!log_) {
       return;
     }
-    if (wait_for_gpu_) {
+    if (wait_for_gpu_ && !gpu::ComputeBatch::active) {
       GPU_finish();
     }
     const nodes::eval_log::TimePoint end = nodes::eval_log::Clock::now();

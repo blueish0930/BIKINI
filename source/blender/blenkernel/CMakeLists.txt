@@ -47,6 +47,9 @@ set(SRC
   intern/armature_deform.cc
   intern/armature_geometry.cc
   intern/armature_geometry_attributes.cc
+  intern/geometry_component_surface.cc
+  intern/surface_geometry.cc
+  intern/surface_geometry_attributes.cc
   intern/armature_selection.cc
   intern/armature_update.cc
   intern/asset.cc
@@ -343,6 +346,7 @@ set(SRC
   BKE_appdir.hh
   BKE_armature.hh
   BKE_armature_geometry.hh
+  BKE_surface_geometry.hh
   BKE_asset.hh
   BKE_asset_edit.hh
   BKE_attribute.h

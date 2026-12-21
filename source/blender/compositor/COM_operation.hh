@@ -119,6 +119,12 @@ class Operation {
   /* Returns a reference to the compositor context. */
   Context &context() const;
 
+  /* Release all inputs mapped to this operation (used when bypassing evaluate() on cache hits). */
+  void release_mapped_inputs()
+  {
+    this->release_inputs();
+  }
+
  protected:
   /* Compute the operation domain of this operation. By default, this implements a default logic
    * that infers the operation domain from the inputs, which may be overridden for a different

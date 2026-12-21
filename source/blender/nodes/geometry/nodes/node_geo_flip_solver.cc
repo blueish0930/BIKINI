@@ -73,50 +73,56 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description("Combined FLIP Domain, Sources, Colliders, Forces, and physics settings");
   b.add_output<decl::Bundle>("World"_ustr)
       .bundle_type(flip_bundles::flip_world_bundle_type())
-      .align_with_previous();
+      .pass_through_input_index(0)
+      .align_with_previous()
+      .description("Updated FLIP World bundle containing advanced fluid state and collider history");
 
-  b.add_input<decl::Geometry>("Fluid"_ustr)
-      .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Volume})
-      .description("Optional direct particle geometry input (merged with World fluid if connected)");
-  b.add_output<decl::Geometry>("Fluid"_ustr).propagate_all_geometry().align_with_previous();
-
-  b.add_input<decl::Float>("Delta Time"_ustr).default_value(1.0f / 24.0f).min(0.0f);
-  b.add_input<decl::Float>("Time Scale"_ustr).default_value(1.0f).min(0.0f);
-  b.add_input<decl::Menu>("Velocity Transfer"_ustr)
-      .static_items(velocity_transfer_items)
-      .default_value(MenuValue(geometry::FlipVelocityTransfer::APIC))
-      .optional_label();
-  b.add_input<decl::Float>("FLIP Ratio"_ustr)
-      .default_value(0.95f)
+  b.add_input<decl::Float>("Delta Time"_ustr)
+      .default_value(1.0f / 24.0f)
       .min(0.0f)
-      .max(1.0f)
-      .subtype(PROP_FACTOR);
-  b.add_input<decl::Int>("Min Substeps"_ustr).default_value(1).min(1).max(64);
-  b.add_input<decl::Int>("Max Substeps"_ustr).default_value(4).min(1).max(64);
-  b.add_input<decl::Float>("CFL Number"_ustr).default_value(2.5f).min(0.05f).max(10.0f);
+      .subtype(PROP_TIME_ABSOLUTE)
+      .description("Simulation time step duration for this evaluation, typically from Simulation Input");
+  b.add_input<decl::Float>("Time Scale"_ustr)
+      .default_value(1.0f)
+      .min(0.0f)
+      .description("Multiplier applied to Delta Time to speed up or slow down the simulation");
 
   {
-    auto &panel = b.add_panel("Pressure"_ustr).default_closed(true);
-    panel.add_input<decl::Int>("Pressure Iterations"_ustr).default_value(150).min(1).max(2000);
-    panel.add_input<decl::Float>("Pressure Tolerance"_ustr)
-        .default_value(1.0e-4f)
-        .min(1.0e-8f)
-        .max(0.1f);
-    panel.add_input<decl::Bool>("Use Multigrid"_ustr).default_value(true);
-  }
-
-  {
-    auto &panel = b.add_panel("Performance"_ustr).default_closed(true);
-    panel.add_input<decl::Bool>("Use GPU"_ustr)
-        .default_value(true)
-        .description("Run solver on CUDA GPU when available");
-    panel.add_input<decl::Bool>("Persistent Cache"_ustr)
-        .default_value(true)
-        .description("Keep simulation state, grid, warm-start pressure, and collider BVH in VRAM across frames");
-    panel.add_input<decl::Bool>("Export Internal Attrs"_ustr)
-        .default_value(false)
-        .description("Read back internal solver channels (apic_c*, rest, divergence) every frame");
-    panel.add_input<decl::Bool>("Output Pressure VDB"_ustr).default_value(false);
+    auto &solver = b.add_panel("Solver"_ustr)
+                       .default_closed(true)
+                       .description("Velocity transfer scheme, adaptive CFL substepping, and pressure projection quality");
+    solver.add_input<decl::Menu>("Velocity Transfer"_ustr)
+        .static_items(velocity_transfer_items)
+        .default_value(MenuValue(geometry::FlipVelocityTransfer::APIC))
+        .optional_label()
+        .description("Method used to transfer velocity between particles and the simulation grid");
+    solver.add_input<decl::Float>("FLIP Ratio"_ustr)
+        .default_value(0.95f)
+        .min(0.0f)
+        .max(1.0f)
+        .subtype(PROP_FACTOR)
+        .usage_by_menu("Velocity Transfer"_ustr, int(geometry::FlipVelocityTransfer::FLIP))
+        .description("Blend between PIC (0) and FLIP (1) velocity updates when using FLIP transfer");
+    solver.add_input<decl::Int>("Min Substeps"_ustr)
+        .default_value(1)
+        .min(1)
+        .max(64)
+        .description("Minimum number of solver substeps per frame");
+    solver.add_input<decl::Int>("Max Substeps"_ustr)
+        .default_value(4)
+        .min(1)
+        .max(64)
+        .description("Maximum number of adaptive CFL substeps per frame");
+    solver.add_input<decl::Float>("CFL Number"_ustr)
+        .default_value(2.5f)
+        .min(0.05f)
+        .max(10.0f)
+        .description("Maximum grid cells a particle may travel per substep before subdividing");
+    solver.add_input<decl::Int>("Pressure Iterations"_ustr)
+        .default_value(150)
+        .min(1)
+        .max(2000)
+        .description("Maximum number of pressure projection iterations per substep");
   }
 }
 
@@ -197,13 +203,13 @@ static geometry::FlipSolverSettings extract_settings(
 
   s.pressure_max_iterations = std::clamp(
       params.extract_input<int>("Pressure Iterations"_ustr), 1, 2000);
-  s.pressure_tolerance = std::max(1.0e-9f, params.extract_input<float>("Pressure Tolerance"_ustr));
-  s.use_multigrid_preconditioner = params.extract_input<bool>("Use Multigrid"_ustr);
+  s.pressure_tolerance = 1.0e-4f;
+  s.use_multigrid_preconditioner = true;
 
-  s.use_gpu = params.extract_input<bool>("Use GPU"_ustr);
-  s.use_persistent_cache = params.extract_input<bool>("Persistent Cache"_ustr);
-  s.export_internal_attributes = params.extract_input<bool>("Export Internal Attrs"_ustr);
-  s.output_pressure_vdb = params.extract_input<bool>("Output Pressure VDB"_ustr);
+  s.use_gpu = true;
+  s.use_persistent_cache = true;
+  s.export_internal_attributes = false;
+  s.output_pressure_vdb = false;
 
   /* Forces (if none connected, fall back to standard gravity; otherwise accumulate enabled forces). */
   if (world_ext.forces.is_empty()) {
@@ -410,9 +416,6 @@ static DownstreamCpuNeeds analyze_downstream_requirements(const GeoNodeExecParam
     }
   };
 
-  if (params.output_is_required("Fluid"_ustr)) {
-    enqueue(solver_node.output_by_identifier("Fluid"_ustr), false);
-  }
   if (params.output_is_required("World"_ustr)) {
     enqueue(solver_node.output_by_identifier("World"_ustr), true);
   }
@@ -474,11 +477,62 @@ static DownstreamCpuNeeds analyze_downstream_requirements(const GeoNodeExecParam
         }
         continue;
       }
+      if (cur.is_world && dst.is_type("NodeJoinBundle"_ustr)) {
+        if (!dst.output_sockets().is_empty()) {
+          enqueue(&dst.output_socket(0), true);
+        }
+        continue;
+      }
       if (dst.type_legacy == GEO_NODE_FLIP_EXTRACT_FLUID) {
         if (cur.is_world && in_sock->index() == 0) {
           enqueue(dst.output_by_identifier("Fluid"_ustr), false);
         }
         continue;
+      }
+      if (!cur.is_world && dst.type_legacy == GEO_NODE_SET_MATERIAL && in_sock->index() == 0) {
+        if (!dst.output_sockets().is_empty()) {
+          enqueue(&dst.output_socket(0), false);
+        }
+        continue;
+      }
+      if (!cur.is_world && dst.type_legacy == GEO_NODE_JOIN_GEOMETRY) {
+        if (!dst.output_sockets().is_empty()) {
+          enqueue(&dst.output_socket(0), false);
+        }
+        continue;
+      }
+      if (!cur.is_world && dst.type_legacy == GEO_NODE_TRANSFORM_GEOMETRY && in_sock->index() == 0)
+      {
+        if (!dst.output_sockets().is_empty()) {
+          enqueue(&dst.output_socket(0), false);
+        }
+        continue;
+      }
+      if (!cur.is_world && dst.type_legacy == GEO_NODE_SET_POINT_RADIUS && in_sock->index() == 0) {
+        const bNodeSocket *sel_s = dst.input_by_identifier("Selection"_ustr);
+        const bNodeSocket *rad_s = dst.input_by_identifier("Radius"_ustr);
+        if ((sel_s == nullptr || !sel_s->is_logically_linked()) &&
+            (rad_s == nullptr || !rad_s->is_logically_linked()))
+        {
+          if (!dst.output_sockets().is_empty()) {
+            enqueue(&dst.output_socket(0), false);
+          }
+          continue;
+        }
+      }
+      if (!cur.is_world && dst.type_legacy == GEO_NODE_SET_POSITION && in_sock->index() == 0) {
+        const bNodeSocket *sel_s = dst.input_by_identifier("Selection"_ustr);
+        const bNodeSocket *pos_s = dst.input_by_identifier("Position"_ustr);
+        const bNodeSocket *off_s = dst.input_by_identifier("Offset"_ustr);
+        if ((sel_s == nullptr || !sel_s->is_logically_linked()) &&
+            (pos_s == nullptr || !pos_s->is_logically_linked()) &&
+            (off_s == nullptr || !off_s->is_logically_linked()))
+        {
+          if (!dst.output_sockets().is_empty()) {
+            enqueue(&dst.output_socket(0), false);
+          }
+          continue;
+        }
       }
       if (dst.type_legacy == GEO_NODE_FLIP_SURFACE) {
         if (flip_surface_node_is_gpu_compatible(dst)) {
@@ -488,7 +542,21 @@ static DownstreamCpuNeeds analyze_downstream_requirements(const GeoNodeExecParam
         res.need_cpu_volume = true;
         continue;
       }
-      if (dst.is_group_output() || dst.type_legacy == GEO_NODE_VIEWER) {
+      if (dst.is_group_output()) {
+        /* Zero-copy CUDA-VK/GL direct viewport renderer renders GPU-resident FLIP fluids directly
+         * from VRAM without CPU PointCloud D2H download (Cycles lazily materializes on demand).
+         * Respect BLENDER_FLIP_FORCE_CPU_OUTPUT / BLENDER_FLIP_DISABLE_DIRECT_VIEWPORT overrides. */
+        const bool force_cpu = (std::getenv("BLENDER_FLIP_FORCE_CPU_OUTPUT") != nullptr) ||
+                               (std::getenv("BLENDER_FLIP_DISABLE_DIRECT_VIEWPORT") != nullptr);
+        if (cur.is_world || force_cpu) {
+          res.need_cpu_pointcloud = true;
+        }
+        if (cur.is_world && s.enable_narrow_band) {
+          res.need_cpu_volume = true;
+        }
+        continue;
+      }
+      if (dst.type_legacy == GEO_NODE_VIEWER) {
         res.need_cpu_pointcloud = true;
         if (cur.is_world && s.enable_narrow_band) {
           res.need_cpu_volume = true;
@@ -993,7 +1061,9 @@ static Volume *build_boundary_volume_from_emitters(const bke::GeometrySet &emitt
   return vol;
 }
 
-static void report_warnings(GeoNodeExecParams &params, const geometry::FlipSolverStats &stats)
+static void report_warnings(GeoNodeExecParams &params,
+                            const geometry::FlipSolverStats &stats,
+                            const int step_index)
 {
   if (stats.particle_undersampled) {
     params.error_message_add(
@@ -1010,7 +1080,7 @@ static void report_warnings(GeoNodeExecParams &params, const geometry::FlipSolve
         NodeWarningType::Warning,
         TIP_("Maximum FLIP substeps reached before satisfying the collider CFL condition"));
   }
-  if (stats.collider_previous_missing) {
+  if (stats.collider_previous_missing && step_index > 1) {
     params.error_message_add(
         NodeWarningType::Warning,
         TIP_("Previous collider geometry is missing; using a static collider for this step"));
@@ -1121,7 +1191,7 @@ static bool mesh_positions_identical(const Mesh *a, const Mesh *b)
 static void node_geo_exec(GeoNodeExecParams params)
 {
   BundlePtr world_in = params.extract_input<BundlePtr>("World"_ustr);
-  bke::GeometrySet direct_fluid = params.extract_input<bke::GeometrySet>("Fluid"_ustr);
+  bke::GeometrySet direct_fluid;
 
   flip_world::FlipWorldExtracted world_ext = flip_world::extract_flip_world(world_in.get());
 
@@ -1516,17 +1586,50 @@ static void node_geo_exec(GeoNodeExecParams params)
       BKE_id_free(nullptr, tmp_force_vol);
     }
     if (params.output_is_required("World"_ustr)) {
-      BundlePtr world_out_ptr = world_in ? world_in->copy() : Bundle::create();
+      /* Store only persistent simulation state at top level of World output so live per-frame
+       * nodes (Domain, Sources, Colliders, Forces, Viscosity, Particle Control) joined inside a
+       * Simulation Zone never emit Duplicate keys warnings or get shadowed by stale Frame-1 keys.
+       * Carry forward prior config under flip_carried_world as fallback for downstream extractors
+       * and graphs wired before Simulation Input. */
+      BundlePtr carried_ptr = Bundle::create();
+      Bundle &carried = carried_ptr.ensure_mutable_inplace();
+      if (world_in) {
+        if (const std::optional<BundleKey> kcw = BundleKey::from_str(
+                flip_world::key_carried_world))
+        {
+          if (const std::optional<BundlePtr> prev_carried = world_in->lookup<BundlePtr>(*kcw)) {
+            if (*prev_carried) {
+              for (const auto item : (*prev_carried)->items()) {
+                carried.add_override(item.key, item.value);
+              }
+            }
+          }
+        }
+        for (const auto item : world_in->items()) {
+          const StringRef k(item.key.ustr().c_str());
+          if (k == flip_world::key_fluid || k == flip_world::key_state ||
+              k == flip_world::key_previous_colliders || k == flip_world::key_carried_world)
+          {
+            continue;
+          }
+          carried.add_override(item.key, item.value);
+        }
+      }
+      carried.ensure_owns_direct_data();
+
+      BundlePtr world_out_ptr = Bundle::create();
       Bundle &w = world_out_ptr.ensure_mutable_inplace();
-      flip_world::bundle_set_val<bke::GeometrySet>(w, flip_world::key_fluid, SOCK_GEOMETRY, fluid_geo);
+      flip_world::bundle_set_val<bke::GeometrySet>(
+          w, flip_world::key_fluid, SOCK_GEOMETRY, fluid_geo);
       flip_world::write_flip_state_to_bundle(w, world_state);
-      flip_world::bundle_set_nested(w, flip_world::key_previous_colliders, std::move(out_prev_cols_ptr));
+      flip_world::bundle_set_nested(
+          w, flip_world::key_previous_colliders, std::move(out_prev_cols_ptr));
+      flip_world::bundle_set_nested(
+          w, flip_world::key_carried_world, std::move(carried_ptr));
       w.ensure_owns_direct_data();
       params.set_output("World"_ustr, std::move(world_out_ptr));
     }
-    if (params.output_is_required("Fluid"_ustr)) {
-      params.set_output("Fluid"_ustr, std::move(fluid_geo));
-    }
+    (void)fluid_geo;
   };
 
   if (!has_points && !has_state_vol && !has_boundary_vol && !settings.enable_waterline) {
@@ -1595,7 +1698,10 @@ static void node_geo_exec(GeoNodeExecParams params)
   {
     need_field_eval_on_pc = true;
   }
-  if (need_field_eval_on_pc && source_pc == nullptr && has_resident_pt &&
+  const bool source_is_gpu_proxy = (source_pc != nullptr && source_pc->totpoint == 0 &&
+                                    source_pc->runtime != nullptr &&
+                                    source_pc->runtime->gpu_display_source != nullptr);
+  if (need_field_eval_on_pc && (source_pc == nullptr || source_is_gpu_proxy) && has_resident_pt &&
       active_resident != nullptr)
   {
     geometry::FlipParticleData mat_pd;
@@ -1632,7 +1738,7 @@ static void node_geo_exec(GeoNodeExecParams params)
 
   bool pc_matches_resident = false;
   if (active_resident != nullptr && res_info.has_value()) {
-    if (source_pc == nullptr) {
+    if (source_pc == nullptr || source_is_gpu_proxy) {
       pc_matches_resident = true;
     }
     else if (res_info->particle_count == source_pc->totpoint) {
@@ -1818,6 +1924,17 @@ static void node_geo_exec(GeoNodeExecParams params)
             0);
       }
     }
+    else if (particles.resident_handle != nullptr) {
+      /* Attach a 0-point GPU-resident proxy PointCloud so Workbench/EEVEE render directly
+       * from CUDA VRAM with zero D2H download and Cycles lazily materializes on demand. */
+      PointCloud *proxy_pc = BKE_pointcloud_new_nomain(PointCloudType::Points, 0);
+      if (proxy_pc != nullptr && proxy_pc->runtime != nullptr) {
+        proxy_pc->runtime->gpu_display_source =
+            geometry::flip_resident_fluid_create_display_source(particles.resident_handle,
+                                                                settings.viscosity);
+      }
+      fluid_geo.replace_pointcloud(proxy_pc);
+    }
     else {
       fluid_geo.remove(bke::GeometryComponent::Type::PointCloud);
     }
@@ -1854,7 +1971,7 @@ static void node_geo_exec(GeoNodeExecParams params)
   world_state.last_p_iter = stats.pressure_iterations;
 
   report_profile_if_requested(stats);
-  report_warnings(params, stats);
+  report_warnings(params, stats, world_state.step_index);
   if (stats.gpu_fallback && !error.empty()) {
     params.error_message_add(NodeWarningType::Warning, error.c_str());
   }

@@ -407,7 +407,7 @@ static void log_viewer_attribute(const bNode &node, eval_log::ViewerNodeLog &r_l
               bke::GeometryComponent::Type::PointCloud,
               bke::GeometryComponent::Type::Curve,
               bke::GeometryComponent::Type::GreasePencil,
-              bke::GeometryComponent::Type::Armature})
+              bke::GeometryComponent::Type::Armature, bke::GeometryComponent::Type::Surface})
         {
           if (!geometry.has(type)) {
             continue;

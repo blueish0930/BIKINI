@@ -16,6 +16,7 @@
 #include "DNA_userdef_types.h"
 
 #include "GPU_capabilities.hh"
+#include "GPU_context.hh"
 #include "GPU_framebuffer.hh"
 #include "GPU_platform.hh"
 
@@ -930,3 +931,12 @@ size_t GLPixelBuffer::get_size()
 
 /** \} */
 }  // namespace blender::gpu
+
+extern "C" uint32_t gte_gl_texture_id(blender::gpu::Texture *tex)
+{
+  if (!tex) {
+    return 0;
+  }
+  const auto *gl_tex = dynamic_cast<const blender::gpu::GLTexture *>(tex);
+  return gl_tex ? gl_tex->gl_tex_id() : 0;
+}

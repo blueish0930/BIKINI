@@ -792,10 +792,24 @@ static const bNodeSocket *socket_by_decl_or_null(const bNode &node,
   return socket;
 }
 
+/* A panel made entirely of custom controls has no sockets to drive visibility. */
+static bool panel_has_only_layouts(const nodes::PanelDeclaration &panel)
+{
+  if (panel.items.is_empty()) {
+    return false;
+  }
+  for (const nodes::ItemDeclaration *item : panel.items) {
+    if (!dynamic_cast<const nodes::LayoutDeclaration *>(item)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 static void determine_potentially_visible_panels_recursive(
     const bNode &node, const nodes::PanelDeclaration &panel_decl, MutableSpan<bool> r_result)
 {
-  bool potentially_visible = false;
+  bool potentially_visible = panel_has_only_layouts(panel_decl);
   for (const nodes::ItemDeclaration *item_decl : panel_decl.items) {
     if (const auto *socket_decl = dynamic_cast<const nodes::SocketDeclaration *>(item_decl)) {
       const bNodeSocket *socket = socket_by_decl_or_null(node, *socket_decl);
@@ -817,7 +831,7 @@ static void determine_potentially_visible_panels_recursive(
 }
 
 /**
- * A panel is potentially visible if it contains any socket that is available and not hidden.
+ * Show layout-only panels and panels containing a visible socket or sub-panel.
  */
 static void determine_potentially_visible_panels(const bNode &node, MutableSpan<bool> r_result)
 {
@@ -836,7 +850,7 @@ static void determine_visible_panels_impl_recursive(const bNode &node,
   if (!potentially_visible_states.index_range().contains(panel_decl.index) ||
       !potentially_visible_states[panel_decl.index])
   {
-    /* This panel does not contain any visible sockets. */
+    /* This panel has no visible content. */
     return;
   }
   if (r_result.index_range().contains(panel_decl.index)) {
@@ -873,7 +887,7 @@ static void determine_visible_panels_impl(const bNode &node,
 /**
  * A panel is visible if all of the following are true:
  * - All parent panels are visible and not collapsed.
- * - The panel contains any visible sockets.
+ * - The panel has visible content.
  */
 static void determine_visible_panels(const bNode &node, MutableSpan<bool> r_visibility_states)
 {
@@ -2468,6 +2482,9 @@ static void node_draw_panels_background(const bNode &node)
 static bool panel_has_only_inactive_inputs(const bNode &node,
                                            const nodes::PanelDeclaration &panel_decl)
 {
+  if (panel_has_only_layouts(panel_decl)) {
+    return false;
+  }
   for (const nodes::ItemDeclaration *item_decl : panel_decl.items) {
     if (const auto *socket_decl = dynamic_cast<const nodes::SocketDeclaration *>(item_decl)) {
       if (socket_decl->in_out == SOCK_OUT) {
@@ -2772,13 +2789,19 @@ static std::optional<std::chrono::nanoseconds> node_get_execution_time(
   if (tree_log == nullptr) {
     return std::nullopt;
   }
+  const auto displayed_time = [&](const nodes::eval_log::NodeLog &log) {
+    if (ntree.type == NTREE_IMAGE && log.gpu_time && !log.from_cache) {
+      return log.execution_time + *log.gpu_time;
+    }
+    return log.execution_time;
+  };
   if (node.is_group_output()) {
     if (ntree.type == NTREE_IMAGE) {
       if ((node.flag & NODE_DO_OUTPUT) && tree_log->execution_time.count() > 0) {
         return tree_log->execution_time;
       }
       if (const nodes::eval_log::NodeLog *node_log = tree_log->find_node_log(node.identifier)) {
-        return node_log->execution_time;
+        return displayed_time(*node_log);
       }
       return std::nullopt;
     }
@@ -2818,14 +2841,14 @@ static std::optional<std::chrono::nanoseconds> node_get_execution_time(
     return std::nullopt;
   }
   if (const nodes::eval_log::NodeLog *node_log = tree_log->find_node_log(node.identifier)) {
-    return node_log->execution_time;
+    return displayed_time(*node_log);
   }
   if (ntree.type == NTREE_IMAGE) {
     if (nodes::eval_log::NodeTreeLog *root_log = tree_draw_ctx.tree_logs.get_main_tree_log(nullptr);
         root_log != nullptr && root_log != tree_log)
     {
       if (const nodes::eval_log::NodeLog *node_log = root_log->find_node_log(node.identifier)) {
-        return node_log->execution_time;
+        return displayed_time(*node_log);
       }
     }
   }
@@ -2843,14 +2866,13 @@ static std::string node_get_execution_time_label(TreeDrawContext &tree_draw_ctx,
     return std::string("");
   }
 
+  if (snode.edittree->type == NTREE_IMAGE && exec_time->count() > 0) {
+    return exec_time->count() < 10000 ? std::string("< 0.01 ms") :
+                                        fmt::format("{:.2f} ms", double(exec_time->count()) * 1e-6);
+  }
+
   const uint64_t exec_time_us =
       std::chrono::duration_cast<std::chrono::microseconds>(*exec_time).count();
-
-  /* For Image Node Trees, any evaluated node with recorded timing (< 1 us) should clearly display
-   * "< 0.1 ms" instead of "-". */
-  if (snode.edittree->type == NTREE_IMAGE && exec_time->count() > 0 && exec_time_us < 100) {
-    return std::string("< 0.1 ms");
-  }
 
   /* Don't show time if execution time is 0 microseconds. */
   if (exec_time_us == 0) {
@@ -3069,8 +3091,8 @@ static void node_get_compositor_extra_info(TreeDrawContext &tree_draw_ctx,
     if (row.has_value()) {
       if (snode.edittree->type == NTREE_IMAGE) {
         row->tooltip = TIP_(
-            "Time recorded within this node's operation. Asynchronous GPU work, previews and "
-            "other evaluation overhead are included in the editor's total evaluation time");
+            "Cumulative CPU and GPU time for this node. Overlapping work is counted twice, "
+            "so node times may not add up to the elapsed evaluation time");
       }
       rows.append(std::move(*row));
     }

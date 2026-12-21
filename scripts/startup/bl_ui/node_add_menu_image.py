@@ -330,6 +330,7 @@ class NODE_MT_image_node_simulation_pyro_base(node_add_menu.NodeMenu):
         props.output_node_type = "ImageNodePyroSimOutput"
         layout.separator()
         self.node_operator(layout, "ImageNodePyroEmit")
+        self.node_operator(layout, "ImageNodePyroBurstSource")
         self.node_operator(layout, "ImageNodePyroAdvect")
         self.node_operator(layout, "ImageNodePyroBuoyancy")
         self.node_operator(layout, "ImageNodePyroDissipate")

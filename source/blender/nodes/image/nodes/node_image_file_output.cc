@@ -5,6 +5,10 @@
 /* IMAGE_NODES: write an evaluated image into a named Blender Image datablock for reuse. */
 
 #include <cstring>
+#include <cstdlib>
+#include <cstdio>
+#include "BKE_node.hh"
+#include "GPU_context.hh"
 
 #include "BLI_math_base.hh"
 #include "BLI_string_ref.hh"
@@ -21,6 +25,7 @@
 #include "DEG_depsgraph.hh"
 
 #include "GPU_state.hh"
+#include "GPU_compute_batch.hh"
 #include "GPU_texture.hh"
 
 #include "IMB_colormanagement.hh"
@@ -155,7 +160,8 @@ class FileOutputOperation : public NodeOperation {
         break;
       }
     }
-    if (image == nullptr) {
+    const bool created = image == nullptr;
+    if (created) {
       /* Same creation path as bpy.data.images.new — appears in Image lists. */
       const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
       image = BKE_image_add_generated(&bmain,
@@ -186,17 +192,79 @@ class FileOutputOperation : public NodeOperation {
     id_us_ensure_real(&image->id);
     image_nodes_record_output(image->id.name + 2);
 
+    /* Schedule the copy while the Result is live. Only the ID and size survive the
+     * operation. The ImBuf is acquired after the wait, never across GPU submission. */
+    bool queued = false;
+    // Keep GPU image outputs resident on the GPU (zero synchronous PCIe readback), including
+    // previously generated images that Blender converted to IMA_SRC_FILE when packed/saved.
+    // Cycles / Python / Save lazily trigger IMB_ensure_host_buffer() when CPU pixels are needed.
+    if (ELEM(image->source, IMA_SRC_GENERATED, IMA_SRC_FILE) &&
+        !result_to_write->is_single_value() && result_to_write->is_allocated() &&
+        result_to_write->type() == ResultType::Color && result_to_write->is_stored_on_gpu() &&
+        !std::getenv("GTE_POOL_HOST_IMAGE") && !BKE_image_paint_layers_has_stack(*image))
+    {
+      publish(bmain, image, size, created, [](float *) {}, result_to_write->gpu_texture());
+      queued = true;
+    }
+    if (!queued && gpu::ComputeBatch::active && !result_to_write->is_single_value() &&
+        result_to_write->is_allocated() && result_to_write->type() == ResultType::Color &&
+        result_to_write->is_stored_on_gpu())
+    {
+      GPU_memory_barrier(GPU_BARRIER_TEXTURE_UPDATE);
+      queued = gpu::ComputeBatch::active->read_rgba(
+          result_to_write->gpu_texture(), [&bmain, image, size, created](auto fill) {
+            publish(bmain, image, size, created, fill);
+          });
+    }
+    if (!queued) {
+      publish(bmain, image, size, created, [&](float *dst) {
+        const int pixel_count = size.x * size.y;
+        const size_t pixel_bytes = size_t(pixel_count) * 4 * sizeof(float);
+        if (result_to_write->is_single_value()) {
+          const Color color = result_single_value_to_color(*result_to_write);
+          for (int i = 0; i < pixel_count; i++) {
+            dst[i * 4 + 0] = color.r;
+            dst[i * 4 + 1] = color.g;
+            dst[i * 4 + 2] = color.b;
+            dst[i * 4 + 3] = color.a;
+          }
+        }
+        else if (result_to_write->is_allocated() && result_to_write->type() == ResultType::Color) {
+          if (result_to_write->is_stored_on_gpu()) {
+            /* Read the RGBA result straight into the Image buffer. */
+            GPU_memory_barrier(GPU_BARRIER_TEXTURE_UPDATE);
+            GPU_texture_read(*result_to_write, GPU_DATA_FLOAT, 0, dst);
+          }
+          else {
+            std::memcpy(dst, result_to_write->cpu_data().data(), pixel_bytes);
+          }
+        }
+        else {
+          std::memset(dst, 0, pixel_bytes);
+        }
+      });
+    }
+    if (realization_operation) {
+      realization_operation->get_result().release();
+      delete realization_operation;
+    }
+  }
+
+  static void publish(Main &bmain,
+                      Image *image,
+                      const int2 size,
+                      const bool created,
+                      FunctionRef<void(float *)> fill,
+                      gpu::Texture *source = nullptr)
+  {
     ImageUser image_user = {nullptr};
     BLI_thread_lock(LOCK_DRAW_IMAGE);
 
     void *lock = nullptr;
-    ImBuf *image_buffer = BKE_image_acquire_ibuf(image, &image_user, &lock);
+    ImBuf *image_buffer = source ? BKE_image_acquire_ibuf_gpu(image, &image_user, &lock) :
+                                   BKE_image_acquire_ibuf(image, &image_user, &lock);
     if (!image_buffer) {
       BLI_thread_unlock(LOCK_DRAW_IMAGE);
-      if (realization_operation) {
-        realization_operation->get_result().release();
-        delete realization_operation;
-      }
       return;
     }
 
@@ -213,61 +281,65 @@ class FileOutputOperation : public NodeOperation {
       }
     }
 
-    if ((!image_buffer->float_data() || image_buffer->channels != 4) &&
-        !IMB_alloc_float_pixels(image_buffer, 4, false))
-    {
-      BKE_image_release_ibuf(image, image_buffer, lock);
-      BLI_thread_unlock(LOCK_DRAW_IMAGE);
-      if (realization_operation) {
-        realization_operation->get_result().release();
-        delete realization_operation;
+    if (source) {
+      const auto format = GPU_texture_format(source);
+      gpu::Texture *target = image_buffer->gpu.texture;
+      if (!target || GPU_texture_format(target) != format || target == source ||
+          GPU_texture_width(target) != size.x || GPU_texture_height(target) != size.y) {
+        target = GPU_texture_create_2d("GTE Image Output",size.x,size.y,1,format,
+                                       GPU_TEXTURE_USAGE_GENERAL,nullptr);
+        if (target == nullptr) {
+          BKE_image_release_ibuf(image, image_buffer, lock);
+          BLI_thread_unlock(LOCK_DRAW_IMAGE);
+          return;
+        }
+        IMB_assign_gpu_texture(image_buffer,target);
       }
-      return;
-    }
-    float *dst = image_buffer->float_data_for_write();
-    const int pixel_count = size.x * size.y;
-    const size_t pixel_bytes = size_t(pixel_count) * 4 * sizeof(float);
-
-    if (result_to_write->is_single_value()) {
-      const Color color = result_single_value_to_color(*result_to_write);
-      for (int i = 0; i < pixel_count; i++) {
-        dst[i * 4 + 0] = color.r;
-        dst[i * 4 + 1] = color.g;
-        dst[i * 4 + 2] = color.b;
-        dst[i * 4 + 3] = color.a;
+      IMB_free_byte_pixels(image_buffer);
+      IMB_free_float_pixels(image_buffer);
+      image_buffer->channels = 4;
+      GPU_memory_barrier(GPU_BARRIER_TEXTURE_UPDATE);
+      GPU_texture_copy(target,source);
+      if (BLI_thread_is_main()) {
+        IMB_ensure_gpu_context();
       }
-    }
-    else if (result_to_write->is_allocated() && result_to_write->type() == ResultType::Color) {
-      if (result_to_write->is_stored_on_gpu()) {
-        /* Read the RGBA result straight into the Image buffer. */
-        GPU_memory_barrier(GPU_BARRIER_TEXTURE_UPDATE);
-        GPU_texture_read(*result_to_write, GPU_DATA_FLOAT, 0, dst);
-      }
-      else {
-        std::memcpy(dst, result_to_write->cpu_data().data(), pixel_bytes);
+      image_buffer->userflags |= IB_HOST_BUFFER_INVALID;
+      if (std::getenv("GTE_POOL_LOG")) {
+        std::fprintf(stderr,"[ResidentImage] %dx%d\n",size.x,size.y);
       }
     }
     else {
-      std::memset(dst, 0, pixel_bytes);
+      if ((!image_buffer->float_data() || image_buffer->channels != 4) &&
+          !IMB_alloc_float_pixels(image_buffer, 4, false))
+      {
+        BKE_image_release_ibuf(image, image_buffer, lock);
+        BLI_thread_unlock(LOCK_DRAW_IMAGE);
+        return;
+      }
+      float *dst = image_buffer->float_data_for_write();
+      fill(dst);
     }
-
     image->flag |= IMA_VIEW_AS_RENDER;
     const char *to_colorspace = IMB_colormanagement_role_colorspace_name_get(
         COLOR_ROLE_SCENE_LINEAR);
     IMB_colormanagement_assign_float_colorspace(image_buffer, to_colorspace);
 
     IMB_mark_dirty(image_buffer);
-    IMB_partial_update_mark_full(image_buffer);
+    if (source) {
+      /* GPU texture is already authoritative and up to date; do not mark a full CPU->GPU
+       * partial update, or the next EEVEE draw will free and re-upload ibuf->gpu.texture. */
+      image_buffer->gpu.partial_update_changeset_id = IMB_partial_update_changeset_id_current();
+    }
+    else {
+      IMB_partial_update_mark_full(image_buffer);
+    }
     BKE_image_release_ibuf(image, image_buffer, lock);
     BLI_thread_unlock(LOCK_DRAW_IMAGE);
 
     /* Drop cached GPU textures so materials / Image Editor / 3D View re-upload
      * from the CPU buffer. Leaving them made other editors show the last cook. */
-    BKE_image_free_gpu_texture_caches(image);
-
-    if (realization_operation) {
-      realization_operation->get_result().release();
-      delete realization_operation;
+    if (!source) {
+      BKE_image_free_gpu_texture_caches(image);
     }
 
     /* Shaders sample GPU textures at draw time, so freeing the GPU cache is enough
@@ -278,7 +350,9 @@ class FileOutputOperation : public NodeOperation {
     DEG_id_tag_update(&image->id, 0);
     DEG_id_tag_update(&image->id, ID_RECALC_SOURCE | ID_RECALC_EDITORS);
     WM_main_add_notifier(NC_IMAGE | NA_EDITED, image);
-    WM_main_add_notifier(NC_IMAGE | NA_ADDED, image);
+    if (created) {
+      WM_main_add_notifier(NC_IMAGE | NA_ADDED, image);
+    }
     /* Texture Paint layers / masks that use this Image as a live source keep a
      * composited cache. Invalidate and rebuild those stacks so the 3D view and
      * layer panel match the new pixels. */

@@ -9,26 +9,39 @@ namespace blender::nodes::node_geo_flip_viscosity_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.add_input<decl::Bool>("Enable"_ustr).default_value(true);
+  b.use_custom_socket_order();
+
+  b.add_output<decl::Bundle>("Viscosity"_ustr)
+      .description("FLIP Viscosity bundle fragment for Join Bundle and FLIP Solver");
+
+  b.add_input<decl::Bool>("Enable"_ustr)
+      .default_value(true)
+      .description("Enable implicit viscosity solving in the simulation");
   b.add_input<decl::Float>("Viscosity"_ustr)
       .default_value(0.0f)
       .min(0.0f)
       .max(100000.0f)
       .structure_type(StructureType::Dynamic)
-      .description("Kinematic viscosity (constant or per-particle Field)");
+      .description("Kinematic viscosity (constant or per-particle Field)")
+      .usage_by_bool("Enable"_ustr, true);
   b.add_input<decl::Float>("Wall Slip"_ustr)
       .default_value(0.0f)
       .min(0.0f)
       .max(1.0f)
       .subtype(PROP_FACTOR)
-      .description("Tangential slip on solid walls (0 = no-slip, 1 = free-slip)");
-  b.add_input<decl::Int>("Max Iterations"_ustr).default_value(150).min(1).max(2000);
-  b.add_input<decl::Float>("Tolerance"_ustr).default_value(1.0e-4f).min(1.0e-9f).max(0.1f);
-  b.add_input<decl::Bool>("Pre-Project"_ustr)
-      .default_value(false)
-      .description("Apply a pressure projection before the implicit viscosity solve");
-
-  b.add_output<decl::Bundle>("Viscosity"_ustr);
+      .description("Tangential slip on solid walls (0 = no-slip, 1 = free-slip)")
+      .usage_by_bool("Enable"_ustr, true);
+  {
+    auto &adv = b.add_panel("Solver"_ustr)
+                    .default_closed(true)
+                    .description("Iterative solver parameters for the implicit viscosity solve");
+    adv.add_input<decl::Int>("Max Iterations"_ustr)
+        .default_value(150)
+        .min(1)
+        .max(2000)
+        .usage_by_bool("Enable"_ustr, true)
+        .description("Maximum linear solver iterations per substep for the viscosity solve");
+  }
 }
 
 static void node_geo_exec(GeoNodeExecParams params)
@@ -42,8 +55,8 @@ static void node_geo_exec(GeoNodeExecParams params)
   SocketValueVariant viscosity_var = params.extract_input<SocketValueVariant>("Viscosity"_ustr);
   const float wall_slip = std::clamp(params.extract_input<float>("Wall Slip"_ustr), 0.0f, 1.0f);
   const int max_iters = std::max(params.extract_input<int>("Max Iterations"_ustr), 1);
-  const float tol = std::max(params.extract_input<float>("Tolerance"_ustr), 1.0e-9f);
-  const bool pre_project = params.extract_input<bool>("Pre-Project"_ustr);
+  const float tol = 1.0e-4f;
+  const bool pre_project = false;
 
   BundlePtr inner_ptr = Bundle::create();
   Bundle &inner = inner_ptr.ensure_mutable_inplace();

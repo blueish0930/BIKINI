@@ -19,6 +19,8 @@ void VKDiscardPool::deinit(VKDevice &device)
 
 void VKDiscardPool::move_data(VKDiscardPool &src_pool, TimelineValue timeline)
 {
+  src_pool.external_timelines_.update_timeline(timeline);
+  external_timelines_.extend(std::move(src_pool.external_timelines_));
   src_pool.allocations_.update_timeline(timeline);
   src_pool.buffer_views_.update_timeline(timeline);
   src_pool.buffers_.update_timeline(timeline);
@@ -42,6 +44,14 @@ void VKDiscardPool::move_data(VKDiscardPool &src_pool, TimelineValue timeline)
   descriptor_pools_.extend(std::move(src_pool.descriptor_pools_));
   swapchain_images_.extend(std::move(src_pool.swapchain_images_));
   acceleration_structures_.extend(std::move(src_pool.acceleration_structures_));
+}
+
+void VKDiscardPool::discard_external_timeline(VkSemaphore semaphore,
+                                              void *object,
+                                              void (*release)(void *))
+{
+  std::scoped_lock mutex(mutex_);
+  external_timelines_.append_timeline(timeline_, {semaphore, object, release});
 }
 
 void VKDiscardPool::discard_swapchain_image(ResourceHandle image_handle)
@@ -134,6 +144,15 @@ void VKDiscardPool::discard_acceleration_structure(
 void VKDiscardPool::destroy_discarded_resources(VKDevice &device, TimelineValue current_timeline)
 {
   std::scoped_lock mutex(mutex_);
+
+  /* The final graph submission waits on the external writer. Retire the
+   * import before Vulkan destroys the associated allocation. */
+  external_timelines_.remove_old(current_timeline, [&](ExternalTimeline item) {
+    if (item.object) {
+      item.release(item.object);
+    }
+    device.functions.vkDestroySemaphore(device.vk_handle(), item.semaphore, nullptr);
+  });
 
   swapchain_images_.remove_old(current_timeline, [&](ResourceHandle image_handle) {
     /* Destroy the image's registered views before unregistering it. */

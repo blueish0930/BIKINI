@@ -314,9 +314,11 @@ static void node_declare(NodeDeclarationBuilder &b)
 
   b.add_input<decl::Extend>(""_ustr, "__extend__"_ustr)
       .structure_type(StructureType::Dynamic)
+      .description("Connect a socket here to add a new cached data item")
       .custom_draw(socket_items::ui::draw_extend_socket_fn<ImageCacheItemsAccessor>());
   b.add_output<decl::Extend>(""_ustr, "__extend__"_ustr)
       .structure_type(StructureType::Dynamic)
+      .description("Connect a socket here to add a new cached data item")
       .align_with_previous();
 }
 
@@ -1616,6 +1618,13 @@ static bool restore_result(Context &ctx, BakedSocketPayload &p, Result &dst)
       }
     }
     if (p.gpu_tex) {
+      if (GPU_texture_format(p.gpu_tex) == dst.get_gpu_texture_format() &&
+          int2(GPU_texture_width(p.gpu_tex), GPU_texture_height(p.gpu_tex)) == p.domain.data_size)
+      {
+        dst.share_data(p.gpu_tex, nullptr);
+        dst.set_transformation(p.domain.transformation);
+        return true;
+      }
       dst.allocate_texture(p.domain, true, ResultStorageType::GPUImage);
       if (dst.gpu_texture() &&
           GPU_texture_format(dst.gpu_texture()) == GPU_texture_format(p.gpu_tex))

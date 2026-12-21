@@ -32,6 +32,7 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_input<decl::Object>("Object"_ustr)
       .hide_value()
       .optional_label()
+      .description("Input object reference to pass through when linked")
       .custom_draw([](CustomSocketDrawParams &params) {
         if (input_is_live_linked(params.node)) {
           params.draw_standard(params.layout);
@@ -40,7 +41,10 @@ static void node_declare(NodeDeclarationBuilder &b)
         params.layout.alignment_set(ui::LayoutAlign::Expand);
         params.layout.prop(&params.node_ptr, "object", ui::ITEM_R_SPLIT_EMPTY_NAME, "", ICON_NONE);
       });
-  b.add_output<decl::Object>("Object"_ustr).optional_label().align_with_previous();
+  b.add_output<decl::Object>("Object"_ustr)
+      .optional_label()
+      .align_with_previous()
+      .description("Object reference from the linked input or object selector");
 }
 
 static void node_geo_exec(GeoNodeExecParams params)

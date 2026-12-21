@@ -73,6 +73,8 @@ void VolumeModule::begin_sync()
 {
   previous_objects_ = current_objects_;
   current_objects_.clear();
+  brick_volumes_.clear();
+  flip_fluids_.clear();
 }
 
 void VolumeModule::world_sync(const WorldHandle &world_handle)
@@ -505,6 +507,29 @@ void VolumeModule::draw_resolve(View &view)
                      GPU_ATTACHMENT_TEXTURE(inst_.render_buffers.combined_tx));
   resolve_fb_.bind();
   inst_.manager->submit(resolve_ps_, view);
+}
+
+void VolumeModule::draw_brick_volumes(View &view)
+{
+  const bool rev_z = (inst_.film.depth.clear_value < 0.5f);
+  if (!flip_fluids_.is_empty()) {
+    draw::flip_fluid_viewport_composite(flip_fluids_,
+                                        view,
+                                        inst_.render_buffers.combined_tx,
+                                        inst_.render_buffers.depth_tx,
+                                        inst_.scene,
+                                        true,
+                                        rev_z);
+  }
+  if (!brick_volumes_.is_empty()) {
+    draw::pyro_brick_viewport_composite(brick_volumes_,
+                                        view,
+                                        inst_.render_buffers.combined_tx,
+                                        inst_.render_buffers.depth_tx,
+                                        inst_.scene,
+                                        true,
+                                        rev_z);
+  }
 }
 
 }  // namespace blender::eevee

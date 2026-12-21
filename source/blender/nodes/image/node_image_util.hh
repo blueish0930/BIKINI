@@ -57,6 +57,10 @@ namespace nodes::node_image_write_at_pixel_cc {
 void free_session_caches();
 }
 
+namespace nodes::node_image_geo_to_adjacency_cc {
+void free_session_caches();
+}
+
 namespace nodes::node_image_time_shift_cc {
 bool should_skip_upstream_image_input(const compositor::Context &context, const bNode &node);
 }

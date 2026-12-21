@@ -447,7 +447,7 @@ struct FlipCudaStepStats {
 bool flip_solver_cuda_is_available(std::string *r_error = nullptr);
 
 /** Free all cross-frame persistent GPU caches and CUDA streams before driver teardown. */
-void flip_solver_cuda_free_session_caches();
+void flip_solver_cuda_free_session_caches(bool shutting_down);
 
 struct FlipSurfaceCudaParams {
   FlipCudaVec3 bbox_min = {0.0f, 0.0f, 0.0f};
@@ -619,5 +619,56 @@ bool flip_solver_cuda_step(const FlipCudaSolverConfig &config,
                            FlipCudaSparseTilesIO *r_output_tiles,
                            FlipCudaStepStats *r_stats,
                            std::string &r_error);
+
+struct FlipCudaViewportCamera {
+  int32_t w = 0;
+  int32_t h = 0;
+  float view_mat[16] = {};
+  float proj_mat[16] = {};
+  float inv_proj_mat[16] = {};
+  float sun_dir_view[3] = {0.5f, 0.7f, 0.5f};
+  float sun_color[3] = {1.0f, 0.98f, 0.94f};
+  float ambient_color[3] = {0.25f, 0.32f, 0.42f};
+  float base_color[3] = {0.14f, 0.52f, 0.88f};
+  float roughness = 0.08f;
+  float transmission = 0.85f;
+  float ior = 1.333f;
+  float particle_radius = 0.015f;
+  float viscosity = 0.0f;
+  int32_t has_material_override = 0;
+  int32_t alpha_is_transmittance = 0;
+  int32_t reversed_z = 0;
+  int32_t smooth_surface = 1;
+};
+
+void *flip_cuda_viewport_vk_map_color(uint64_t handle,
+                                      uint64_t bytes,
+                                      const unsigned char *uuid,
+                                      int w,
+                                      int h,
+                                      int bits,
+                                      uint64_t timeline_handle);
+void flip_cuda_viewport_vk_unmap_color(void *mapped);
+void *flip_cuda_viewport_vk_map_depth(uint64_t handle,
+                                      uint64_t bytes,
+                                      const unsigned char *uuid,
+                                      int w,
+                                      int h);
+void flip_cuda_viewport_vk_unmap_depth(void *mapped);
+void *flip_cuda_viewport_gl_map_image(uint32_t gl_tex_id, int bits, int is_depth);
+void flip_cuda_viewport_gl_unmap_image(void *mapped);
+
+bool flip_cuda_viewport_draw_vk(const FlipCudaResidentFluidHandle &handle,
+                                const FlipCudaViewportCamera &cam,
+                                void *cuda_color,
+                                uint64_t wait_value,
+                                void *cuda_depth);
+bool flip_cuda_viewport_draw_gl(const FlipCudaResidentFluidHandle &handle,
+                                const FlipCudaViewportCamera &cam,
+                                void *gl_color,
+                                void *gl_depth);
+bool flip_cuda_viewport_draw_cpu(const FlipCudaResidentFluidHandle &handle,
+                                 const FlipCudaViewportCamera &cam,
+                                 float *out_rgba);
 
 }  // namespace blender::geometry::cuda

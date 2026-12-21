@@ -110,14 +110,15 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_input<decl::Menu>("Denoiser"_ustr)
       .default_value(CMP_NODE_DENOISE_DENOISER_OPENIMAGEDENOISE)
       .static_items(denoiser_items)
-      .optional_label();
+      .optional_label()
+      .description("Denoising backend used to filter the input image");
 #endif
   b.add_input<decl::Bool>("HDR"_ustr)
       .default_value(true)
 #ifdef WITH_DLSS
       .usage_by_menu("Denoiser"_ustr, CMP_NODE_DENOISE_DENOISER_OPENIMAGEDENOISE)
 #endif
-      ;
+      .description("Process high dynamic range (HDR) image data");
   b.add_input<decl::Menu>("Prefilter"_ustr)
       .default_value(CMP_NODE_DENOISE_PREFILTER_ACCURATE)
       .static_items(prefilter_items)
@@ -146,14 +147,16 @@ static void node_declare(NodeDeclarationBuilder &b)
       .default_value({0.0f, 0.0f, 0.0f, 1.0f})
       .hide_value()
       .structure_type(StructureType::Dynamic)
-      .usage_by_menu("Denoiser"_ustr, CMP_NODE_DENOISE_DENOISER_DLSS);
+      .usage_by_menu("Denoiser"_ustr, CMP_NODE_DENOISE_DENOISER_DLSS)
+      .description("Specular albedo guiding pass for DLSS ray reconstruction");
   b.add_input<decl::Float>("Roughness"_ustr)
       .default_value(0.5f)
       .min(0.0f)
       .max(1.0f)
       .hide_value()
       .structure_type(StructureType::Dynamic)
-      .usage_by_menu("Denoiser"_ustr, CMP_NODE_DENOISE_DENOISER_DLSS);
+      .usage_by_menu("Denoiser"_ustr, CMP_NODE_DENOISE_DENOISER_DLSS)
+      .description("Surface roughness guiding pass for DLSS ray reconstruction");
   b.add_input<decl::Vector>("Motion"_ustr)
       .dimensions(2)
       .default_value({0.0f, 0.0f})
@@ -166,7 +169,8 @@ static void node_declare(NodeDeclarationBuilder &b)
       .default_value({0.0f, 0.0f})
       .hide_value()
       .structure_type(StructureType::Dynamic)
-      .usage_by_menu("Denoiser"_ustr, CMP_NODE_DENOISE_DENOISER_DLSS);
+      .usage_by_menu("Denoiser"_ustr, CMP_NODE_DENOISE_DENOISER_DLSS)
+      .description("2D specular motion vectors in pixels for DLSS ray reconstruction");
 #endif
 }
 

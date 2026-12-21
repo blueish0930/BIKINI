@@ -184,9 +184,11 @@ static void node_declare_store(NodeDeclarationBuilder &b)
   auto &input = b.add_input(data_type, "Value"_ustr);
   input.structure_type(structure_type);
   input.compositor_realization_mode(CompositorInputRealizationMode::None);
+  input.description("Value published under this portal name");
 
   auto &output = b.add_output(data_type, "Value"_ustr);
   output.structure_type(structure_type);
+  output.description("Pass-through of the published portal value");
 }
 
 static void node_declare_get(NodeDeclarationBuilder &b)
@@ -202,9 +204,11 @@ static void node_declare_get(NodeDeclarationBuilder &b)
   input.structure_type(structure_type);
   input.compositor_realization_mode(CompositorInputRealizationMode::None);
   input.hide_value();
+  input.description("Internal input linked from the matching Store Named Portal");
 
   auto &output = b.add_output(data_type, "Value"_ustr);
   output.structure_type(structure_type);
+  output.description("Value read from the matching Store Named Portal");
 }
 
 static void node_init_store(bNodeTree *tree, bNode *node)

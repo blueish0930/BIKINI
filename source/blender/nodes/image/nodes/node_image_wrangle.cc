@@ -767,6 +767,7 @@ static void node_declare(NodeDeclarationBuilder &b)
     }
   }
   b.add_output<decl::Extend>(""_ustr, "__extend__wrangle_out"_ustr)
+      .description("Connect a socket here to add a new output written by the VEX code")
       .custom_draw(socket_items::ui::draw_extend_socket_fn<ImageWrangleOutputItemsAccessor>());
 
   if (node && tree && node->storage) {
@@ -788,7 +789,8 @@ static void node_declare(NodeDeclarationBuilder &b)
           });
     }
   }
-  field_panel.add_input<decl::Extend>(""_ustr, "__extend__wrangle_field"_ustr);
+  field_panel.add_input<decl::Extend>(""_ustr, "__extend__wrangle_field"_ustr)
+      .description("Connect a socket here to add a new Field input readable via @Name");
 }
 
 static void node_init(bNodeTree *tree, bNode *node)

@@ -17,6 +17,19 @@ shared uint s_count;
 
 void main()
 {
+  /* When a previous list owns all nonzero writes, scan only its 4^3
+   * subgroups. Emission or a new grid falls back to full discovery. */
+  uint3 tile_group = gl_WorkGroupID.xyz;
+  if (pyro_blocks[0] != 0xffffffffu) {
+    uint slot = gl_WorkGroupID.y * 32u + gl_WorkGroupID.x / 8u;
+    if (slot >= pyro_blocks[0]) {
+      return;
+    }
+    uint word = pyro_blocks[4u + slot];
+    uint sub = gl_WorkGroupID.x & 7u;
+    tile_group = uint3(word & 1023u, (word >> 10u) & 1023u, word >> 20u) * 2u +
+                 uint3(sub & 1u, (sub >> 1u) & 1u, sub >> 2u);
+  }
   uint lid = gl_LocalInvocationID.z * 16u + gl_LocalInvocationID.y * 4u + gl_LocalInvocationID.x;
   if (lid == 0u) {
     s_min_x = 0xFFFFFFFFu;
@@ -31,7 +44,7 @@ void main()
   memoryBarrierShared();
   barrier();
 
-  int3 texel = int3(gl_GlobalInvocationID.xyz);
+  int3 texel = int3(tile_group * 4u + gl_LocalInvocationID.xyz);
   int3 size = textureSize(density_tx, 0);
   if (all(lessThan(texel, size))) {
     float d = texelFetch(density_tx, texel, 0).x;
@@ -56,6 +69,11 @@ void main()
   memoryBarrierShared();
   barrier();
 
+  if (lid == 0u && write_seeds != 0) {
+    uint3 dims = uint3((size + 3) / 4);
+    uint index = (tile_group.z * dims.y + tile_group.y) * dims.x + tile_group.x;
+    brick_seed[index] = s_count == 0u ? 0u : max(1u, s_max_spd);
+  }
   if (lid == 0u && s_count > 0u) {
     atomicMin(bounds_buf[0], s_min_x);
     atomicMin(bounds_buf[1], s_min_y);

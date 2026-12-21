@@ -190,7 +190,12 @@ void main()
   float ds_user = (t_far - t_near) / float(steps);
   /* Crisp hardware trilinear + fine sub-voxel step <= 0.24/vres + full-step IGN dither. */
   float ds = clamp(min(ds_user, 0.24f * inv_vres), 1.5e-4f, 0.025f);
-  if (ray_diag == 1) {
+  /* At most one voxel per step. The user can request finer integration.
+   * The same extinction integral and full-resolution fields are used. */
+  if (ray_diag == 9) {
+    ds = clamp(min(ds_user, inv_vres), 1.5e-4f, 0.025f);
+  }
+  else if (ray_diag == 1) {
     ds = clamp(ds_user, 1.5e-4f, 0.05f);
   }
   else if (ray_diag == 6 || ray_diag == 7 || ray_diag == 8) {
@@ -296,7 +301,13 @@ void main()
         if (alpha_step > 2e-4f) {
           float4 shad_opt = float4(0.0f);
           float3 scat = float3(0.0f);
-          if (scatter_glow > 1e-4f && shad_sz.x == scat_sz.x && shad_sz.y == scat_sz.y &&
+          if (ray_diag == 9) {
+            shad_opt = max(texture(shadow_tx, p), float4(0.0f));
+            if (scatter_glow > 1e-4f) {
+              scat = max(texture(scatter_tx, p).rgb, float3(0.0f));
+            }
+          }
+          else if (scatter_glow > 1e-4f && shad_sz.x == scat_sz.x && shad_sz.y == scat_sz.y &&
               shad_sz.z == scat_sz.z)
           {
             /* Half-res shadow and scatter share identical volume dimensions: compute C2 tricubic

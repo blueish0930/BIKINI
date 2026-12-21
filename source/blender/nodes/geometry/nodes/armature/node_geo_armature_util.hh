@@ -60,29 +60,29 @@ inline const EnumPropertyItem constraint_space_items[] = {
 };
 
 inline const EnumPropertyItem constraint_axis_items[] = {
-    {int(ac::ConstraintAxis::PosX), "POS_X", 0, N_("+X"), ""},
-    {int(ac::ConstraintAxis::PosY), "POS_Y", 0, N_("+Y"), ""},
-    {int(ac::ConstraintAxis::PosZ), "POS_Z", 0, N_("+Z"), ""},
-    {int(ac::ConstraintAxis::NegX), "NEG_X", 0, N_("-X"), ""},
-    {int(ac::ConstraintAxis::NegY), "NEG_Y", 0, N_("-Y"), ""},
-    {int(ac::ConstraintAxis::NegZ), "NEG_Z", 0, N_("-Z"), ""},
+    {int(ac::ConstraintAxis::PosX), "POS_X", 0, N_("+X"), N_("Positive X axis")},
+    {int(ac::ConstraintAxis::PosY), "POS_Y", 0, N_("+Y"), N_("Positive Y axis")},
+    {int(ac::ConstraintAxis::PosZ), "POS_Z", 0, N_("+Z"), N_("Positive Z axis")},
+    {int(ac::ConstraintAxis::NegX), "NEG_X", 0, N_("-X"), N_("Negative X axis")},
+    {int(ac::ConstraintAxis::NegY), "NEG_Y", 0, N_("-Y"), N_("Negative Y axis")},
+    {int(ac::ConstraintAxis::NegZ), "NEG_Z", 0, N_("-Z"), N_("Negative Z axis")},
     {0, nullptr, 0, nullptr, nullptr},
 };
 
 inline const EnumPropertyItem constraint_axis3_items[] = {
-    {int(ac::ConstraintAxis3::X), "X", 0, N_("X"), ""},
-    {int(ac::ConstraintAxis3::Y), "Y", 0, N_("Y"), ""},
-    {int(ac::ConstraintAxis3::Z), "Z", 0, N_("Z"), ""},
+    {int(ac::ConstraintAxis3::X), "X", 0, N_("X"), N_("X axis")},
+    {int(ac::ConstraintAxis3::Y), "Y", 0, N_("Y"), N_("Y axis")},
+    {int(ac::ConstraintAxis3::Z), "Z", 0, N_("Z"), N_("Z axis")},
     {0, nullptr, 0, nullptr, nullptr},
 };
 
 inline const EnumPropertyItem constraint_euler_order_items[] = {
-    {int(ac::ConstraintEulerOrder::XYZ), "XYZ", 0, N_("XYZ"), ""},
-    {int(ac::ConstraintEulerOrder::XZY), "XZY", 0, N_("XZY"), ""},
-    {int(ac::ConstraintEulerOrder::YXZ), "YXZ", 0, N_("YXZ"), ""},
-    {int(ac::ConstraintEulerOrder::YZX), "YZX", 0, N_("YZX"), ""},
-    {int(ac::ConstraintEulerOrder::ZXY), "ZXY", 0, N_("ZXY"), ""},
-    {int(ac::ConstraintEulerOrder::ZYX), "ZYX", 0, N_("ZYX"), ""},
+    {int(ac::ConstraintEulerOrder::XYZ), "XYZ", 0, N_("XYZ"), N_("XYZ Euler rotation order")},
+    {int(ac::ConstraintEulerOrder::XZY), "XZY", 0, N_("XZY"), N_("XZY Euler rotation order")},
+    {int(ac::ConstraintEulerOrder::YXZ), "YXZ", 0, N_("YXZ"), N_("YXZ Euler rotation order")},
+    {int(ac::ConstraintEulerOrder::YZX), "YZX", 0, N_("YZX"), N_("YZX Euler rotation order")},
+    {int(ac::ConstraintEulerOrder::ZXY), "ZXY", 0, N_("ZXY"), N_("ZXY Euler rotation order")},
+    {int(ac::ConstraintEulerOrder::ZYX), "ZYX", 0, N_("ZYX"), N_("ZYX Euler rotation order")},
     {0, nullptr, 0, nullptr, nullptr},
 };
 
@@ -101,17 +101,20 @@ inline void add_constraint_base_sockets(NodeDeclarationBuilder &b)
       .description("Armature geometry whose bones will be constrained");
   b.add_output<decl::Geometry>("Armature"_ustr)
       .propagate_all_geometry()
-      .align_with_previous();
+      .align_with_previous()
+      .description("Armature geometry with the bone constraint applied");
   b.add_input<decl::Bool>("Selection"_ustr)
       .default_value(true)
       .hide_value()
-      .evaluated_geometry_field();
+      .evaluated_geometry_field()
+      .description("Boolean selection mask of bones to constrain");
   b.add_input<decl::Float>("Influence"_ustr)
       .default_value(1.0f)
       .min(0.0f)
       .max(1.0f)
       .subtype(PROP_FACTOR)
-      .evaluated_geometry_field();
+      .evaluated_geometry_field()
+      .description("Amount of influence the constraint has on the bone transform");
 }
 
 inline void add_constraint_propagate_socket(NodeDeclarationBuilder &b)
@@ -127,8 +130,11 @@ inline void add_owner_space_sockets(NodeDeclarationBuilder &b,
 {
   b.add_input<decl::Menu>("Owner Space"_ustr)
       .static_items(constraint_space_items)
-      .default_value(MenuValue(int(default_space)));
-  b.add_input<decl::Matrix>("Owner Custom Space"_ustr).evaluated_geometry_field();
+      .default_value(MenuValue(int(default_space)))
+      .description("Coordinate space in which the constrained bone transform is evaluated");
+  b.add_input<decl::Matrix>("Owner Custom Space"_ustr)
+      .evaluated_geometry_field()
+      .description("Custom space transform matrix used when Owner Space is set to Custom");
 }
 
 inline void add_target_space_sockets(NodeDeclarationBuilder &b,
@@ -137,8 +143,11 @@ inline void add_target_space_sockets(NodeDeclarationBuilder &b,
 {
   b.add_input<decl::Menu>("Target Space"_ustr)
       .static_items(constraint_space_items)
-      .default_value(MenuValue(int(default_space)));
-  b.add_input<decl::Matrix>("Target Custom Space"_ustr).evaluated_geometry_field();
+      .default_value(MenuValue(int(default_space)))
+      .description("Coordinate space in which the target transform is evaluated");
+  b.add_input<decl::Matrix>("Target Custom Space"_ustr)
+      .evaluated_geometry_field()
+      .description("Custom space transform matrix used when Target Space is set to Custom");
 }
 
 /** \} */

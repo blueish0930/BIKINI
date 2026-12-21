@@ -58,16 +58,19 @@ static const EnumPropertyItem surface_output_mode_items[] = {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.add_input<decl::Bundle>("World"_ustr).bundle_type(flip_bundles::flip_world_bundle_type());
-  b.add_input<decl::Geometry>("Particles"_ustr)
-      .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Volume})
-      .description("Optional direct particle override (if empty, read from World)");
-  b.add_input<decl::Geometry>("Colliders"_ustr)
-      .supported_type({GeometryComponent::Type::Mesh, GeometryComponent::Type::Volume})
-      .description("Optional direct collider override for subtraction (if empty, read from World)");
+  b.use_custom_socket_order();
+
+  b.add_output<decl::Geometry>("Surface"_ustr)
+      .description("Reconstructed liquid surface mesh and/or OpenVDB level-set volume");
+
+  b.add_input<decl::Bundle>("World"_ustr)
+      .bundle_type(flip_bundles::flip_world_bundle_type())
+      .description("FLIP World bundle providing fluid particles, domain, and colliders");
   b.add_input<decl::Menu>("Method"_ustr)
       .static_items(surface_method_items)
-      .default_value(MenuValue(int(geometry::FlipSurfaceMethod::AveragePosition)));
+      .default_value(MenuValue(int(geometry::FlipSurfaceMethod::AveragePosition)))
+      .optional_label()
+      .description("Algorithm used to convert fluid particles into a signed distance field");
   b.add_input<decl::Float>("Voxel Scale"_ustr)
       .default_value(0.75f)
       .min(0.2f)
@@ -78,40 +81,94 @@ static void node_declare(NodeDeclarationBuilder &b)
       .min(0.25f)
       .max(4.0f)
       .description("Particle kernel radius multiplier");
-  b.add_input<decl::Bool>("Smooth Shading"_ustr).default_value(true);
-  b.add_input<decl::Bool>("Filtering"_ustr)
-      .default_value(false)
-      .description("Apply CPU OpenVDB morphological dilate/smooth/erode filtering");
-  b.add_input<decl::Bool>("Subtract Colliders"_ustr)
+  b.add_input<decl::Bool>("Smooth Shading"_ustr)
       .default_value(true)
-      .description("Trim liquid surface penetration against solid colliders");
-  b.add_input<decl::Bool>("Use GPU"_ustr)
-      .default_value(true)
-      .description("Use CUDA GPU sparse SDF & Surface Nets mesh extraction");
+      .description("Enable smooth shading on the reconstructed surface mesh faces");
 
   {
-    auto &panel = b.add_panel("Advanced"_ustr).default_closed(true);
+    auto &filt = b.add_panel("Filtering"_ustr)
+                     .default_closed(true)
+                     .description("Morphological surface filtering, smoothing iterations, and mesh adaptivity");
+    filt.add_input<decl::Bool>("Filtering"_ustr)
+        .default_value(false)
+        .panel_toggle()
+        .description("Apply CPU OpenVDB morphological dilate/smooth/erode filtering");
+    filt.add_input<decl::Int>("Smooth Iterations"_ustr)
+        .default_value(1)
+        .min(0)
+        .max(16)
+        .usage_by_panel_toggle()
+        .description("Number of surface smoothing iterations applied to the reconstructed surface");
+    filt.add_input<decl::Float>("Adaptivity"_ustr)
+        .default_value(0.0f)
+        .min(0.0f)
+        .max(1.0f)
+        .description("Mesh simplification tolerance during OpenVDB Volume-to-Mesh conversion");
+  }
+
+  {
+    auto &col = b.add_panel("Colliders"_ustr)
+                    .default_closed(true)
+                    .description("Trim liquid surface penetration against solid colliders");
+    col.add_input<decl::Bool>("Subtract Colliders"_ustr)
+        .default_value(true)
+        .panel_toggle()
+        .description("Trim liquid surface penetration against solid colliders");
+    col.add_input<decl::Float>("Collision Offset"_ustr)
+        .default_value(0.0f)
+        .min(-0.5f)
+        .max(0.5f)
+        .usage_by_panel_toggle()
+        .description("Distance offset expanding the subtracted collider SDF to prevent surface Z-fighting");
+    col.add_input<decl::Geometry>("Colliders"_ustr)
+        .supported_type({GeometryComponent::Type::Mesh, GeometryComponent::Type::Volume})
+        .usage_by_panel_toggle()
+        .description("Optional direct collider override for subtraction (if empty, read from World)");
+  }
+
+  {
+    auto &attr = b.add_panel("Attributes"_ustr)
+                     .default_closed(true)
+                     .description("Interpolate particle attributes onto the reconstructed surface mesh");
+    attr.add_input<decl::Bool>("Transfer Attributes"_ustr)
+        .default_value(true)
+        .panel_toggle()
+        .description("Interpolate particle attributes onto the reconstructed surface mesh vertices");
+    attr.add_input<decl::String>("Attributes"_ustr)
+        .default_value("velocity vorticity age viscosity")
+        .usage_by_panel_toggle()
+        .description("Space-separated list of particle attribute names to transfer onto the surface");
+  }
+
+  {
+    auto &panel = b.add_panel("Overrides & Output"_ustr)
+                      .default_closed(true)
+                      .description("Direct particle override, resolution overrides, domain clipping, and output format");
+    panel.add_input<decl::Geometry>("Particles"_ustr)
+        .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Volume})
+        .description("Optional direct particle override (if empty, read from World)");
     panel.add_input<decl::Float>("Particle Separation"_ustr)
         .default_value(0.0f)
         .min(0.0f)
         .max(10.0f)
         .step(0.005f)
         .description("0 = inherit Particle Separation from World Domain or estimate from particles");
-    panel.add_input<decl::Float>("Grid Scale"_ustr).default_value(2.0f).min(0.5f).max(8.0f);
+    panel.add_input<decl::Float>("Grid Scale"_ustr)
+        .default_value(2.0f)
+        .min(0.5f)
+        .max(8.0f)
+        .description("Simulation grid cell multiplier used when estimating narrow-band surface scale");
     panel.add_input<decl::Menu>("Output Mode"_ustr)
         .static_items(surface_output_mode_items)
-        .default_value(MenuValue(int(geometry::FlipSurfaceOutputMode::SurfaceMesh)));
-    panel.add_input<decl::Int>("Smooth Iterations"_ustr).default_value(1).min(0).max(16);
-    panel.add_input<decl::Float>("Adaptivity"_ustr).default_value(0.0f).min(0.0f).max(1.0f);
-    panel.add_input<decl::Float>("Collision Offset"_ustr).default_value(0.0f).min(-0.5f).max(0.5f);
-    panel.add_input<decl::Bool>("Clip to Domain"_ustr).default_value(false);
-    panel.add_input<decl::Bool>("Union Narrow Band"_ustr).default_value(false);
-    panel.add_input<decl::Bool>("Transfer Attributes"_ustr).default_value(true);
-    panel.add_input<decl::String>("Attributes"_ustr)
-        .default_value("velocity vorticity age viscosity");
+        .default_value(MenuValue(int(geometry::FlipSurfaceOutputMode::SurfaceMesh)))
+        .description("Whether to output a polygon mesh, an OpenVDB level-set volume, or both");
+    panel.add_input<decl::Bool>("Clip to Domain"_ustr)
+        .default_value(false)
+        .description("Clip the reconstructed surface to the simulation domain boundaries");
+    panel.add_input<decl::Bool>("Union Narrow Band"_ustr)
+        .default_value(false)
+        .description("Combine the solver narrow-band surface volume with particle reconstruction");
   }
-
-  b.add_output<decl::Geometry>("Surface"_ustr);
 }
 
 static void node_geo_exec(GeoNodeExecParams params)
@@ -131,7 +188,7 @@ static void node_geo_exec(GeoNodeExecParams params)
   const bool smooth_shading = params.extract_input<bool>("Smooth Shading"_ustr);
   const bool filtering = params.extract_input<bool>("Filtering"_ustr);
   const bool subtract_colliders = params.extract_input<bool>("Subtract Colliders"_ustr);
-  const bool use_gpu = params.extract_input<bool>("Use GPU"_ustr);
+  const bool use_gpu = true;
 
   const float sep_input = std::max(params.extract_input<float>("Particle Separation"_ustr), 0.0f);
   const float grid_scale_in = std::max(params.extract_input<float>("Grid Scale"_ustr), 0.5f);
@@ -166,7 +223,9 @@ static void node_geo_exec(GeoNodeExecParams params)
       effective_sep = world_ext.domain.particle_separation;
       effective_grid_scale = world_ext.domain.grid_scale;
     }
-    else if (const PointCloud *pc = fluid_input.get_pointcloud()) {
+    else if (const PointCloud *pc = fluid_input.get_pointcloud();
+             pc != nullptr && pc->totpoint > 0)
+    {
       effective_sep = flip_world::estimate_mean_nn_separation(*pc);
     }
     else if (resident_handle != nullptr) {

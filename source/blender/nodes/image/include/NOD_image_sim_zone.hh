@@ -144,12 +144,6 @@ inline uint64_t zone_mg_cache_key(const uint session_uid, const int32_t output_n
   return (key == 0) ? 1ULL : key;
 }
 
-/** Return earliest frame that needs to be cooked before `target_frame` for scrub fill. */
-int sim_resume_frame(const bNodeTree &ntree,
-                     const Scene &scene,
-                     int target_frame,
-                     int2 expected_resolution = int2(0));
-
 /** True if this zone already solved `frame` (> start_frame) and should hold its cached output. */
 bool should_hold_solved_frame(uint session_uid,
                               int32_t output_node_id,

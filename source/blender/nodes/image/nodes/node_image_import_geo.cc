@@ -75,12 +75,6 @@ namespace blender::nodes::node_image_import_geo_cc {
 using namespace blender::compositor;
 using namespace blender::nodes::image_points;
 
-enum class ImportGeoSource : int {
-  NodeGroup = 0,
-  Object = 1,
-  Collection = 2,
-};
-
 static const EnumPropertyItem source_items[] = {
     {int(ImportGeoSource::NodeGroup),
      "NODE_GROUP",
@@ -234,8 +228,10 @@ static void declare_synced_group_socket(PanelDeclarationBuilder &panel,
       break;
   }
 
-  if (decl_base && !sock.description().is_empty()) {
-    decl_base->description(sock.description());
+  if (decl_base) {
+    decl_base->description(!sock.description().is_empty() ?
+                               sock.description() :
+                               "Input parameter of the referenced Geometry Node Group");
   }
 }
 
@@ -287,9 +283,9 @@ static void declare_synced_group_panel_items(PanelDeclarationBuilder &dst_panel,
       auto &child_panel = dst_panel.add_panel(UString(sub_name), panel_id)
                               .default_closed((sub.flag & NODE_INTERFACE_PANEL_DEFAULT_CLOSED) !=
                                               0);
-      if (!sub.description().is_empty()) {
-        child_panel.description(sub.description());
-      }
+      child_panel.description(!sub.description().is_empty() ?
+                                  sub.description() :
+                                  "Input panel of the referenced Geometry Node Group");
       declare_synced_group_panel_items(child_panel, sub, next_panel_id);
     }
   }

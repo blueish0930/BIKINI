@@ -23,6 +23,8 @@ namespace blender::workbench {
 void VolumePass::sync(SceneResources &resources)
 {
   active_ = false;
+  brick_volumes_.clear();
+  flip_fluids_.clear();
   ps_.init();
   /* Workaround limitation of PassSortable. Use dummy pass that will be sorted first in all
    * circumstances. */
@@ -44,6 +46,14 @@ void VolumePass::object_sync_volume(Manager &manager,
                                     float3 color)
 {
   Object *ob = ob_ref.object;
+  {
+    draw::PyroBrickViewportEntry brick_entry;
+    if (draw::pyro_brick_try_extract(ob, brick_entry)) {
+      brick_volumes_.append(std::move(brick_entry));
+      active_ = true;
+      return;
+    }
+  }
   /* Create 3D textures. */
   Volume &volume = DRW_object_get_data_for_drawing<Volume>(*ob);
   BKE_volume_load(&volume, G.main);
@@ -91,7 +101,9 @@ void VolumePass::object_sync_volume(Manager &manager,
 
     int3 resolution;
     GPU_texture_get_mipmap_size(grid->texture, 0, resolution);
-    float3 slice_count = float3(resolution) * 5.0f;
+    /* Cap slice count so high-resolution 3D volumes render at interactive viewport rates
+     * while draw_volume_ps preserves optical density via 1/slice_count step normalization. */
+    float3 slice_count = math::min(float3(resolution) * 1.25f, float3(96.0f));
 
     draw_volume_ps(
         manager, resources, sub_ps, ob_ref, scene_state.sample, slice_count, world_size);
@@ -213,6 +225,26 @@ void VolumePass::draw(Manager &manager, View &view, SceneResources &resources)
   fb_.ensure(GPU_ATTACHMENT_NONE, GPU_ATTACHMENT_TEXTURE(resources.color_tx));
   fb_.bind();
   manager.submit(ps_, view);
+
+  if (!flip_fluids_.is_empty()) {
+    draw::flip_fluid_viewport_composite(flip_fluids_,
+                                        view,
+                                        resources.color_tx,
+                                        resources.depth_tx,
+                                        DRW_context_get()->scene,
+                                        false,
+                                        false);
+  }
+
+  if (!brick_volumes_.is_empty()) {
+    draw::pyro_brick_viewport_composite(brick_volumes_,
+                                        view,
+                                        resources.color_tx,
+                                        resources.depth_tx,
+                                        DRW_context_get()->scene,
+                                        false,
+                                        false);
+  }
 }
 
 void VolumePass::draw_slice_ps(Manager &manager,

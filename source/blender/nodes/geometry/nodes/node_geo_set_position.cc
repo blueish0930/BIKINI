@@ -5,6 +5,7 @@
 #include "DNA_pointcloud_types.h"
 
 #include "BKE_armature_geometry.hh"
+#include "BKE_surface_geometry.hh"
 #include "BKE_curves.hh"
 #include "BKE_grease_pencil.hh"
 #include "BKE_instances.hh"
@@ -197,6 +198,13 @@ static void node_geo_exec(GeoNodeExecParams params)
     MutableSpan<float4x4> transforms = armature->world_transforms_for_write();
     evaluator.get_evaluated_selection_as_mask().foreach_index(
         [&](const int i) { transforms[i].location() = positions[i]; });
+  }
+  if (bke::SurfaceGeometry *surface = geometry.get_surface_for_write()) {
+    set_points_position(surface->attributes_for_write(),
+                        bke::GeometryFieldContext(*surface, bke::AttrDomain::Point),
+                        selection_field,
+                        final_position_field);
+    surface->tag_positions_changed();
   }
 
   params.set_output("Geometry"_ustr, std::move(geometry));

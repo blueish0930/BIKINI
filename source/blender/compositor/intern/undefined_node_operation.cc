@@ -5,12 +5,15 @@
 #include <algorithm>
 #include <climits>
 #include <cstring>
+#include <map>
 #include <memory>
+#include <tuple>
 #include <string>
 
 #include "DNA_node_types.h"
 #include "DNA_scene_types.h"
 
+#include "BKE_lib_id.hh"
 #include "BKE_node.hh"
 #include "BKE_node_runtime.hh"
 
@@ -40,7 +43,7 @@ static uint g_image_process_paint_force_tree_session_uid = 0;
 static int g_image_process_paint_force_node_identifier = 0;
 static thread_local uint g_image_process_cache_bake_tree_session_uid = 0;
 static thread_local int g_image_process_cache_bake_node_identifier = 0;
-static uint g_image_process_cook_tree_session_uid = 0;
+static thread_local uint g_image_process_cook_tree_session_uid = 0;
 /** Non-empty: only these terminal node identifiers are scheduled as cook roots. */
 static Vector<int> g_image_process_terminal_filter;
 
@@ -161,6 +164,33 @@ bool image_process_should_skip_input(const Context &context,
 {
   return g_image_process_input_skip_fn != nullptr &&
          g_image_process_input_skip_fn(context, node, input);
+}
+
+static ImageProcessStaticCacheLoadFn g_image_process_static_cache_load_fn = nullptr;
+static ImageProcessStaticCacheStoreFn g_image_process_static_cache_store_fn = nullptr;
+
+void image_process_set_static_cache_fns(const ImageProcessStaticCacheLoadFn load_fn,
+                                        const ImageProcessStaticCacheStoreFn store_fn)
+{
+  g_image_process_static_cache_load_fn = load_fn;
+  g_image_process_static_cache_store_fn = store_fn;
+}
+
+bool image_process_try_load_static_cache(const Context &context,
+                                         const bNode &node,
+                                         NodeOperation &operation)
+{
+  return g_image_process_static_cache_load_fn != nullptr &&
+         g_image_process_static_cache_load_fn(context, node, operation);
+}
+
+void image_process_store_static_cache(const Context &context,
+                                      const bNode &node,
+                                      NodeOperation &operation)
+{
+  if (g_image_process_static_cache_store_fn != nullptr) {
+    g_image_process_static_cache_store_fn(context, node, operation);
+  }
 }
 
 /* A node operation that allocates all of its outputs as invalid. */
@@ -286,6 +316,35 @@ static Map<ImageSimZoneKey, ImageSimZoneCache> &image_sim_zone_caches()
   return cache;
 }
 
+/* Intern the path one edge at a time. The parent already identifies every ancestor.
+ * Allocate from the ID namespace so a path cannot alias a real tree or another path
+ * through truncation of a hash. Evaluation and cache invalidation are serialized. */
+using GroupPathKey = std::tuple<uint, int32_t, uint>;
+static std::map<GroupPathKey, uint> group_paths;
+
+uint image_process_group_instance_uid(const uint parent_uid,
+                                      const int32_t node_id,
+                                      const uint group_uid)
+{
+  auto [it, inserted] = group_paths.try_emplace(GroupPathKey{parent_uid, node_id, group_uid}, 0);
+  if (inserted) {
+    ID token{};
+    BKE_lib_libblock_session_uid_ensure(&token);
+    it->second = token.session_uid;
+  }
+  return it->second;
+}
+
+void image_process_foreach_instance_uid(const uint tree_uid, FunctionRef<void(uint)> fn)
+{
+  fn(tree_uid);
+  for (const auto &[path, uid] : group_paths) {
+    if (std::get<2>(path) == tree_uid) {
+      fn(uid);
+    }
+  }
+}
+
 void image_process_set_cook_tree_session_uid(const uint session_uid)
 {
   g_image_process_cook_tree_session_uid = session_uid;
@@ -324,7 +383,7 @@ static void sim_clear_cache(ImageSimZoneCache &sim)
   sim.input_frame = INT_MIN;
 }
 
-void image_process_reset_sim_zone(const uint session_uid, const int32_t output_node_id)
+static void reset_sim_instance(const uint session_uid, const int32_t output_node_id)
 {
   const ImageSimZoneKey key{session_uid, output_node_id};
   if (ImageSimZoneCache *sim = image_sim_zone_caches().lookup_ptr(key)) {
@@ -333,8 +392,15 @@ void image_process_reset_sim_zone(const uint session_uid, const int32_t output_n
   }
 }
 
+void image_process_reset_sim_zone(const uint session_uid, const int32_t output_node_id)
+{
+  image_process_foreach_instance_uid(
+      session_uid, [&](const uint uid) { reset_sim_instance(uid, output_node_id); });
+}
+
 void image_process_clear_zone_caches()
 {
+  group_paths.clear();
   /* Explicitly clear payloads so Result/GPU textures free while the GPU context is alive.
    * Static Map atexit after #GPU_exit previously crashed in VKDiscardPool::discard_image. */
 
@@ -689,6 +755,10 @@ static const bNodeTree *node_owner_tree_if_valid(const bNode &node)
 
 static uint node_tree_session_uid_or_cook(const bNode &node)
 {
+  /* Shared GTE groups have distinct simulation histories in each calling tree. */
+  if (const uint root_uid = image_process_cook_tree_session_uid()) {
+    return root_uid;
+  }
   if (const bNodeTree *tree = node_owner_tree_if_valid(node)) {
     return tree->id.session_uid;
   }

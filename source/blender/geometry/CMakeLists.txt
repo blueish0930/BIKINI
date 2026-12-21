@@ -18,6 +18,15 @@ set(INC_SYS
 
 set(SRC
   GEO_bijective_uv_solver.hh
+  GEO_nurbs_surface.hh
+  nurbs/nurbs_brep_solid.cc
+  nurbs/nurbs_builders.cc
+  nurbs/nurbs_continuity_morph.cc
+  nurbs/nurbs_curve_ops.cc
+  nurbs/nurbs_intersect_trim.cc
+  nurbs/nurbs_knot_degree.cc
+  nurbs/nurbs_primitives.cc
+  nurbs/nurbs_tessellate_io.cc
   intern/add_curves_on_mesh.cc
   intern/armature_constraints.cc
   intern/armature_motionclip.cc
@@ -77,6 +86,7 @@ set(SRC
   intern/mix_geometries.cc
   intern/point_merge.cc
   intern/points_to_volume.cc
+  intern/pyro_brick_solver.cc
   intern/pyro_solver.cc
   intern/randomize.cc
   intern/realize_instances.cc
@@ -115,6 +125,7 @@ set(SRC
   intern/flip_cuda.hh
   intern/flip_solver_private.hh
   intern/flip_sparse_grid.hh
+  GEO_pyro_bricks.hh
   GEO_pyro_solver.hh
   intern/pyro_cuda.hh
   intern/pyro_sparse_grid.hh
@@ -250,6 +261,7 @@ if(WIN32 AND CUDA_NVCC_EXECUTABLE)
       "${CMAKE_CURRENT_LIST_FILE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/intern/flip_solver_cuda.cu"
       "${CMAKE_CURRENT_SOURCE_DIR}/intern/flip_solver_cuda_kernels.cuh"
+      "${CMAKE_CURRENT_SOURCE_DIR}/intern/fluid_brick_pool.cuh"
       "${CMAKE_CURRENT_SOURCE_DIR}/intern/flip_cuda.hh"
       "${CMAKE_CURRENT_SOURCE_DIR}/intern/flip_sparse_grid.hh"
       "${CMAKE_CURRENT_SOURCE_DIR}/GEO_flip_solver.hh"
@@ -269,6 +281,7 @@ if(WIN32 AND CUDA_NVCC_EXECUTABLE)
       "${CMAKE_CURRENT_LIST_FILE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/intern/pyro_solver_cuda.cu"
       "${CMAKE_CURRENT_SOURCE_DIR}/intern/pyro_solver_cuda_kernels.cuh"
+      "${CMAKE_CURRENT_SOURCE_DIR}/intern/fluid_brick_pool.cuh"
       "${CMAKE_CURRENT_SOURCE_DIR}/intern/pyro_cuda.hh"
       "${CMAKE_CURRENT_SOURCE_DIR}/intern/pyro_sparse_grid.hh"
       "${CMAKE_CURRENT_SOURCE_DIR}/GEO_pyro_solver.hh"

@@ -12,6 +12,7 @@
 #include "NOD_task.hh"
 #include "NOD_geometry_nodes_flip_bundles.hh"
 #include "NOD_geometry_nodes_pyro_bundles.hh"
+#include "NOD_geometry_nodes_rbd_bundles.hh"
 #include "NOD_register.hh"
 #include "NOD_socket.hh"
 
@@ -228,6 +229,7 @@ void register_nodes()
   register_standard_node_socket_types();
   nodes::flip_bundles::register_flip_bundle_types();
   nodes::pyro_bundles::register_pyro_bundle_types();
+  nodes::rbd_bundles::register_rbd_bundle_types();
 
   register_node_tree_type_geo();
   register_node_tree_type_cmp();

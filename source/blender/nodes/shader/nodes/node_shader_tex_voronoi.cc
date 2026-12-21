@@ -47,15 +47,18 @@ static void sh_node_tex_voronoi_declare(NodeDeclarationBuilder &b)
   const int dimensions_out = b.node_or_null() ? node_storage(*b.node_or_null()).dimensions : 3;
   b.add_output<decl::Float>("Distance"_ustr)
       .no_muted_links()
-      .available(feature_out != SHD_VORONOI_N_SPHERE_RADIUS);
+      .available(feature_out != SHD_VORONOI_N_SPHERE_RADIUS)
+      .description("Distance to the nearest Voronoi feature point or edge");
   b.add_output<decl::Color>("Color"_ustr)
       .no_muted_links()
       .available(feature_out != SHD_VORONOI_DISTANCE_TO_EDGE &&
-                 feature_out != SHD_VORONOI_N_SPHERE_RADIUS);
+                 feature_out != SHD_VORONOI_N_SPHERE_RADIUS)
+      .description("Random color of the Voronoi cell");
   b.add_output<decl::Vector>("Position"_ustr)
       .no_muted_links()
       .available(feature_out != SHD_VORONOI_DISTANCE_TO_EDGE &&
-                 feature_out != SHD_VORONOI_N_SPHERE_RADIUS && dimensions_out != 1);
+                 feature_out != SHD_VORONOI_N_SPHERE_RADIUS && dimensions_out != 1)
+      .description("Position of the Voronoi feature point");
   b.add_output<decl::Float>("W"_ustr)
       .no_muted_links()
       .available(feature_out != SHD_VORONOI_DISTANCE_TO_EDGE &&
@@ -63,12 +66,15 @@ static void sh_node_tex_voronoi_declare(NodeDeclarationBuilder &b)
       .make_available([](bNode &node) {
         /* Default to 1 instead of 4, because it is much faster. */
         node_storage(node).dimensions = 1;
-      });
+      })
+      .description("W coordinate of the Voronoi feature point");
   b.add_output<decl::Float>("Radius"_ustr)
       .no_muted_links()
       .available(feature_out == SHD_VORONOI_N_SPHERE_RADIUS)
       .make_available(
-          [](bNode &node) { node_storage(node).feature = SHD_VORONOI_N_SPHERE_RADIUS; });
+          [](bNode &node) { node_storage(node).feature = SHD_VORONOI_N_SPHERE_RADIUS; })
+      .description(
+          "Radius of the largest sphere centered at the feature point that fits inside the cell");
 
   b.add_default_layout();
 
@@ -143,7 +149,9 @@ static void sh_node_tex_voronoi_declare(NodeDeclarationBuilder &b)
       .default_value(1.0f)
       .subtype(PROP_FACTOR);
 
-  auto &tiling_panel = b.add_panel("Tiling"_ustr).default_closed(true);
+  auto &tiling_panel = b.add_panel("Tiling"_ustr)
+                             .default_closed(true)
+                             .description("Options for seamlessly tiling Voronoi cells");
   tiling_panel.add_input<decl::Bool>("Tiling"_ustr)
       .default_value(false)
       .panel_toggle()

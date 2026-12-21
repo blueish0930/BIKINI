@@ -17,6 +17,7 @@
 
 #include "BKE_attribute.hh"
 #include "BKE_attribute_math.hh"
+#include "BKE_pointcloud.hh"
 
 CCL_NAMESPACE_BEGIN
 
@@ -269,6 +270,42 @@ static void export_pointcloud(Scene *scene,
 {
   const blender::Span<blender::float3> b_positions = b_pointcloud.positions();
   const blender::bke::AttributeAccessor b_attributes = b_pointcloud.attributes();
+
+  /* Lazily materialize GPU-resident FLIP particles when rendering in Cycles. */
+  if (b_positions.is_empty() && b_pointcloud.runtime && b_pointcloud.runtime->gpu_display_source) {
+    blender::bke::PointCloudGpuMaterialized mat;
+    if (b_pointcloud.runtime->gpu_display_source->materialize_particles(mat) &&
+        !mat.positions.empty())
+    {
+      const size_t n = mat.positions.size();
+      pointcloud->resize(n);
+      packed_float3 *P = pointcloud->get_position_for_write();
+      float *R = pointcloud->get_radius_for_write();
+      int *S = pointcloud->get_shader().data();
+      const bool has_r = (mat.radii.size() == n);
+      for (size_t i = 0; i < n; ++i) {
+        P[i] = make_float3(mat.positions[i].x, mat.positions[i].y, mat.positions[i].z);
+        R[i] = has_r ? mat.radii[i] : mat.default_radius;
+        S[i] = 0;
+      }
+      pointcloud->tag_position_modified();
+      pointcloud->tag_radius_modified();
+      if (need_motion && mat.velocities.size() == n) {
+        attr_create_motion_from_velocity(
+            pointcloud,
+            blender::Span<blender::float3>(mat.velocities.data(), int64_t(n)),
+            motion_scale);
+      }
+      if (pointcloud->need_attribute(scene, ATTR_STD_POINT_RANDOM)) {
+        Attribute *attr_random = pointcloud->attributes.add(ATTR_STD_POINT_RANDOM);
+        float *data = attr_random->data_for_write<float>();
+        for (size_t i = 0; i < n; ++i) {
+          data[i] = hash_uint2_to_float(uint(i), 0);
+        }
+      }
+      return;
+    }
+  }
 
   pointcloud->resize(b_positions.size());
 

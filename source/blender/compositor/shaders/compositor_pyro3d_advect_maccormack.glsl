@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 #include "infos/compositor_pyro3d_infos.hh"
+#include "gpu_shader_pyro_blocks_lib.glsl"
 
 #ifdef PYRO_VEL_F32
 COMPUTE_SHADER_CREATE_INFO(compositor_pyro3d_advect_maccormack_f32)
@@ -87,6 +88,7 @@ float3 sample_vel_mac(float3 p, int bmode, int wmask, int gv, int3 size)
 }
 
 float3 trace_rk2(float3 p,
+                 float3 center_vel,
                  float3 vel_scale,
                  float h_dt,
                  int n_sub,
@@ -96,7 +98,7 @@ float3 trace_rk2(float3 p,
                  int3 size)
 {
   for (int i = 0; i < n_sub; i++) {
-    float3 va = sample_vel_mac(p, bmode, wmask, gv, size) * vel_scale;
+    float3 va = (i == 0 ? center_vel : sample_vel_mac(p, bmode, wmask, gv, size)) * vel_scale;
     float3 p_mid = p - 0.5f * h_dt * va;
     float3 v_mid = sample_vel_mac(p_mid, bmode, wmask, gv, size) * vel_scale;
     p = clamp_domain_p(p - h_dt * v_mid, bmode, wmask, gv, size);
@@ -152,6 +154,14 @@ float limit_mac_comp(float3 p_end,
 void main()
 {
   int3 texel = int3(gl_GlobalInvocationID.xyz);
+  if (pyro_blocks[0] != 0xffffffffu) {
+    int mode_brick = 0;
+    uint brick = gl_WorkGroupID.y * 32u + gl_WorkGroupID.x / (mode_brick == 1 ? 2u : 4u);
+    if (brick >= pyro_blocks[0]) {
+      return;
+    }
+    texel = pyro_brick_coord(mode_brick, pyro_blocks[4u + brick]);
+  }
   int3 size = imageSize(out_img);
   if (any(greaterThanEqual(texel, size))) {
     return;
@@ -169,17 +179,24 @@ void main()
   float dt = vel_scale_dt.w;
   float3 inv_sz = 1.0f / float3(size);
   float3 p_center = (float3(texel) + 0.5f) * inv_sz;
-  float3 v0 = max(abs(texelFetch(velocity_tx, texel, 0).xyz),
-                  abs(sample_vel_mac(p_center, boundary_mode, wall_mask, ground_voxels, size)));
+  float3 center_vel = sample_vel_mac(p_center, boundary_mode, wall_mask, ground_voxels, size);
+  float3 v0 = max(abs(texelFetch(velocity_tx, texel, 0).xyz), abs(center_vel));
 
   float voxel_disp = length(v0 * abs(dt)) / max(inv_vres, 1e-5f);
+  /* Damp the correction on fast jets where the reverse characteristic is
+   * poorly resolved. Retain the limited second-order term in the rolls. */
+  float correction_weight = 1.0f - smoothstep(2.0f, 7.0f, voxel_disp);
+  if (correction_weight <= 0.0f) {
+    imageStore(out_img, texel, float4(phi_hat * dissipation, 0.0f));
+    return;
+  }
   int n_sub = clamp(int(ceil(voxel_disp / 2.2f)), 1, 8);
   float h_dt = dt / float(n_sub);
   float3 p_center_end = trace_rk2(
-      p_center, vel_scale, h_dt, n_sub, boundary_mode, wall_mask, ground_voxels, size);
+      p_center, center_vel, vel_scale, h_dt, n_sub, boundary_mode, wall_mask, ground_voxels, size);
   /* Fused reverse RK2 trace (-dt) into phi_hat_tx eliminates the phi_back texture & pass. */
   float3 p_center_back = trace_rk2(
-      p_center, vel_scale, -h_dt, n_sub, boundary_mode, wall_mask, ground_voxels, size);
+      p_center, center_vel, vel_scale, -h_dt, n_sub, boundary_mode, wall_mask, ground_voxels, size);
   float3 half_v = 0.5f * inv_sz;
   float3 pb_clamped = clamp(p_center_back, half_v, float3(1.0f) - half_v);
   if (ground_voxels > 0) {
@@ -188,6 +205,36 @@ void main()
   float3 phi_back = out_open(p_center_back, boundary_mode, wall_mask) ?
                         float3(0.0f) :
                         texture(phi_hat_tx, pb_clamped).xyz;
+
+  /* Away from boundaries the three MAC offsets cancel on the way back to
+   * texture space. Gather the shared eight-texel neighborhood once. Check
+   * the rounded coordinates as well to preserve the limiter on grid lines. */
+  float3 corner = (p_center_end - half_v) + half_v;
+  int3 cell = int3(floor(p_center_end * float3(size) - 0.5f));
+  int3 face_cell = int3(floor(corner * float3(size) - 0.5f));
+  if (all(equal(cell, face_cell)) && all(greaterThan(cell, int3(0, ground_voxels, 0))) &&
+      all(lessThan(cell, size - 1)) && all(greaterThan(texel, int3(0, ground_voxels, 0))))
+  {
+    int3 i0 = cell;
+    int3 i1 = cell + 1;
+    float3 c000 = texelFetch(phi_src_tx, int3(i0.x, i0.y, i0.z), 0).xyz;
+    float3 c100 = texelFetch(phi_src_tx, int3(i1.x, i0.y, i0.z), 0).xyz;
+    float3 c010 = texelFetch(phi_src_tx, int3(i0.x, i1.y, i0.z), 0).xyz;
+    float3 c110 = texelFetch(phi_src_tx, int3(i1.x, i1.y, i0.z), 0).xyz;
+    float3 c001 = texelFetch(phi_src_tx, int3(i0.x, i0.y, i1.z), 0).xyz;
+    float3 c101 = texelFetch(phi_src_tx, int3(i1.x, i0.y, i1.z), 0).xyz;
+    float3 c011 = texelFetch(phi_src_tx, int3(i0.x, i1.y, i1.z), 0).xyz;
+    float3 c111 = texelFetch(phi_src_tx, int3(i1.x, i1.y, i1.z), 0).xyz;
+
+    float3 bmin = min(min(min(c000, c100), min(c010, c110)),
+                     min(min(c001, c101), min(c011, c111)));
+    float3 bmax = max(max(max(c000, c100), max(c010, c110)),
+                     max(max(c001, c101), max(c011, c111)));
+
+    float3 corrected = phi_hat + 0.5f * correction_weight * (phi_src - phi_back);
+    imageStore(out_img, texel, float4(clamp(corrected, bmin, bmax) * dissipation, 0.0f));
+    return;
+  }
 
   float vx_out = 0.0f;
   if (!(texel.x == 0 && boundary_mode != 0 && (wall_mask & 1) != 0)) {
@@ -248,5 +295,5 @@ void main()
                             dissipation);
   }
 
-  imageStore(out_img, texel, float4(vx_out, vy_out, vz_out, 0.0f));
+  imageStore(out_img, texel, float4(mix(phi_hat * dissipation, float3(vx_out, vy_out, vz_out), correction_weight), 0.0f));
 }

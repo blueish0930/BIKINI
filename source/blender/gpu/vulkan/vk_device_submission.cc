@@ -41,6 +41,7 @@ struct VKRenderGraphSubmitTask {
   VkSemaphore wait_semaphore;
   VkSemaphore signal_semaphore;
   VkFence signal_fence;
+  uint64_t external_timeline;
   VKRenderGraphWait *wait_for_submission;
 };
 
@@ -66,7 +67,8 @@ TimelineValue VKDevice::render_graph_submit(render_graph::VKRenderGraph *render_
                                             VkPipelineStageFlags wait_dst_stage_mask,
                                             VkSemaphore wait_semaphore,
                                             VkSemaphore signal_semaphore,
-                                            VkFence signal_fence)
+                                            VkFence signal_fence,
+                                            uint64_t external_timeline)
 {
   /* Syncing input flags. */
   /* When we wait for completion/submission we must submit to device. */
@@ -86,6 +88,8 @@ TimelineValue VKDevice::render_graph_submit(render_graph::VKRenderGraph *render_
   submit_task->wait_semaphore = wait_semaphore;
   submit_task->signal_semaphore = signal_semaphore;
   submit_task->signal_fence = signal_fence;
+  /* The optional external semaphore is binary (0) or a timeline. */
+  submit_task->external_timeline = external_timeline;
   submit_task->wait_for_submission = nullptr;
 
   VKRenderGraphWait wait_condition{};
@@ -248,12 +252,12 @@ void VKDevice::submission_runner(VKDevice *device)
       uint32_t wait_semaphore_len = submit_task->wait_semaphore == VK_NULL_HANDLE ? 1 : 2;
       VkSemaphore wait_semaphores[2] = {device->vk_timeline_semaphore_,
                                         submit_task->wait_semaphore};
-      uint64_t wait_semaphore_values[2] = {submit_task->timeline - 1, 0};
+      uint64_t wait_semaphore_values[2] = {submit_task->timeline - 1, submit_task->external_timeline};
 
       uint32_t signal_semaphore_len = submit_task->signal_semaphore == VK_NULL_HANDLE ? 1 : 2;
       VkSemaphore signal_semaphores[2] = {device->vk_timeline_semaphore_,
                                           submit_task->signal_semaphore};
-      uint64_t signal_semaphore_values[2] = {submit_task->timeline, 0};
+      uint64_t signal_semaphore_values[2] = {submit_task->timeline, submit_task->external_timeline};
       VkPipelineStageFlags pipeline_stage_flags[2] = {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                                                       submit_task->wait_dst_stage_mask};
 

@@ -26,6 +26,7 @@
 #include "GHOST_Types.hh"
 
 #include "GPU_context.hh"
+#include "GPU_compute_batch.hh"
 
 #include "GPU_batch.hh"
 #include "GPU_pass.hh"
@@ -796,3 +797,20 @@ void GPUSecondaryContext::activate()
 
 }  // namespace gpu
 }  // namespace blender
+
+namespace blender::gpu {
+thread_local ComputeBatch *ComputeBatch::active = nullptr;
+#ifdef WITH_VULKAN_BACKEND
+std::unique_ptr<ComputeBatch> vk_compute_batch_create(bool profile);
+#endif
+
+std::unique_ptr<ComputeBatch> ComputeBatch::create([[maybe_unused]] bool profile)
+{
+#ifdef WITH_VULKAN_BACKEND
+  if (GPU_backend_get_type() == GPU_BACKEND_VULKAN) {
+    return vk_compute_batch_create(profile);
+  }
+#endif
+  return nullptr;
+}
+}  // namespace blender::gpu

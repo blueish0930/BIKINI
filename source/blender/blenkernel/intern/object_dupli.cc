@@ -954,6 +954,13 @@ static void make_duplis_geometry_set_impl(const DupliContext *ctx,
       make_dupli(ctx, ctx->object, &grease_pencil->id, parent_transform, component_index++);
     }
   }
+  if (const bke::SurfaceComponent *surface_component =
+          geometry_set.get_component<bke::SurfaceComponent>())
+  {
+    if (const Mesh *render_mesh = surface_component->get_mesh_for_render()) {
+      make_dupli(ctx, ctx->object, &render_mesh->id, parent_transform, component_index++);
+    }
+  }
   if (ctx->preview_base_geometry) {
     if (const bke::ArmatureGeometry *armature = geometry_set.get_armature()) {
       if (DupliObject *dupli = make_dupli(

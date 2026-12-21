@@ -14,6 +14,7 @@
 #include "GEO_realize_instances.hh"
 
 #include "BKE_armature_geometry.hh"
+#include "BKE_surface_geometry.hh"
 #include "BKE_attribute.hh"
 #include "BKE_instances.hh"
 
@@ -291,6 +292,24 @@ static void join_armatures(const Span<const GeometryComponent *> src_components,
                       Span<StringRef>{"parent_index"});
 }
 
+static void join_surfaces(const Span<const GeometryComponent *> src_components, GeometrySet &result)
+{
+  Vector<const bke::SurfaceGeometry *> src_surfaces;
+  for (const GeometryComponent *component : src_components) {
+    const auto &srf_comp = static_cast<const bke::SurfaceComponent &>(*component);
+    if (const bke::SurfaceGeometry *srf = srf_comp.get()) {
+      if (!srf->is_empty()) {
+        src_surfaces.append(srf);
+      }
+    }
+  }
+  if (src_surfaces.is_empty()) {
+    return;
+  }
+  auto joined = std::make_unique<bke::SurfaceGeometry>(bke::SurfaceGeometry::join(src_surfaces));
+  result.replace_surface(joined.release());
+}
+
 static void join_component_type(const bke::GeometryComponent::Type component_type,
                                 const Span<GeometrySet> src_geometry_sets,
                                 const bke::AttributeFilter &attribute_filter,
@@ -322,6 +341,9 @@ static void join_component_type(const bke::GeometryComponent::Type component_typ
       return;
     case bke::GeometryComponent::Type::Armature:
       join_armatures(components, result);
+      return;
+    case bke::GeometryComponent::Type::Surface:
+      join_surfaces(components, result);
       return;
     default:
       break;
@@ -368,6 +390,7 @@ GeometrySet join_geometries(
        GeometryComponent::Type::Curve,
        GeometryComponent::Type::GreasePencil,
        GeometryComponent::Type::Armature,
+       GeometryComponent::Type::Surface,
        GeometryComponent::Type::Edit});
 
   const Span<GeometryComponent::Type> types_to_join = component_types_to_join.has_value() ?

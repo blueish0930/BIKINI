@@ -15,6 +15,8 @@ std::optional<ElemVariant> get_elem_variant_for_socket_type(const eNodeSocketDat
   switch (type) {
     case SOCK_FLOAT:
       return {{FloatElem()}};
+    case SOCK_MENU:
+      return {{MenuElem()}};
     case SOCK_INT:
       return {{IntElem()}};
     case SOCK_BOOLEAN:

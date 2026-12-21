@@ -192,6 +192,7 @@ static void node_declare(NodeDeclarationBuilder &b)
   }
 
   b.add_input<decl::Extend>(""_ustr, "__extend__"_ustr)
+      .description("Connect a color output here to add a new image slot to bake")
       .custom_draw(socket_items::ui::draw_extend_socket_fn<ImageBakeItemsAccessor>());
 }
 

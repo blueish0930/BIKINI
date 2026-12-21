@@ -75,6 +75,7 @@ struct PendingCombustion3D {
   float flame_decay = 3.0f;
 };
 
+struct BrickFrame;
 class PyroVolumeData : public nodes::BundleItemInternalValueMixin {
  public:
   int virtual_res = 96;
@@ -84,8 +85,12 @@ class PyroVolumeData : public nodes::BundleItemInternalValueMixin {
   float ground_height = 0.05f;
   int boundary_mode = 0;
   bool in_sim_zone = false;
+  bool half_velocity = false;
+  /* Only valid for the most recently completed, unchanged GPU step. */
+  uint64_t lighting_brick_id = 0;
   bool is_hold_passthrough = false;
   PendingCombustion3D pending_combustion;
+  std::shared_ptr<BrickFrame> brick_frame;
 
   /* Shared bf_geometry 8x8x8 sparse CUDA/CPU session tracking (zero roundtrip in SimZone). */
   uint64_t sparse_session_key = 0;
@@ -229,10 +234,6 @@ void prepare_cook();
 void reset_zone(uint session_uid, int32_t output_node_id);
 void prune_caches(int3 keep_res);
 void free_session_caches();
-int resume_frame(const bNodeTree &ntree,
-                 const Scene &scene,
-                 int target_frame,
-                 const Set<int> *demanded_nodes = nullptr);
 bool should_hold_solved_frame(uint session_uid,
                               int32_t output_node_id,
                               int frame,
@@ -248,6 +249,13 @@ inline int3 sanitize_voxel_res(const int res_dim)
 /* --------------------------------------------------------------------
  * 3D Pyro Micro-Solver & Renderer Operations (GPU Compute + CPU Fallback)
  * -------------------------------------------------------------------- */
+
+/* Six float4s per jet, tightly packed for the GPU. */
+PyroVolumeDataPtr queue_burst(compositor::Context &, const PyroVolumeData *, const float *);
+
+struct BurstJet {
+  float4 tip_shape, radius_mode, root_scale, fields, velocity, noise;
+};
 
 PyroVolumeDataPtr emit_3d(compositor::Context &context,
                           const PyroVolumeData *in_vol,
@@ -266,7 +274,9 @@ PyroVolumeDataPtr emit_3d(compositor::Context &context,
                           float vel_noise,
                           float noise_scale,
                           float noise_amp,
-                          float noise_seed);
+                          float noise_seed,
+                          float4 trail,
+                          Span<BurstJet> jets = {});
 
 PyroVolumeDataPtr combustion_3d(compositor::Context &context,
                                 const PyroVolumeData &in_vol,
@@ -375,6 +385,18 @@ void render_preview_slice_3d(compositor::Context &context,
                              compositor::Result *out_d,
                              compositor::Result *out_t,
                              compositor::Result *out_fl);
+
+PyroVolumeDataPtr import_sparse_bricks_3d(uint64_t snapshot_id,
+                                          const float4x4 &ob_to_world,
+                                          bool convert_z_up,
+                                          int max_res,
+                                          float padding,
+                                          float dens_scale,
+                                          float temp_scale,
+                                          float flame_scale,
+                                          float3 &r_bmin,
+                                          float3 &r_bmax,
+                                          float &r_voxel);
 
 bool perf_log_enabled();
 void perf_begin_cook();

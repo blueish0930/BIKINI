@@ -7175,14 +7175,12 @@ static void def_task_wedge(BlenderRNA *brna, StructRNA *srna)
 
   prop = RNA_def_property(srna_item, "range_start", PROP_FLOAT, PROP_NONE);
   RNA_def_property_float_sdna(prop, nullptr, "range_start");
-  RNA_def_property_float_default(prop, 0.0f);
   RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
   RNA_def_property_ui_text(prop, "Start", "Inclusive start value for Range mode");
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, nullptr);
 
   prop = RNA_def_property(srna_item, "range_stop", PROP_FLOAT, PROP_NONE);
   RNA_def_property_float_sdna(prop, nullptr, "range_stop");
-  RNA_def_property_float_default(prop, 1.0f);
   RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
   RNA_def_property_ui_text(prop, "Stop", "Inclusive stop value for Range mode");
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, nullptr);
@@ -7210,7 +7208,6 @@ static void def_task_wedge(BlenderRNA *brna, StructRNA *srna)
   prop = RNA_def_property(srna_item, "range_steps", PROP_INT, PROP_NONE);
   RNA_def_property_int_sdna(prop, nullptr, "range_steps");
   RNA_def_property_range(prop, 1, 10000);
-  RNA_def_property_int_default(prop, 3);
   RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
   RNA_def_property_ui_text(prop, "Steps", "Number of steps for Range mode");
   RNA_def_property_update(prop, NC_NODE | NA_EDITED, nullptr);

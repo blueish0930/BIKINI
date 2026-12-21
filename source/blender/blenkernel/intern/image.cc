@@ -1544,6 +1544,12 @@ void BKE_image_replace_imbuf(Image *image, ImBuf *ibuf)
 static bool image_memorypack_imbuf(
     Image *ima, ImBuf *ibuf, int view, int tile_number, const char *filepath)
 {
+  /* Packing accesses the cache directly. GPU-only generated images must be
+   * materialized before choosing a codec, including during session recovery. */
+  IMB_ensure_host_buffer(ibuf);
+  if (!ibuf->float_data() && !ibuf->byte_data()) {
+    return false;
+  }
   ibuf->ftype = ibuf->float_data() ? IMB_FTYPE_OPENEXR : IMB_FTYPE_PNG;
 
   Vector<uint8_t> encoded = IMB_save_image_to_buffer(ibuf, ImBufFlags::ByteData);
@@ -1642,6 +1648,12 @@ bool BKE_image_memorypack(Image *ima)
 static bool image_memorypack_imbuf_for_autosave(
     Image *ima, ImBuf *ibuf, int view, int tile_number, const char *filepath)
 {
+  /* Packing accesses the cache directly. GPU-only generated images must be
+   * materialized before choosing a codec, including during session recovery. */
+  IMB_ensure_host_buffer(ibuf);
+  if (!ibuf->float_data() && !ibuf->byte_data()) {
+    return false;
+  }
   ibuf->ftype = ibuf->float_data() ? IMB_FTYPE_OPENEXR : IMB_FTYPE_PNG;
 
   Vector<uint8_t> encoded = IMB_save_image_to_buffer(ibuf, ImBufFlags::ByteData);

@@ -123,112 +123,170 @@ void main()
   float old_div = texelFetch(div_tx, texel, 0).x;
 
   float3 pos = origin_inv_vres.xyz + (float3(texel) + 0.5f) * origin_inv_vres.w;
-  float3 center = center_shape.xyz;
-  int shape = int(center_shape.w + 0.5f);
-  float3 rad = max(radius_mode.xyz, float3(1e-4f));
-  int mode = int(radius_mode.w + 0.5f);
+  for (int jet_id = 0; jet_id < max(jet_count, 1); jet_id++) {
+    float4 jet_center_shape = jet_count == 0 ? center_shape : jet_data[6 * jet_id + 0];
+    float4 jet_radius_mode = jet_count == 0 ? radius_mode : jet_data[6 * jet_id + 1];
+    float4 jet_trail_start_scale = jet_count == 0 ? trail_start_scale : jet_data[6 * jet_id + 2];
+    float4 jet_scale_d_t_f_div = jet_count == 0 ? scale_d_t_f_div : jet_data[6 * jet_id + 3];
+    float4 jet_vel_src_burst = jet_count == 0 ? vel_src_burst : jet_data[6 * jet_id + 4];
+    float4 jet_noise_params = jet_count == 0 ? noise_params : jet_data[6 * jet_id + 5];
+    float3 center = jet_center_shape.xyz;
+    int shape = int(jet_center_shape.w + 0.5f);
+    float3 rad = max(jet_radius_mode.xyz, float3(1e-4f));
+    int mode = int(jet_radius_mode.w + 0.5f);
 
-  float3 rel = (pos - center) / rad;
-  float dist = 0.0f;
-  if (shape == 0) {
-    /* Sphere. */
-    dist = length(rel);
+    /* Native swept jets are rasterized together below. */
+    if (jet_count > 0 && shape == 4) {
+      continue;
+    }
+    /* Project in the same anisotropic metric as the emitter radius. A
+     * degenerate segment falls back to a full-strength ellipsoid. */
+    float3 axis_point = center;
+    float along = 1.0f;
+    if (shape == 4) {
+      float3 base = jet_trail_start_scale.xyz;
+      float3 axis = (center - base) / rad;
+      float len2 = dot(axis, axis);
+      if (len2 > 1e-8f) {
+        along = clamp(dot((pos - base) / rad, axis) / len2, 0.0f, 1.0f);
+        axis_point = mix(base, center, along);
+      }
+    }
+    float3 rel = (pos - axis_point) / rad;
+    float dist = 0.0f;
+    if (shape == 0) {
+      /* Sphere. */
+      dist = length(rel);
+    }
+    else if (shape == 1) {
+      /* Hemisphere (cut cleanly at bottom for ground fireball). */
+      dist = length(rel);
+      if (rel.y < -0.12f) {
+        dist = max(dist, 1.0f + (-0.12f - rel.y) * 4.0f);
+      }
+    }
+    else if (shape == 4) {
+      dist = length(rel) / mix(jet_trail_start_scale.w, 1.0f, along);
+    }
+    else if (shape == 2) {
+      /* Box. */
+      float3 ar = abs(rel);
+      dist = max(ar.x, max(ar.y, ar.z));
+    }
+    else {
+      /* Cylinder along Y. */
+      dist = max(length(rel.xz), abs(rel.y));
+    }
+
+    float n_scale = max(jet_noise_params.x, 0.1f);
+    float n_amp = jet_noise_params.y;
+    float seed = jet_noise_params.z;
+    float v_noise_amp = jet_noise_params.w;
+
+    /* Quick reject well outside emitter radius + noise margin. */
+    if (dist > 1.0f + abs(n_amp) + 0.22f) {
+      continue;
+    }
+
+    float f_nyq = 0.34f / max(origin_inv_vres.w, 1e-5f);
+    float n_val = pyro_fbm3(pos, n_scale, seed, f_nyq);
+    float d_pert = dist - n_amp * n_val;
+    float u_mask = clamp((1.0f - d_pert) / 0.72f, 0.0f, 1.0f);
+    float mask = u_mask * u_mask * u_mask * (u_mask * (u_mask * 6.0f - 15.0f) + 10.0f);
+
+    if (shape == 4) {
+      /* Multiple trails can originate at the same point. Weight the moving
+       * head more heavily than the overlapping tail. */
+      mask *= 0.15f + 0.85f * along;
+    }
+    if (mask <= 1e-5f) {
+      continue;
+    }
+
+    float3 radial_dir = float3(0.0f);
+    float3 offset = pos - axis_point;
+    float off_len = length(offset);
+    if (off_len > 1e-5f) {
+      radial_dir = offset / off_len;
+    }
+    float n_fine = pyro_fbm3(pos + radial_dir * 0.035f, n_scale * 2.15f, seed + 19.3f, f_nyq);
+    float tex_var = clamp(0.62f + 0.85f * n_val + 0.38f * n_fine, 0.06f, 1.95f);
+    float emit_m = mask * tex_var;
+    float d_add = jet_scale_d_t_f_div.x * emit_m;
+    float t_add = jet_scale_d_t_f_div.y * emit_m;
+    float f_add = jet_scale_d_t_f_div.z * emit_m;
+    float div_add = jet_scale_d_t_f_div.w * mask;
+
+    float3 v_noise = pyro_noise3_vec(pos, n_scale * 1.35f, seed + 3.7f, f_nyq) * v_noise_amp;
+    float3 v_src = (jet_vel_src_burst.xyz + radial_dir * jet_vel_src_burst.w + v_noise) * mask;
+
+
+    if (mode == 0) {
+      old_d = max(old_d + d_add, 0.0f);
+      old_t = max(old_t + t_add, 0.0f);
+      old_f = max(old_f + f_add, 0.0f);
+      old_div = old_div + div_add;
+      old_v = old_v + v_src;
+    }
+    else if (mode == 3) {
+      /* Overlapping trails carry momentum and smoke independently of ignition. */
+      old_d = max(old_d + d_add, 0.0f);
+      old_t = max(old_t, t_add);
+      old_f = max(old_f, f_add);
+      old_div = old_div + div_add;
+      old_v = old_v + v_src;
+    }
+    else if (mode == 1) {
+      old_d = max(old_d, d_add);
+      old_t = max(old_t, t_add);
+      old_f = max(old_f, f_add);
+      old_div = (abs(div_add) > abs(old_div)) ? div_add : old_div;
+      old_v = mix(old_v, v_src, mask);
+    }
+    else {
+      old_d = max(mix(old_d, jet_scale_d_t_f_div.x * tex_var, mask), 0.0f);
+      old_t = max(mix(old_t, jet_scale_d_t_f_div.y * tex_var, mask), 0.0f);
+      old_f = max(mix(old_f, jet_scale_d_t_f_div.z * tex_var, mask), 0.0f);
+      old_div = mix(old_div, jet_scale_d_t_f_div.w, mask);
+      old_v = mix(old_v, jet_vel_src_burst.xyz + radial_dir * jet_vel_src_burst.w + v_noise, mask);
+    }
+
   }
-  else if (shape == 1) {
-    /* Hemisphere (cut cleanly at bottom for ground fireball). */
-    dist = length(rel);
-    if (rel.y < -0.12f) {
-      dist = max(dist, 1.0f + (-0.12f - rel.y) * 4.0f);
+  if (jet_count > 0) {
+    int3 dims = (imageSize(density_img) + int3(7)) / 8;
+    int3 tile_id = texel / 8;
+    float4 span_data = jet_data[jet_count * 6 + (tile_id.z * dims.y + tile_id.y) * dims.x + tile_id.x];
+    float4 source = float4(0.0f);
+    float3 momentum = float3(0.0f);
+    float weight = 0.0f;
+    for (int k = 0; k < int(span_data.y); k++) {
+      int idx = int(span_data.x) + k;
+      int pt = int(jet_data[int(span_data.z) + idx / 4][idx % 4]);
+      float4 point_pos = jet_data[pt];
+      float3 dx = pos - point_pos.xyz;
+      float rr = dot(dx, dx) * point_pos.w;
+      if (rr >= 1.0f) {
+        continue;
+      }
+      float w = max(0.0f, exp2(-5.0f * rr) - 0.03125f);
+      float4 pv = jet_data[pt + 2];
+      source += jet_data[pt + 1] * w;
+      momentum += pv.xyz * (pv.w * w);
+      weight += pv.w * w;
+    }
+    if (weight > 1e-6f) {
+      float coverage = 1.0f - exp(-1.35f * weight);
+      float4 attr = source * (coverage / weight);
+      old_d += attr.x * 0.82f;
+      old_t = max(old_t, attr.y);
+      old_f = max(old_f, attr.z);
+      old_div = mix(old_div, source.w / weight, coverage);
+      old_v = mix(old_v, momentum / weight, coverage);
     }
   }
-  else if (shape == 2) {
-    /* Box. */
-    float3 ar = abs(rel);
-    dist = max(ar.x, max(ar.y, ar.z));
-  }
-  else {
-    /* Cylinder along Y. */
-    dist = max(length(rel.xz), abs(rel.y));
-  }
-
-  float n_scale = max(noise_params.x, 0.1f);
-  float n_amp = noise_params.y;
-  float seed = noise_params.z;
-  float v_noise_amp = noise_params.w;
-
-  /* Quick reject well outside emitter radius + noise margin. */
-  if (dist > 1.0f + abs(n_amp) + 0.22f) {
-    imageStore(density_img, texel, float4(old_d, 0.0f, 0.0f, 1.0f));
-    imageStore(temperature_img, texel, float4(old_t, 0.0f, 0.0f, 1.0f));
-    imageStore(fuel_img, texel, float4(old_f, 0.0f, 0.0f, 1.0f));
-    imageStore(velocity_img, texel, float4(old_v, 0.0f));
-    imageStore(div_img, texel, float4(old_div, 0.0f, 0.0f, 1.0f));
-    return;
-  }
-
-  float f_nyq = 0.34f / max(origin_inv_vres.w, 1e-5f);
-  float n_val = pyro_fbm3(pos, n_scale, seed, f_nyq);
-  float d_pert = dist - n_amp * n_val;
-  float u_mask = clamp((1.0f - d_pert) / 0.72f, 0.0f, 1.0f);
-  float mask = u_mask * u_mask * u_mask * (u_mask * (u_mask * 6.0f - 15.0f) + 10.0f);
-
-  if (mask <= 1e-5f) {
-    imageStore(density_img, texel, float4(old_d, 0.0f, 0.0f, 1.0f));
-    imageStore(temperature_img, texel, float4(old_t, 0.0f, 0.0f, 1.0f));
-    imageStore(fuel_img, texel, float4(old_f, 0.0f, 0.0f, 1.0f));
-    imageStore(velocity_img, texel, float4(old_v, 0.0f));
-    imageStore(div_img, texel, float4(old_div, 0.0f, 0.0f, 1.0f));
-    return;
-  }
-
-  float3 radial_dir = float3(0.0f);
-  float3 offset = pos - center;
-  float off_len = length(offset);
-  if (off_len > 1e-5f) {
-    radial_dir = offset / off_len;
-  }
-  float n_fine = pyro_fbm3(pos + radial_dir * 0.035f, n_scale * 2.15f, seed + 19.3f, f_nyq);
-  float tex_var = clamp(0.62f + 0.85f * n_val + 0.38f * n_fine, 0.06f, 1.95f);
-  float emit_m = mask * tex_var;
-  float d_add = scale_d_t_f_div.x * emit_m;
-  float t_add = scale_d_t_f_div.y * emit_m;
-  float f_add = scale_d_t_f_div.z * emit_m;
-  float div_add = scale_d_t_f_div.w * mask;
-
-  float3 v_noise = pyro_noise3_vec(pos, n_scale * 1.35f, seed + 3.7f, f_nyq) * v_noise_amp;
-  float3 v_src = (vel_src_burst.xyz + radial_dir * vel_src_burst.w + v_noise) * mask;
-
-  float out_d = old_d;
-  float out_t = old_t;
-  float out_f = old_f;
-  float out_div = old_div;
-  float3 out_v = old_v;
-
-  if (mode == 0) {
-    out_d = max(old_d + d_add, 0.0f);
-    out_t = max(old_t + t_add, 0.0f);
-    out_f = max(old_f + f_add, 0.0f);
-    out_div = old_div + div_add;
-    out_v = old_v + v_src;
-  }
-  else if (mode == 1) {
-    out_d = max(old_d, d_add);
-    out_t = max(old_t, t_add);
-    out_f = max(old_f, f_add);
-    out_div = (abs(div_add) > abs(old_div)) ? div_add : old_div;
-    out_v = mix(old_v, v_src, mask);
-  }
-  else {
-    out_d = max(mix(old_d, scale_d_t_f_div.x * tex_var, mask), 0.0f);
-    out_t = max(mix(old_t, scale_d_t_f_div.y * tex_var, mask), 0.0f);
-    out_f = max(mix(old_f, scale_d_t_f_div.z * tex_var, mask), 0.0f);
-    out_div = mix(old_div, scale_d_t_f_div.w, mask);
-    out_v = mix(old_v, vel_src_burst.xyz + radial_dir * vel_src_burst.w + v_noise, mask);
-  }
-
-  imageStore(density_img, texel, float4(out_d, 0.0f, 0.0f, 1.0f));
-  imageStore(temperature_img, texel, float4(out_t, 0.0f, 0.0f, 1.0f));
-  imageStore(fuel_img, texel, float4(out_f, 0.0f, 0.0f, 1.0f));
-  imageStore(velocity_img, texel, float4(out_v, 0.0f));
-  imageStore(div_img, texel, float4(out_div, 0.0f, 0.0f, 1.0f));
+  imageStore(density_img, texel, float4(old_d, 0.0f, 0.0f, 1.0f));
+  imageStore(temperature_img, texel, float4(old_t, 0.0f, 0.0f, 1.0f));
+  imageStore(fuel_img, texel, float4(old_f, 0.0f, 0.0f, 1.0f));
+  imageStore(velocity_img, texel, float4(old_v, 0.0f));
+  imageStore(div_img, texel, float4(old_div, 0.0f, 0.0f, 1.0f));
 }

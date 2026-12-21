@@ -173,13 +173,15 @@ static void node_declare(nodes::NodeDeclarationBuilder &b)
     /* Fixed List — do not use inferred_structure_type() (resets to Dynamic / circle shape). */
     b.add_output(data_type, "Output"_ustr)
         .propagate_all()
-        .structure_type(StructureType::List);
+        .structure_type(StructureType::List)
+        .description("List of input values corresponding to all selected menu items");
   }
   else {
     b.add_output(data_type, "Output"_ustr)
         .propagate_all()
         .inferred_structure_type()
-        .structure_type(value_structure_type);
+        .structure_type(value_structure_type)
+        .description("Value of the input chosen by the menu selection");
   }
 
   b.add_default_layout();
@@ -194,6 +196,7 @@ static void node_declare(nodes::NodeDeclarationBuilder &b)
   menu.multi_selection(menu_is_multi_selection);
   menu.structure_type(menu_is_multi_selection ? StructureType::Single : menu_structure_type);
   menu.optional_label();
+  menu.description("Menu item or selection controlling which input is routed to Output");
 
   const Span<NodeEnumItem> enum_items = storage.enum_definition.items();
   for (const int item_i : enum_items.index_range()) {

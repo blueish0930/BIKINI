@@ -149,6 +149,10 @@ struct EffectorItems : CombineBundleItemsAccessor {
 struct MappingItems : CombineBundleItemsAccessor {
   static constexpr StringRefNull node_idname = "GeometryNodeRetargetArmature";
   static constexpr StringRefNull panel_name = N_("Mapping Items");
+  static constexpr const char *panel_description =
+      "Manual bone name mappings between source and target armatures";
+  static constexpr const char *item_description =
+      "Individual source-to-target bone mapping entry";
   struct operator_idnames {
     static constexpr StringRefNull add_item = "NODE_OT_rig_mapping_add";
     static constexpr StringRefNull remove_item = "NODE_OT_rig_mapping_remove";
@@ -175,6 +179,10 @@ struct FootItems : CombineBundleItemsAccessor {
 struct PoseItems : CombineBundleItemsAccessor {
   static constexpr StringRefNull node_idname = "GeometryNodeRBFPoseDriver";
   static constexpr StringRefNull panel_name = N_("Pose Samples");
+  static constexpr const char *panel_description =
+      "Reference pose samples for radial basis function interpolation";
+  static constexpr const char *item_description =
+      "Individual reference pose sample and associated output values";
   struct operator_idnames {
     static constexpr StringRefNull add_item = "NODE_OT_rig_pose_add";
     static constexpr StringRefNull remove_item = "NODE_OT_rig_pose_remove";
@@ -220,9 +228,11 @@ static void declare_items(NodeDeclarationBuilder &b, Fn fn) {
   }
   b.use_custom_socket_order();
   b.allow_any_socket_order();
-  auto &items = b.add_panel(UString(Kind::panel_name), 1000);
+  auto &items = b.add_panel(UString(Kind::panel_name), 1000)
+                    .description(Kind::panel_description);
   for (const NodeCombineBundleItem &item : rig_items(*node)) {
-    auto &panel = items.add_panel(UString(item.name), item.identifier + 1001);
+    auto &panel = items.add_panel(UString(item.name), item.identifier + 1001)
+                      .description(Kind::item_description);
     fn(panel, item);
   }
   items.add_layout([](ui::Layout &layout, bContext *, PointerRNA *node_ptr) {
@@ -479,7 +489,8 @@ static void declare(NodeDeclarationBuilder &b) {
       .description("Allow unpinned roots to follow the effectors");
   influence_input(b);
 
-  auto &items = b.add_panel(UString(EffectorItems::panel_name), 1000);
+  auto &items = b.add_panel(UString(EffectorItems::panel_name), 1000)
+                    .description("IK effector targets and weights");
   items.add_input<decl::Menu>("Input Mode"_ustr)
       .static_items(input_source_items)
       .default_value(MenuValue(0))
@@ -506,7 +517,8 @@ static void declare(NodeDeclarationBuilder &b) {
   const bNode *node = b.node_or_null();
   if (node) {
     for (const NodeCombineBundleItem &item : rig_items(*node)) {
-      auto &panel = items.add_panel(UString(item.name), item.identifier + 1001);
+      auto &panel = items.add_panel(UString(item.name), item.identifier + 1001)
+                        .description("Individual IK effector bone and target settings");
       panel
           .template add_input<decl::String>("Bone Name"_ustr,
                                             item_socket(item, "Bone"))
@@ -1175,7 +1187,8 @@ static void declare(NodeDeclarationBuilder &b) {
       .description("Soft reach distance of the leg solver");
   influence_input(b);
 
-  auto &items = b.add_panel(UString(FootItems::panel_name), 1000);
+  auto &items = b.add_panel(UString(FootItems::panel_name), 1000)
+                    .description("Foot and toe bones to ground onto the terrain");
   items.add_input<decl::Menu>("Input Mode"_ustr)
       .static_items(input_source_items)
       .default_value(MenuValue(0))
@@ -1200,7 +1213,8 @@ static void declare(NodeDeclarationBuilder &b) {
   const bNode *node = b.node_or_null();
   if (node) {
     for (const NodeCombineBundleItem &item : rig_items(*node)) {
-      auto &panel = items.add_panel(UString(item.name), item.identifier + 1001);
+      auto &panel = items.add_panel(UString(item.name), item.identifier + 1001)
+                        .description("Individual foot grounding bone and offset settings");
       panel
           .template add_input<decl::String>("Foot Bone"_ustr,
                                             item_socket(item, "Foot"))

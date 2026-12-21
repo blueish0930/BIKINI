@@ -18,6 +18,7 @@
 #include "BKE_node_tree_zones.hh"
 
 #include "NOD_eval_log.hh"
+#include "GPU_compute_batch.hh"
 
 #include "COM_algorithm_compute_preview.hh"
 #include "COM_context.hh"
@@ -56,6 +57,7 @@ void PixelOperation::evaluate()
     return;
   }
 
+  const int gpu_start = gpu::ComputeBatch::active ? gpu::ComputeBatch::active->timestamp() : -1;
   const nodes::eval_log::TimePoint start = nodes::eval_log::Clock::now();
   Operation::evaluate();
   const nodes::eval_log::TimePoint end = nodes::eval_log::Clock::now();
@@ -73,6 +75,19 @@ void PixelOperation::evaluate()
   const nodes::eval_log::TimePoint node_end = start + per_node_ns;
 
   nodes::eval_log::NodeTreeLogger &tree_logger = log->get_local_tree_logger(compute_context_);
+  if (gpu_start >= 0) {
+    /* A fused pixel kernel has one timestamp interval. Apportion it only once. */
+    gpu::ComputeBatch::active->measure(
+        gpu_start,
+        [&tree_logger, ids = compile_unit_node_ids_, start, node_end, node_count](int64_t ns) {
+          const int64_t gpu_ns = ns < 0 ? -1 : ns / node_count;
+          for (const int32_t id : ids) {
+            tree_logger.node_execution_times.append(*tree_logger.allocator,
+                                                    {id, start, node_end, gpu_ns});
+          }
+        });
+    return;
+  }
   for (const int32_t node_id : compile_unit_node_ids_) {
     tree_logger.node_execution_times.append(*tree_logger.allocator,
                                             {node_id, start, node_end});

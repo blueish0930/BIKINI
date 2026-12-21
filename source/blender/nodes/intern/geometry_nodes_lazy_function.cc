@@ -1436,6 +1436,9 @@ class LazyFunctionForGizmoNode : public LazyFunction {
       gizmo_links.append(link);
     }
     for (const bNodeSocket *socket : bnode.input_sockets().drop_front(1)) {
+      if (!socket->is_available()) {
+        continue;
+      }
       r_lf_index_by_bsocket[socket->index_in_tree()] = inputs_.append_and_get_index_as(
           socket->identifier, CPPType::get<SocketValueVariant>(), lf::ValueUsage::Maybe);
     }
@@ -4434,6 +4437,9 @@ struct GeometryNodesLazyFunctionBuilder {
         this->build_warning_node(bnode, graph_params);
         break;
       }
+      case GEO_NODE_GIZMO_SLIDER:
+      case GEO_NODE_GIZMO_TOGGLE:
+      case GEO_NODE_GIZMO_JOYSTICK:
       case GEO_NODE_GIZMO_LINEAR:
       case GEO_NODE_GIZMO_DIAL:
       case GEO_NODE_GIZMO_TRANSFORM: {
@@ -5067,10 +5073,11 @@ struct GeometryNodesLazyFunctionBuilder {
       lf::InputSocket &lf_socket = lf_gizmo_node.input(i);
       graph_params.lf_input_by_multi_input_link.add(&link, &lf_socket);
     }
-    for (const int i : bnode.input_sockets().drop_front(1).index_range()) {
-      this->add_to_socket_map(graph_params,
-                              bnode.input_socket(i + 1),
-                              lf_gizmo_node.input(i + lazy_function.gizmo_links.size()));
+    for (const bNodeSocket *socket : bnode.input_sockets().drop_front(1)) {
+      if (socket->is_available()) {
+        const int index = mapping_->lf_index_by_bsocket[socket->index_in_tree()];
+        this->add_to_socket_map(graph_params, *socket, lf_gizmo_node.input(index));
+      }
     }
     for (const int i : bnode.output_sockets().index_range()) {
       this->add_to_socket_map(graph_params, bnode.output_socket(i), lf_gizmo_node.output(i));
@@ -5088,7 +5095,9 @@ struct GeometryNodesLazyFunctionBuilder {
     const auto &usage_fn = scope_.construct<LazyFunctionForGizmoInputsUsage>(bnode, lf_gizmo_node);
     lf::FunctionNode &lf_usage_node = graph_params.lf_graph.add_function(usage_fn);
     for (const bNodeSocket *bsocket : bnode.input_sockets()) {
-      graph_params.usage_by_bsocket.add(bsocket, &lf_usage_node.output(0));
+      if (bsocket->is_available()) {
+        graph_params.usage_by_bsocket.add(bsocket, &lf_usage_node.output(0));
+      }
     }
   }
 

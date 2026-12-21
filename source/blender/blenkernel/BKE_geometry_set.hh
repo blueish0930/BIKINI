@@ -31,6 +31,7 @@ struct Volume;
 struct GreasePencil;
 namespace bke {
 class ArmatureGeometry;
+class SurfaceGeometry;
 struct AttributeDomainAndType;
 class AttributeAccessor;
 struct AttributeMetaData;
@@ -49,7 +50,7 @@ using BundlePtr = ImplicitSharingPtr<Bundle>;
 
 namespace bke {
 
-#define GEO_COMPONENT_TYPE_ENUM_SIZE 8
+#define GEO_COMPONENT_TYPE_ENUM_SIZE 9
 
 enum class GeometryOwnershipType {
   /* The geometry is owned. This implies that it can be changed. */
@@ -84,6 +85,7 @@ class GeometryComponent : public ImplicitSharingMixin {
     Edit = 5,
     GreasePencil = 6,
     Armature = 7,
+    Surface = 8,
   };
 
  private:
@@ -316,6 +318,12 @@ struct GeometrySet {
   static GeometrySet from_armature(std::unique_ptr<ArmatureGeometry> armature);
   static GeometrySet from_armature(
       ArmatureGeometry *armature, GeometryOwnershipType ownership = GeometryOwnershipType::Owned);
+  /**
+   * Create a new geometry set that only contains the given NURBS/B-Rep surface geometry.
+   */
+  static GeometrySet from_surface(std::unique_ptr<SurfaceGeometry> surface);
+  static GeometrySet from_surface(
+      SurfaceGeometry *surface, GeometryOwnershipType ownership = GeometryOwnershipType::Owned);
 
   /* Utility methods for access. */
   /**
@@ -350,6 +358,10 @@ struct GeometrySet {
    * Returns true when the geometry set has an armature component that has armature geometry.
    */
   bool has_armature() const;
+  /**
+   * Returns true when the geometry set has a surface component that has surface geometry.
+   */
+  bool has_surface() const;
   /**
    * Return true if the geometry set has any component that isn't empty.
    */
@@ -395,6 +407,10 @@ struct GeometrySet {
    * Returns a read-only armature geometry or null.
    */
   const ArmatureGeometry *get_armature() const;
+  /**
+   * Returns a read-only surface geometry or null.
+   */
+  const SurfaceGeometry *get_surface() const;
 
   /**
    * Returns a mutable mesh or null. No ownership is transferred.
@@ -436,6 +452,10 @@ struct GeometrySet {
    * Returns a mutable armature geometry or null. No ownership is transferred.
    */
   ArmatureGeometry *get_armature_for_write();
+  /**
+   * Returns a mutable surface geometry or null. No ownership is transferred.
+   */
+  SurfaceGeometry *get_surface_for_write();
 
   /* Utility methods for replacement. */
   /**
@@ -472,6 +492,11 @@ struct GeometrySet {
    */
   void replace_armature(ArmatureGeometry *armature,
                         GeometryOwnershipType ownership = GeometryOwnershipType::Owned);
+  /**
+   * Clear the existing surface geometry and replace it with the given one.
+   */
+  void replace_surface(SurfaceGeometry *surface,
+                       GeometryOwnershipType ownership = GeometryOwnershipType::Owned);
 
   bool has_bundle() const;
   const nodes::Bundle *bundle() const;
@@ -889,6 +914,10 @@ class ArmatureComponent : public GeometryComponent {
 
   void clear() override;
   bool has_armature() const;
+  /**
+   * Returns true when the geometry set has a surface component that has surface geometry.
+   */
+  bool has_surface() const;
   void replace(ArmatureGeometry *armature,
                GeometryOwnershipType ownership = GeometryOwnershipType::Owned);
   ArmatureGeometry *release();
@@ -907,6 +936,49 @@ class ArmatureComponent : public GeometryComponent {
   std::optional<MutableAttributeAccessor> attributes_for_write() final;
 
   static constexpr GeometryComponent::Type static_type = Type::Armature;
+};
+
+/**
+ * A geometry component that stores #SurfaceGeometry (NURBS surfaces & B-Rep polysurfaces/solids).
+ * Attributes are stored on Point (control points), Face (surfaces/faces), and Edge (B-Rep edges).
+ */
+class SurfaceComponent : public GeometryComponent {
+ private:
+  SurfaceGeometry *surface_ = nullptr;
+  GeometryOwnershipType ownership_ = GeometryOwnershipType::Owned;
+  mutable Mesh *mesh_for_render_ = nullptr;
+  mutable Mutex mesh_for_render_mutex_;
+
+ public:
+  SurfaceComponent();
+  SurfaceComponent(SurfaceGeometry *surface,
+                   GeometryOwnershipType ownership = GeometryOwnershipType::Owned);
+  ~SurfaceComponent() override;
+  GeometryComponentPtr copy() const override;
+
+  void clear() override;
+  bool has_surface() const;
+  void replace(SurfaceGeometry *surface,
+               GeometryOwnershipType ownership = GeometryOwnershipType::Owned);
+  SurfaceGeometry *release();
+
+  const SurfaceGeometry *get() const;
+  SurfaceGeometry *get_for_write();
+
+  /** Lazily tessellated Mesh for Cycles/EEVEE/Workbench rendering. */
+  const Mesh *get_mesh_for_render() const;
+
+  bool is_empty() const final;
+
+  bool owns_direct_data() const override;
+  void ensure_owns_direct_data() override;
+
+  void count_memory(MemoryCounter &memory) const override;
+
+  std::optional<AttributeAccessor> attributes() const final;
+  std::optional<MutableAttributeAccessor> attributes_for_write() final;
+
+  static constexpr GeometryComponent::Type static_type = Type::Surface;
 };
 
 bool attribute_is_builtin_on_component_type(const GeometryComponent::Type type, StringRef name);

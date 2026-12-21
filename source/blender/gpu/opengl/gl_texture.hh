@@ -62,6 +62,11 @@ class GLTexture : public Texture {
   GLTexture(const char *name);
   ~GLTexture();
 
+  uint32_t gl_tex_id() const
+  {
+    return uint32_t(tex_id_);
+  }
+
   void update_sub(int mip,
                   int offset[3],
                   int extent[3],

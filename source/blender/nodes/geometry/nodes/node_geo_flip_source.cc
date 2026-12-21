@@ -47,57 +47,109 @@ static const EnumPropertyItem flip_packing_items[] = {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
+  b.use_custom_socket_order();
+  b.allow_any_socket_order();
+
+  b.add_output<decl::Bundle>("Source"_ustr)
+      .description("FLIP Source bundle fragment for Join Bundle and FLIP Solver");
   b.add_input<decl::Geometry>("Geometry"_ustr)
       .supported_type({GeometryComponent::Type::Mesh,
                        GeometryComponent::Type::PointCloud,
                        GeometryComponent::Type::Volume})
-      .description("Mesh, point cloud, or SDF volume defining the fluid source or drain");
+      .description("Mesh, point cloud, or SDF volume defining the fluid source or drain")
+      .usage_by_menu("Emit Mode"_ustr, Array<int>({0, 1, 2}));
+  b.add_output<decl::Geometry>("Geometry"_ustr)
+      .align_with_previous()
+      .description("Preview point cloud of seeded particles or drain sink volume");
   b.add_input<decl::Menu>("Emit Mode"_ustr)
       .static_items(flip_emit_mode_items)
-      .default_value(MenuValue(0));
+      .default_value(MenuValue(0))
+      .optional_label()
+      .description("When and how fluid particles or drains are applied to the simulation");
   b.add_input<decl::Menu>("Boundary Type"_ustr)
       .static_items(flip_boundary_type_items)
-      .default_value(MenuValue(0));
-  b.add_input<decl::Vector>("Velocity"_ustr).default_value(float3(0.0f));
+      .default_value(MenuValue(0))
+      .optional_label()
+      .usage_by_menu("Emit Mode"_ustr, Array<int>({0, 1, 3}))
+      .description("Grid velocity or pressure boundary condition stamped by this source");
+  b.add_input<decl::Vector>("Velocity"_ustr)
+      .default_value(float3(0.0f))
+      .usage_by_menu("Emit Mode"_ustr, Array<int>({0, 1, 3}))
+      .description("Initial velocity assigned to newly emitted particles and velocity boundaries");
   b.add_input<decl::Float>("Particle Separation"_ustr)
       .default_value(0.0f)
       .min(0.0f)
       .max(10.0f)
       .step(0.005f)
-      .description("Particle spacing override (0 = inherit Particle Separation from FLIP Domain)");
-  b.add_input<decl::Float>("Jitter"_ustr).default_value(0.25f).min(0.0f).max(1.0f).subtype(PROP_FACTOR);
-  b.add_input<decl::Float>("Water Level"_ustr).default_value(1.0f);
+      .description("Particle spacing override (0 = inherit Particle Separation from FLIP Domain)")
+      .usage_by_menu("Emit Mode"_ustr, Array<int>({0, 1, 3}));
+  b.add_input<decl::Float>("Water Level"_ustr)
+      .default_value(1.0f)
+      .usage_by_menu("Emit Mode"_ustr, 3)
+      .description("Surface Z height used for Water Tank fill and Waterline pressure boundaries");
 
   {
-    auto &panel = b.add_panel("Advanced"_ustr).default_closed(true);
-    panel.add_input<decl::Menu>("Fill Method"_ustr)
-        .static_items(flip_fill_method_items)
-        .default_value(MenuValue(0));
-    panel.add_input<decl::Bool>("Enable Narrow Band"_ustr).default_value(false);
-    panel.add_input<decl::Float>("Narrow Band Width"_ustr)
+    auto &nb = b.add_panel("Narrow Band"_ustr)
+                   .default_closed(true)
+                   .description("Seed particles only within a narrow band near the source surface");
+    nb.add_input<decl::Bool>("Enable Narrow Band"_ustr)
+        .default_value(false)
+        .panel_toggle()
+        .description("Seed particles only within a narrow band around the source surface");
+    nb.add_input<decl::Float>("Narrow Band Width"_ustr)
         .default_value(3.0f)
         .min(0.5f)
         .max(16.0f)
-        .usage_by_bool("Enable Narrow Band"_ustr, true);
-    panel.add_input<decl::Bool>("Override Viscosity"_ustr).default_value(false);
-    panel.add_input<decl::Float>("Viscosity"_ustr)
-        .default_value(0.0f)
-        .min(0.0f)
-        .usage_by_bool("Override Viscosity"_ustr, true);
-    panel.add_input<decl::Menu>("Packing"_ustr)
-        .static_items(flip_packing_items)
-        .default_value(MenuValue(int(geometry::FlipPackingMode::JitteredGrid)));
-    panel.add_input<decl::Int>("Seed"_ustr).default_value(0);
-    panel.add_input<decl::Vector>("Domain Min"_ustr)
-        .default_value(float3(-1.0f, -1.0f, 0.0f))
-        .usage_by_menu("Emit Mode"_ustr, 3);
-    panel.add_input<decl::Vector>("Domain Max"_ustr)
-        .default_value(float3(1.0f, 1.0f, 2.0f))
-        .usage_by_menu("Emit Mode"_ustr, 3);
+        .usage_by_panel_toggle()
+        .description("Thickness in grid cells of the seeded narrow-band particle shell");
   }
 
-  b.add_output<decl::Bundle>("Source"_ustr);
-  b.add_output<decl::Geometry>("Geometry"_ustr);
+  {
+    auto &visc = b.add_panel("Viscosity"_ustr)
+                     .default_closed(true)
+                     .description("Per-particle kinematic viscosity override for emitted fluid");
+    visc.add_input<decl::Bool>("Override Viscosity"_ustr)
+        .default_value(false)
+        .panel_toggle()
+        .description("Assign a custom per-particle viscosity attribute to emitted particles");
+    visc.add_input<decl::Float>("Viscosity"_ustr)
+        .default_value(0.0f)
+        .min(0.0f)
+        .usage_by_panel_toggle()
+        .description("Kinematic viscosity value assigned to particles emitted by this source");
+  }
+
+  {
+    auto &panel = b.add_panel("Seeding"_ustr)
+                      .default_closed(true)
+                      .description("Particle lattice packing, jitter, seed, and water tank fallback bounds");
+    panel.add_input<decl::Float>("Jitter"_ustr)
+        .default_value(0.25f)
+        .min(0.0f)
+        .max(1.0f)
+        .subtype(PROP_FACTOR)
+        .usage_by_menu("Emit Mode"_ustr, Array<int>({0, 1, 3}))
+        .description("Random positional perturbation applied to seeded particles relative to spacing");
+    panel.add_input<decl::Menu>("Fill Method"_ustr)
+        .static_items(flip_fill_method_items)
+        .default_value(MenuValue(0))
+        .description("Fill the entire source interior or seed only a shell near the surface");
+    panel.add_input<decl::Menu>("Packing"_ustr)
+        .static_items(flip_packing_items)
+        .default_value(MenuValue(int(geometry::FlipPackingMode::JitteredGrid)))
+        .description("Lattice pattern used to arrange seeded fluid particles");
+    panel.add_input<decl::Int>("Seed"_ustr)
+        .default_value(0)
+        .description("Random seed controlling particle jitter offset");
+    panel.add_input<decl::Vector>("Domain Min"_ustr)
+        .default_value(float3(-1.0f, -1.0f, 0.0f))
+        .usage_by_menu("Emit Mode"_ustr, 3)
+        .description("Fallback minimum domain bounds used for previewing Water Tank geometry");
+    panel.add_input<decl::Vector>("Domain Max"_ustr)
+        .default_value(float3(1.0f, 1.0f, 2.0f))
+        .usage_by_menu("Emit Mode"_ustr, 3)
+        .description("Fallback maximum domain bounds used for previewing Water Tank geometry");
+  }
 }
 
 static void node_geo_exec(GeoNodeExecParams params)

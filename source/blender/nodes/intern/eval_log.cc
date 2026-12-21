@@ -25,6 +25,7 @@
 #include "BKE_compute_context_cache.hh"
 #include "BKE_compute_contexts.hh"
 #include "BKE_armature_geometry.hh"
+#include "BKE_surface_geometry.hh"
 #include "BKE_curves.hh"
 #include "BKE_geometry_nodes_gizmos_transforms.hh"
 #include "BKE_grease_pencil.hh"
@@ -121,6 +122,7 @@ GeometryInfoLog::GeometryInfoLog(const bke::GeometrySet &geometry_set)
                                            bke::GeometryComponent::Type::PointCloud,
                                            bke::GeometryComponent::Type::GreasePencil,
                                            bke::GeometryComponent::Type::Armature,
+                                           bke::GeometryComponent::Type::Surface,
                                            bke::GeometryComponent::Type::Volume};
 
   /* Keep track handled attribute names to make sure that we do not return the same name twice.
@@ -225,6 +227,16 @@ GeometryInfoLog::GeometryInfoLog(const bke::GeometrySet &geometry_set)
         }
         break;
       }
+      case bke::GeometryComponent::Type::Surface: {
+        const auto &surface_component = *static_cast<const bke::SurfaceComponent *>(component);
+        if (const bke::SurfaceGeometry *surface = surface_component.get()) {
+          SurfaceInfo &info = this->surface_info.emplace(SurfaceInfo());
+          info.surfaces_num = surface->surfaces_num();
+          info.control_points_num = surface->control_points_num();
+          info.edges_num = surface->edges_num();
+        }
+        break;
+      }
     }
   }
 }
@@ -245,6 +257,18 @@ struct GridIsEmptyOp {
 GridInfoLog::GridInfoLog(const bke::GVolumeGrid &grid)
 {
 #ifdef WITH_OPENVDB
+  /* Fast path: GPU-resident volume grids (e.g., Pyro Brick Pool) know whether they are empty
+   * from their GPU display descriptor without triggering a full CPU OpenVDB readback! */
+  if (const std::shared_ptr<const bke::volume_grid::VolumeGpuDisplaySource> gpu_src =
+          grid->gpu_display_source())
+  {
+    bke::volume_grid::VolumeGpuDisplayDesc desc;
+    if (gpu_src->get_desc(desc)) {
+      this->is_empty = desc.is_empty;
+      return;
+    }
+  }
+
   bke::VolumeTreeAccessToken token;
   const openvdb::GridBase &vdb_grid = grid->grid(token);
   const VolumeGridType grid_type = bke::volume_grid::get_type(vdb_grid);
@@ -620,10 +644,17 @@ void NodeTreeLog::ensure_execution_times()
   if (reduced_execution_times_) {
     return;
   }
+  auto accumulate = [&](const NodeTreeLogger::NodeExecutionTime &timings) {
+    NodeLog &log = this->lookup_or_add_node_log(timings.node_id);
+    log.execution_time += timings.end - timings.start;
+    if (timings.gpu_ns >= 0) {
+      log.gpu_time = log.gpu_time.value_or(std::chrono::nanoseconds(0)) +
+                     std::chrono::nanoseconds(timings.gpu_ns);
+    }
+  };
   for (NodeTreeLogger *tree_logger : tree_loggers_) {
     for (const NodeTreeLogger::NodeExecutionTime &timings : tree_logger->node_execution_times) {
-      const std::chrono::nanoseconds duration = timings.end - timings.start;
-      this->lookup_or_add_node_log(timings.node_id).execution_time += duration;
+      accumulate(timings);
     }
     for (const int32_t node_id : tree_logger->cache_hit_node_ids) {
       this->lookup_or_add_node_log(node_id).from_cache = true;
@@ -642,8 +673,7 @@ void NodeTreeLog::ensure_execution_times()
     for (NodeTreeLogger *tree_logger : base_tree_loggers_) {
       for (const NodeTreeLogger::NodeExecutionTime &timings : tree_logger->node_execution_times) {
         if (this->use_base_log_for_node(timings.node_id)) {
-          const std::chrono::nanoseconds duration = timings.end - timings.start;
-          this->lookup_or_add_node_log(timings.node_id).execution_time += duration;
+          accumulate(timings);
         }
       }
       for (const int32_t node_id : tree_logger->cache_hit_node_ids) {

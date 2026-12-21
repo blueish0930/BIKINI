@@ -9,6 +9,7 @@
  * sourcing, BVH collision SDF, CUDA dispatch, and TBB CPU MG-PCG fallback).
  */
 
+#include "GEO_pyro_bricks.hh"
 #include "GEO_pyro_solver.hh"
 #include "pyro_cuda.hh"
 #include "pyro_sparse_grid.hh"
@@ -1244,6 +1245,9 @@ static PreparedMeshColliderHost prepare_mesh_collider(const PyroColliderInput &i
       }
     }
   }
+  if (in.motion_mode == PyroCollisionMotionMode::Animated) {
+    out.animated = true;
+  }
 
   uint64_t h = 14695981039346656037ULL;
   const int64_t ntris = corner_tris.size();
@@ -1444,6 +1448,9 @@ static PreparedMeshColliderHost prepare_volume_collider(const PyroColliderInput 
         }
       }
     }
+  }
+  if (in.motion_mode == PyroCollisionMotionMode::Animated) {
+    out.animated = true;
   }
 
   uint64_t h = 14695981039346656037ULL;
@@ -1667,14 +1674,19 @@ static PreparedDenseBatchHost evaluate_geometry_source(const PyroSourceInput &sr
     const PointCloud &pc = *src.pointcloud;
     const Span<float3> pts = pc.positions();
     const bke::AttributeAccessor attrs = pc.attributes();
-    const VArray<float> rad_va = *attrs.lookup_or_default<float>(
-        "radius", bke::AttrDomain::Point, dx * 2.5f);
+    const VArray<float> rad_va = attrs.contains("pscale") ?
+                                     *attrs.lookup_or_default<float>(
+                                         "pscale", bke::AttrDomain::Point, dx * 2.5f) :
+                                     *attrs.lookup_or_default<float>(
+                                         "radius", bke::AttrDomain::Point, dx * 2.5f);
     const VArray<float> d_va = *attrs.lookup_or_default<float>(
         "density", bke::AttrDomain::Point, 1.0f);
     const VArray<float> t_va = *attrs.lookup_or_default<float>(
         "temperature", bke::AttrDomain::Point, 1.0f);
     const VArray<float> fu_va = *attrs.lookup_or_default<float>(
         "fuel", bke::AttrDomain::Point, 1.0f);
+    const VArray<float> fl_va = *attrs.lookup_or_default<float>(
+        "flame", bke::AttrDomain::Point, 1.0f);
     const VArray<float3> v_va = *attrs.lookup_or_default<float3>(
         "velocity", bke::AttrDomain::Point, float3(0.0f));
 
@@ -1697,7 +1709,7 @@ static PreparedDenseBatchHost evaluate_geometry_source(const PyroSourceInput &sr
               continue;
             }
             const float w = 1.0f - cpu_smoothstep(1.0f - std::clamp(src.falloff, 0.05f, 0.95f), 1.0f, dnorm);
-            push_voxel(gx, gy, gz, cp, w, v_va[pi], d_va[pi], t_va[pi], fu_va[pi], 1.0f);
+            push_voxel(gx, gy, gz, cp, w, v_va[pi], d_va[pi], t_va[pi], fu_va[pi], fl_va[pi]);
           }
         }
       }
@@ -4285,6 +4297,17 @@ class PyroLazyGpuDisplaySource final : public bke::volume_grid::VolumeGpuDisplay
         cache_->snapshot_id, field_, gl_pbo_handle, byte_size);
   }
 
+  bool copy_to_vk_buffer(const int64_t vk_win32_handle,
+                         const size_t alloc_size,
+                         const size_t byte_size) const override
+  {
+    if (!cache_ || cache_->snapshot_id == 0) {
+      return false;
+    }
+    return pyro_cuda_snapshot_copy_to_vk_buffer(
+        cache_->snapshot_id, field_, vk_win32_handle, alloc_size, byte_size);
+  }
+
   bool copy_to_mapped_pbo(void *mapped_ptr, const size_t byte_size) const override
   {
     if (!cache_ || cache_->snapshot_id == 0) {
@@ -4388,6 +4411,7 @@ void pyro_solver_reset_cache_key(const uint64_t cache_key)
   if (cache_key == 0) {
     return;
   }
+  pyro_brick_pool_reset_cache_key(cache_key);
 #ifdef WITH_FLIP_CUDA
   pyro_cuda_reset_session(cache_key);
 #endif
@@ -4397,6 +4421,7 @@ void pyro_solver_reset_cache_key(const uint64_t cache_key)
 
 void pyro_solver_free_session_caches()
 {
+  pyro_brick_pool_free_all();
 #ifdef WITH_FLIP_CUDA
   pyro_cuda_free_all_sessions();
 #endif
@@ -5680,6 +5705,14 @@ bool pyro_gte_export_display(const uint64_t session_key,
                               export_fuel_vel,
                               use_gpu,
                               nullptr);
+}
+
+bool pyro_visit_bricks(const uint64_t id,
+                       void *stream,
+                       const PyroBrickConsumer consume,
+                       void *user)
+{
+  return pyro_cuda_visit_bricks(id, stream, consume, user);
 }
 
 }  // namespace blender::geometry

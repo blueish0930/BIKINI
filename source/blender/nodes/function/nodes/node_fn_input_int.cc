@@ -36,6 +36,7 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_input<decl::Int>("Integer"_ustr)
       .hide_value()
       .optional_label()
+      .description("Input integer value to pass through when linked")
       .custom_draw([](CustomSocketDrawParams &params) {
         if (input_is_live_linked(params.node)) {
           params.draw_standard(params.layout);
@@ -52,7 +53,10 @@ static void node_declare(NodeDeclarationBuilder &b)
           }
         }
       });
-  b.add_output<decl::Int>("Integer"_ustr).optional_label().align_with_previous();
+  b.add_output<decl::Int>("Integer"_ustr)
+      .optional_label()
+      .align_with_previous()
+      .description("Integer value from the linked input or number field");
 }
 
 static void node_update(bNodeTree * /*ntree*/, bNode *node)

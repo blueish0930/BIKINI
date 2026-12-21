@@ -36,6 +36,7 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_input<decl::Bool>("Boolean"_ustr)
       .hide_value()
       .optional_label()
+      .description("Input boolean value to pass through when linked")
       .custom_draw([](CustomSocketDrawParams &params) {
         if (input_is_live_linked(params.node)) {
           params.draw_standard(params.layout);
@@ -56,7 +57,10 @@ static void node_declare(NodeDeclarationBuilder &b)
           }
         }
       });
-  b.add_output<decl::Bool>("Boolean"_ustr).optional_label().align_with_previous();
+  b.add_output<decl::Bool>("Boolean"_ustr)
+      .optional_label()
+      .align_with_previous()
+      .description("Boolean value from the linked input or toggle");
 }
 
 static void node_update(bNodeTree * /*ntree*/, bNode *node)

@@ -9,6 +9,7 @@
 #include "GEO_separate_geometry.hh"
 
 #include "BKE_armature_geometry.hh"
+#include "BKE_surface_geometry.hh"
 #include "BKE_curves.hh"
 #include "BKE_customdata.hh"
 #include "BKE_geometry_fields.hh"
@@ -283,6 +284,25 @@ void separate_geometry(bke::GeometrySet &geometry_set,
   if (geometry_set.has_armature()) {
     if (domain == AttrDomain::Bone) {
       delete_selected_bones(geometry_set, selection, attribute_filter);
+      some_valid_domain = true;
+    }
+  }
+  if (geometry_set.has_surface()) {
+    if (ELEM(domain, AttrDomain::Face, AttrDomain::Point)) {
+      bke::SurfaceGeometry &surface = *geometry_set.get_surface_for_write();
+      bke::GeometryFieldContext field_context{surface, AttrDomain::Face};
+      fn::FieldEvaluator evaluator{field_context, surface.surfaces_num()};
+      evaluator.add(selection);
+      evaluator.evaluate();
+      IndexMaskMemory memory;
+      const IndexMask keep_mask = evaluator.get_evaluated_as_mask(0).complement(
+          surface.surfaces_range(), memory);
+      if (keep_mask.is_empty()) {
+        geometry_set.remove<bke::SurfaceComponent>();
+      }
+      else {
+        surface.remove_surfaces(keep_mask, attribute_filter);
+      }
       some_valid_domain = true;
     }
   }

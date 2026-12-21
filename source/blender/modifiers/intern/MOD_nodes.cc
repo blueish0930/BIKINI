@@ -1564,7 +1564,7 @@ class NodesModifierSimulationParams : public nodes::GeoNodesSimulationParams {
     for (auto item : modifier_cache_->simulation_cache_by_id.items()) {
       const int id = item.key;
       bake::SimulationNodeCache &node_cache = *item.value;
-      if (node_cache.cache_status != bake::CacheStatus::Invalid) {
+      if (node_cache.cache_status == bake::CacheStatus::Baked) {
         continue;
       }
       const std::optional<IndexRange> sim_frame_range = bake::get_node_bake_frame_range(
@@ -1573,15 +1573,29 @@ class NodesModifierSimulationParams : public nodes::GeoNodesSimulationParams {
         continue;
       }
       const SubFrame start_frame{int(sim_frame_range->start())};
-      if (current_frame_ <= start_frame) {
-        node_cache.reset();
-        any_reset = true;
+      if (node_cache.cache_status == bake::CacheStatus::Invalid) {
+        if (current_frame_ <= start_frame) {
+          node_cache.reset();
+          any_reset = true;
+        }
+        if (!node_cache.bake.frames.is_empty() &&
+            current_frame_ < node_cache.bake.frames.first()->frame)
+        {
+          node_cache.reset();
+          any_reset = true;
+        }
       }
-      if (!node_cache.bake.frames.is_empty() &&
-          current_frame_ < node_cache.bake.frames.first()->frame)
-      {
-        node_cache.reset();
-        any_reset = true;
+      else if (node_cache.cache_status == bake::CacheStatus::Valid) {
+        /* When Frame/Memory cache limits evict earlier frames (including start_frame),
+         * returning to start_frame must reset the stale tail cache instead of playing empty
+         * frames and then jumping into the old cached tail. */
+        if (!node_cache.bake.frames.is_empty() &&
+            node_cache.bake.frames.first()->frame > start_frame &&
+            current_frame_ <= start_frame)
+        {
+          node_cache.reset();
+          any_reset = true;
+        }
       }
     }
     return any_reset;

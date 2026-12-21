@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 #include "infos/compositor_pyro3d_infos.hh"
+#include "gpu_shader_pyro_blocks_lib.glsl"
 
 #ifdef PYRO_VEL_F32
 COMPUTE_SHADER_CREATE_INFO(compositor_pyro3d_advect_sl_f32)
@@ -87,6 +88,7 @@ float3 sample_vel_mac(float3 p, int bmode, int wmask, int gv, int3 size)
 }
 
 float3 trace_rk2(float3 p,
+                 float3 center_vel,
                  float3 vel_scale,
                  float h_dt,
                  int n_sub,
@@ -96,7 +98,7 @@ float3 trace_rk2(float3 p,
                  int3 size)
 {
   for (int i = 0; i < n_sub; i++) {
-    float3 va = sample_vel_mac(p, bmode, wmask, gv, size) * vel_scale;
+    float3 va = (i == 0 ? center_vel : sample_vel_mac(p, bmode, wmask, gv, size)) * vel_scale;
     float3 p_mid = p - 0.5f * h_dt * va;
     float3 v_mid = sample_vel_mac(p_mid, bmode, wmask, gv, size) * vel_scale;
     p = clamp_domain_p(p - h_dt * v_mid, bmode, wmask, gv, size);
@@ -130,6 +132,14 @@ float sample_mac_comp(float3 p, int comp, int bmode, int wmask, int gv, int3 siz
 void main()
 {
   int3 texel = int3(gl_GlobalInvocationID.xyz);
+  if (pyro_blocks[0] != 0xffffffffu) {
+    int mode_brick = 0;
+    uint brick = gl_WorkGroupID.y * 32u + gl_WorkGroupID.x / (mode_brick == 1 ? 2u : 4u);
+    if (brick >= pyro_blocks[0]) {
+      return;
+    }
+    texel = pyro_brick_coord(mode_brick, pyro_blocks[4u + brick]);
+  }
   int3 size = imageSize(out_img);
   if (any(greaterThanEqual(texel, size))) {
     return;
@@ -144,8 +154,8 @@ void main()
   float dt = vel_scale_dt.w;
   float3 inv_sz = 1.0f / float3(size);
   float3 p_center = (float3(texel) + 0.5f) * inv_sz;
-  float3 v0 = max(abs(texelFetch(velocity_tx, texel, 0).xyz),
-                  abs(sample_vel_mac(p_center, boundary_mode, wall_mask, ground_voxels, size)));
+  float3 center_vel = sample_vel_mac(p_center, boundary_mode, wall_mask, ground_voxels, size);
+  float3 v0 = max(abs(texelFetch(velocity_tx, texel, 0).xyz), abs(center_vel));
 
   float voxel_disp = length(v0 * abs(dt)) / max(inv_vres, 1e-5f);
   int n_sub = clamp(int(ceil(voxel_disp / 2.2f)), 1, 8);
@@ -154,7 +164,7 @@ void main()
   /* Single RK2 trajectory from cell center, then offset to the 3 exact MAC face positions
    * (matches compositor_pyro3d_advect_maccormack.glsl and cuts RK2 velocity fetches by 3x). */
   float3 p_center_end = trace_rk2(
-      p_center, vel_scale, h_dt, n_sub, boundary_mode, wall_mask, ground_voxels, size);
+      p_center, center_vel, vel_scale, h_dt, n_sub, boundary_mode, wall_mask, ground_voxels, size);
 
   float vx_out = 0.0f;
   if (!(texel.x == 0 && boundary_mode != 0 && (wall_mask & 1) != 0)) {

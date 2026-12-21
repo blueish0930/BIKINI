@@ -106,7 +106,7 @@ typedef struct JoltBodyDesc {
   int sensor;
   int ccd;
   int graph_driven;
-  /** Optional name for constraints. Not a physics cache key. */
+  /** Optional name for constraints and persistent body identity. */
   const char *name;
   /** 0 = compute from density * shape. Read from geometry every step. */
   float mass;
@@ -140,6 +140,8 @@ typedef struct JoltBodyState {
   float mass;
   /** Body-local inertia diagonal (I), not angular acceleration. */
   JoltVec3 inertia;
+  /** 1 if body is currently sleeping in Jolt, 0 if active/static. */
+  int is_sleeping;
 } JoltBodyState;
 
 typedef struct JoltConstraintDesc {
@@ -183,26 +185,40 @@ typedef struct JoltStepSettings {
   unsigned long long topology_hash;
   const char *cache_key;
   /**
-   * 1 = the input bodies are the authoritative state (Simulation Zone). A dynamic body whose
-   * input pose or velocity differs from what the previous step returned is moved to the input
-   * (timeline reset, cache resume, edits inside the zone). 0 = the cached world owns the state
-   * and is only reset when scene_time moves backwards.
+   * 1 = input bodies are authoritative (Simulation Zone / World State Bundle).
+   * 0 = cached world owns state and resets on timeline rewind.
    */
   int state_from_input;
+  /**
+   * Monotonic step index from RbdState bundle (>= 0), or -1 when running without
+   * a World State Bundle. Enables deterministic warm-start matching and reset.
+   */
+  int step_index;
+  /** 1 = force clean world rebuild from input bodies. */
+  int force_reset;
+  /** 1 = allow resting bodies to sleep (strongly recommended for zero drift). */
+  int allow_sleeping;
+  /** Sleep point-velocity threshold in m/s (<= 0 uses default 0.03). */
+  float sleep_threshold;
+  /** Seconds below sleep threshold before sleeping (<= 0 uses default 0.35). */
+  float time_before_sleep;
+  /** Contact penetration slop in meters (<= 0 uses default 0.002). */
+  float penetration_slop;
 } JoltStepSettings;
+
+typedef struct JoltStepStats {
+  int active_bodies;
+  int sleeping_bodies;
+  int substeps_run;
+  int world_rebuilt;
+} JoltStepStats;
 
 /** Drop a cached PhysicsSystem. Pass NULL to drop every world. */
 JOLT_API void JOLT_cache_invalidate(const char *cache_key);
 
 /**
- * Step a cached PhysicsSystem (keyed by cache_key). Dynamic bodies keep their
- * Jolt BodyID / velocity / contacts across calls so gravity and stacks work
- * inside a Simulation Zone. Shape/size/friction updates use SetShape.
- * Add/remove is by body name. A changed motion type switches the body in place
- * (keeps velocity, so an animated body can be handed over to the simulation).
- * See JoltStepSettings.state_from_input for how input poses are treated.
- * dt <= 0 returns the input unchanged and does not touch the cached world.
- * Returns 1 on success.
+ * Step a cached PhysicsSystem (keyed by cache_key).
+ * Returns 1 on success. `stats` is optional (may be NULL).
  */
 JOLT_API int JOLT_step(const JoltStepSettings *settings,
                        int n_bodies,
@@ -210,6 +226,7 @@ JOLT_API int JOLT_step(const JoltStepSettings *settings,
                        JoltBodyState *states,
                        int n_constraints,
                        const JoltConstraintDesc *constraints,
+                       JoltStepStats *stats,
                        char *error,
                        int error_max);
 

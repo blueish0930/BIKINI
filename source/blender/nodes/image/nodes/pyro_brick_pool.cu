@@ -1,0 +1,3924 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later
+ * CUDA backend for GTE Burst volumes. Only page addresses are dense. Each
+ * immutable field snapshot keeps exactly one page per supported brick.
+ * Scratch allocations use the stream ordered CUDA pool. No dense grid copies. */
+#include "pyro_brick_pool.h"
+#ifdef _WIN32
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#  undef min
+#  undef max
+#  include <GL/gl.h>
+#endif
+#include <cuda_runtime.h>
+#include <cuda_gl_interop.h>
+#include <cuda_fp16.h>
+#include <thread>
+#include <vector>
+#include <cstring>
+#include <algorithm>
+#include <memory>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <stdexcept>
+#include <mutex>
+#include <chrono>
+using namespace brickfx;
+namespace {
+#define HD __host__ __device__ __forceinline__
+#define D __device__ __forceinline__
+#define CHECK(x)                                                                                   \
+  do {                                                                                             \
+    cudaError_t e = (x);                                                                           \
+    if (e != cudaSuccess) {                                                                        \
+      fprintf(stderr, "[Pool] line %d %s\n", __LINE__, cudaGetErrorString(e));                     \
+      throw std::runtime_error(#x);                                                                \
+    }                                                                                              \
+  } while (0)
+using F = float3;
+using I = int3;
+HD F V(float x, float y, float z) { return make_float3(x, y, z); }
+HD I P(int x, int y, int z) { return make_int3(x, y, z); }
+HD F operator+(F a, F b) { return V(a.x + b.x, a.y + b.y, a.z + b.z); }
+HD F operator-(F a, F b) { return V(a.x - b.x, a.y - b.y, a.z - b.z); }
+HD F operator*(F a, float b) { return V(a.x * b, a.y * b, a.z * b); }
+HD F mul(F a, F b) { return V(a.x * b.x, a.y * b.y, a.z * b.z); }
+HD I operator+(I a, I b) { return P(a.x + b.x, a.y + b.y, a.z + b.z); }
+HD I operator-(I a, I b) { return P(a.x - b.x, a.y - b.y, a.z - b.z); }
+HD I operator*(I a, int b) { return P(a.x * b, a.y * b, a.z * b); }
+HD F vec(I a) { return V(a.x, a.y, a.z); }
+HD F vec(const float *a) { return V(a[0], a[1], a[2]); }
+HD F xyz(float4 a) { return V(a.x, a.y, a.z); }
+HD float4 Q(F a, float b) { return make_float4(a.x, a.y, a.z, b); }
+HD float dp(F a, F b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+HD float len(F a) { return sqrtf(dp(a, a)); }
+HD F unit(F a) { return a * (1.f / fmaxf(len(a), 1.e-7f)); }
+HD F cross3(F a, F b) {
+  return V(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
+}
+HD float sat(float a) { return fminf(1.f, fmaxf(0.f, a)); }
+HD float sm(float a, float b, float t) {
+  t = sat((t - a) / fmaxf(b - a, 1.e-7f));
+  return t * t * (3 - 2 * t);
+}
+HD float mix(float a, float b, float f) { return a + (b - a) * f; }
+HD F mix(F a, F b, float f) { return a + (b - a) * f; }
+HD float4 mix(float4 a, float4 b, float f) { return Q(mix(xyz(a), xyz(b), f), mix(a.w, b.w, f)); }
+HD int linear(I p, int n) { return (p.z * n + p.y) * n + p.x; }
+HD I decode(int k, int n) { return P(k % n, k / n % n, k / (n * n)); }
+HD I tile(I p) { return P(p.x >> 3, p.y >> 3, p.z >> 3); }
+HD I floor3(F p) { return P(int(floorf(p.x)), int(floorf(p.y)), int(floorf(p.z))); }
+HD bool inside(I p, int n) {
+  return unsigned(p.x) < unsigned(n) && unsigned(p.y) < unsigned(n) && unsigned(p.z) < unsigned(n);
+}
+HD unsigned hash32(unsigned a) {
+  a ^= a >> 16;
+  a *= 0x7feb352du;
+  a ^= a >> 15;
+  a *= 0x846ca68bu;
+  return a ^ (a >> 16);
+}
+D float random01(unsigned n) { return (hash32(n) >> 8) * 0x1p-24f; }
+D unsigned pack_pair(__half2 a) {
+  return __half_as_ushort(a.x) | (unsigned(__half_as_ushort(a.y)) << 16);
+}
+D __half2 unpack_pair(unsigned a) {
+  return __halves2half2(__ushort_as_half(a & 65535), __ushort_as_half(a >> 16));
+}
+D uint2 pack(float4 a) {
+  return make_uint2(pack_pair(__floats2half2_rn(a.x, a.y)), pack_pair(__floats2half2_rn(a.z, a.w)));
+}
+D float4 unpack(uint2 a) {
+  float2 b = __half22float2(unpack_pair(a.x)), c = __half22float2(unpack_pair(a.y));
+  return make_float4(b.x, b.y, c.x, c.y);
+}
+struct alignas(16) Cell {
+  uint2 s, v;
+}; // density, temperature, flame, transported detail | MAC xyz, divergence
+struct Fields {
+  float4 s, v;
+};
+D Fields get(Cell a) { return {unpack(a.s), unpack(a.v)}; }
+D Cell put(Fields a) { return {pack(a.s), pack(a.v)}; }
+D Fields mix(Fields a, Fields b, float f) { return {mix(a.s, b.s, f), mix(a.v, b.v, f)}; }
+struct Grid {
+  // count bounds reserved slots and launch sizes. Only *active slots are live.
+  int n, m, ground, walls, count;
+  int *active;
+  D int live() const { return *active; }
+  D bool wallClosed(int face) const { return (walls & (1 << face)) != 0; }
+  int *map;
+  int *list;
+  int *adj;
+  I *origins;
+  uint8_t *solid;
+  uint2 *solidVel;
+  uint8_t *solid4;
+  uint8_t *solid2;
+  uint8_t *solid1;
+  template <int B = 8> D bool isSolidAt(int idx) const {
+    if (idx < 0)
+      return false;
+    if constexpr (B == 8)
+      return solid != nullptr && solid[idx] != 0;
+    else if constexpr (B == 4)
+      return solid4 != nullptr && solid4[idx] != 0;
+    else if constexpr (B == 2)
+      return solid2 != nullptr && solid2[idx] != 0;
+    else
+      return solid1 != nullptr && solid1[idx] != 0;
+  }
+  D int page(I b) const { return inside(b, m) ? map[linear(b, m)] - 1 : -1; }
+  template <int B = 8> D I coord(int id) const {
+    constexpr int S = B * B * B;
+    return origins[id / S] * B + decode(id % S, B);
+  }
+  template <int B = 8> D int index(I p) const {
+    I b = P(p.x / B, p.y / B, p.z / B);
+    if ((p.x | p.y | p.z) < 0)
+      return -1;
+    int a = page(b);
+    return a < 0 ? -1 : a * B * B * B + linear(P(p.x & (B - 1), p.y & (B - 1), p.z & (B - 1)), B);
+  }
+  D int next(int i, I p, I d) const {
+    I t = p + d;
+    if (((p.x ^ t.x) | (p.y ^ t.y) | (p.z ^ t.z)) >> 3)
+      return index(t);
+    return i + d.x + 8 * d.y + 64 * d.z;
+  }
+};
+__global__ void noiseTable(char4 *table) {
+  unsigned id = blockIdx.x * blockDim.x + threadIdx.x;
+  unsigned h = hash32(id * 2713u + 923u);
+  table[id] = make_char4(char(h), char(h >> 8), char(h >> 16), char(h >> 24));
+}
+struct Runtime {
+  cudaArray_t noise = nullptr;
+  cudaTextureObject_t noiseTex = 0;
+  cudaStream_t stream = nullptr;
+  cudaStream_t copy_stream = nullptr;
+  cudaMemPool_t pool = nullptr;
+  int device = 0;
+  std::mutex lock;
+  std::mutex copy_lock;
+  size_t allocated = 0, peak = 0;
+  int *status = nullptr;
+  cudaEvent_t topology_ready{};
+  int32_t *pin_origins[2] = {nullptr, nullptr};
+  uint32_t *pin_occ[2] = {nullptr, nullptr};
+  uint32_t *pin_s[2] = {nullptr, nullptr};
+  cudaEvent_t copy_done[2] = {nullptr, nullptr};
+  int *pin_count = nullptr;
+  size_t pin_cap = 0;
+  float *d_gn_pos = nullptr;
+  size_t d_gn_pos_cap = 0;
+  float *d_gn_out = nullptr;
+  size_t d_gn_out_cap = 0;
+  int *d_gn_cnt = nullptr;
+  void ensure_gn_scratch(size_t pos_floats, size_t out_floats) {
+    if (pos_floats > d_gn_pos_cap) {
+      if (d_gn_pos) cudaFree(d_gn_pos);
+      d_gn_pos = nullptr;
+      d_gn_pos_cap = 0;
+      size_t cap = std::max<size_t>(pos_floats, 65536 * 3);
+      CHECK(cudaMalloc((void **)&d_gn_pos, cap * sizeof(float)));
+      d_gn_pos_cap = cap;
+    }
+    if (out_floats > d_gn_out_cap) {
+      if (d_gn_out) cudaFree(d_gn_out);
+      d_gn_out = nullptr;
+      d_gn_out_cap = 0;
+      size_t cap = std::max<size_t>(out_floats, 65536 * 3);
+      CHECK(cudaMalloc((void **)&d_gn_out, cap * sizeof(float)));
+      d_gn_out_cap = cap;
+    }
+    if (!d_gn_cnt) {
+      CHECK(cudaMalloc((void **)&d_gn_cnt, sizeof(int)));
+    }
+  }
+  void ensure_pinned(size_t pages) {
+    if (pages <= pin_cap && pin_origins[0] && pin_occ[0] && pin_s[0])
+      return;
+    for (int k = 0; k < 2; ++k) {
+      if (pin_origins[k]) cudaFreeHost(pin_origins[k]);
+      if (pin_occ[k]) cudaFreeHost(pin_occ[k]);
+      if (pin_s[k]) cudaFreeHost(pin_s[k]);
+      pin_origins[k] = nullptr;
+      pin_occ[k] = nullptr;
+      pin_s[k] = nullptr;
+    }
+    pin_cap = 0;
+    size_t cap = std::max<size_t>(pages, 16384);
+    for (int k = 0; k < 2; ++k) {
+      CHECK(cudaHostAlloc((void **)&pin_origins[k], cap * 3 * sizeof(int32_t), cudaHostAllocDefault));
+      CHECK(cudaHostAlloc((void **)&pin_occ[k], cap * 8 * sizeof(uint32_t), cudaHostAllocDefault));
+      CHECK(cudaHostAlloc((void **)&pin_s[k], cap * 512 * sizeof(uint32_t), cudaHostAllocDefault));
+    }
+    pin_cap = cap;
+  }
+  Runtime() {
+    CHECK(cudaGetDevice(&device));
+    CHECK(cudaEventCreateWithFlags(&topology_ready, cudaEventDisableTiming));
+    CHECK(cudaHostAlloc((void **)&status, 128, cudaHostAllocMapped));
+    CHECK(cudaHostAlloc((void **)&pin_count, sizeof(int) * 4, cudaHostAllocDefault));
+    CHECK(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
+    CHECK(cudaStreamCreateWithFlags(&copy_stream, cudaStreamNonBlocking));
+    CHECK(cudaEventCreateWithFlags(&copy_done[0], cudaEventDisableTiming));
+    CHECK(cudaEventCreateWithFlags(&copy_done[1], cudaEventDisableTiming));
+    cudaMemPoolProps props{};
+    props.allocType = cudaMemAllocationTypePinned;
+    props.location.type = cudaMemLocationTypeDevice;
+    props.location.id = device;
+    CHECK(cudaMemPoolCreate(&pool, &props));
+    size_t freeBytes = 0, totalBytes = 0;
+    CHECK(cudaMemGetInfo(&freeBytes, &totalBytes));
+    // The only fixed-size 3D lookup is a 128 KiB noise table, independent of domain size.
+    auto channel = cudaCreateChannelDesc<char4>();
+    auto extent = make_cudaExtent(32, 32, 32);
+    CHECK(cudaMalloc3DArray(&noise, &channel, extent));
+    char4 *lut = nullptr;
+    CHECK(cudaMalloc(&lut, 32 * 32 * 32 * sizeof(char4)));
+    noiseTable<<<128, 256, 0, stream>>>(lut);
+    cudaMemcpy3DParms copy{};
+    copy.srcPtr = make_cudaPitchedPtr(lut, 32 * sizeof(char4), 32, 32);
+    copy.dstArray = noise;
+    copy.extent = extent;
+    copy.kind = cudaMemcpyDeviceToDevice;
+    CHECK(cudaMemcpy3DAsync(&copy, stream));
+    CHECK(cudaStreamSynchronize(stream));
+    CHECK(cudaFree(lut));
+    cudaResourceDesc resource{};
+    resource.resType = cudaResourceTypeArray;
+    resource.res.array.array = noise;
+    cudaTextureDesc desc{};
+    desc.normalizedCoords = 1;
+    desc.filterMode = cudaFilterModeLinear;
+    desc.readMode = cudaReadModeNormalizedFloat;
+    for (int j = 0; j < 3; j++)
+      desc.addressMode[j] = cudaAddressModeWrap;
+    CHECK(cudaCreateTextureObject(&noiseTex, &resource, &desc, nullptr));
+    uint64_t retain = std::min<size_t>(1536ull << 20, freeBytes / 2);
+    CHECK(cudaMemPoolSetAttribute(pool, cudaMemPoolAttrReleaseThreshold, &retain));
+  }
+};
+Runtime *rt = nullptr;
+template <class T> struct Buf {
+  T *ptr = nullptr;
+  size_t bytes = 0;
+  Buf() = default;
+  Buf(const Buf &) = delete;
+  Buf &operator=(const Buf &) = delete;
+  ~Buf() { clear(); }
+  void clear() {
+    if (ptr) {
+      cudaFreeAsync(ptr, rt->stream);
+      rt->allocated -= bytes;
+      ptr = nullptr;
+      bytes = 0;
+    }
+  }
+  void alloc(size_t n, bool zero = false) {
+    clear();
+    if (!n)
+      return;
+    bytes = n * sizeof(T);
+    CHECK(cudaMallocFromPoolAsync((void **)&ptr, bytes, rt->pool, rt->stream));
+    rt->allocated += bytes;
+    rt->peak = std::max(rt->peak, rt->allocated);
+    if (zero)
+      CHECK(cudaMemsetAsync(ptr, 0, bytes, rt->stream));
+  }
+  void upload(const std::vector<T> &in) {
+    alloc(in.size());
+    if (bytes)
+      CHECK(cudaMemcpyAsync(ptr, in.data(), bytes, cudaMemcpyHostToDevice, rt->stream));
+  }
+};
+struct Volume {
+  Buf<int> deviceCount;
+  int reserveNext = 0, debugPages = 0;
+  Grid g{};
+  Buf<Cell> data;
+  Buf<int> map, list, adj;
+  Buf<I> origins;
+  Buf<unsigned> occupancy;
+  float detail = 1.f;
+  int frame = 0;
+  cudaEvent_t ready_event = nullptr;
+  ~Volume() {
+    if (ready_event) {
+      cudaEventDestroy(ready_event);
+      ready_event = nullptr;
+    }
+  }
+};
+struct Point {
+  float4 pos, src, vel;
+}; // normalized position & radius, density/temperature/burn/weight, velocity & type
+struct Bin {
+  int start = 0, count = 0, page = -1;
+};
+struct Config {
+  Step st;
+  cudaTextureObject_t noiseTex = 0;
+  float flameLife = 1.35f, expansion = .7f, shred = 5, detail = 1;
+  float burn[7] = {}, buoy[7] = {}, turb[7] = {}, dist[6] = {}, fade[8] = {};
+  int hasBurn = 0;
+};
+struct Rand {
+  unsigned k;
+  D float f() {
+    k = 1664525u * k + 1013904223u;
+    return (k >> 8) * 0x1p-24f;
+  }
+  D float s() { return f() * 2 - 1; }
+  D F ball() {
+    float z = s(), y = s(), x = s();
+    F p = V(x, y, z);
+    return p * (1.f / fmaxf(1.f, len(p)));
+  }
+};
+struct PageStats {
+  int tiles, centers, mains, trails, trailPages, refs, trailRefs, overflow, mainPages;
+};
+constexpr int jetStride = 6 * 144 + 35 * 62 + 60;
+constexpr int trailStride = 48 * 24;
+__global__ void generate(Command cmd, int n, Point *mainPts, Point *trailPts, PageStats *stats) {
+  const float *a = cmd.p;
+  int lane = threadIdx.x;
+  if (cmd.kind == EMIT) {
+    if (!lane)
+      mainPts[0] = {Q(vec(a), fmaxf(a[3], fmaxf(a[4], a[5]))),
+                    Q(V(a[9] * 10, a[10], a[11] * .5f), a[8]), Q(vec(a + 14) * .2f, 0)};
+    return;
+  }
+  const int age = int(a[3]), dur = min(max(int(a[4]), 1), 120), preset = int(a[6]);
+  const float size = a[8], ca = cosf(a[9]), sa = sinf(a[9]), br = fminf(2.5f, a[14]);
+  const int count = min(max(int(a[16]), 1), 12), life = min(max(int(a[20]), 1), 120);
+  {
+    int c = blockIdx.x;
+    if (c >= count)
+      return;
+    Rand rng{hash32(unsigned(a[5]) + c * 85453u)};
+    int f = age - c * min(max(int(a[17]), 0), 24);
+    if (f < 0 || f > max(max(int(dur * 3 * a[15]), dur), life) + 1)
+      return;
+    float scale = size * (c == 0 ? 1.f : (.49f + .28f * rng.f()));
+    F origin = vec(a);
+    if (c) {
+      F off = rng.ball() * a[18] * size;
+      if (preset != 3)
+        off.y = fabsf(off.y) * .28f;
+      origin = origin + off;
+    }
+    auto rotate = [&](F d) { return V(ca * d.x - sa * d.y, sa * d.x + ca * d.y, d.z); };
+    int offset = lane < 6 ? lane * 144 : 864 + (lane - 6) * 62;
+    if (lane == 89)
+      offset = jetStride - 60;
+    int tail = (int(lane) - 41) * 24;
+    auto point = [&](F p, float r, F field, float strength, F velocity, float kind) {
+      Point q = {Q(p, fmaxf((kind ? 2.35f : 1.65f) / n, r)), Q(field, strength), Q(velocity, kind)};
+      if (kind)
+        trailPts[c * trailStride + tail++] = q;
+      else
+        mainPts[c * jetStride + offset++] = q;
+    };
+    if (f < dur) {
+      if (!lane)
+        atomicAdd(&stats->centers, 1);
+      float t = (f + 1.f) / dur, travel = 1.f - powf(1.f - t, 1.65f);
+      const int jets = 9 + min(max(int(a[7]), 0), 32);
+      if (lane < jets) {
+        int j = lane;
+        Rand jet{hash32(unsigned(a[5]) + c * 1213u + j * 7381u + 7371u)};
+        float theta = j < 6 ? (-.80f + j * .34f + .085f * jet.s()) : jet.s() * 1.30f;
+        float z = jet.s() * .41f;
+        if (preset == 3) {
+          theta = 6.2831853f * (float(j) + .28f * jet.s()) / jets;
+          z = jet.s() * .92f;
+        }
+        float reach = (j < 6 ? .146f : .08f) + jet.f() * (j < 6 ? .067f : .125f);
+        if (preset != 3) {
+          if (j == 2) {
+            theta = .32f;
+            reach = .255f;
+          }
+          if (j == 0) {
+            theta = -1.19f;
+            reach = .172f;
+          }
+          if (j == 1) {
+            theta = -.31f;
+            reach = .155f;
+          }
+          if (j >= 6 && theta < -.26f)
+            reach *= .73f;
+          if (j == 3) {
+            theta = .08f;
+            reach = .201f;
+          }
+        }
+        F axis =
+            rotate(V(-sinf(theta) * a[10],
+                     cosf(theta) * (preset == 1 ? 1.24f : (preset == 2 ? .7f : 1.f)), z * a[10]));
+        if (preset != 3)
+          axis.y = fmaxf(.035f, axis.y);
+        F tip = axis * (reach * scale * travel);
+        float width = (j < 6 ? .043f : .014f) * scale * (.35f + .65f * t);
+        float heat = .54f + jet.f() * .64f, soot = .78f + .8f * jet.f();
+        if (j == 0 || j == 4 || (j > 7 && j % 3 == 0)) {
+          heat *= .16f;
+          soot *= 1.45f;
+        }
+        int samples = j < 6 ? 144 : 62;
+        for (int k = 0; k < samples; k++) {
+          float u = k < samples * 3 / 4 ? (k + jet.f()) / (samples * .75f) : .83f + jet.f() * .17f;
+          F offset = jet.ball();
+          float r = width * (.6f + .4f * u);
+          F pos = origin + tip * u + offset * (r * (.32f + .36f * br));
+          F v = unit(axis) * ((.069f + .043f * u) * (theta < 0 && preset != 3 ? .72f : 1.f)) +
+                offset * (.066f * br);
+          float w = (.18f + .82f * u) * (.55f + .9f * jet.f());
+          point(pos, r * (.46f + .51f * jet.f()),
+                V(soot * a[12] * 3.2f, heat * a[13] * 3.6f, heat * a[13] * .99f), w, v * a[11], 0);
+          if (!k)
+            atomicAdd(&stats->mains, samples);
+        }
+      }
+    }
+    /* A separate ballistic path, sampled over a moving short shutter.
+     * Only trail_density enters Ground's six mappings; temperature is
+     * retained as a separate point attribute for alternative presets. */
+    if (f < life && a[21] > 0) {
+      if (lane >= 41 && lane < 41 + min(48, max(0, int(a[19])))) {
+        int j = lane - 41;
+        Rand path{hash32(51739u + unsigned(a[5]) + c * 709u + j * 913u)};
+        float theta = path.s() * (preset == 3 ? 3.14159f : 1.38f);
+        F axis = rotate(V(-sinf(theta) * a[10], cosf(theta), path.s() * .62f));
+        if (preset != 3)
+          axis.y = fmaxf(axis.y, .16f);
+        F v = axis * (scale * (.52f + .48f * path.f()) * a[11]);
+        float w = .65f + path.f() * .8f;
+        for (int k = 0; k < 24; k++) {
+          float t = fmaxf(0.f, (f + 1.f - 1.8f * (k + path.f()) / 24.f) / 24.f);
+          F pos = origin + v * t + V(0, -.5f * t * t * scale, 0) + path.ball() * (.006f * scale);
+          point(pos, (.008f + .007f * path.f()) * scale, V(a[21] * a[12] * w, a[13], 0),
+                1 - float(f) / life, v, 1);
+          if (!k)
+            atomicAdd(&stats->trails, 24);
+        }
+      }
+    }
+    if (lane == 89 && f < dur * 2.2f * a[15] && preset != 3) {
+      for (int k = 0; k < 60; k++) {
+        F q = rng.ball();
+        float t = 1 - f / (dur * 2.2f * a[15]);
+        point(origin + V(q.x * .054f, fabsf(q.y) * .04f, q.z * .052f) * scale, .028f * scale,
+              V(a[12], 2.4f * a[13], .72f * a[13]), t, V(0, .045f * a[11], 0), 0);
+      }
+    }
+  }
+}
+
+// Bounds in page coordinates. A negative upper bound marks an inactive slot.
+struct Box {
+  I lo, hi;
+};
+__global__ void countBins(Grid g, const Point *pts, int count, Bin *bins, Box *boxes) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= count)
+    return;
+  float4 q = pts[i].pos;
+  if (q.w <= 0) {
+    boxes[i] = {P(0, 0, 0), P(-1, -1, -1)};
+    return;
+  }
+  F r = V(q.w, q.w, q.w);
+  I lo = tile(floor3((xyz(q) - r) * g.n)), hi = tile(floor3((xyz(q) + r) * g.n));
+  boxes[i] = {lo, hi};
+  for (int z = max(0, lo.z); z <= min(g.m - 1, hi.z); ++z)
+    for (int y = max(0, lo.y); y <= min(g.m - 1, hi.y); ++y)
+      for (int x = max(0, lo.x); x <= min(g.m - 1, hi.x); ++x)
+        atomicAdd(&bins[linear(P(x, y, z), g.m)].count, 1);
+}
+
+D void expand(int *map, int m, I base, int edge, int halo) {
+  I h = P(halo, halo, halo), u = P(edge - 1, edge - 1, edge - 1);
+  I l = tile(base - h), r = tile(base + u + h);
+  for (int z = max(0, l.z); z <= min(m - 1, r.z); z++)
+    for (int y = max(0, l.y); y <= min(m - 1, r.y); y++)
+      for (int x = max(0, l.x); x <= min(m - 1, r.x); x++)
+        atomicOr(&map[linear(P(x, y, z), m)], 1);
+}
+D bool material(float4 s) { return s.x > .006f || s.y > .16f || s.z > .003f; }
+
+// Combine swept support of individual live cells into a 27-bit neighbor mask.
+// Fast jets spanning more than one adjacent brick use the general scatter.
+// Determine travel with the new timestep so animated substeps remain safe.
+__global__ void markHistory(Grid g, Grid prev, const unsigned *occ, const Cell *cells, float dt) {
+  int b = blockIdx.x, t = threadIdx.x;
+  if (b >= prev.live())
+    return;
+  const unsigned *flags = occ + b * 8;
+  if (!(flags[0] | flags[1] | flags[2] | flags[3] | flags[4] | flags[5] | flags[6] | flags[7]))
+    return;
+  __shared__ unsigned mask;
+  if (!t)
+    mask = 0;
+  __syncthreads();
+  unsigned bits = 0;
+  I root = prev.origins[b];
+#pragma unroll
+  for (int j = 0; j < 512; j += 256) {
+    int id = b * 512 + t + j;
+    if (!flags[((id & 4) >> 2) + ((id & 32) >> 4) + ((id & 256) >> 6)] ||
+        !material(unpack(cells[id].s)))
+      continue;
+    I p = decode(t + j, 8);
+    F v = xyz(unpack(cells[id].v)) * (dt * g.n);
+    int h = 2;
+    int loX = p.x - h + min(0, __float2int_rd(v.x)), hiX = p.x + h + max(0, __float2int_ru(v.x));
+    int loY = p.y - h + min(0, __float2int_rd(v.y)), hiY = p.y + h + max(0, __float2int_ru(v.y));
+    int loZ = p.z - h + min(0, __float2int_rd(v.z)), hiZ = p.z + h + max(0, __float2int_ru(v.z));
+    if (min(loX, min(loY, loZ)) < -8 || max(hiX, max(hiY, hiZ)) >= 16) {
+      for (int z = max(0, root.z + (loZ >> 3)); z <= min(g.m - 1, root.z + (hiZ >> 3)); ++z)
+        for (int y = max(0, root.y + (loY >> 3)); y <= min(g.m - 1, root.y + (hiY >> 3)); ++y)
+          for (int x = max(0, root.x + (loX >> 3)); x <= min(g.m - 1, root.x + (hiX >> 3)); ++x)
+            atomicOr(&g.map[linear(P(x, y, z), g.m)], 1);
+      continue;
+    }
+    unsigned col = 2u | (loX < 0 ? 1u : 0u) | (hiX >= 8 ? 4u : 0u);
+    unsigned plane = (col << 3) | (loY < 0 ? col : 0u) | (hiY >= 8 ? col << 6 : 0u);
+    bits |= (plane << 9) | (loZ < 0 ? plane : 0u) | (hiZ >= 8 ? plane << 18 : 0u);
+  }
+#if __CUDA_ARCH__ >= 800
+  bits = __reduce_or_sync(0xffffffffu, bits);
+#else
+  for (int d = 16; d; d >>= 1)
+    bits |= __shfl_down_sync(0xffffffffu, bits, d);
+#endif
+  if (!(t & 31) && bits)
+    atomicOr(&mask, bits);
+  __syncthreads();
+  if (t < 27 && (mask & (1u << t))) {
+    I q = root + decode(t, 3) + P(-1, -1, -1);
+    if (inside(q, g.m))
+      atomicOr(&g.map[linear(q, g.m)], 1);
+  }
+}
+// Reserve contiguous CSR bins on device, then fill each bin in point index
+// order. This avoids nondeterministic accumulation between CUDA launches.
+__global__ void reserveBins(Grid g, Bin *bins, int *refs, int cap, int *ids, int *pages,
+                            int maxPages, PageStats *stats, int halo) {
+  int t = blockIdx.x * blockDim.x + threadIdx.x;
+  if (t >= g.m * g.m * g.m)
+    return;
+  auto &b = bins[t];
+  b.page = -1;
+  if (!b.count)
+    return;
+  expand(g.map, g.m, decode(t, g.m) * 8, 8, halo);
+  int page = atomicAdd(pages, 1);
+  b.start = atomicAdd(refs, b.count);
+  if (page >= maxPages || b.start > cap - b.count) {
+    atomicExch(&stats->overflow, 1);
+    b.count = 0;
+    return;
+  }
+  b.page = page;
+  ids[page] = t;
+}
+__global__ void fillBins(int m, Bin *bins, const Box *boxes, int n, int *refs, const int *ids,
+                         const int *pages, const PageStats *stats) {
+  int tileId = blockIdx.x * 4 + (threadIdx.x >> 5), lane = threadIdx.x & 31;
+  if (tileId >= *pages || stats->overflow)
+    return;
+  int index = ids[tileId];
+  I q = decode(index, m);
+  Bin b = bins[index];
+  int out = b.start;
+  for (int k = 0; k < n && out < b.start + b.count; k += 32) {
+    int j = k + lane;
+    bool hit = false;
+    if (j < n) {
+      Box a = boxes[j];
+      hit = q.x >= a.lo.x && q.x <= a.hi.x && q.y >= a.lo.y && q.y <= a.hi.y && q.z >= a.lo.z &&
+            q.z <= a.hi.z;
+    }
+    unsigned mask = __ballot_sync(0xffffffff, hit);
+    if (hit)
+      refs[out + __popc(mask & ((1u << lane) - 1u))] = j;
+    out += __popc(mask);
+  }
+}
+__global__ void markColliderBox(Grid g, I lo, I dim) {
+  int total = dim.x * dim.y * dim.z;
+  int k = blockIdx.x * blockDim.x + threadIdx.x;
+  if (k >= total)
+    return;
+  int x = lo.x + (k % dim.x);
+  int y = lo.y + ((k / dim.x) % dim.y);
+  int z = lo.z + (k / (dim.x * dim.y));
+  if (inside(P(x, y, z), g.m))
+    atomicOr(&g.map[linear(P(x, y, z), g.m)], 1);
+}
+__global__ void compact(Grid g, int *count) {
+  int t = blockIdx.x * blockDim.x + threadIdx.x;
+  bool ok = t < g.m * g.m * g.m && g.map[t];
+  unsigned mask = __ballot_sync(0xffffffff, ok);
+  int base = 0;
+  if (!(threadIdx.x & 31) && mask)
+    base = atomicAdd(count, __popc(mask));
+  base = __shfl_sync(0xffffffff, base, 0);
+  if (ok)
+    g.map[t] = base + __popc(mask & ((1u << (threadIdx.x & 31)) - 1u)) + 1;
+}
+// The device decides which bricks run. The host observes a capacity change
+// request only after completion, never between compaction and dispatch.
+struct Status {
+  int next, retry;
+  PageStats telemetry;
+};
+static_assert(sizeof(Status) <= 128);
+__global__ void finishMap(Grid g, PageStats *s, Status *status, bool profile, int sourceMargin,
+                          const int *previous) {
+  int n = s->tiles;
+  int total = g.m * g.m * g.m;
+  bool error = s->overflow || n > g.count;
+  *g.active = error ? 0 : n;
+  // Staggered bursts can add several thousand bricks on successive frames.
+  // Only reserve for a measured surge. The extra allowance disappears
+  // immediately when ignition slows. No change to the live set or stencil.
+  int spare = max(n / 8, sourceMargin);
+  int growth = n - (previous ? *previous : 0);
+  if (sourceMargin > 256 && growth > spare) {
+    int budget = min(8192, total / 32);
+    spare = max(spare, min(budget, growth + growth / 3));
+  }
+  int roundUp = (n + spare + 255) & ~255;
+  status->next = min(total, max(256, roundUp));
+  status->retry = s->overflow ? -1 : (n > g.count ? n : 0);
+  if (profile)
+    status->telemetry = *s;
+}
+__global__ void invert(Grid g) {
+  int t = blockIdx.x * blockDim.x + threadIdx.x;
+  if (t < g.m * g.m * g.m && g.map[t] && g.map[t] <= g.count)
+    g.list[g.map[t] - 1] = t;
+}
+__global__ void adjacency(Grid g) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= g.live())
+    return;
+  I b = decode(g.list[i], g.m);
+  g.origins[i] = b;
+  for (int j = 0; j < 6; j++) {
+    I d = P(j / 2 == 0, j / 2 == 1, j / 2 == 2);
+    g.adj[j * g.count + i] = g.page(b + d * ((j & 1) ? 1 : -1));
+  }
+}
+D I axis(int k) { return P(k == 0, k == 1, k == 2); }
+D F wave(F p, float t) {
+  // ABC flow. Each component is independent of its own coordinate.
+  return V(sinf(p.z + t) + cosf(p.y - 1.1f * t), sinf(p.x + .73f * t) + cosf(p.z + t),
+           sinf(p.y - 1.1f * t) + cosf(p.x + .73f * t)) *
+         .63f;
+}
+D float3 rotate(F x) {
+  return V(.8f * x.x + .6f * x.z, .48f * x.x + .6f * x.y - .64f * x.z,
+           -.36f * x.x + .8f * x.y + .48f * x.z);
+}
+D float3 rotateBack(F x) {
+  return V(.8f * x.x + .48f * x.y - .36f * x.z, .6f * x.y + .8f * x.z,
+           .6f * x.x - .64f * x.y + .48f * x.z);
+}
+D F noiseAt(cudaTextureObject_t tex, F p) {
+  float4 z = tex3D<float4>(tex, p.x * (1.f / 32), p.y * (1.f / 32), p.z * (1.f / 32));
+  return xyz(z);
+}
+D F curlNoise(F x, float t) {
+  return wave(x, t) * .68f + rotateBack(wave(rotate(x) * 1.93f + V(13, 19, 7), -1.27f * t)) * .44f;
+}
+D float safe(float f) { return isfinite(f) ? fminf(512.f, fmaxf(-512.f, f)) : 0.f; }
+D F clean(F a) { return V(safe(a.x), safe(a.y), safe(a.z)); }
+// The second raster has twice the voxel width, matching 0.10 / 0.05.
+struct TrailGrid {
+  const Bin *table;
+  float2 *data;
+  D float sample(I pos, int m) const {
+    if (!table)
+      return 0;
+    F x = vec(pos) * .5f - V(.25f, .25f, .25f);
+    I b = floor3(x);
+    F t = x - vec(b);
+    float d = 0;
+#pragma unroll
+    for (int k = 0; k < 8; k++) {
+      I o = decode(k, 2), p = b + o;
+      if (!inside(p, m * 4))
+        continue;
+      int a = table[linear(P(p.x / 4, p.y / 4, p.z / 4), m)].page;
+      if (a >= 0) {
+        float w = (o.x ? t.x : 1 - t.x) * (o.y ? t.y : 1 - t.y) * (o.z ? t.z : 1 - t.z);
+        d += w * data[a * 64 + linear(P(p.x & 3, p.y & 3, p.z & 3), 4)].x;
+      }
+    }
+    return d;
+  }
+};
+__global__ void rasterTrails(TrailGrid trails, const int *tiles, const Point *pts, const int *refs,
+                             int m, int n, const PageStats *stats) {
+  if (blockIdx.x >= unsigned(stats->trailPages) || stats->overflow)
+    return;
+  int b = tiles[blockIdx.x], j = threadIdx.x;
+  F pos = (vec(decode(b, m) * 8 + decode(j, 4) * 2) + V(1, 1, 1)) * (1.f / n);
+  float2 f = {};
+  Bin bin = trails.table[b];
+  for (int k = 0; k < bin.count; k++) {
+    Point p = pts[refs[bin.start + k]];
+    F r = pos - xyz(p.pos);
+    float x = dp(r, r) / (p.pos.w * p.pos.w);
+    float w = fmaxf(0, exp2f(-4.8f * x) - .03589f) * p.src.w;
+    f.x += w * p.src.x;
+    f.y += w * p.src.y;
+  }
+  trails.data[blockIdx.x * 64 + j] = f;
+}
+D Fields raster(Fields a, F pos, Bin bin, const int *ref, const Point *pts, const Config &cfg) {
+  float w = 0, d = 0, t = 0, b = 0;
+  F momentum{};
+  for (int j = 0; j < bin.count; j++) {
+    int id = ref[bin.start + j];
+    float4 p = pts[id].pos;
+    F r = pos - xyz(p);
+    float r2 = dp(r, r);
+    if (r2 >= p.w * p.w)
+      continue;
+    float4 src = pts[id].src, vel = pts[id].vel;
+    float q = (exp2f(-4.8f * r2 / (p.w * p.w)) - .03589f) * src.w;
+
+    w += q;
+    d += src.x * q;
+    t += src.y * q;
+    b += src.z * q;
+    momentum = momentum + xyz(vel) * q;
+  }
+  float cov = 1 - expf(-1.6f * w);
+  float s = cov / fmaxf(1.e-7f, w);
+  a.s.x += .1f * d * s;
+  a.s.y = fmaxf(a.s.y, t * s);
+  a.s.z = fmaxf(a.s.z, 2 * b * s);
+  a.s.w = mix(a.s.w, .55f + .45f * sinf(dp(pos, V(371, 437, 251))), cov);
+  a.v = Q(mix(xyz(a.v), momentum * (5.f / fmaxf(w, 1.e-7f)), cov),
+          mix(a.v.w, 10.f * b / fmaxf(w, 1.e-7f), cov));
+  return a;
+}
+D Cell consume(Cell input, const Config &cfg, int sub) {
+  Fields a = get(input);
+  if (!(a.s.x + a.s.y + a.s.z > 0))
+    return input;
+  if (sub)
+    a.v.w = 0;
+  if (cfg.hasBurn && a.s.z > 0) {
+    // Gas Burn lifespan, soot addition, flame-driven divergence. Heat is a
+    // separate source: Ground Explosion has emittemp turned off.
+    float before = a.s.z;
+    float spent =
+        fminf(before, cfg.burn[6] / cfg.st.substeps / cfg.flameLife * cfg.burn[5] / 1.26f);
+    float gate = sm(.2f, 1.f, before);
+    a.s.x += spent * gate * cfg.burn[2] * 1.65f;
+    a.v.w += cfg.expansion * sm(1.f, 3.f, before) * cfg.burn[4] * 3.5f;
+    a.s.z = before - spent;
+  }
+  if (cfg.fade[1] > 0 && !sub) {
+    int ctrl = int(cfg.fade[2]);
+    float v = ctrl == 1 ? a.s.x : (ctrl == 2 ? a.s.y : a.s.z);
+    float m = ctrl ? sm(cfg.fade[3], cfg.fade[4], v) : 1;
+    if (ctrl && cfg.fade[5])
+      m = 1 - m;
+    float f = powf(fmaxf(.0001f, 1 - cfg.fade[1] * m), cfg.fade[7]);
+    if (cfg.fade[0] == 0)
+      a.s.x = fmaxf(a.s.x * f, cfg.fade[6]);
+    if (cfg.fade[0] == 1)
+      a.s.y = fmaxf(a.s.y * f, cfg.fade[6]);
+    if (cfg.fade[0] == 3)
+      a.s.z = fmaxf(a.s.z * f, cfg.fade[6]);
+  }
+  return put(a);
+}
+template <bool hasBins>
+__global__ void inject(Grid g, Grid old, const Cell *prev, Cell *dst, const Bin *bins,
+                       const int *ref, const Point *points, Config cfg, TrailGrid trails,
+                       bool fused) {
+  if (int(blockIdx.x) / 2 >= g.live())
+    return;
+  int id = blockIdx.x * blockDim.x + threadIdx.x;
+  I p = g.coord(id);
+  if (p.y < g.ground || !inside(p, g.n)) {
+    dst[id] = {};
+    return;
+  }
+  int tileId = g.list[id >> 9];
+  int was = prev ? old.map[tileId] - 1 : -1;
+  Fields a = was < 0 ? Fields{} : get(prev[was * 512 + (id & 511)]);
+  a.v.w = 0;
+  if constexpr (hasBins) {
+    Bin b = bins[tileId];
+    if (b.count)
+      a = raster(a, (vec(p) + V(.5f, .5f, .5f)) * (1.f / g.n), b, ref, points, cfg);
+  }
+  // Ground maps only trail_density. Keep the independently rasterized
+  // trail_temperature out of the primary temperature and flame channels.
+  if (hasBins && trails.table)
+    a.s.x = fmaxf(a.s.x, .35f * trails.sample(p, g.m));
+  Cell cell = put(a);
+  dst[id] = fused ? consume(cell, cfg, 0) : cell;
+}
+__global__ void burn(Grid g, Cell *work, Config cfg, int sub) {
+  if (int(blockIdx.x) / 2 >= g.live())
+    return;
+  int id = blockIdx.x * blockDim.x + threadIdx.x;
+  work[id] = consume(work[id], cfg, sub);
+}
+D F velocity(const Cell *src, int i) { return i < 0 ? F{} : xyz(unpack(src[i].v)); }
+D float density(const Cell *src, int i) {
+  return i < 0 ? 0 : __half2float(__ushort_as_half((unsigned short)src[i].s.x));
+}
+D float fireField(const Cell *src, int i) {
+  if (i < 0)
+    return 0.f;
+  float4 s = unpack(src[i].s);
+  return s.x + .55f * s.z + .28f * s.y;
+}
+__global__ void forces(Grid g, const Cell *src, Cell *out, Config cfg) {
+  if (int(blockIdx.x) / 2 >= g.live())
+    return;
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  Fields a = get(src[i]);
+  I p = g.coord(i);
+  if (p.y < g.ground || !inside(p, g.n)) {
+    out[i] = {};
+    return;
+  }
+  if (g.isSolidAt<8>(i)) {
+    Cell c{};
+    c.v = pack(Q(clean(xyz(unpack(g.solidVel[i]))), 0.f));
+    out[i] = c;
+    return;
+  }
+  F v = xyz(a.v);
+  float den = a.s.x, heat = a.s.y, fl = a.s.z;
+  if (den + heat + fl < .00015f && dp(v, v) < .0000001f) {
+    out[i] = src[i];
+    return;
+  }
+  F pos = (vec(p) + V(.5f, .5f, .5f)) * (1.f / g.n);
+  float dt = cfg.st.dt;
+  F b = unit(vec(cfg.buoy + 3));
+  v = v + b * ((cfg.buoy[0] * fmaxf(heat - cfg.buoy[2], 0.f) - cfg.buoy[1] * den) * cfg.buoy[6] /
+               cfg.st.substeps);
+  float time = cfg.st.frame * (1.f / 24.f);
+  float gate = sm(.003f, .045f, den + .04f * heat + .08f * fl);
+  if (gate > 0) {
+    float phase = cfg.turb[4] + time * .9f;
+    float ctrl = cfg.turb[5] == 1   ? sm(.003f, .4f, den)
+                 : cfg.turb[5] == 2 ? sm(.06f, .8f, heat + .8f * fl)
+                                    : 1;
+    F q = pos * (6.2831853f * cfg.turb[1]);
+    F turb = wave(q, phase);
+    if (cfg.turb[2] > 1)
+      turb = turb + rotateBack(wave(rotate(q) * 1.93f, -phase)) * cfg.turb[3];
+    v = v + turb * (cfg.turb[0] * ctrl * cfg.turb[6] * .44f * gate / cfg.st.substeps);
+    F grad{};
+#pragma unroll
+    for (int j = 0; j < 3; j++) {
+      I u = axis(j);
+      (&grad.x)[j] = fireField(src, g.next(i, p, u)) - fireField(src, g.next(i, p, u * (-1)));
+    }
+    float fieldVal = den + .55f * fl + .28f * heat;
+    float edge = sm(.025f, .72f, len(grad) / (fieldVal + .016f));
+    float speed = sm(.03f, .8f, len(v));
+    float w = cfg.dist[4] == 3 ? (.12f + .88f * edge) : cfg.dist[4] == 2 ? sm(.02f, 1, heat) : 1;
+    float f = fminf(g.n * .133f, cfg.dist[1] * .79f);
+    F noiseP = pos * f + V(.6f * time, -time * 1.75f, cfg.dist[3]);
+    F grain = curlNoise(pos * (6.2831853f * f), cfg.dist[3] + time * 2.1f) * .44f +
+              noiseAt(cfg.noiseTex, noiseP) * .94f +
+              noiseAt(cfg.noiseTex, rotate(noiseP) * 1.91f) * .42f;
+    F gdir = unit(grad);
+    F roll = cross3(gdir, grain);
+    /* Gas Shred: stretch hot flame boundary into crisp jagged licking tongues along buoyancy. */
+    F shredDir = roll + b * (dp(grain, b) * .85f + .35f * edge) - gdir * (.25f * grain.y);
+    F kick = grain + roll * .5f;
+    float amp = fminf(2.15f / fmaxf(dt * g.n, 1.e-6f),
+                      cfg.dist[0] * cfg.dist[5] * .177f / cfg.st.substeps) *
+                w * gate * (.45f + .77f * speed);
+    float shred = cfg.shred * .095f * sm(.06f, .95f, fl) * dt;
+    F bent = v + kick * (amp * cfg.detail) + shredDir * shred;
+    v = cfg.dist[2] > 0 ? unit(bent) * len(v) : bent;
+  }
+  if (cfg.st.vort > .001f && gate > 0.f) {
+    int il = g.next(i, p, P(-1, 0, 0)), ir = g.next(i, p, P(1, 0, 0));
+    int id = g.next(i, p, P(0, -1, 0)), iu = g.next(i, p, P(0, 1, 0));
+    int ik = g.next(i, p, P(0, 0, -1)), inf = g.next(i, p, P(0, 0, 1));
+    bool nearBoundary = (p.x <= 1 || p.x >= g.n - 2 || p.y <= max(g.ground, 0) + 1 ||
+                         p.y >= g.n - 2 || p.z <= 1 || p.z >= g.n - 2 || g.isSolidAt<8>(il) ||
+                         g.isSolidAt<8>(ir) || g.isSolidAt<8>(id) || g.isSolidAt<8>(iu) ||
+                         g.isSolidAt<8>(ik) || g.isSolidAt<8>(inf));
+    if (!nearBoundary) {
+      F l = velocity(src, il), r = velocity(src, ir);
+      F d = velocity(src, id), u = velocity(src, iu);
+      F k = velocity(src, ik), f = velocity(src, inf);
+      F dx = r - l, dy = u - d, dz = f - k;
+      F omega = V(dy.z - dz.y, dz.x - dx.z, dx.y - dy.x) * .5f;
+      float omLen = len(omega);
+      if (omLen > 1.e-5f) {
+        /* Soft-saturate |omega| and bound impulse to prevent exponential Nyquist blow-up
+         * over long simulations (200+ frames) while preserving crisp curls at normal speeds. */
+        F omegaSat = omega * (1.f / (1.f + omLen * .45f));
+        F shear = V(len(r - xyz(a.v)) - len(l - xyz(a.v)), len(u - xyz(a.v)) - len(d - xyz(a.v)),
+                    len(f - xyz(a.v)) - len(k - xyz(a.v)));
+        F dv = cross3(unit(shear), omegaSat) * (cfg.st.vort * dt * .7f * gate);
+        float dvLen = len(dv);
+        float maxDv = fminf(.45f, .12f + .22f * fminf(len(v), 3.5f)) * fminf(1.f, dt * 24.f);
+        if (dvLen > maxDv && dvLen > 1.e-6f) {
+          dv = dv * (maxDv / dvLen);
+        }
+        v = v + dv;
+      }
+    }
+  }
+  {
+    float vLen = len(v);
+    if (vLen > 24.f) {
+      v = v * (24.f / vLen);
+    }
+  }
+  if (p.x == 0 && g.wallClosed(0))
+    v.x = 0.f;
+  if (p.x == g.n - 1 && g.wallClosed(1) && v.x > 0.f)
+    v.x = 0.f;
+  if ((p.y == g.ground && g.ground > 0) || (p.y == 0 && g.wallClosed(2)))
+    v.y = 0.f;
+  if (p.y == g.n - 1 && g.wallClosed(3) && v.y > 0.f)
+    v.y = 0.f;
+  if (p.z == 0 && g.wallClosed(4))
+    v.z = 0.f;
+  if (p.z == g.n - 1 && g.wallClosed(5) && v.z > 0.f)
+    v.z = 0.f;
+  a.v = Q(clean(v), a.v.w);
+  out[i] = put(a);
+}
+
+struct DevCollider {
+  const ColliderBvhNode *nodes;
+  const ColliderTri *tris;
+  F bmin, bmax, avgVel;
+  float offset, friction;
+  int nodeCount, triCount;
+};
+D float aabbDist2(F p, F bmin, F bmax) {
+  float dx = fmaxf(fmaxf(bmin.x - p.x, 0.f), p.x - bmax.x);
+  float dy = fmaxf(fmaxf(bmin.y - p.y, 0.f), p.y - bmax.y);
+  float dz = fmaxf(fmaxf(bmin.z - p.z, 0.f), p.z - bmax.z);
+  return dx * dx + dy * dy + dz * dz;
+}
+D F closestPointOnTri(F p, F a, F b, F c, float &b0, float &b1, float &b2) {
+  F ab = b - a, ac = c - a, ap = p - a;
+  float d1 = dp(ab, ap), d2 = dp(ac, ap);
+  if (d1 <= 0.f && d2 <= 0.f) {
+    b0 = 1.f;
+    b1 = 0.f;
+    b2 = 0.f;
+    return a;
+  }
+  F bp = p - b;
+  float d3 = dp(ab, bp), d4 = dp(ac, bp);
+  if (d3 >= 0.f && d4 <= d3) {
+    b0 = 0.f;
+    b1 = 1.f;
+    b2 = 0.f;
+    return b;
+  }
+  float vc = d1 * d4 - d3 * d2;
+  if (vc <= 0.f && d1 >= 0.f && d3 <= 0.f) {
+    float v = d1 / fmaxf(d1 - d3, 1.e-12f);
+    b0 = 1.f - v;
+    b1 = v;
+    b2 = 0.f;
+    return a + ab * v;
+  }
+  F cp = p - c;
+  float d5 = dp(ab, cp), d6 = dp(ac, cp);
+  if (d6 >= 0.f && d5 <= d6) {
+    b0 = 0.f;
+    b1 = 0.f;
+    b2 = 1.f;
+    return c;
+  }
+  float vb = d5 * d2 - d1 * d6;
+  if (vb <= 0.f && d2 >= 0.f && d6 <= 0.f) {
+    float w = d2 / fmaxf(d2 - d6, 1.e-12f);
+    b0 = 1.f - w;
+    b1 = 0.f;
+    b2 = w;
+    return a + ac * w;
+  }
+  float va = d3 * d6 - d5 * d4;
+  if (va <= 0.f && (d4 - d3) >= 0.f && (d5 - d6) >= 0.f) {
+    float w = (d4 - d3) / fmaxf((d4 - d3) + (d5 - d6), 1.e-12f);
+    b0 = 0.f;
+    b1 = 1.f - w;
+    b2 = w;
+    return b + (c - b) * w;
+  }
+  float denom = 1.f / fmaxf(va + vb + vc, 1.e-12f);
+  float v = vb * denom;
+  float w = vc * denom;
+  b0 = 1.f - v - w;
+  b1 = v;
+  b2 = w;
+  return a + ab * v + ac * w;
+}
+D bool rayTriHitPosX(F o, F dir, F v0, F v1, F v2) {
+  F e1 = v1 - v0, e2 = v2 - v0;
+  F h = cross3(dir, e2);
+  float a = dp(e1, h);
+  if (fabsf(a) < 1.e-10f)
+    return false;
+  float f = 1.f / a;
+  F s = o - v0;
+  float u = f * dp(s, h);
+  if (u < 0.f || u > 1.f)
+    return false;
+  F q = cross3(s, e1);
+  float v = f * dp(dir, q);
+  if (v < 0.f || u + v > 1.f)
+    return false;
+  float t = f * dp(e2, q);
+  return t > 0.f;
+}
+__global__ void rasterizeColliders(Grid g, const DevCollider *cols, int colCount) {
+  if (int(blockIdx.x) / 2 >= g.live())
+    return;
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  int b = i >> 9;
+  I bo = g.origins[b] * 8;
+  F bMin = vec(bo), bMax = bMin + V(8.f, 8.f, 8.f);
+  I p = g.coord(i);
+  F q = vec(p) + V(.5f, .5f, .5f);
+  uint8_t isSolid = 0;
+  F bestSolidVel{};
+  float bestFric = 0.f;
+  float bestSdf = 1.e20f;
+  const F rayDir = V(1.f, 1.3729e-5f, 2.9173e-5f);
+  for (int c = 0; c < colCount; c++) {
+    const DevCollider col = cols[c];
+    if (col.nodeCount <= 0 || col.triCount <= 0)
+      continue;
+    float effOffset = col.offset + 0.55f;
+    float band = fmaxf(fabsf(effOffset) + 2.5f, 3.0f);
+    if (bMax.x < col.bmin.x - band || bMin.x > col.bmax.x + band ||
+        bMax.y < col.bmin.y - band || bMin.y > col.bmax.y + band ||
+        bMax.z < col.bmin.z - band || bMin.z > col.bmax.z + band)
+      continue;
+    if (q.x < col.bmin.x - band || q.x > col.bmax.x + band ||
+        q.y < col.bmin.y - band || q.y > col.bmax.y + band ||
+        q.z < col.bmin.z - band || q.z > col.bmax.z + band)
+      continue;
+    /* 1. BVH closest-point query within narrow band */
+    float bestD2 = band * band;
+    bool foundClose = false;
+    F surfVel = col.avgVel;
+    {
+      int stack[64];
+      int sp = 0;
+      stack[sp++] = 0;
+      while (sp > 0) {
+        const ColliderBvhNode nd = col.nodes[stack[--sp]];
+        if (aabbDist2(q, vec(nd.bmin), vec(nd.bmax)) >= bestD2)
+          continue;
+        if (nd.left < 0) {
+          int first = -(nd.left + 1);
+          int end = first + nd.right;
+          for (int ti = first; ti < end; ti++) {
+            const ColliderTri tr = col.tris[ti];
+            if (aabbDist2(q, vec(tr.bmin), vec(tr.bmax)) >= bestD2)
+              continue;
+            float w0, w1, w2;
+            F cp = closestPointOnTri(q, vec(tr.v0), vec(tr.v1), vec(tr.v2), w0, w1, w2);
+            F diff = q - cp;
+            float d2 = dp(diff, diff);
+            if (d2 < bestD2) {
+              bestD2 = d2;
+              foundClose = true;
+              surfVel = vec(tr.vel0) * w0 + vec(tr.vel1) * w1 + vec(tr.vel2) * w2;
+            }
+          }
+        } else {
+          int l = nd.left, r = nd.right;
+          float dl = aabbDist2(q, vec(col.nodes[l].bmin), vec(col.nodes[l].bmax));
+          float dr = aabbDist2(q, vec(col.nodes[r].bmin), vec(col.nodes[r].bmax));
+          if (dl < dr) {
+            if (dr < bestD2 && sp < 64)
+              stack[sp++] = r;
+            if (dl < bestD2 && sp < 64)
+              stack[sp++] = l;
+          } else {
+            if (dl < bestD2 && sp < 64)
+              stack[sp++] = l;
+            if (dr < bestD2 && sp < 64)
+              stack[sp++] = r;
+          }
+        }
+      }
+    }
+    /* 2. BVH +X parity ray cast for exact inside/outside */
+    bool insideMesh = false;
+    if (q.x <= col.bmax.x + 0.1f && q.x >= col.bmin.x - 0.1f &&
+        q.y <= col.bmax.y + 0.1f && q.y >= col.bmin.y - 0.1f &&
+        q.z <= col.bmax.z + 0.1f && q.z >= col.bmin.z - 0.1f) {
+      int hits = 0;
+      int stack[64];
+      int sp = 0;
+      stack[sp++] = 0;
+      while (sp > 0) {
+        const ColliderBvhNode nd = col.nodes[stack[--sp]];
+        if (nd.bmax[0] < q.x - 1.e-3f || nd.bmin[1] > q.y + 0.15f || nd.bmax[1] < q.y - 0.15f ||
+            nd.bmin[2] > q.z + 0.15f || nd.bmax[2] < q.z - 0.15f)
+          continue;
+        if (nd.left < 0) {
+          int first = -(nd.left + 1);
+          int end = first + nd.right;
+          for (int ti = first; ti < end; ti++) {
+            const ColliderTri tr = col.tris[ti];
+            if (tr.bmax[0] < q.x - 1.e-3f || tr.bmin[1] > q.y + 0.15f ||
+                tr.bmax[1] < q.y - 0.15f || tr.bmin[2] > q.z + 0.15f || tr.bmax[2] < q.z - 0.15f)
+              continue;
+            if (rayTriHitPosX(q, rayDir, vec(tr.v0), vec(tr.v1), vec(tr.v2)))
+              hits++;
+          }
+        } else {
+          if (sp < 63) {
+            stack[sp++] = nd.left;
+            stack[sp++] = nd.right;
+          }
+        }
+      }
+      insideMesh = (hits & 1) != 0;
+    }
+    float dist = foundClose ? sqrtf(bestD2) : band;
+    float sdf = insideMesh ? -dist : dist;
+    if (sdf <= effOffset) {
+      isSolid = 1;
+      if (sdf < bestSdf) {
+        bestSdf = sdf;
+        bestSolidVel = foundClose ? surfVel : col.avgVel;
+        bestFric = col.friction;
+      }
+    }
+  }
+  g.solid[i] = isSolid;
+  g.solidVel[i] = isSolid ? pack(Q(clean(bestSolidVel), sat(bestFric))) : make_uint2(0u, 0u);
+}
+__global__ void downsampleSolid(Grid g) {
+  int b = blockIdx.x;
+  if (b >= g.live())
+    return;
+  __shared__ uint8_t s4[64];
+  __shared__ uint8_t s2[8];
+  int t = threadIdx.x;
+  int cx = t & 3, cy = (t >> 2) & 3, cz = t >> 4;
+  int base = b * 512 + cx * 2 + cy * 16 + cz * 128;
+  int cnt = g.solid[base] + g.solid[base + 1] + g.solid[base + 8] + g.solid[base + 9] +
+            g.solid[base + 64] + g.solid[base + 65] + g.solid[base + 72] + g.solid[base + 73];
+  uint8_t v4 = cnt >= 4 ? 1 : 0;
+  s4[t] = v4;
+  g.solid4[b * 64 + t] = v4;
+  __syncthreads();
+  if (t < 8) {
+    int bx = t & 1, by = (t >> 1) & 1, bz = t >> 2;
+    int o = bx * 2 + by * 8 + bz * 32;
+    int c2 = s4[o] + s4[o + 1] + s4[o + 4] + s4[o + 5] + s4[o + 16] + s4[o + 17] + s4[o + 20] +
+             s4[o + 21];
+    uint8_t v2 = c2 >= 5 ? 1 : 0;
+    s2[t] = v2;
+    g.solid2[b * 8 + t] = v2;
+  }
+  __syncthreads();
+  if (t == 0) {
+    int c1 = s2[0] + s2[1] + s2[2] + s2[3] + s2[4] + s2[5] + s2[6] + s2[7];
+    g.solid1[b] = c1 >= 5 ? 1 : 0;
+  }
+}
+__global__ void enforceSolidVelocity(Grid g, Cell *cells) {
+  if (int(blockIdx.x) / 2 >= g.live())
+    return;
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  I p = g.coord(i);
+  if (g.solid[i]) {
+    float4 sv = unpack(g.solidVel[i]);
+    Cell c{};
+    c.v = pack(Q(clean(xyz(sv)), 0.f));
+    cells[i] = c;
+    return;
+  }
+  Fields a = get(cells[i]);
+  F v = xyz(a.v);
+  bool changed = false;
+  int nx = g.next(i, p, P(-1, 0, 0));
+  if (g.isSolidAt<8>(nx)) {
+    float4 sv = unpack(g.solidVel[nx]);
+    v.x = sv.x;
+    if (sv.w > 0.f) {
+      float f = sv.w * .35f;
+      v.y = mix(v.y, sv.y, f);
+      v.z = mix(v.z, sv.z, f);
+    }
+    changed = true;
+  }
+  int ny = g.next(i, p, P(0, -1, 0));
+  if (g.isSolidAt<8>(ny)) {
+    float4 sv = unpack(g.solidVel[ny]);
+    v.y = sv.y;
+    if (sv.w > 0.f) {
+      float f = sv.w * .35f;
+      v.x = mix(v.x, sv.x, f);
+      v.z = mix(v.z, sv.z, f);
+    }
+    changed = true;
+  }
+  int nz = g.next(i, p, P(0, 0, -1));
+  if (g.isSolidAt<8>(nz)) {
+    float4 sv = unpack(g.solidVel[nz]);
+    v.z = sv.z;
+    if (sv.w > 0.f) {
+      float f = sv.w * .35f;
+      v.x = mix(v.x, sv.x, f);
+      v.y = mix(v.y, sv.y, f);
+    }
+    changed = true;
+  }
+  if (changed) {
+    a.v = Q(clean(v), a.v.w);
+    cells[i] = put(a);
+  }
+}
+
+__global__ void divergence(Grid g, const Cell *src, float *rhs) {
+  if (int(blockIdx.x) / 2 >= g.live())
+    return;
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  I p = g.coord(i);
+  if (p.y < g.ground || !inside(p, g.n) || g.isSolidAt<8>(i)) {
+    rhs[i] = 0.f;
+    return;
+  }
+  float4 a = unpack(src[i].v);
+  const float vx_lo = (p.x == 0 && g.wallClosed(0)) ? 0.f : a.x;
+  const float vy_lo = ((p.y == g.ground && g.ground > 0) || (p.y == 0 && g.wallClosed(2))) ? 0.f : a.y;
+  const float vz_lo = (p.z == 0 && g.wallClosed(4)) ? 0.f : a.z;
+  const float vx_hi = (p.x == g.n - 1) ? (g.wallClosed(1) ? 0.f : a.x)
+                                       : velocity(src, g.next(i, p, P(1, 0, 0))).x;
+  const float vy_hi = (p.y == g.n - 1) ? (g.wallClosed(3) ? 0.f : a.y)
+                                       : velocity(src, g.next(i, p, P(0, 1, 0))).y;
+  const float vz_hi = (p.z == g.n - 1) ? (g.wallClosed(5) ? 0.f : a.z)
+                                       : velocity(src, g.next(i, p, P(0, 0, 1))).z;
+  float dx = vx_hi - vx_lo;
+  float dy = vy_hi - vy_lo;
+  float dz = vz_hi - vz_lo;
+  rhs[i] = a.w / g.n - (dx + dy + dz);
+}
+template <int B, bool neumann = true>
+D float neighbor(Grid g, const float *s, int i, I p, I d, int stride) {
+  I q = p + d;
+  int ground = g.ground / (8 / B);
+  int nB = (g.n + (8 / B) - 1) / (8 / B);
+  if ((q.x < 0 && g.wallClosed(0)) || (q.x >= nB && g.wallClosed(1)) ||
+      (q.y < ground && ground > 0) || (q.y < 0 && g.wallClosed(2)) ||
+      (q.y >= nB && g.wallClosed(3)) || (q.z < 0 && g.wallClosed(4)) ||
+      (q.z >= nB && g.wallClosed(5)))
+    return neumann ? s[i] : 0.f;
+  int nbrIdx;
+  if (!(((p.x ^ q.x) | (p.y ^ q.y) | (p.z ^ q.z)) & B)) {
+    nbrIdx = i + stride;
+  } else {
+    int plane = (d.x != 0 ? 0 : (d.y != 0 ? 2 : 4)) + (stride > 0);
+    int j = g.adj[plane * g.count + (i / (B * B * B))];
+    if (j < 0)
+      return 0.f;
+    nbrIdx = j * B * B * B + i % (B * B * B) - stride * (B - 1);
+  }
+  if (g.isSolidAt<B>(nbrIdx))
+    return neumann ? s[i] : 0.f;
+  return s[nbrIdx];
+}
+template <int B, bool neumann = true> D float sum6(Grid g, const float *s, int i, I p) {
+  return neighbor<B, neumann>(g, s, i, p, P(1, 0, 0), 1) +
+         neighbor<B, neumann>(g, s, i, p, P(-1, 0, 0), -1) +
+         neighbor<B, neumann>(g, s, i, p, P(0, 1, 0), B) +
+         neighbor<B, neumann>(g, s, i, p, P(0, -1, 0), -B) +
+         neighbor<B, neumann>(g, s, i, p, P(0, 0, 1), B * B) +
+         neighbor<B, neumann>(g, s, i, p, P(0, 0, -1), -B * B);
+}
+// A zero-start red/black sweep has a closed form: red cells are rhs/6,
+// black cells depend only on red neighbors. No pressure read or full clear.
+template <int B> __global__ void firstSweep(Grid g, float *out, const float *rhs) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= g.live() * B * B * B)
+    return;
+  I p = g.coord<B>(i);
+  int ground = g.ground / (8 / B);
+  if (p.y < ground || !inside(p, (g.n + 8 / B - 1) / (8 / B)) || g.isSolidAt<B>(i)) {
+    out[i] = 0;
+    return;
+  }
+  float val = rhs[i];
+  if ((p.x + p.y + p.z) & 1) {
+    float sum = sum6<B, false>(g, rhs, i, p);
+    val += sum * (1.f / 6.f);
+  }
+  out[i] = val * (1.f / 6.f);
+}
+template <int B>
+__global__ void relax(Grid g, float *s, const float *rhs, int parity, float omega) {
+  int k = blockIdx.x * blockDim.x + threadIdx.x;
+  if (k >= g.live() * (B * B * B / 2))
+    return;
+  int i = k * 2;
+  I p = g.coord<B>(i);
+  int odd = (p.y + p.z + parity) & 1;
+  i += odd;
+  p.x += odd;
+  if (p.y < g.ground / (8 / B) || !inside(p, (g.n + 8 / B - 1) / (8 / B)) || g.isSolidAt<B>(i)) {
+    s[i] = 0;
+    return;
+  }
+  float jac = (sum6<B>(g, s, i, p) + rhs[i]) * (1.f / 6.f);
+  s[i] = mix(s[i], jac, omega);
+}
+template <int B> __global__ void down(Grid g, const float *s, const float *rhs, float *coarse) {
+  __shared__ float r[256];
+  int t = threadIdx.x, id = blockIdx.x * 256 + t;
+  if (id < g.live() * B * B * B) {
+    I p = g.coord<B>(id);
+    r[t] = (p.y < g.ground / (8 / B) || g.isSolidAt<B>(id))
+               ? 0.f
+               : rhs[id] + sum6<B>(g, s, id, p) - 6 * s[id];
+  }
+  __syncthreads();
+  if (id >= g.live() * B * B * B || (t & (1 | B | B * B)))
+    return;
+  float a = r[t] + r[t + 1] + r[t + B] + r[t + B + 1];
+  t += B * B;
+  a += r[t] + r[t + 1] + r[t + B] + r[t + B + 1];
+  int u = id % (B * B * B);
+  int idx = (id / (B * B * B)) * (B * B * B / 8) + (u % B) / 2 + (u / B % B) / 2 * (B / 2) +
+            (u / (B * B)) / 2 * (B * B / 4);
+  coarse[idx] = a * .5f;
+}
+// Reuse each coarse sample across the 8^3 children. Fetch the one-cell
+// halo once per brick, including edge and diagonal neighbors.
+// The final prolongation owns a whole brick. Transpose pressure into
+// two contiguous 256-float checkerboards before the four fine passes.
+// Coarser levels and any earlier V-cycles stay in natural order.
+D int checker(int i) {
+  return (i & ~511) + (((i ^ (i >> 3) ^ (i >> 6)) & 1) << 8) + ((i & 511) >> 1);
+}
+template <bool packLast> __global__ void prolongFine(Grid g, float *fine, const float *coarse) {
+  if (int(blockIdx.x) >= g.live())
+    return;
+  __shared__ float tile[216];
+  __shared__ float tmp[packLast ? 512 : 1];
+  (void)tmp;
+  int b = blockIdx.x, t = threadIdx.x;
+  if (t < 216) {
+    I d = decode(t, 6);
+    I q = g.origins[b] * 4 + d + P(-1, -1, -1);
+    if (g.ground)
+      q.y = max(q.y, g.ground / 2);
+    int i = g.index<4>(q);
+    tile[t] = i < 0 ? 0.f : coarse[i];
+  }
+  __syncthreads();
+#pragma unroll
+  for (int k = 0; k < 512; k += 256) {
+    I p = decode(t + k, 8);
+    int dx = 2 * (p.x & 1) - 1, dy = 6 * (2 * (p.y & 1) - 1), dz = 36 * (2 * (p.z & 1) - 1);
+    int idx = 43 + (p.x >> 1) + 6 * (p.y >> 1) + 36 * (p.z >> 1);
+    float v = tile[idx] * .421875f;
+#pragma unroll
+    for (int n = 1; n < 8; n++) {
+      int j = idx + ((n & 1) ? dx : 0) + ((n & 2) ? dy : 0) + ((n & 4) ? dz : 0);
+      float w = n == 7 ? .015625f : ((n & (n - 1)) ? .046875f : .140625f);
+      v += tile[j] * w;
+    }
+    int i = b * 512 + t + k;
+    if constexpr (packLast)
+      tmp[checker(t + k)] = fine[i] + v;
+    else
+      fine[i] += v;
+  }
+  if constexpr (packLast) {
+    __syncthreads();
+    fine[b * 512 + t] = tmp[t];
+    fine[b * 512 + t + 256] = tmp[t + 256];
+  }
+}
+template <int B> __global__ void up(Grid g, float *s, const float *coarse) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= g.live() * B * B * B)
+    return;
+  int u = i % (B * B * B);
+  int j = i / (B * B * B) * (B * B * B / 8) + (u % B) / 2 + (u / B % B) / 2 * (B / 2) +
+          (u / (B * B)) / 2 * (B * B / 4);
+  // Cell-centred trilinear prolongation, with zero exterior pressure.
+  I p = g.coord<B>(i);
+  I q = P(p.x >> 1, p.y >> 1, p.z >> 1);
+  int dx = (p.x & 1) * 2 - 1, dy = (p.y & 1) * 2 - 1, dz = (p.z & 1) * 2 - 1;
+  float v = coarse[j] * .421875f;
+#pragma unroll
+  for (int k = 1; k < 8; k++) {
+    I n = q + P(k & 1 ? dx : 0, k & 2 ? dy : 0, k & 4 ? dz : 0);
+    if (g.ground)
+      n.y = max(n.y, g.ground / (16 / B));
+    int t = g.index<B / 2>(n);
+    float w = k == 7 ? .015625f : ((k & (k - 1)) ? .046875f : .140625f);
+    if (t >= 0)
+      v += coarse[t] * w;
+  }
+  s[i] += v;
+}
+// Same-color threads write disjoint locations. Each stencil read is
+// from the opposite half, except for a solid boundary's own value.
+template <int plane> D float face8(Grid g, const float *s, int i, int u, int step) {
+  if (u != ((plane & 1) ? 7 : 0))
+    return s[i + step];
+  int b = g.adj[plane * g.count + (i >> 9)];
+  constexpr int delta = plane < 2 ? 4 : plane < 4 ? 32 : 256;
+  return b < 0 ? 0.f : s[b * 512 + (i & 511) + step + ((plane & 1) ? -delta : delta)];
+}
+template <int parity> __global__ void relax8(Grid g, float *s, const float *rhs) {
+  int b = blockIdx.x, t = threadIdx.x;
+  if (b >= g.live())
+    return;
+  int y = (t >> 2) & 7, z = t >> 5, odd = (y ^ z ^ parity) & 1, x = 2 * (t & 3) + odd;
+  I p = g.origins[b] * 8 + P(x, y, z);
+  int i = b * 512 + t + 256 * parity;
+  int i_nat = b * 512 + t * 2 + odd;
+  if (p.y < g.ground || !inside(p, g.n) || g.isSolidAt<8>(i_nat)) {
+    s[i] = 0.f;
+    return;
+  }
+  int j = i ^ 256;
+  float old = s[i];
+  float val;
+  const bool cx_lo = (p.x == 0 && g.wallClosed(0));
+  const bool cx_hi = (p.x == g.n - 1 && g.wallClosed(1));
+  const bool cy_lo = ((p.y == g.ground && g.ground > 0) || (p.y == 0 && g.wallClosed(2)));
+  const bool cy_hi = (p.y == g.n - 1 && g.wallClosed(3));
+  const bool cz_lo = (p.z == 0 && g.wallClosed(4));
+  const bool cz_hi = (p.z == g.n - 1 && g.wallClosed(5));
+  if (g.solid == nullptr) {
+    val = (cx_hi ? old : face8<1>(g, s, j, x, odd)) +
+          (cx_lo ? old : face8<0>(g, s, j, x, odd - 1)) +
+          (cy_hi ? old : face8<3>(g, s, j, y, 4)) +
+          (cy_lo ? old : face8<2>(g, s, j, y, -4)) +
+          (cz_hi ? old : face8<5>(g, s, j, z, 32)) +
+          (cz_lo ? old : face8<4>(g, s, j, z, -32));
+  } else {
+    val = ((cx_hi || g.isSolidAt<8>(g.next(i_nat, p, P(1, 0, 0)))) ? old : face8<1>(g, s, j, x, odd)) +
+          ((cx_lo || g.isSolidAt<8>(g.next(i_nat, p, P(-1, 0, 0)))) ? old : face8<0>(g, s, j, x, odd - 1)) +
+          ((cy_hi || g.isSolidAt<8>(g.next(i_nat, p, P(0, 1, 0)))) ? old : face8<3>(g, s, j, y, 4)) +
+          ((cy_lo || g.isSolidAt<8>(g.next(i_nat, p, P(0, -1, 0)))) ? old : face8<2>(g, s, j, y, -4)) +
+          ((cz_hi || g.isSolidAt<8>(g.next(i_nat, p, P(0, 0, 1)))) ? old : face8<5>(g, s, j, z, 32)) +
+          ((cz_lo || g.isSolidAt<8>(g.next(i_nat, p, P(0, 0, -1)))) ? old : face8<4>(g, s, j, z, -32));
+  }
+  s[i] = mix(old, (val + rhs[i_nat]) * (1.f / 6.f), 1.04f);
+}
+__global__ void project(Grid g, const Cell *in, const float *s, Cell *out) {
+  if (int(blockIdx.x) / 2 >= g.live())
+    return;
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  I p = g.coord(i);
+  if (g.isSolidAt<8>(i)) {
+    Cell c{};
+    c.v = pack(Q(clean(xyz(unpack(g.solidVel[i]))), 0.f));
+    out[i] = c;
+    return;
+  }
+  Cell a = in[i];
+  F v = xyz(unpack(a.v));
+  int ci = checker(i), j = ci ^ 256;
+  float pc = s[ci];
+  const bool cx_lo = (p.x == 0 && g.wallClosed(0));
+  const bool cy_lo = ((p.y == g.ground && g.ground > 0) || (p.y == 0 && g.wallClosed(2)));
+  const bool cz_lo = (p.z == 0 && g.wallClosed(4));
+  if (!cx_lo && !g.isSolidAt<8>(g.next(i, p, P(-1, 0, 0))))
+    v.x += face8<0>(g, s, j, p.x & 7, (i & 1) - 1) - pc;
+  if (!cy_lo && !g.isSolidAt<8>(g.next(i, p, P(0, -1, 0))))
+    v.y += face8<2>(g, s, j, p.y & 7, -4) - pc;
+  if (!cz_lo && !g.isSolidAt<8>(g.next(i, p, P(0, 0, -1))))
+    v.z += face8<4>(g, s, j, p.z & 7, -32) - pc;
+  if (cx_lo)
+    v.x = 0.f;
+  if (p.x == g.n - 1 && g.wallClosed(1) && v.x > 0.f)
+    v.x = 0.f;
+  if (cy_lo)
+    v.y = 0.f;
+  if (p.y == g.n - 1 && g.wallClosed(3) && v.y > 0.f)
+    v.y = 0.f;
+  if (cz_lo)
+    v.z = 0.f;
+  if (p.z == g.n - 1 && g.wallClosed(5) && v.z > 0.f)
+    v.z = 0.f;
+  a.v = pack(Q(clean(v), 0.f));
+  out[i] = a;
+}
+template <int B> void sweep(Grid g, float *s, const float *r, int n, float w) {
+  for (int k = 0; k < n; k++)
+    for (int parity = 0; parity < 2; parity++)
+      relax<B><<<(g.count * (B * B * B / 2) + 255) / 256, 256, 0, rt->stream>>>(g, s, r, parity, w);
+}
+struct Quality {
+  unsigned bad, valid;
+  float before, after, smoke, flame, maxSpeed, materialBefore, materialAfter;
+};
+__global__ void checkProjection(Grid g, const Cell *src, const Cell *out, const float *rhs,
+                                Quality *stats) {
+  if (int(blockIdx.x) / 2 >= g.live())
+    return;
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  I p = g.coord(i);
+  bool valid =
+      p.y > g.ground && p.y < g.n - 1 && p.x >= 1 && p.z >= 1 && p.x < g.n - 1 && p.z < g.n - 1;
+  Fields a = get(src[i]);
+  F v = velocity(out, i);
+  float residual = a.v.w / g.n + v.x + v.y + v.z - velocity(out, g.next(i, p, P(1, 0, 0))).x -
+                   velocity(out, g.next(i, p, P(0, 1, 0))).y -
+                   velocity(out, g.next(i, p, P(0, 0, 1))).z;
+  if (!isfinite(residual + rhs[i] + a.s.x + a.s.y + a.s.z + len(v)))
+    atomicAdd(&stats->bad, 1u);
+  float x = rhs[i] * rhs[i], y = residual * residual, d = a.s.x, f = a.s.z, s = len(v);
+  if (!valid)
+    x = y = d = f = s = 0;
+  unsigned mask = 0xffffffffu;
+  unsigned active = __ballot_sync(mask, valid);
+  bool live = valid && material(a.s);
+  float liveX = live ? x : 0, liveY = live ? y : 0;
+  for (int j = 16; j > 0; j >>= 1) {
+    liveX += __shfl_down_sync(mask, liveX, j);
+    liveY += __shfl_down_sync(mask, liveY, j);
+    float u = __shfl_down_sync(mask, x, j), w = __shfl_down_sync(mask, y, j);
+    float h = __shfl_down_sync(mask, d, j), e = __shfl_down_sync(mask, f, j),
+          vmax = __shfl_down_sync(mask, s, j);
+    if ((threadIdx.x & 31) + j < 32 && (mask & (1u << ((threadIdx.x + j) & 31)))) {
+      x += u;
+      y += w;
+      d += h;
+      f += e;
+      s = fmaxf(s, vmax);
+    }
+  }
+  if ((threadIdx.x & 31) == __ffs(mask) - 1) {
+    atomicAdd(&stats->valid, __popc(active));
+    atomicAdd(&stats->materialBefore, liveX);
+    atomicAdd(&stats->materialAfter, liveY);
+    atomicAdd(&stats->before, x);
+    atomicAdd(&stats->after, y);
+    atomicAdd(&stats->smoke, d);
+    atomicAdd(&stats->flame, f);
+    atomicMax((unsigned *)&stats->maxSpeed, __float_as_uint(s));
+  }
+}
+// One unknown per supported 8^3 brick. Parallel damped Jacobi exchanges
+// low-frequency pressure through the compact six-neighbour page graph.
+__global__ void bottom(Grid g, float *out, const float *in, const float *rhs) {
+  int b = blockIdx.x * blockDim.x + threadIdx.x;
+  if (b >= g.live())
+    return;
+  if (g.origins[b].y < g.ground / 8 || g.isSolidAt<1>(b)) {
+    out[b] = 0;
+    return;
+  }
+  float sum = rhs[b];
+#pragma unroll
+  for (int k = 0; k < 6; k++) {
+    int nbr = g.adj[k * g.count + b];
+    if (nbr >= 0)
+      sum += g.isSolidAt<1>(nbr) ? in[b] : in[nbr];
+  }
+  out[b] = mix(in[b], sum / 6.f, .84f);
+}
+void pressure(Grid g, const Cell *src, Cell *out, int cycles, int frame) {
+  Buf<float> p, r;
+  size_t N = g.count;
+  p.alloc(N * (512 + 64 + 8 + 2));
+  r.alloc(N * (512 + 64 + 8 + 1));
+  auto p0 = p.ptr, p1 = p0 + N * 512, p2 = p1 + N * 64, r0 = r.ptr, r1 = r0 + N * 512,
+       r2 = r1 + N * 64;
+  divergence<<<N * 2, 256, 0, rt->stream>>>(g, src, r0);
+  for (int k = 0; k < cycles; k++) {
+    CHECK(cudaMemsetAsync(p2 + 8 * N, 0, N * sizeof(float), rt->stream));
+    if (k)
+      sweep<8>(g, p0, r0, 1, 1.f);
+    else
+      firstSweep<8><<<N * 2, 256, 0, rt->stream>>>(g, p0, r0);
+    down<8><<<N * 2, 256, 0, rt->stream>>>(g, p0, r0, r1);
+    firstSweep<4><<<(N + 3) / 4, 256, 0, rt->stream>>>(g, p1, r1);
+    down<4><<<(N + 3) / 4, 256, 0, rt->stream>>>(g, p1, r1, r2);
+    firstSweep<2><<<(N + 31) / 32, 256, 0, rt->stream>>>(g, p2, r2);
+    down<2><<<(N + 31) / 32, 256, 0, rt->stream>>>(g, p2, r2, r2 + N * 8);
+    auto p3 = p2 + N * 8, tmp = p3 + N;
+    for (int l = 0; l < 10; l++) {
+      bottom<<<(N + 127) / 128, 128, 0, rt->stream>>>(g, tmp, p3, r2 + N * 8);
+      std::swap(p3, tmp);
+    }
+    up<2><<<(N + 31) / 32, 256, 0, rt->stream>>>(g, p2, p3);
+    sweep<2>(g, p2, r2, 2, 1.06f);
+    up<4><<<(N + 3) / 4, 256, 0, rt->stream>>>(g, p1, p2);
+    sweep<4>(g, p1, r1, 1, 1.f);
+    if (k + 1 == cycles) {
+      prolongFine<true><<<N, 256, 0, rt->stream>>>(g, p0, p1);
+      for (int pass = 0; pass < 2; pass++) {
+        relax8<0><<<N, 256, 0, rt->stream>>>(g, p0, r0);
+        relax8<1><<<N, 256, 0, rt->stream>>>(g, p0, r0);
+      }
+    } else {
+      prolongFine<false><<<N, 256, 0, rt->stream>>>(g, p0, p1);
+      sweep<8>(g, p0, r0, 2, 1.04f);
+    }
+  }
+  project<<<N * 2, 256, 0, rt->stream>>>(g, src, p0, out);
+  if (getenv("GTE_POOL_CHECK")) {
+    Buf<Quality> data;
+    data.alloc(1, true);
+    Quality stats{};
+    checkProjection<<<N * 2, 256, 0, rt->stream>>>(g, src, out, r0, data.ptr);
+    CHECK(cudaMemcpyAsync(&stats, data.ptr, sizeof(stats), cudaMemcpyDeviceToHost, rt->stream));
+    CHECK(cudaStreamSynchronize(rt->stream));
+    fprintf(stderr,
+            "[Check] frame=%d bad=%u valid=%u ratio=%.5g density=%.6g flame=%.6g speed=%.6g "
+            "materialRatio=%.5g\n",
+            frame, stats.bad, stats.valid, sqrtf(stats.after / fmaxf(stats.before, 1e-20f)),
+            stats.smoke, stats.flame, stats.maxSpeed,
+            sqrtf(stats.materialAfter / fmaxf(stats.materialBefore, 1e-20f)));
+  }
+}
+// Gather the eight interpolants. Fast path stays inside the current page.
+D int addr(Grid g, I p, int origin, bool local, int k) {
+  return local ? origin + (k & 1) + ((k & 2) << 2) + ((k & 4) << 4)
+               : g.index(p + P(k & 1, (k >> 1) & 1, k >> 2));
+}
+D float4 low4(float4 a, float4 b) {
+  return make_float4(fminf(a.x, b.x), fminf(a.y, b.y), fminf(a.z, b.z), fminf(a.w, b.w));
+}
+D float4 high4(float4 a, float4 b) {
+  return make_float4(fmaxf(a.x, b.x), fmaxf(a.y, b.y), fmaxf(a.z, b.z), fmaxf(a.w, b.w));
+}
+struct Range {
+  Fields lo, hi;
+};
+template <bool bounds> D Fields sampleCells(Grid g, const Cell *src, F x, Range &r) {
+  I base = floor3(x);
+  F t = x - vec(base);
+  bool local = (base.x & 7) != 7 && (base.y & 7) != 7 && (base.z & 7) != 7;
+  int origin = g.index(base);
+  if (local && origin < 0) {
+    r = {};
+    return {};
+  }
+  Fields ab[4];
+#pragma unroll
+  for (int pair = 0; pair < 4; pair++) {
+    int m = addr(g, base, origin, local, pair * 2), n = addr(g, base, origin, local, pair * 2 + 1);
+    Fields a = m < 0 ? Fields{} : get(src[m]), b = n < 0 ? Fields{} : get(src[n]);
+    if (bounds) {
+      Fields lo = {low4(a.s, b.s), low4(a.v, b.v)}, hi = {high4(a.s, b.s), high4(a.v, b.v)};
+      if (pair == 0) {
+        r.lo = lo;
+        r.hi = hi;
+      } else {
+        r.lo = {low4(r.lo.s, lo.s), low4(r.lo.v, lo.v)};
+        r.hi = {high4(r.hi.s, hi.s), high4(r.hi.v, hi.v)};
+      }
+    }
+    ab[pair] = mix(a, b, t.x);
+  }
+  return mix(mix(ab[0], ab[1], t.y), mix(ab[2], ab[3], t.y), t.z);
+}
+D F midVelocity(Grid g, const Cell *src, F x) {
+  I b = floor3(x);
+  F t = x - vec(b);
+  bool local = (b.x & 7) != 7 && (b.y & 7) != 7 && (b.z & 7) != 7;
+  int origin = g.index(b);
+  if (local && origin < 0)
+    return {};
+  F a[4];
+#pragma unroll
+  for (int k = 0; k < 4; k++) {
+    int i = addr(g, b, origin, local, k * 2), j = addr(g, b, origin, local, k * 2 + 1);
+    a[k] = mix(velocity(src, i), velocity(src, j), t.x);
+  }
+  return mix(mix(a[0], a[1], t.y), mix(a[2], a[3], t.y), t.z);
+}
+D void store(Grid g, Cell *dst, int i, I p, Fields a, Step st, unsigned *occ) {
+  float dt = st.dt;
+  float d = fmaxf(0, safe(a.s.x)) * expf(-st.fade * dt);
+  float heat = fmaxf(0, safe(a.s.y));
+  float cool = st.cool * mix(2.5f, .76f, sm(.08f, .9f, d));
+  heat *= expf(-cool * dt) / (1 + .95f * dt * fmaxf(0.f, heat - 2.35f));
+  a.s = make_float4(d, heat, fmaxf(0, safe(a.s.z)), sat(a.s.w));
+  F v = clean(xyz(a.v)) * expf(-dt * st.drag);
+  {
+    float vLen = len(v);
+    if (vLen > 24.f) {
+      v = v * (24.f / vLen);
+    }
+  }
+  if (p.x == 0 && g.wallClosed(0))
+    v.x = 0.f;
+  if (p.x == g.n - 1 && g.wallClosed(1) && v.x > 0.f)
+    v.x = 0.f;
+  if ((g.ground && p.y == g.ground) || (p.y == 0 && g.wallClosed(2)))
+    v.y = 0.f;
+  if (p.y == g.n - 1 && g.wallClosed(3) && v.y > 0.f)
+    v.y = 0.f;
+  if (p.z == 0 && g.wallClosed(4))
+    v.z = 0.f;
+  if (p.z == g.n - 1 && g.wallClosed(5) && v.z > 0.f)
+    v.z = 0.f;
+  a.v = Q(v, 0);
+  Cell packed = put(a);
+  bool supported = material(unpack(packed.s));
+  if (occ && supported) {
+    int bit = (i & 4) / 4 + ((i & 32) >> 4) + ((i & 256) >> 6);
+    atomicOr(occ + (i >> 9) * 8 + bit, 1u);
+  }
+  dst[i] = packed;
+}
+template <int mode>
+__global__ void transport(Grid g, const Cell *src, Cell *dst, Step st, unsigned *occ,
+                          const Cell *predictor) {
+  if (int(blockIdx.x) / 2 >= g.live())
+    return;
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  I p = g.coord(i);
+  if (p.y < g.ground || !inside(p, g.n)) {
+    dst[i] = {};
+    return;
+  }
+  if (g.isSolidAt<8>(i)) {
+    Cell c{};
+    c.v = pack(Q(clean(xyz(unpack(g.solidVel[i]))), 0.f));
+    dst[i] = c;
+    return;
+  }
+  Fields a = get(src[i]);
+  F v = xyz(a.v);
+  float step = st.dt * g.n;
+  if (a.s.x < .0004f && a.s.y < .005f && a.s.z < .001f && dp(v, v) * step * step < .0324f) {
+    a.s = {};
+    a.v = Q(v * .86f, 0);
+    dst[i] = put(a);
+    return;
+  }
+  if (st.advect && dp(v, v) * step * step > 1.e-6f) {
+    F x = vec(p);
+    F mid = midVelocity(g, src, x - v * (.5f * step));
+    F foot = x - mid * step;
+    if (g.ground > 0)
+      foot.y = fmaxf(foot.y, float(g.ground));
+    if (g.wallClosed(0))
+      foot.x = fmaxf(foot.x, 0.f);
+    if (g.wallClosed(1))
+      foot.x = fminf(foot.x, float(g.n - 1));
+    if (g.wallClosed(2))
+      foot.y = fmaxf(foot.y, 0.f);
+    if (g.wallClosed(3))
+      foot.y = fminf(foot.y, float(g.n - 1));
+    if (g.wallClosed(4))
+      foot.z = fmaxf(foot.z, 0.f);
+    if (g.wallClosed(5))
+      foot.z = fminf(foot.z, float(g.n - 1));
+    bool hitSolid = false;
+    if (g.solid != nullptr) {
+      F delta = foot - x;
+      float dist = len(delta);
+      int steps = min(16, max(1, int(ceilf(dist))));
+      F prevPos = x;
+      for (int s = 1; s <= steps; ++s) {
+        F samplePos = x + delta * (float(s) / float(steps));
+        if (g.isSolidAt<8>(g.index(floor3(samplePos + V(.5f, .5f, .5f))))) {
+          hitSolid = true;
+          F lo = prevPos, hi = samplePos;
+          for (int it = 0; it < 3; it++) {
+            F m = (lo + hi) * .5f;
+            if (g.isSolidAt<8>(g.index(floor3(m + V(.5f, .5f, .5f)))))
+              hi = m;
+            else
+              lo = m;
+          }
+          foot = lo;
+          break;
+        }
+        prevPos = samplePos;
+      }
+    }
+    Range r;
+    if (mode == 2 && !hitSolid && dp(v, v) * step * step < 64.f) {
+      // Modified MacCormack. Trace the predictor in reverse and revert overshoots.
+      Fields pred = sampleCells<true>(g, src, foot, r);
+      F returning = x + midVelocity(g, src, x + v * (.5f * step)) * step;
+      Range dummy;
+      Fields back = sampleCells<false>(g, predictor, returning, dummy);
+      float w = .5f * (1 - sm(2, 8, len(v) * step));
+#pragma unroll
+      for (int j = 0; j < 4; j++) {
+        float val = (&pred.s.x)[j] + w * ((&a.s.x)[j] - (&back.s.x)[j]);
+        if (val >= (&r.lo.s.x)[j] && val <= (&r.hi.s.x)[j])
+          (&pred.s.x)[j] = val;
+        float vel = (&pred.v.x)[j] + w * ((&a.v.x)[j] - (&back.v.x)[j]);
+        if (vel >= (&r.lo.v.x)[j] && vel <= (&r.hi.v.x)[j])
+          (&pred.v.x)[j] = vel;
+      }
+      a = pred;
+    } else
+      a = sampleCells<false>(g, src, foot, r);
+  }
+  if (mode == 1) {
+    dst[i] = put(a);
+    return;
+  }
+  store(g, dst, i, p, a, st, occ);
+}
+
+bool logging() {
+  static bool enabled = getenv("GTE_POOL_LOG") != nullptr;
+  return enabled;
+}
+using Clock = std::chrono::steady_clock;
+double took(Clock::time_point t) {
+  return std::chrono::duration<double, std::milli>(Clock::now() - t).count();
+}
+__global__ void selectAdvected(Grid g, Cell *out, const Cell *input, int which) {
+  if (int(blockIdx.x) / 2 >= g.live())
+    return;
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  Fields a = get(input[i]), b = get(out[i]);
+  if (which == 0) {
+    b.v.w = a.v.w;
+    out[i] = put(b);
+    return;
+  }
+  if (which == 1)
+    a.v = Q(xyz(b.v), a.v.w);
+  if (which == 2)
+    a.s.x = b.s.x;
+  if (which == 3)
+    a.s.y = b.s.y;
+  if (which == 5)
+    a.s.z = b.s.z;
+  out[i] = put(a);
+}
+// Only a conservative dispatch window. Per-center timing, positions, velocities,
+// attributes, overlaps, bin counts, page numbers and rasterization live on CUDA.
+static bool activeSource(const float *a) {
+  int d = std::clamp(int(a[4]), 1, 120);
+  int tail = std::max({d, int(a[20]), int(ceilf(d * 2.2f * a[15]))});
+  return a[3] >= 0 &&
+         a[3] < tail + std::clamp(int(a[17]), 0, 24) * (std::clamp(int(a[16]), 1, 12) - 1);
+}
+void *solveImpl(const void *handle, const Step *params, const Command *commands, int count,
+                const ExternalPoint *extPts, int extCount, const ColliderMesh *colliders,
+                int colCount, int reserve, int multiplier) {
+  try {
+    CHECK(cudaSetDevice(rt->device));
+    auto start = Clock::now();
+    auto stream = rt->stream;
+    rt->peak = rt->allocated;
+    auto prior = static_cast<const Volume *>(handle);
+    Config cfg{};
+    cfg.st = *params;
+    cfg.noiseTex = rt->noiseTex;
+    auto &st = cfg.st;
+    if (st.resolution > 2048 || st.resolution < 8)
+      throw std::runtime_error("invalid brick domain");
+    if (prior && (!prior->g.count || prior->g.n != st.resolution))
+      prior = nullptr;
+    auto result = std::make_unique<Volume>();
+    auto &g = result->g;
+    g.n = st.resolution;
+    g.m = (g.n + 7) / 8;
+    g.ground = std::clamp(st.ground, 0, g.n);
+    g.walls = st.walls;
+    result->frame = st.frame;
+    int mainCap = extCount > 0 ? extCount : 0, trailCap = 0;
+    for (int k = 0; k < count; k++) {
+      const float *a = commands[k].p;
+      switch (commands[k].kind) {
+      case BURST:
+        cfg.flameLife = fmaxf(.04f, a[22]);
+        cfg.expansion = a[23];
+        cfg.shred = a[24];
+        cfg.detail = a[25];
+        if (activeSource(a)) {
+          mainCap += std::clamp(int(a[16]), 1, 12) * jetStride;
+          trailCap += std::clamp(int(a[16]), 1, 12) * trailStride;
+        }
+        break;
+      case BURN:
+        cfg.hasBurn = 1;
+        std::copy_n(a, 7, cfg.burn);
+        break;
+      case BUOY:
+        std::copy_n(a, 7, cfg.buoy);
+        break;
+      case TURB:
+        std::copy_n(a, 7, cfg.turb);
+        break;
+      case DIST:
+        std::copy_n(a, 6, cfg.dist);
+        break;
+      case FADE:
+        std::copy_n(a, 8, cfg.fade);
+        break;
+      case EMIT:
+        mainCap++;
+        break;
+      }
+    }
+    result->detail = cfg.detail;
+    int total = g.m * g.m * g.m;
+    if (!prior && !mainCap) {
+      if (logging())
+        fprintf(stderr, "[PoolEmpty] frame=%d res=%d pages=0\n", st.frame, g.n);
+      return result.release();
+    }
+    result->map.alloc(total, true);
+    g.map = result->map.ptr;
+    result->deviceCount.alloc(1);
+    g.active = result->deviceCount.ptr;
+    int margin = mainCap ? std::max(1024, g.n * 5) : 256;
+    int initial = std::max(1024, g.n * 8);
+    g.count = std::min(total, std::max(reserve, prior ? prior->reserveNext : initial));
+    Buf<PageStats> stats;
+    stats.alloc(1, true);
+    Buf<int> refs, tr, ti, mi;
+    Buf<Point> pts, tp;
+    Buf<Bin> bins, tb;
+    Buf<float2> td;
+    TrailGrid trails{};
+    if (prior && prior->g.count)
+      markHistory<<<prior->g.count, 256, 0, stream>>>(g, prior->g, prior->occupancy.ptr,
+                                                      prior->data.ptr, st.dt * st.substeps);
+    if (mainCap) {
+      pts.alloc(mainCap, true);
+      tp.alloc(trailCap, true);
+      int head = 0, tail = 0;
+      for (int k = 0; k < count; k++) {
+        auto cmd = commands[k];
+        if (cmd.kind == BURST && activeSource(cmd.p)) {
+          int centers = std::clamp(int(cmd.p[16]), 1, 12);
+          generate<<<centers, 96, 0, stream>>>(cmd, g.n, pts.ptr + head, tp.ptr + tail, stats.ptr);
+          head += centers * jetStride;
+          tail += centers * trailStride;
+        } else if (cmd.kind == EMIT) {
+          generate<<<1, 1, 0, stream>>>(cmd, g.n, pts.ptr + head++, nullptr, stats.ptr);
+        }
+      }
+      if (extCount > 0 && extPts != nullptr) {
+        CHECK(cudaMemcpyAsync(pts.ptr + head, extPts, size_t(extCount) * sizeof(Point),
+                              cudaMemcpyHostToDevice, stream));
+        head += extCount;
+      }
+      auto build = [&](int n, Point *src, Buf<Bin> &bins, Buf<int> &ref, Buf<int> &ids,
+                       bool trail) {
+        Buf<Box> boxes;
+        boxes.alloc(n);
+        bins.alloc(total, true);
+        int maxPages = std::min(total, std::max(1024, n * 2) * multiplier);
+        int capacity = std::max(4096, n * (trail ? 32 : 128)) * multiplier;
+        ref.alloc(capacity);
+        ids.alloc(maxPages);
+        auto *pages = trail ? &stats.ptr->trailPages : &stats.ptr->mainPages;
+        auto *used = trail ? &stats.ptr->trailRefs : &stats.ptr->refs;
+        countBins<<<(n + 255) / 256, 256, 0, stream>>>(g, src, n, bins.ptr, boxes.ptr);
+        reserveBins<<<(total + 255) / 256, 256, 0, stream>>>(
+            g, bins.ptr, used, capacity, ids.ptr, pages, maxPages, stats.ptr,
+            trail ? 3 : 2 + int(ceilf(st.dt * g.n * .85f)));
+        fillBins<<<(maxPages + 3) / 4, 128, 0, stream>>>(g.m, bins.ptr, boxes.ptr, n, ref.ptr,
+                                                         ids.ptr, pages, stats.ptr);
+        if (trail) {
+          td.alloc(size_t(maxPages) * 64);
+          trails = {bins.ptr, td.ptr};
+          rasterTrails<<<maxPages, 64, 0, stream>>>(trails, ids.ptr, src, ref.ptr, g.m, g.n,
+                                                    stats.ptr);
+        }
+      };
+      build(mainCap, pts.ptr, bins, refs, mi, false);
+      if (trailCap)
+        build(trailCap, tp.ptr, tb, tr, ti, true);
+    }
+    if (colCount > 0 && colliders != nullptr) {
+      for (int c = 0; c < colCount; c++) {
+        const ColliderMesh &cm = colliders[c];
+        if (!cm.nodes || cm.node_count <= 0 || !cm.tris || cm.tri_count <= 0)
+          continue;
+        float pad = fmaxf(fabsf(cm.solid_offset + 0.55f) + 8.f, cm.animated ? 16.f : 8.f);
+        I lo = P(max(0, int(floorf((cm.bmin[0] - pad) / 8.f))),
+                 max(0, int(floorf((cm.bmin[1] - pad) / 8.f))),
+                 max(0, int(floorf((cm.bmin[2] - pad) / 8.f))));
+        I hi = P(min(g.m - 1, int(floorf((cm.bmax[0] + pad) / 8.f))),
+                 min(g.m - 1, int(floorf((cm.bmax[1] + pad) / 8.f))),
+                 min(g.m - 1, int(floorf((cm.bmax[2] + pad) / 8.f))));
+        if (lo.x <= hi.x && lo.y <= hi.y && lo.z <= hi.z) {
+          I dim = P(hi.x - lo.x + 1, hi.y - lo.y + 1, hi.z - lo.z + 1);
+          int64_t bc = int64_t(dim.x) * int64_t(dim.y) * int64_t(dim.z);
+          if (bc > 0 && bc <= 3072) {
+            markColliderBox<<<int((bc + 255) / 256), 256, 0, stream>>>(g, lo, dim);
+          }
+        }
+      }
+    }
+    compact<<<(total + 255) / 256, 256, 0, stream>>>(g, &stats.ptr->tiles);
+    auto *status = reinterpret_cast<Status *>(rt->status);
+    finishMap<<<1, 1, 0, stream>>>(g, stats.ptr, status, logging(), margin,
+                                   prior ? prior->g.active : nullptr);
+    CHECK(cudaEventRecord(rt->topology_ready, stream));
+    size_t N = size_t(g.count) * 512;
+    size_t freeMem = 0, tot = 0;
+    if (logging())
+      CHECK(cudaMemGetInfo(&freeMem, &tot));
+    uint64_t reserved = 0;
+    result->list.alloc(g.count);
+    g.list = result->list.ptr;
+    invert<<<(total + 255) / 256, 256, 0, stream>>>(g);
+    result->origins.alloc(g.count);
+    g.origins = result->origins.ptr;
+    result->adj.alloc(g.count * 6);
+    g.adj = result->adj.ptr;
+    adjacency<<<(g.count + 255) / 256, 256, 0, stream>>>(g);
+    result->occupancy.alloc(g.count * 8, true);
+    result->data.alloc(N);
+    Buf<Cell> b, temp;
+    b.alloc(N);
+    Cell *a = result->data.ptr;
+    int blocks = g.count * 2;
+    /* Optional sparse GPU mesh collider rasterization (zero overhead when colCount == 0). */
+    Buf<uint8_t> solidBuf, solid4Buf, solid2Buf, solid1Buf;
+    Buf<uint2> solidVelBuf;
+    if (colCount > 0 && colliders != nullptr && g.count > 0) {
+      size_t totalNodes = 0, totalTris = 0;
+      for (int c = 0; c < colCount; c++) {
+        if (colliders[c].nodes && colliders[c].node_count > 0 && colliders[c].tris &&
+            colliders[c].tri_count > 0) {
+          totalNodes += size_t(colliders[c].node_count);
+          totalTris += size_t(colliders[c].tri_count);
+        }
+      }
+      if (totalNodes > 0 && totalTris > 0) {
+        Buf<ColliderBvhNode> devNodes;
+        Buf<ColliderTri> devTris;
+        devNodes.alloc(totalNodes);
+        devTris.alloc(totalTris);
+        std::vector<DevCollider> hostCols;
+        hostCols.reserve(size_t(colCount));
+        size_t nodeOff = 0, triOff = 0;
+        for (int c = 0; c < colCount; c++) {
+          const ColliderMesh &cm = colliders[c];
+          if (!cm.nodes || cm.node_count <= 0 || !cm.tris || cm.tri_count <= 0)
+            continue;
+          CHECK(cudaMemcpyAsync(devNodes.ptr + nodeOff, cm.nodes,
+                                size_t(cm.node_count) * sizeof(ColliderBvhNode),
+                                cudaMemcpyHostToDevice, stream));
+          CHECK(cudaMemcpyAsync(devTris.ptr + triOff, cm.tris,
+                                size_t(cm.tri_count) * sizeof(ColliderTri),
+                                cudaMemcpyHostToDevice, stream));
+          DevCollider dc{};
+          dc.nodes = devNodes.ptr + nodeOff;
+          dc.tris = devTris.ptr + triOff;
+          dc.bmin = vec(cm.bmin);
+          dc.bmax = vec(cm.bmax);
+          dc.avgVel = vec(cm.avg_vel);
+          dc.offset = cm.solid_offset;
+          dc.friction = cm.friction;
+          dc.nodeCount = cm.node_count;
+          dc.triCount = cm.tri_count;
+          hostCols.push_back(dc);
+          nodeOff += size_t(cm.node_count);
+          triOff += size_t(cm.tri_count);
+        }
+        Buf<DevCollider> devCols;
+        devCols.upload(hostCols);
+        solidBuf.alloc(N, true);
+        solidVelBuf.alloc(N, true);
+        solid4Buf.alloc(size_t(g.count) * 64, true);
+        solid2Buf.alloc(size_t(g.count) * 8, true);
+        solid1Buf.alloc(size_t(g.count), true);
+        g.solid = solidBuf.ptr;
+        g.solidVel = solidVelBuf.ptr;
+        g.solid4 = solid4Buf.ptr;
+        g.solid2 = solid2Buf.ptr;
+        g.solid1 = solid1Buf.ptr;
+        rasterizeColliders<<<blocks, 256, 0, stream>>>(g, devCols.ptr, int(hostCols.size()));
+        downsampleSolid<<<g.count, 64, 0, stream>>>(g);
+      }
+    }
+    // The first combustion pass can consume the injected half values
+    // immediately unless an explicit transport node intervenes.
+    bool fused = true;
+    for (int j = 0; j < count; ++j)
+      if (commands[j].kind == ADVECT)
+        fused = false;
+    if (bins.ptr) {
+      inject<true><<<blocks, 256, 0, stream>>>(g, prior ? prior->g : Grid{},
+                                               prior ? prior->data.ptr : nullptr, a, bins.ptr,
+                                               refs.ptr, pts.ptr, cfg, trails, fused);
+    } else {
+      inject<false><<<blocks, 256, 0, stream>>>(g, prior ? prior->g : Grid{},
+                                                prior ? prior->data.ptr : nullptr, a, nullptr,
+                                                nullptr, nullptr, cfg, {}, fused);
+    }
+    if (g.solid != nullptr)
+      enforceSolidVelocity<<<blocks, 256, 0, stream>>>(g, a);
+    bins.clear();
+    refs.clear();
+    pts.clear();
+    tb.clear();
+    tr.clear();
+    ti.clear();
+    tp.clear();
+    td.clear();
+    // Explicit advection nodes operate on the same resident pages as
+    // the sim output. The optional predictor is released before projection.
+    for (int j = 0; j < count; j++)
+      if (commands[j].kind == ADVECT) {
+        const float *op = commands[j].p;
+        Step extra = st;
+        extra.advect = 1;
+        extra.correct = int(op[1]);
+        extra.dt = op[3];
+        extra.drag = extra.fade = extra.cool = op[4];
+        if (extra.correct) {
+          temp.alloc(N);
+          transport<1><<<blocks, 256, 0, stream>>>(g, a, temp.ptr, extra, nullptr, nullptr);
+        }
+        if (extra.correct)
+          transport<2><<<blocks, 256, 0, stream>>>(g, a, b.ptr, extra, nullptr, temp.ptr);
+        else
+          transport<0><<<blocks, 256, 0, stream>>>(g, a, b.ptr, extra, nullptr, nullptr);
+        selectAdvected<<<blocks, 256, 0, stream>>>(g, b.ptr, a, int(op[0]));
+        temp.clear();
+        std::swap(result->data.ptr, b.ptr);
+        a = result->data.ptr;
+      }
+    auto stage = Clock::now();
+    bool profile = getenv("GTE_POOL_PROFILE") && !(st.frame % 12);
+    auto timer = start;
+    auto stamp = [&](const char *tag) {
+      if (profile) {
+        CHECK(cudaStreamSynchronize(stream));
+        fprintf(stderr, "[Profile] %d %s %.3f\n", st.frame, tag, took(timer));
+        timer = Clock::now();
+      }
+    };
+    stamp("source");
+    for (int step = 0; step < st.substeps; step++) {
+      if (step || !fused)
+        burn<<<blocks, 256, 0, stream>>>(g, a, cfg, step);
+      forces<<<blocks, 256, 0, stream>>>(g, a, b.ptr, cfg);
+      if (g.solid != nullptr)
+        enforceSolidVelocity<<<blocks, 256, 0, stream>>>(g, b.ptr);
+      stamp("forces");
+      if (st.project)
+        pressure(g, b.ptr, a, st.cycles, st.frame);
+      else
+        std::swap(b.ptr, result->data.ptr);
+      a = result->data.ptr;
+      if (g.solid != nullptr)
+        enforceSolidVelocity<<<blocks, 256, 0, stream>>>(g, a);
+      stamp("project");
+      unsigned *occ = step == st.substeps - 1 ? result->occupancy.ptr : nullptr;
+      if (st.correct && st.advect) {
+        temp.alloc(N);
+        transport<1><<<blocks, 256, 0, stream>>>(g, a, temp.ptr, st, nullptr, nullptr);
+        stamp("predict");
+        transport<2><<<blocks, 256, 0, stream>>>(g, a, b.ptr, st, occ, temp.ptr);
+        stamp("correct");
+        temp.clear();
+      } else
+        transport<0><<<blocks, 256, 0, stream>>>(g, a, b.ptr, st, occ, nullptr);
+      std::swap(result->data.ptr, b.ptr);
+      a = result->data.ptr;
+      if (g.solid != nullptr)
+        enforceSolidVelocity<<<blocks, 256, 0, stream>>>(g, a);
+    }
+    b.clear();
+    g.solid = nullptr;
+    g.solidVel = nullptr;
+    g.solid4 = nullptr;
+    g.solid2 = nullptr;
+    g.solid1 = nullptr;
+    CHECK(cudaEventCreateWithFlags(&result->ready_event, cudaEventDisableTiming));
+    CHECK(cudaEventRecord(result->ready_event, stream));
+    CHECK(cudaGetLastError());
+    // Only CPU capacity recovery reads status. The numerical passes and
+    // renderer stay ordered on the stream without a solve completion fence.
+    CHECK(cudaEventSynchronize(rt->topology_ready));
+    if (status->retry) {
+      int retry = status->retry;
+      if (retry < 0 && multiplier >= 32)
+        throw std::runtime_error("source bins exceeded capacity");
+      int next = retry < 0 ? g.count : retry;
+      if (logging())
+        fprintf(stderr, "[Grow] f=%d capacity=%d retry=%d\n", st.frame, g.count, retry);
+      result.reset();
+      stats.clear();
+      return solveImpl(handle, params, commands, count, extPts, extCount, colliders, colCount, next,
+                       retry < 0 ? multiplier * 2 : multiplier);
+    }
+    result->reserveNext = status->next;
+    if (logging()) {
+      PageStats report = status->telemetry;
+      result->debugPages = report.tiles;
+      fprintf(stderr, "[Resident] frame=%d capacity=%d pages=%d refs=%d trailRefs=%d\n", st.frame,
+              g.count, report.tiles, report.refs, report.trailRefs);
+      CHECK(cudaMemPoolGetAttribute(rt->pool, cudaMemPoolAttrReservedMemCurrent, &reserved));
+      fprintf(stderr, "[PoolMem] f=%d reserved=%llu free=%zu\n", st.frame,
+              (unsigned long long)reserved, freeMem);
+      fprintf(stderr,
+              "[Pool] f=%d res=%d pages=%d total=%d fields=%zu pressure=%zu peak=%zu centers=%d "
+              "main=%d trails=%d trail_pages=%d commands=%d setup=%.3f solve=%.3f ms=%.3f\n",
+              st.frame, g.n, report.tiles, total, size_t(report.tiles) * 8192,
+              size_t(report.tiles) * (586 + 585) * sizeof(float), rt->peak, report.centers,
+              report.mains, report.trails, report.trailPages, count, took(start) - took(stage),
+              took(stage), took(start));
+    }
+    return result.release();
+  } catch (const std::exception &ex) {
+    fprintf(stderr, "[Pool] solve error: %s\n", ex.what());
+    return nullptr;
+  }
+}
+void *solve(const void *handle, const Step *params, const Command *commands, int count) {
+  std::lock_guard<std::mutex> guard(rt->lock);
+  return solveImpl(handle, params, commands, count, nullptr, 0, nullptr, 0, 0, 1);
+}
+void *solve_ex(const void *handle, const Step *params, const Command *commands, int count,
+               const ExternalPoint *extPts, int extCount) {
+  std::lock_guard<std::mutex> guard(rt->lock);
+  return solveImpl(handle, params, commands, count, extPts, extCount, nullptr, 0, 0, 1);
+}
+void *solve_full(const void *handle, const Step *params, const Command *commands, int count,
+                 const ExternalPoint *extPts, int extCount, const ColliderMesh *colliders,
+                 int colCount) {
+  std::lock_guard<std::mutex> guard(rt->lock);
+  return solveImpl(handle, params, commands, count, extPts, extCount, colliders, colCount, 0, 1);
+}
+void release(void *address) {
+  std::lock_guard<std::mutex> guard(rt->lock);
+  cudaSetDevice(rt->device);
+  delete static_cast<Volume *>(address);
+  if (rt->allocated == 0) {
+    cudaStreamSynchronize(rt->stream);
+    cudaMemPoolTrimTo(rt->pool, 0);
+  }
+}
+D float4 samplePacked(Grid g, const uint2 *src, F pos) {
+  I p = floor3(pos);
+  F t = pos - vec(p);
+  bool fast = (p.x & 7) != 7 && (p.y & 7) != 7 && (p.z & 7) != 7;
+  int root = g.index(p);
+  if (fast && root < 0)
+    return {};
+  float4 a[4];
+#pragma unroll
+  for (int k = 0; k < 4; k++) {
+    int l = addr(g, p, root, fast, k * 2), r = addr(g, p, root, fast, k * 2 + 1);
+    a[k] = mix(l < 0 ? float4{} : unpack(src[l]), r < 0 ? float4{} : unpack(src[r]), t.x);
+  }
+  return mix(mix(a[0], a[1], t.y), mix(a[2], a[3], t.y), t.z);
+}
+D F blackbody(float k) {
+  if (k < .45f)
+    return V(1.1f, .05f, 0) * (k / .45f);
+  if (k < 1.1f)
+    return mix(V(1.1f, .05f, 0), V(5.4f, .88f, 0), (k - .45f) / .65f);
+  if (k < 2)
+    return mix(V(5.4f, .88f, 0), V(17.5f, 9.8f, .015f), (k - 1.1f) / .9f);
+  if (k < 3.2f)
+    return mix(V(17.5f, 9.8f, .015f), V(54, 44.5f, 3.6f), (k - 2) / 1.2f);
+  return mix(V(54, 44.5f, 3.6f), V(155, 146, 76), sat((k - 3.2f) / 2.2f));
+}
+D F sampleRamp(const float *lut, float t) {
+  float x = sat(t) * 31.f;
+  int i0 = min(31, max(0, int(floorf(x))));
+  int i1 = min(31, i0 + 1);
+  float f = x - float(i0);
+  F c0 = V(lut[i0 * 3 + 0], lut[i0 * 3 + 1], lut[i0 * 3 + 2]);
+  F c1 = V(lut[i1 * 3 + 0], lut[i1 * 3 + 1], lut[i1 * 3 + 2]);
+  return mix(c0, c1, f);
+}
+__global__ void shade(Grid g, const Cell *src, uint2 *light, Camera cam, float micro, float time) {
+  if (int(blockIdx.x) / 2 >= g.live())
+    return;
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  Fields a = get(src[i]);
+  float den = a.s.x, temp = a.s.y, fl = a.s.z;
+  if (den < .0007f && temp < .27f && fl < .003f) {
+    light[i] = {};
+    return;
+  }
+  I p = g.coord(i);
+  F dir = vec(cam.sun), x = vec(p);
+  float tau = 0, ds = 1.2f, t = 0, glow = 0;
+  for (int j = 0; j < 15; j++) {
+    t += ds;
+    int k = g.index(floor3(x + dir * t + V(.5f, .5f, .5f)));
+    if (k >= 0) {
+      float4 s = unpack(src[k].s);
+      tau += s.x * ds;
+      glow += s.z * ds * expf(-t * .095f);
+    }
+    if (tau * cam.shadow > g.n * 7.f)
+      break;
+    ds *= 1.22f;
+  }
+  float vis = expf(-tau * cam.shadow / g.n);
+  F grad{};
+#pragma unroll
+  for (int k = 0; k < 3; k++) {
+    I u = axis(k);
+    (&grad.x)[k] = density(src, g.next(i, p, u)) - density(src, g.next(i, p, u * (-1)));
+  }
+  float edge = sm(.05f, .7f, len(grad) / (den + .02f));
+  float face = dp(unit(grad), dir);
+  float fold = .86f - .37f * face;
+  F scattering = mul(vec(cam.smoke), vec(cam.ambient) * (.64f + .36f * vis) +
+                                         vec(cam.light) * (vis * fold * 1.14f));
+  F tint{};
+  float sigma = 0.f;
+  if (cam.use_custom_shading != 0) {
+    /* Pyro Lighting custom shading: WYSIWYG albedo with albedo-driven multiple scattering,
+     * density-proportional shadows, and smoke-decoupled blackbody/ramp fire radiance. */
+    float den_remapped = fmaxf(0.f, den - cam.density_min);
+    float smoke_sigma = den_remapped * cam.density;
+    float smoke_vis_w = (cam.density > 1.e-5f) ? 1.f : 0.f;
+
+    F albedo = vec(cam.smoke);
+    float alb_luma = sat(.2126f * albedo.x + .7152f * albedo.y + .0722f * albedo.z);
+    /* Bright albedos (dry ice, steam, fine smoke) scatter light multiple times inside the volume;
+     * dark soot absorbs on the first bounce, keeping deep shadows rich charcoal. */
+    float ms_w = alb_luma * alb_luma;
+    float vis_ms = powf(fmaxf(vis, 0.f), .34f);
+    float vis_eff = mix(vis, fmaxf(vis, vis_ms * .78f), ms_w);
+    float fold_eff = mix(.86f - .37f * face, .92f - .18f * face, ms_w * .65f);
+    F keyL = vec(cam.light) * .082f;
+    F ambL = vec(cam.ambient) * 1.15f;
+    F amb_ms = ambL * (.65f + .35f * vis_eff + ms_w * (.85f + .95f * vis_ms));
+    F smoke_rad = mul(albedo, amb_ms + keyL * (vis_eff * fold_eff));
+
+    float shield = 1.f - sm(.09f, .73f, vis) * .82f;
+    float clean_air = 1.f - sm(.08f, .45f, den_remapped * smoke_vis_w);
+    float fire_shield = mix(shield, fmaxf(shield, .84f), clean_air);
+
+    float f_raw = (cam.fire_source == 1) ? temp :
+                  ((cam.fire_source == 2) ? fmaxf(fl, temp * shield * .75f) : fl);
+    float f_span = fmaxf(cam.fire_max - cam.fire_min, .1f);
+    float f_lin = sat((f_raw - cam.fire_min) / f_span);
+    /* In Combustion/Explosion mode, modulate magma veins with fluid-advected high-frequency
+     * detail a.s.w so molten lava cracks churn, surge, and pulse inside the rolling black soot. */
+    if (cam.fire_source == 2 && f_lin > 0.f) {
+      float vein = .68f + .64f * a.s.w;
+      f_lin = sat(f_lin * vein);
+    }
+    float f_shaped = (f_lin > 0.f) ? powf(f_lin, fmaxf(.2f, cam.fire_sharpness)) : 0.f;
+
+    F fire_col{};
+    if (cam.fire_color_mode == 1) {
+      /* Custom 3-stop RGB Color Ramp LUT, HDR-ramped for glowing lava/magic fire cores. */
+      fire_col = sampleRamp(cam.fire_ramp, f_shaped) * (1.25f + 8.5f * f_shaped * f_shaped);
+    }
+    else {
+      /* Physical Blackbody temperature ramp normalized so Intensity=1.0 is natural bright fire. */
+      float bb_k = (.42f + 2.35f * f_shaped) * cam.temp;
+      fire_col = blackbody(bb_k) * .20f;
+    }
+    F fire_rad = fire_col * (cam.fire * fire_shield);
+    if (cam.legacy)
+      fire_rad = mul(fire_rad, ambL + keyL * vis);
+
+    /* Translucent luminous outer flame tongues ramping to dense blazing inner core. */
+    float fire_sigma = (cam.fire > 1.e-5f) ? (f_shaped * (2.5f + 14.f * f_shaped)) : 0.f;
+    float sc_val = glow * cam.scatter * .018f * shield * sm(0.f, .012f, cam.radius) * smoke_vis_w;
+    F sc_rad = vec(cam.scatter_color) * sc_val;
+
+    sigma = smoke_sigma + fire_sigma;
+    tint = (sigma > 1.e-5f) ? (((smoke_rad + sc_rad) * smoke_sigma + fire_rad * fire_sigma) *
+                               (1.f / sigma))
+                            : F{};
+  }
+  else {
+    float shield = 1 - sm(.09f, .73f, vis) * .82f;
+    float hot = temp * shield * sm(.02f, .40f, fl + .145f * temp);
+    float ember = sm(.52f, 1.22f, temp) * sm(.15f, .65f, den) * shield;
+    /* Crisp reaction-front gating for clean open-air flames (e.g. wood fire) while preserving
+     * shadowed internal embers for dense smoky explosions: cut low-density halo blur below fl<0.14
+     * and ramp sharply into deep orange edge -> golden-yellow core. */
+    float clean_air = 1.f - sm(.08f, .45f, den);
+    float fl_sharp = sm(.18f, .52f, fl) * fmaxf(0.f, fl - .16f) * 1.55f;
+    float fl_eff = mix(fl * 1.03f, fl_sharp, clean_air);
+    float fire_shield = mix(shield, fmaxf(shield, .78f), clean_air * sm(.18f, .48f, fl));
+    float fire =
+        fmaxf(ember * .61f, fmaxf(fl_eff, sm(.56f, 1.45f, hot) * fmaxf(hot - .56f, 0.f) * .82f));
+    fire /= 1 + .28f * fire;
+    float scatter = glow * cam.scatter * .013f * shield * sm(0.f, .012f, cam.radius);
+    /* Map clean-air flame edge to deep fiery red-orange and hot core to blazing golden-yellow. */
+    float bb_k = mix(fmaxf(.86f * ember, fmaxf(temp, fl * 1.55f) * cam.temp),
+                     (.42f + 1.95f * powf(sm(.18f, 1.85f, fl), 1.35f)) * cam.temp,
+                     clean_air * sm(.16f, .40f, fl));
+    F emit = blackbody(bb_k) * (cam.fire * fire * .080f * fire_shield);
+    if (cam.legacy)
+      emit = mul(emit, vec(cam.ambient) + vec(cam.light) * vis);
+    tint = scattering + V(1, .22f, .019f) * scatter + emit;
+    float fire_sigma = mix(fire * .36f * cam.density, sm(.18f, .60f, fl) * fire * 1.75f, clean_air);
+    sigma = fmaxf(den * .86f * cam.density, fire_sigma);
+  }
+  float pattern = (a.s.w - .5f) * 2.f;
+  sigma *= fmaxf(.02f, 1 + micro * (.58f * pattern * edge + .55f * (a.s.w - .5f)));
+  light[i] = pack(Q(clean(tint), fminf(2048, sigma)));
+}
+D float min3(F v) { return fminf(fminf(v.x, v.y), v.z); }
+D float max3(F v) { return fmaxf(fmaxf(v.x, v.y), v.z); }
+struct SharedImage {
+  cudaExternalMemory_t memory{};
+  cudaExternalSemaphore_t external_timeline{};
+  cudaMipmappedArray_t mip{};
+  cudaSurfaceObject_t surface{};
+  int bits;
+  ~SharedImage() {
+    if (external_timeline)
+      cudaDestroyExternalSemaphore(external_timeline);
+    if (surface)
+      cudaDestroySurfaceObject(surface);
+    if (mip)
+      cudaFreeMipmappedArray(mip);
+    if (memory)
+      cudaDestroyExternalMemory(memory);
+  }
+};
+void *map_image(uint64_t handle, uint64_t bytes, const unsigned char *uuid, int w, int h,
+                int bits, uint64_t timeline_handle) {
+  std::lock_guard<std::mutex> guard(rt->lock);
+  try {
+    CHECK(cudaSetDevice(rt->device));
+    cudaDeviceProp prop{};
+    CHECK(cudaGetDeviceProperties(&prop, rt->device));
+    if (memcmp(uuid, prop.uuid.bytes, 16) != 0)
+      throw std::runtime_error("Vulkan CUDA UUID mismatch");
+    auto img = std::make_unique<SharedImage>();
+    img->bits = bits;
+    cudaExternalSemaphoreHandleDesc sem{};
+    sem.type = cudaExternalSemaphoreHandleTypeTimelineSemaphoreWin32;
+    sem.handle.win32.handle = reinterpret_cast<void *>(timeline_handle);
+    CHECK(cudaImportExternalSemaphore(&img->external_timeline, &sem));
+    cudaExternalMemoryHandleDesc desc{};
+    desc.type = cudaExternalMemoryHandleTypeOpaqueWin32;
+    desc.handle.win32.handle = reinterpret_cast<void *>(handle);
+    desc.size = bytes;
+    desc.flags = cudaExternalMemoryDedicated;
+    CHECK(cudaImportExternalMemory(&img->memory, &desc));
+    cudaExternalMemoryMipmappedArrayDesc layout{};
+    layout.formatDesc = cudaCreateChannelDesc(bits, bits, bits, bits, cudaChannelFormatKindFloat);
+    layout.extent = make_cudaExtent(w, h, 0);
+    layout.numLevels = 1;
+    layout.flags = cudaArraySurfaceLoadStore | cudaArrayColorAttachment;
+    CHECK(cudaExternalMemoryGetMappedMipmappedArray(&img->mip, img->memory, &layout));
+    cudaResourceDesc surface{};
+    surface.resType = cudaResourceTypeArray;
+    CHECK(cudaGetMipmappedArrayLevel(&surface.res.array.array, img->mip, 0));
+    CHECK(cudaCreateSurfaceObject(&img->surface, &surface));
+    if (logging())
+      fprintf(stderr, "[Interop] VK dedicated = %llu bits=%d\n", (unsigned long long)bytes, bits);
+    return img.release();
+  } catch (const std::exception &e) {
+    fprintf(stderr, "[Interop] import failed: %s\n", e.what());
+    cudaGetLastError();
+    return nullptr;
+  }
+}
+void unmap_image(void *address) {
+  // Called by Vulkan retirement after the last consumer's timeline. No
+  // solver lock: queued work must never depend on a discard-pool mutex.
+  cudaSetDevice(rt->device);
+  delete static_cast<SharedImage *>(address);
+}
+D void writeSurface(cudaSurfaceObject_t surface, int bits, int x, int y, float4 rgba) {
+  if (bits == 16)
+    surf2Dwrite(pack(rgba), surface, x * 8, y);
+  else
+    surf2Dwrite(rgba, surface, x * 16, y);
+}
+__global__ void lightMask(Grid g, const unsigned *occ, unsigned *mask) {
+  int b = blockIdx.x * blockDim.x + threadIdx.x;
+  if (b >= g.live())
+    return;
+  auto *u = occ + 8 * b;
+  if (!(u[0] | u[1] | u[2] | u[3] | u[4] | u[5] | u[6] | u[7]))
+    return;
+  I p = g.origins[b];
+  // One bit per 8^3 brick, two contiguous words per 32^3 region.
+  int bit = (p.x & 3) + 4 * (p.y & 3) + 16 * (p.z & 3);
+  int region = linear(P(p.x >> 2, p.y >> 2, p.z >> 2), (g.m + 3) / 4);
+  atomicOr(&mask[region * 2 + (bit >> 5)], 1u << (bit & 31));
+}
+__global__ void raymarch(const uint2 *mask, Grid g, const uint2 *light, const Cell *src, Camera c,
+                         float *color, float *alpha, float *emission, float time, float detail,
+                         cudaTextureObject_t tex, cudaSurfaceObject_t surface, int bits) {
+  int u = blockIdx.x * 16 + threadIdx.x, v = blockIdx.y * 8 + threadIdx.y;
+  if (u >= c.w || v >= c.h)
+    return;
+  int id = v * c.w + u;
+  if (!g.count || !g.live()) {
+    if (surface)
+      writeSurface(surface, bits, u, v, float4{});
+    if (color) {
+      if (c.slice)
+        color[id] = 0;
+      else
+        reinterpret_cast<float4 *>(color)[id] = {};
+    }
+    if (alpha)
+      alpha[id] = 0;
+    if (emission) {
+      if (c.slice)
+        emission[id] = 0;
+      else
+        reinterpret_cast<float4 *>(emission)[id] = {};
+    }
+    return;
+  }
+  if (c.slice) {
+    int i = g.index(P(u * g.n / c.w, v * g.n / c.h, min(g.n - 1, int(c.z * g.n))));
+    float4 f = i < 0 ? float4{} : unpack(src[i].s);
+    if (color)
+      color[id] = f.x;
+    if (alpha)
+      alpha[id] = f.y;
+    if (emission)
+      emission[id] = f.z;
+    return;
+  }
+  F o = vec(c.pos) * g.n;
+  F d = unit(vec(c.forward) +
+             (vec(c.right) * (2 * u + 1 - c.w) + vec(c.up) * (2 * v + 1 - c.h)) * (c.fov / c.h));
+  F inv = V(1 / (fabsf(d.x) < 1e-7f ? 1.e-7f : d.x), 1 / (fabsf(d.y) < 1e-7f ? 1.e-7f : d.y),
+            1 / (fabsf(d.z) < 1e-7f ? 1.e-7f : d.z));
+  F low = mul(o * (-1), inv), high = mul(V(g.n, g.n, g.n) - o, inv);
+  float t = fmaxf(0, max3(V(fminf(low.x, high.x), fminf(low.y, high.y), fminf(low.z, high.z))));
+  float end = min3(V(fmaxf(low.x, high.x), fmaxf(low.y, high.y), fmaxf(low.z, high.z)));
+  F rgb{}, em{};
+  float T = 1;
+  float step = fminf(1.45f, fmaxf(.6f, g.n / fmaxf(8, c.steps)));
+  t += random01(id) * step + .0001f;
+  while (t < end && T > .006f) {
+    F a = o + d * t;
+    I b = tile(floor3(a));
+    I mb = P(b.x >> 2, b.y >> 2, b.z >> 2);
+    bool in = inside(b, g.m);
+    uint2 bitsHere = in ? mask[linear(mb, (g.m + 3) / 4)] : uint2{};
+    if (in && !(bitsHere.x | bitsHere.y)) {
+      F edge = vec((mb + P(d.x > 0, d.y > 0, d.z > 0)) * 32);
+      t += fmaxf(.02f, min3(mul(edge - a, inv)) + .0005f);
+      continue;
+    }
+    unsigned bit = (b.x & 3) + 4 * (b.y & 3) + 16 * (b.z & 1);
+    if (!(((b.z & 2) ? bitsHere.y : bitsHere.x) & (1u << bit))) {
+      F edge = vec((b + P(d.x > 0, d.y > 0, d.z > 0)) * 8);
+      t += fmaxf(.02f, min3(mul(edge - a, inv)) + .0005f);
+      continue;
+    }
+    F q = a - V(.5f, .5f, .5f);
+    if (detail > 0) {
+      F rest = q + V(.38f * time, -time * 7.f, 0);
+      F warp = noiseAt(tex, rest * .183f + V(.1f * time, 0, -.39f * time)) * 1.35f +
+               noiseAt(tex, rotate(rest) * .407f + V(7, time * .6f, 19)) * .69f;
+      q = q + warp * (1.23f * detail);
+    }
+    float4 f = samplePacked(g, light, q);
+    if (f.w > .001f) {
+      float m = 1 - expf(-step * f.w / g.n);
+      rgb = rgb + xyz(f) * (m * T);
+      if (emission)
+        em = em + xyz(f) * (sm(.25f, 1.2f, f.x) * m * T);
+      T *= 1 - m;
+    }
+    t += step;
+  }
+  if (surface)
+    writeSurface(surface, bits, u, v, Q(rgb, 1 - T));
+  if (color)
+    reinterpret_cast<float4 *>(color)[id] = Q(rgb, 1 - T);
+  if (alpha)
+    alpha[id] = 1 - T;
+  if (emission)
+    reinterpret_cast<float4 *>(emission)[id] = Q(em, 1 - T);
+}
+int draw(const void *handle, const Camera *args, float *color, float *alpha, float *emission,
+         void *mapped, uint64_t ready) {
+  auto *img = static_cast<SharedImage *>(mapped);
+  std::lock_guard<std::mutex> guard(rt->lock);
+  try {
+    CHECK(cudaSetDevice(rt->device));
+    auto start = Clock::now();
+    auto &v = *static_cast<const Volume *>(handle);
+    auto g = v.g;
+    auto c = *args;
+    auto stream = rt->stream;
+    size_t pixels = size_t(c.w) * c.h;
+    Buf<float> col, a, em;
+    Buf<uint2> lit;
+    Buf<unsigned> mask;
+    if (color)
+      col.alloc(pixels * (c.slice ? 1 : 4));
+    if (alpha)
+      a.alloc(pixels);
+    if (emission)
+      em.alloc(pixels * (c.slice ? 1 : 4));
+    if (!c.slice && g.count) {
+      int m = (g.m + 3) / 4;
+      mask.alloc(m * m * m * 2, true);
+      lightMask<<<(g.count + 127) / 128, 128, 0, stream>>>(g, v.occupancy.ptr, mask.ptr);
+      lit.alloc(size_t(g.count) * 512);
+      shade<<<g.count * 2, 256, 0, stream>>>(g, v.data.ptr, lit.ptr, c, v.detail, v.frame / 24.f);
+    }
+    if (img) {
+      cudaExternalSemaphoreWaitParams wait{};
+      wait.params.fence.value = ready;
+      CHECK(cudaWaitExternalSemaphoresAsync(&img->external_timeline, &wait, 1, stream));
+    }
+    raymarch<<<dim3((c.w + 15) / 16, (c.h + 7) / 8), dim3(16, 8), 0, stream>>>(
+        reinterpret_cast<const uint2 *>(mask.ptr), g, lit.ptr, v.data.ptr, c, col.ptr, a.ptr,
+        em.ptr, v.frame / 24.f, v.detail, rt->noiseTex, img ? img->surface : 0,
+        img ? img->bits : 0);
+    CHECK(cudaGetLastError());
+    if (img) {
+      cudaExternalSemaphoreSignalParams signal{};
+      signal.params.fence.value = ready + 1;
+      CHECK(cudaSignalExternalSemaphoresAsync(&img->external_timeline, &signal, 1, stream));
+      if (logging()) {
+        fprintf(stderr,"[Timeline] frame=%d wait=%llu signal=%llu host_wait=0\n", v.frame,
+                (unsigned long long)ready, (unsigned long long)(ready + 1));
+      }
+    }
+    if (color)
+      CHECK(cudaMemcpyAsync(color, col.ptr, col.bytes, cudaMemcpyDeviceToHost, stream));
+    if (alpha)
+      CHECK(cudaMemcpyAsync(alpha, a.ptr, a.bytes, cudaMemcpyDeviceToHost, stream));
+    if (emission)
+      CHECK(cudaMemcpyAsync(emission, em.ptr, em.bytes, cudaMemcpyDeviceToHost, stream));
+    if (color || alpha || emission)
+      CHECK(cudaStreamSynchronize(stream));
+    if (logging())
+      fprintf(stderr, "[PoolDraw] f=%d ms=%.3f light=%zu image=%zu direct=%d\n", v.frame,
+              took(start), size_t(v.debugPages) * 4096, col.bytes + a.bytes + em.bytes,
+              int(img != nullptr));
+    return 1;
+  } catch (const std::exception &ex) {
+    // Error recovery only: no wait was submitted to Vulkan.
+    if (img) cudaStreamSynchronize(rt->stream);
+    fprintf(stderr, "[Pool] draw error: %s\n", ex.what());
+    return 0;
+  }
+}
+/* --------------------------------------------------------------------
+ * Direct GPU sparse brick ingestion from Geometry Nodes Pyro (zero CPU/VDB).
+ * -------------------------------------------------------------------- */
+D F mulMat4Point(const float *m, F p) {
+  return V(m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12],
+           m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13],
+           m[2] * p.x + m[6] * p.y + m[10] * p.z + m[14]);
+}
+D F mulMat4Dir(const float *m, F p) {
+  return V(m[0] * p.x + m[4] * p.y + m[8] * p.z,
+           m[1] * p.x + m[5] * p.y + m[9] * p.z,
+           m[2] * p.x + m[6] * p.y + m[10] * p.z);
+}
+__global__ void k_ingest_build_src_map(const int32_t *coords, int count, I tmin, I tdim,
+                                       int *src_map) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= count)
+    return;
+  int tx = coords[i * 3 + 0] - tmin.x;
+  int ty = coords[i * 3 + 1] - tmin.y;
+  int tz = coords[i * 3 + 2] - tmin.z;
+  if (unsigned(tx) < unsigned(tdim.x) && unsigned(ty) < unsigned(tdim.y) &&
+      unsigned(tz) < unsigned(tdim.z)) {
+    src_map[(tz * tdim.y + ty) * tdim.x + tx] = i + 1;
+  }
+}
+__global__ void k_ingest_mark_dst(Ingest in, Grid g) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= in.count)
+    return;
+  int tx = in.coords[i * 3 + 0];
+  int ty = in.coords[i * 3 + 1];
+  int tz = in.coords[i * 3 + 2];
+  F bmin = V(1e30f, 1e30f, 1e30f);
+  F bmax = V(-1e30f, -1e30f, -1e30f);
+  for (int cz = 0; cz < 2; ++cz) {
+    for (int cy = 0; cy < 2; ++cy) {
+      for (int cx = 0; cx < 2; ++cx) {
+        F pl = V(in.origin[0] + (tx * 8 + cx * 8) * in.dx,
+                 in.origin[1] + (ty * 8 + cy * 8) * in.dx,
+                 in.origin[2] + (tz * 8 + cz * 8) * in.dx);
+        F pw = mulMat4Point(in.ob_to_world, pl);
+        F pg = in.convert_z_up ? V(pw.x, pw.z, -pw.y) : pw;
+        F gn = V(0.5f, 0.5f, 0.5f) + (pg - vec(in.gcent)) * in.scale_to_gte;
+        bmin = V(fminf(bmin.x, gn.x), fminf(bmin.y, gn.y), fminf(bmin.z, gn.z));
+        bmax = V(fmaxf(bmax.x, gn.x), fmaxf(bmax.y, gn.y), fmaxf(bmax.z, gn.z));
+      }
+    }
+  }
+  int x0 = max(0, int(floorf(bmin.x * g.n)) - 1) >> 3;
+  int y0 = max(0, int(floorf(bmin.y * g.n)) - 1) >> 3;
+  int z0 = max(0, int(floorf(bmin.z * g.n)) - 1) >> 3;
+  int x1 = min(g.n - 1, int(ceilf(bmax.x * g.n)) + 1) >> 3;
+  int y1 = min(g.n - 1, int(ceilf(bmax.y * g.n)) + 1) >> 3;
+  int z1 = min(g.n - 1, int(ceilf(bmax.z * g.n)) + 1) >> 3;
+  for (int bz = z0; bz <= z1; ++bz) {
+    for (int by = y0; by <= y1; ++by) {
+      for (int bx = x0; bx <= x1; ++bx) {
+        g.map[linear(P(bx, by, bz), g.m)] = 1;
+      }
+    }
+  }
+}
+D float sampleSrcScalar(const float *arr, const int *src_map, I tmin, I tdim, F gc) {
+  if (!arr)
+    return 0.f;
+  int x0 = int(floorf(gc.x));
+  int y0 = int(floorf(gc.y));
+  int z0 = int(floorf(gc.z));
+  float fx = gc.x - x0, fy = gc.y - y0, fz = gc.z - z0;
+  auto at = [&](int x, int y, int z) -> float {
+    int tx = (x >> 3) - tmin.x;
+    int ty = (y >> 3) - tmin.y;
+    int tz = (z >> 3) - tmin.z;
+    if (unsigned(tx) >= unsigned(tdim.x) || unsigned(ty) >= unsigned(tdim.y) ||
+        unsigned(tz) >= unsigned(tdim.z))
+      return 0.f;
+    int slot = src_map[(tz * tdim.y + ty) * tdim.x + tx] - 1;
+    if (slot < 0)
+      return 0.f;
+    int loc = ((z & 7) << 6) | ((y & 7) << 3) | (x & 7);
+    return arr[(size_t(slot) << 9) + loc];
+  };
+  float c00 = mix(at(x0, y0, z0), at(x0 + 1, y0, z0), fx);
+  float c10 = mix(at(x0, y0 + 1, z0), at(x0 + 1, y0 + 1, z0), fx);
+  float c01 = mix(at(x0, y0, z0 + 1), at(x0 + 1, y0, z0 + 1), fx);
+  float c11 = mix(at(x0, y0 + 1, z0 + 1), at(x0 + 1, y0 + 1, z0 + 1), fx);
+  return mix(mix(c00, c10, fy), mix(c01, c11, fy), fz);
+}
+__global__ void k_ingest_sample_bricks(Ingest in, Grid g, const int *src_map, I tmin, I tdim,
+                                       Cell *dst, unsigned *occ) {
+  int b = blockIdx.x;
+  if (b >= g.count)
+    return;
+  I orig = g.origins[b] * 8;
+  float inv_n = 1.f / float(g.n);
+  float inv_scale = 1.f / fmaxf(in.scale_to_gte, 1e-7f);
+  float inv_dx = 1.f / fmaxf(in.dx, 1e-7f);
+  __shared__ unsigned s_occ[8];
+  if (threadIdx.x < 8)
+    s_occ[threadIdx.x] = 0u;
+  __syncthreads();
+  for (int loc = threadIdx.x; loc < 512; loc += blockDim.x) {
+    int lx = loc & 7, ly = (loc >> 3) & 7, lz = loc >> 6;
+    F gn = V((orig.x + lx + 0.5f) * inv_n, (orig.y + ly + 0.5f) * inv_n,
+             (orig.z + lz + 0.5f) * inv_n);
+    F pg = vec(in.gcent) + (gn - V(0.5f, 0.5f, 0.5f)) * inv_scale;
+    F pw = in.convert_z_up ? V(pg.x, -pg.z, pg.y) : pg;
+    F pl = mulMat4Point(in.world_to_ob, pw);
+    F gc = V((pl.x - in.origin[0]) * inv_dx - 0.5f,
+             (pl.y - in.origin[1]) * inv_dx - 0.5f,
+             (pl.z - in.origin[2]) * inv_dx - 0.5f);
+    float d = fmaxf(0.f, sampleSrcScalar(in.density, src_map, tmin, tdim, gc) * in.dens_scale);
+    float t = fmaxf(0.f, sampleSrcScalar(in.temperature, src_map, tmin, tdim, gc) * in.temp_scale);
+    float fl = fmaxf(0.f, sampleSrcScalar(in.flame, src_map, tmin, tdim, gc) * in.flame_scale);
+    F vel{};
+    if (in.vx && in.vy && in.vz) {
+      F vl = V(sampleSrcScalar(in.vx, src_map, tmin, tdim, gc),
+               sampleSrcScalar(in.vy, src_map, tmin, tdim, gc),
+               sampleSrcScalar(in.vz, src_map, tmin, tdim, gc));
+      F vw = mulMat4Dir(in.ob_to_world, vl);
+      F vg = in.convert_z_up ? V(vw.x, vw.z, -vw.y) : vw;
+      vel = vg * in.scale_to_gte;
+    }
+    dst[(size_t(b) << 9) + loc] = put({make_float4(d, t, fl, 0.f), Q(vel, 0.f)});
+    if (d > 1e-4f || t > 1e-4f || fl > 1e-4f) {
+      atomicOr(&s_occ[loc >> 6], 1u << ((loc >> 1) & 31));
+    }
+  }
+  __syncthreads();
+  if (threadIdx.x < 8)
+    occ[b * 8 + threadIdx.x] = s_occ[threadIdx.x];
+}
+void *ingest(const Ingest *args) {
+  if (!args || args->count <= 0 || args->resolution < 16)
+    return nullptr;
+  std::lock_guard<std::mutex> guard(rt->lock);
+  try {
+    CHECK(cudaSetDevice(rt->device));
+    auto start = Clock::now();
+    Ingest in = *args;
+    auto stream = rt->stream;
+    auto result = std::make_unique<Volume>();
+    result->detail = 0.f;
+    result->frame = 0;
+    int n = in.resolution;
+    int m = (n + 7) / 8;
+    int total = m * m * m;
+    result->map.alloc(total, true);
+    result->deviceCount.alloc(1, true);
+    Grid g{};
+    g.n = n;
+    g.m = m;
+    g.ground = 0;
+    g.walls = 0;
+    g.active = result->deviceCount.ptr;
+    g.map = result->map.ptr;
+    k_ingest_mark_dst<<<(in.count + 255) / 256, 256, 0, stream>>>(in, g);
+    compact<<<(total + 255) / 256, 256, 0, stream>>>(g, result->deviceCount.ptr);
+    int dst_count = 0;
+    CHECK(cudaMemcpyAsync(&dst_count, result->deviceCount.ptr, sizeof(int), cudaMemcpyDeviceToHost,
+                          stream));
+    CHECK(cudaStreamSynchronize(stream));
+    if (dst_count <= 0) {
+      result->g = g;
+      return result.release();
+    }
+    g.count = dst_count;
+    result->debugPages = dst_count;
+    result->list.alloc(dst_count);
+    result->origins.alloc(dst_count);
+    result->adj.alloc(size_t(dst_count) * 6);
+    result->data.alloc(size_t(dst_count) * 512);
+    result->occupancy.alloc(size_t(dst_count) * 8, true);
+    g.list = result->list.ptr;
+    g.origins = result->origins.ptr;
+    g.adj = result->adj.ptr;
+    invert<<<(total + 255) / 256, 256, 0, stream>>>(g);
+    adjacency<<<(dst_count + 255) / 256, 256, 0, stream>>>(g);
+
+    auto fdiv8 = [](int v) { return v >= 0 ? (v / 8) : ((v - 7) / 8); };
+    I tmin = P(fdiv8(in.bounds[0]) - 2, fdiv8(in.bounds[1]) - 2, fdiv8(in.bounds[2]) - 2);
+    I tmax = P(fdiv8(in.bounds[3]) + 2, fdiv8(in.bounds[4]) + 2, fdiv8(in.bounds[5]) + 2);
+    I tdim = P(max(1, tmax.x - tmin.x + 1), max(1, tmax.y - tmin.y + 1),
+               max(1, tmax.z - tmin.z + 1));
+    size_t src_slots = size_t(tdim.x) * tdim.y * tdim.z;
+    if (src_slots > (1ULL << 22))
+      return nullptr;
+    Buf<int> src_map;
+    src_map.alloc(src_slots, true);
+    k_ingest_build_src_map<<<(in.count + 255) / 256, 256, 0, stream>>>(
+        in.coords, in.count, tmin, tdim, src_map.ptr);
+    k_ingest_sample_bricks<<<dst_count, 256, 0, stream>>>(
+        in, g, src_map.ptr, tmin, tdim, result->data.ptr, result->occupancy.ptr);
+    CHECK(cudaGetLastError());
+    CHECK(cudaStreamSynchronize(stream));
+    result->g = g;
+    if (logging()) {
+      fprintf(stderr, "[PoolIngest] src=%d dst=%d res=%d ms=%.3f\n", in.count, dst_count, n,
+              took(start));
+    }
+    return result.release();
+  } catch (const std::exception &ex) {
+    fprintf(stderr, "[Pool] ingest error: %s\n", ex.what());
+    return nullptr;
+  }
+}
+struct SharedDepth {
+  cudaExternalMemory_t memory{};
+  cudaMipmappedArray_t mip{};
+  cudaSurfaceObject_t surface{};
+  ~SharedDepth() {
+    if (surface)
+      cudaDestroySurfaceObject(surface);
+    if (mip)
+      cudaFreeMipmappedArray(mip);
+    if (memory)
+      cudaDestroyExternalMemory(memory);
+  }
+};
+void *map_depth(uint64_t handle, uint64_t bytes, const unsigned char *uuid, int w, int h) {
+  std::lock_guard<std::mutex> guard(rt->lock);
+  try {
+    CHECK(cudaSetDevice(rt->device));
+    cudaDeviceProp prop{};
+    CHECK(cudaGetDeviceProperties(&prop, rt->device));
+    if (memcmp(uuid, prop.uuid.bytes, 16) != 0)
+      throw std::runtime_error("Vulkan CUDA UUID mismatch (depth)");
+    auto dep = std::make_unique<SharedDepth>();
+    cudaExternalMemoryHandleDesc desc{};
+    desc.type = cudaExternalMemoryHandleTypeOpaqueWin32;
+    desc.handle.win32.handle = reinterpret_cast<void *>(handle);
+    desc.size = bytes;
+    desc.flags = cudaExternalMemoryDedicated;
+    CHECK(cudaImportExternalMemory(&dep->memory, &desc));
+    cudaExternalMemoryMipmappedArrayDesc layout{};
+    layout.formatDesc = cudaCreateChannelDesc(32, 0, 0, 0, cudaChannelFormatKindFloat);
+    layout.extent = make_cudaExtent(w, h, 0);
+    layout.numLevels = 1;
+    layout.flags = cudaArraySurfaceLoadStore | cudaArrayColorAttachment;
+    CHECK(cudaExternalMemoryGetMappedMipmappedArray(&dep->mip, dep->memory, &layout));
+    cudaResourceDesc surface{};
+    surface.resType = cudaResourceTypeArray;
+    CHECK(cudaGetMipmappedArrayLevel(&surface.res.array.array, dep->mip, 0));
+    CHECK(cudaCreateSurfaceObject(&dep->surface, &surface));
+    return dep.release();
+  } catch (const std::exception &e) {
+    fprintf(stderr, "[Interop] depth import failed: %s\n", e.what());
+    cudaGetLastError();
+    return nullptr;
+  }
+}
+void unmap_depth(void *address) {
+  cudaSetDevice(rt->device);
+  delete static_cast<SharedDepth *>(address);
+}
+D F unprojectNdc(const float *m, float nx, float ny, float nz) {
+  float x = m[0] * nx + m[4] * ny + m[8] * nz + m[12];
+  float y = m[1] * nx + m[5] * ny + m[9] * nz + m[13];
+  float z = m[2] * nx + m[6] * ny + m[10] * nz + m[14];
+  float w = m[3] * nx + m[7] * ny + m[11] * nz + m[15];
+  float iw = 1.f / (fabsf(w) < 1e-7f ? (w < 0.f ? -1e-7f : 1e-7f) : w);
+  return V(x * iw, y * iw, z * iw);
+}
+__global__ void raymarch3d(const uint2 *mask, Grid g, const uint2 *light, Camera3D c,
+                           float *cpu_rgba, float time, float detail, cudaTextureObject_t tex,
+                           cudaSurfaceObject_t surface, int bits,
+                           cudaSurfaceObject_t depth_surface) {
+  int u = blockIdx.x * 16 + threadIdx.x, v = blockIdx.y * 8 + threadIdx.y;
+  if (u >= c.w || v >= c.h)
+    return;
+  int id = v * c.w + u;
+  const float empty_a = c.alpha_is_transmittance ? 1.f : 0.f;
+  if (!g.count || !g.live()) {
+    if (surface)
+      writeSurface(surface, bits, u, v, make_float4(0.f, 0.f, 0.f, empty_a));
+    if (cpu_rgba)
+      reinterpret_cast<float4 *>(cpu_rgba)[id] = make_float4(0.f, 0.f, 0.f, empty_a);
+    return;
+  }
+  float nx = (2.f * u + 1.f) / float(c.w) - 1.f;
+  float ny = (2.f * v + 1.f) / float(c.h) - 1.f;
+  F p_near = unprojectNdc(c.ndc_to_domain, nx, ny, -1.f) * float(g.n);
+  F p_far = unprojectNdc(c.ndc_to_domain, nx, ny, 1.f) * float(g.n);
+  F o = p_near;
+  F ray_vec = p_far - p_near;
+  float ray_len = len(ray_vec);
+  if (ray_len < 1e-6f) {
+    if (surface)
+      writeSurface(surface, bits, u, v, make_float4(0.f, 0.f, 0.f, empty_a));
+    if (cpu_rgba)
+      reinterpret_cast<float4 *>(cpu_rgba)[id] = make_float4(0.f, 0.f, 0.f, empty_a);
+    return;
+  }
+  F d = ray_vec * (1.f / ray_len);
+  F inv = V(1.f / (fabsf(d.x) < 1e-7f ? (d.x < 0.f ? -1e-7f : 1e-7f) : d.x),
+            1.f / (fabsf(d.y) < 1e-7f ? (d.y < 0.f ? -1e-7f : 1e-7f) : d.y),
+            1.f / (fabsf(d.z) < 1e-7f ? (d.z < 0.f ? -1e-7f : 1e-7f) : d.z));
+  F low = mul(o * (-1.f), inv), high = mul(V(g.n, g.n, g.n) - o, inv);
+  float t = fmaxf(0.f, max3(V(fminf(low.x, high.x), fminf(low.y, high.y), fminf(low.z, high.z))));
+  float end = min3(V(fmaxf(low.x, high.x), fmaxf(low.y, high.y), fmaxf(low.z, high.z)));
+  if (depth_surface) {
+    const bool rev_z = (c.legacy & 2) != 0;
+    float z_raw = rev_z ? 0.f : 1.f;
+    surf2Dread(&z_raw, depth_surface, u * 4, v);
+    const bool has_hit = rev_z ? (z_raw > 1.0e-7f) : (z_raw < 0.9999999f);
+    if (has_hit) {
+      const double nz = rev_z ? (1.0 - 2.0 * double(z_raw)) : (2.0 * double(z_raw) - 1.0);
+      const double mx = c.ndc_to_domain[0] * double(nx) + c.ndc_to_domain[4] * double(ny) +
+                        c.ndc_to_domain[8] * nz + c.ndc_to_domain[12];
+      const double my = c.ndc_to_domain[1] * double(nx) + c.ndc_to_domain[5] * double(ny) +
+                        c.ndc_to_domain[9] * nz + c.ndc_to_domain[13];
+      const double mz = c.ndc_to_domain[2] * double(nx) + c.ndc_to_domain[6] * double(ny) +
+                        c.ndc_to_domain[10] * nz + c.ndc_to_domain[14];
+      const double mw = c.ndc_to_domain[3] * double(nx) + c.ndc_to_domain[7] * double(ny) +
+                        c.ndc_to_domain[11] * nz + c.ndc_to_domain[15];
+      const double iw = 1.0 / (fabs(mw) < 1e-12 ? (mw < 0.0 ? -1e-12 : 1e-12) : mw);
+      F p_hit = V(float(mx * iw * double(g.n)), float(my * iw * double(g.n)),
+                  float(mz * iw * double(g.n)));
+      float t_scene = dp(p_hit - o, d);
+      end = fminf(end, fmaxf(0.f, t_scene));
+    }
+  }
+  F rgb{};
+  float T = 1.f;
+  float step = fminf(1.45f, fmaxf(.6f, g.n / fmaxf(8.f, c.steps)));
+  t += random01(id) * step + .0001f;
+  while (t < end && T > .006f) {
+    F a = o + d * t;
+    I b = tile(floor3(a));
+    I mb = P(b.x >> 2, b.y >> 2, b.z >> 2);
+    bool in = inside(b, g.m);
+    uint2 bitsHere = in ? mask[linear(mb, (g.m + 3) / 4)] : uint2{};
+    if (in && !(bitsHere.x | bitsHere.y)) {
+      F edge = vec((mb + P(d.x > 0, d.y > 0, d.z > 0)) * 32);
+      t += fmaxf(.02f, min3(mul(edge - a, inv)) + .0005f);
+      continue;
+    }
+    unsigned bit = (b.x & 3) + 4 * (b.y & 3) + 16 * (b.z & 1);
+    if (!(((b.z & 2) ? bitsHere.y : bitsHere.x) & (1u << bit))) {
+      F edge = vec((b + P(d.x > 0, d.y > 0, d.z > 0)) * 8);
+      t += fmaxf(.02f, min3(mul(edge - a, inv)) + .0005f);
+      continue;
+    }
+    F q = a - V(.5f, .5f, .5f);
+    if (detail > 0) {
+      float warp_fade = sat((end - t) * .4f);
+      if (warp_fade > 0.f) {
+        F rest = q + V(.38f * time, -time * 7.f, 0);
+        F warp = noiseAt(tex, rest * .183f + V(.1f * time, 0, -.39f * time)) * 1.35f +
+                 noiseAt(tex, rotate(rest) * .407f + V(7, time * .6f, 19)) * .69f;
+        q = q + warp * (1.23f * detail * warp_fade);
+      }
+    }
+    float4 f = samplePacked(g, light, q);
+    float ds = fminf(step, end - t);
+    if (f.w > .001f && ds > 0.f) {
+      float m = 1.f - expf(-ds * f.w / g.n);
+      rgb = rgb + xyz(f) * (m * T);
+      T *= 1.f - m;
+    }
+    t += step;
+  }
+  const float out_a = c.alpha_is_transmittance ? T : (1.f - T);
+  if (surface)
+    writeSurface(surface, bits, u, v, Q(rgb, out_a));
+  if (cpu_rgba)
+    reinterpret_cast<float4 *>(cpu_rgba)[id] = Q(rgb, out_a);
+}
+int draw_3d(const void *handle, const Camera3D *args, void *mapped_color, uint64_t ready,
+            void *mapped_depth, float *cpu_rgba) {
+  auto *img = static_cast<SharedImage *>(mapped_color);
+  auto *dep = static_cast<SharedDepth *>(mapped_depth);
+  std::lock_guard<std::mutex> guard(rt->lock);
+  try {
+    CHECK(cudaSetDevice(rt->device));
+    auto &v = *static_cast<const Volume *>(handle);
+    auto g = v.g;
+    auto c3 = *args;
+    auto stream = rt->stream;
+    Camera cam{};
+    cam.w = c3.w;
+    cam.h = c3.h;
+    cam.legacy = c3.legacy & 1;
+    memcpy(cam.sun, c3.sun, sizeof(cam.sun));
+    memcpy(cam.light, c3.light, sizeof(cam.light));
+    memcpy(cam.ambient, c3.ambient, sizeof(cam.ambient));
+    memcpy(cam.smoke, c3.smoke, sizeof(cam.smoke));
+    cam.shadow = c3.shadow;
+    cam.density = c3.density;
+    cam.fire = c3.fire;
+    cam.temp = c3.temp;
+    cam.scatter = c3.scatter;
+    cam.radius = c3.radius;
+    cam.ao = c3.ao;
+    cam.steps = c3.steps;
+    cam.use_custom_shading = c3.use_custom_shading;
+    cam.fire_source = c3.fire_source;
+    cam.fire_color_mode = c3.fire_color_mode;
+    cam.density_min = c3.density_min;
+    cam.density_max = c3.density_max;
+    cam.fire_min = c3.fire_min;
+    cam.fire_max = c3.fire_max;
+    cam.fire_sharpness = c3.fire_sharpness;
+    memcpy(cam.scatter_color, c3.scatter_color, sizeof(cam.scatter_color));
+    memcpy(cam.fire_ramp, c3.fire_ramp, sizeof(cam.fire_ramp));
+    Buf<float> col;
+    Buf<uint2> lit;
+    Buf<unsigned> mask;
+    if (cpu_rgba)
+      col.alloc(size_t(c3.w) * c3.h * 4);
+    if (g.count) {
+      int m = (g.m + 3) / 4;
+      mask.alloc(m * m * m * 2, true);
+      lightMask<<<(g.count + 127) / 128, 128, 0, stream>>>(g, v.occupancy.ptr, mask.ptr);
+      lit.alloc(size_t(g.count) * 512);
+      shade<<<g.count * 2, 256, 0, stream>>>(g, v.data.ptr, lit.ptr, cam, v.detail, v.frame / 24.f);
+    }
+    if (img) {
+      cudaExternalSemaphoreWaitParams wait{};
+      wait.params.fence.value = ready;
+      CHECK(cudaWaitExternalSemaphoresAsync(&img->external_timeline, &wait, 1, stream));
+    }
+    raymarch3d<<<dim3((c3.w + 15) / 16, (c3.h + 7) / 8), dim3(16, 8), 0, stream>>>(
+        reinterpret_cast<const uint2 *>(mask.ptr), g, lit.ptr, c3, col.ptr, v.frame / 24.f,
+        v.detail, rt->noiseTex, img ? img->surface : 0, img ? img->bits : 0,
+        dep ? dep->surface : 0);
+    CHECK(cudaGetLastError());
+    if (img) {
+      cudaExternalSemaphoreSignalParams signal{};
+      signal.params.fence.value = ready + 1;
+      CHECK(cudaSignalExternalSemaphoresAsync(&img->external_timeline, &signal, 1, stream));
+    }
+    if (cpu_rgba) {
+      CHECK(cudaMemcpyAsync(cpu_rgba, col.ptr, col.bytes, cudaMemcpyDeviceToHost, stream));
+      CHECK(cudaStreamSynchronize(stream));
+    }
+    return 1;
+  } catch (const std::exception &ex) {
+    if (img)
+      cudaStreamSynchronize(rt->stream);
+    fprintf(stderr, "[Pool] draw_3d error: %s\n", ex.what());
+    return 0;
+  }
+}
+struct SharedGLImage {
+  cudaGraphicsResource_t res = nullptr;
+  int bits = 16;
+  int is_depth = 0;
+  ~SharedGLImage() {
+    if (res) {
+      cudaGraphicsUnregisterResource(res);
+      res = nullptr;
+    }
+  }
+};
+void *map_gl_image(uint32_t gl_tex_id, int bits, int is_depth) {
+  if (gl_tex_id == 0)
+    return nullptr;
+  std::lock_guard<std::mutex> guard(rt->lock);
+  try {
+    CHECK(cudaSetDevice(rt->device));
+    auto img = std::make_unique<SharedGLImage>();
+    img->bits = bits;
+    img->is_depth = is_depth;
+    CHECK(cudaGraphicsGLRegisterImage(&img->res, gl_tex_id, GL_TEXTURE_2D,
+                                      cudaGraphicsRegisterFlagsSurfaceLoadStore));
+    if (logging()) {
+      fprintf(stderr, "[Interop] GL texture=%u bits=%d depth=%d\n", gl_tex_id, bits, is_depth);
+    }
+    return img.release();
+  } catch (const std::exception &e) {
+    fprintf(stderr, "[Interop] GL register failed (tex=%u): %s\n", gl_tex_id, e.what());
+    cudaGetLastError();
+    return nullptr;
+  }
+}
+void unmap_gl_image(void *address) {
+  if (!address)
+    return;
+  std::lock_guard<std::mutex> guard(rt->lock);
+  cudaSetDevice(rt->device);
+  delete static_cast<SharedGLImage *>(address);
+}
+int draw_3d_gl(const void *handle, const Camera3D *args, void *gl_color_ptr, void *gl_depth_ptr) {
+  auto *img = static_cast<SharedGLImage *>(gl_color_ptr);
+  auto *dep = static_cast<SharedGLImage *>(gl_depth_ptr);
+  if (!handle || !args || !img || !img->res)
+    return 0;
+  std::lock_guard<std::mutex> guard(rt->lock);
+  cudaGraphicsResource_t res_arr[2] = {img->res, dep ? dep->res : nullptr};
+  int res_cnt = (dep && dep->res) ? 2 : 1;
+  bool mapped = false;
+  cudaSurfaceObject_t surf_col = 0;
+  cudaSurfaceObject_t surf_dep = 0;
+  try {
+    CHECK(cudaSetDevice(rt->device));
+    auto &v = *static_cast<const Volume *>(handle);
+    auto g = v.g;
+    auto c3 = *args;
+    auto stream = rt->stream;
+    Camera cam{};
+    cam.w = c3.w;
+    cam.h = c3.h;
+    cam.legacy = c3.legacy & 1;
+    memcpy(cam.sun, c3.sun, sizeof(cam.sun));
+    memcpy(cam.light, c3.light, sizeof(cam.light));
+    memcpy(cam.ambient, c3.ambient, sizeof(cam.ambient));
+    memcpy(cam.smoke, c3.smoke, sizeof(cam.smoke));
+    cam.shadow = c3.shadow;
+    cam.density = c3.density;
+    cam.fire = c3.fire;
+    cam.temp = c3.temp;
+    cam.scatter = c3.scatter;
+    cam.radius = c3.radius;
+    cam.ao = c3.ao;
+    cam.steps = c3.steps;
+    cam.use_custom_shading = c3.use_custom_shading;
+    cam.fire_source = c3.fire_source;
+    cam.fire_color_mode = c3.fire_color_mode;
+    cam.density_min = c3.density_min;
+    cam.density_max = c3.density_max;
+    cam.fire_min = c3.fire_min;
+    cam.fire_max = c3.fire_max;
+    cam.fire_sharpness = c3.fire_sharpness;
+    memcpy(cam.scatter_color, c3.scatter_color, sizeof(cam.scatter_color));
+    memcpy(cam.fire_ramp, c3.fire_ramp, sizeof(cam.fire_ramp));
+    Buf<uint2> lit;
+    Buf<unsigned> mask;
+    if (g.count) {
+      int m = (g.m + 3) / 4;
+      mask.alloc(m * m * m * 2, true);
+      lightMask<<<(g.count + 127) / 128, 128, 0, stream>>>(g, v.occupancy.ptr, mask.ptr);
+      lit.alloc(size_t(g.count) * 512);
+      shade<<<g.count * 2, 256, 0, stream>>>(g, v.data.ptr, lit.ptr, cam, v.detail, v.frame / 24.f);
+    }
+    CHECK(cudaGraphicsMapResources(res_cnt, res_arr, stream));
+    mapped = true;
+    cudaArray_t col_arr = nullptr;
+    CHECK(cudaGraphicsSubResourceGetMappedArray(&col_arr, img->res, 0, 0));
+    cudaResourceDesc cdesc{};
+    cdesc.resType = cudaResourceTypeArray;
+    cdesc.res.array.array = col_arr;
+    CHECK(cudaCreateSurfaceObject(&surf_col, &cdesc));
+    if (res_cnt == 2) {
+      cudaArray_t dep_arr = nullptr;
+      CHECK(cudaGraphicsSubResourceGetMappedArray(&dep_arr, dep->res, 0, 0));
+      cudaResourceDesc ddesc{};
+      ddesc.resType = cudaResourceTypeArray;
+      ddesc.res.array.array = dep_arr;
+      CHECK(cudaCreateSurfaceObject(&surf_dep, &ddesc));
+    }
+    raymarch3d<<<dim3((c3.w + 15) / 16, (c3.h + 7) / 8), dim3(16, 8), 0, stream>>>(
+        reinterpret_cast<const uint2 *>(mask.ptr), g, lit.ptr, c3, nullptr, v.frame / 24.f,
+        v.detail, rt->noiseTex, surf_col, img->bits, surf_dep);
+    CHECK(cudaGetLastError());
+    CHECK(cudaStreamSynchronize(stream));
+    if (surf_dep)
+      cudaDestroySurfaceObject(surf_dep);
+    if (surf_col)
+      cudaDestroySurfaceObject(surf_col);
+    CHECK(cudaGraphicsUnmapResources(res_cnt, res_arr, stream));
+    return 1;
+  } catch (const std::exception &ex) {
+    if (surf_dep)
+      cudaDestroySurfaceObject(surf_dep);
+    if (surf_col)
+      cudaDestroySurfaceObject(surf_col);
+    if (mapped)
+      cudaGraphicsUnmapResources(res_cnt, res_arr, rt->stream);
+    cudaStreamSynchronize(rt->stream);
+    fprintf(stderr, "[Pool] draw_3d_gl error: %s\n", ex.what());
+    return 0;
+  }
+}
+int get_info(const void *handle, int *r_res, int *r_pages, float *r_detail) {
+  if (!handle)
+    return 0;
+  std::lock_guard<std::mutex> guard(rt->lock);
+  try {
+    CHECK(cudaSetDevice(rt->device));
+    const auto &v = *static_cast<const Volume *>(handle);
+    int live = 0;
+    if (v.g.count > 0 && v.g.active) {
+      CHECK(cudaMemcpyAsync(&live, v.g.active, sizeof(int), cudaMemcpyDeviceToHost, rt->stream));
+      CHECK(cudaStreamSynchronize(rt->stream));
+    }
+    if (r_res)
+      *r_res = v.g.n;
+    if (r_pages)
+      *r_pages = live;
+    if (r_detail)
+      *r_detail = v.detail;
+    return 1;
+  } catch (...) {
+    return 0;
+  }
+}
+__global__ void unpackBricks(int live, const Cell *cells, uint16_t *out_s, uint16_t *out_v) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= live * 512)
+    return;
+  Cell c = cells[i];
+  if (out_s) {
+    out_s[i * 4 + 0] = uint16_t(c.s.x & 0xFFFFu);
+    out_s[i * 4 + 1] = uint16_t(c.s.x >> 16);
+    out_s[i * 4 + 2] = uint16_t(c.s.y & 0xFFFFu);
+    out_s[i * 4 + 3] = uint16_t(c.s.y >> 16);
+  }
+  if (out_v) {
+    out_v[i * 4 + 0] = uint16_t(c.v.x & 0xFFFFu);
+    out_v[i * 4 + 1] = uint16_t(c.v.x >> 16);
+    out_v[i * 4 + 2] = uint16_t(c.v.y & 0xFFFFu);
+    out_v[i * 4 + 3] = uint16_t(c.v.y >> 16);
+  }
+}
+int readback_bricks(const void *handle, int *r_res, int *r_pages, int32_t *out_origins,
+                    uint16_t *out_s_fp16, uint16_t *out_v_fp16) {
+  if (!handle)
+    return 0;
+  std::lock_guard<std::mutex> guard(rt->lock);
+  try {
+    CHECK(cudaSetDevice(rt->device));
+    const auto &v = *static_cast<const Volume *>(handle);
+    int live = 0;
+    if (v.g.count > 0 && v.g.active) {
+      CHECK(cudaMemcpyAsync(&live, v.g.active, sizeof(int), cudaMemcpyDeviceToHost, rt->stream));
+      CHECK(cudaStreamSynchronize(rt->stream));
+    }
+    if (r_res)
+      *r_res = v.g.n;
+    if (r_pages)
+      *r_pages = live;
+    if (live <= 0)
+      return 1;
+    if (out_origins) {
+      CHECK(cudaMemcpyAsync(out_origins, v.origins.ptr, size_t(live) * 3 * sizeof(int32_t),
+                            cudaMemcpyDeviceToHost, rt->stream));
+    }
+    if (out_s_fp16 || out_v_fp16) {
+      Buf<uint16_t> ds, dv;
+      if (out_s_fp16)
+        ds.alloc(size_t(live) * 512 * 4);
+      if (out_v_fp16)
+        dv.alloc(size_t(live) * 512 * 4);
+      unpackBricks<<<(live * 512 + 255) / 256, 256, 0, rt->stream>>>(live, v.data.ptr, ds.ptr,
+                                                                     dv.ptr);
+      if (out_s_fp16)
+        CHECK(cudaMemcpyAsync(out_s_fp16, ds.ptr, ds.bytes, cudaMemcpyDeviceToHost, rt->stream));
+      if (out_v_fp16)
+        CHECK(cudaMemcpyAsync(out_v_fp16, dv.ptr, dv.bytes, cudaMemcpyDeviceToHost, rt->stream));
+    }
+    CHECK(cudaStreamSynchronize(rt->stream));
+    return 1;
+  } catch (...) {
+    return 0;
+  }
+}
+__global__ void extractDisplayS(int live, const Cell *cells, uint64_t *out_s) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= live * 512)
+    return;
+  uint2 s = cells[i].s;
+  out_s[i] = uint64_t(s.x) | (uint64_t(s.y) << 32);
+}
+__global__ void restoreDisplayMap(Grid g, int live) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= live)
+    return;
+  I b = g.origins[i];
+  if (inside(b, g.m)) {
+    int lin = linear(b, g.m);
+    g.map[lin] = i + 1;
+    g.list[i] = lin;
+  }
+}
+static void parallel_memcpy(void *dst, const void *src, size_t bytes) {
+  if (bytes < (4u << 20)) {
+    memcpy(dst, src, bytes);
+    return;
+  }
+  constexpr int kThreads = 4;
+  size_t slice = (bytes + kThreads - 1) / kThreads;
+  std::thread workers[kThreads - 1];
+  auto *d = static_cast<uint8_t *>(dst);
+  const auto *s = static_cast<const uint8_t *>(src);
+  for (int t = 1; t < kThreads; ++t) {
+    size_t off = size_t(t) * slice;
+    if (off < bytes) {
+      size_t len = std::min(slice, bytes - off);
+      workers[t - 1] = std::thread([d, s, off, len]() { memcpy(d + off, s + off, len); });
+    }
+  }
+  memcpy(d, s, std::min(slice, bytes));
+  for (int t = 1; t < kThreads; ++t) {
+    if (workers[t - 1].joinable())
+      workers[t - 1].join();
+  }
+}
+D uint32_t packSnap32(uint2 s_u2) {
+  float4 s = unpack(s_u2);
+  float d = fminf(fmaxf(s.x, 0.f), 16.f);
+  float t = fminf(fmaxf(s.y, 0.f), 16.f);
+  float fl = fminf(fmaxf(s.z, 0.f), 12.f);
+  float w = fminf(fmaxf(s.w, 0.f), 1.f);
+  uint32_t qd = uint32_t(__float2int_rn(sqrtf(d * (1.f / 16.f)) * 1023.f)) & 0x3FFu;
+  uint32_t qt = uint32_t(__float2int_rn(sqrtf(t * (1.f / 16.f)) * 1023.f)) & 0x3FFu;
+  uint32_t qf = uint32_t(__float2int_rn(sqrtf(fl * (1.f / 12.f)) * 255.f)) & 0xFFu;
+  uint32_t qw = uint32_t(__float2int_rn(w * 15.f)) & 0xFu;
+  return qd | (qt << 10) | (qf << 20) | (qw << 28);
+}
+D uint2 unpackSnap32(uint32_t v) {
+  float rd = float(v & 0x3FFu) * (1.f / 1023.f);
+  float rt = float((v >> 10) & 0x3FFu) * (1.f / 1023.f);
+  float rf = float((v >> 20) & 0xFFu) * (1.f / 255.f);
+  float w = float((v >> 28) & 0xFu) * (1.f / 15.f);
+  return pack(make_float4(rd * rd * 16.f, rt * rt * 16.f, rf * rf * 12.f, w));
+}
+__global__ void restoreDisplayCells(int live, const uint32_t *in_s32, Cell *cells) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= live * 512)
+    return;
+  Cell c{};
+  c.s = unpackSnap32(in_s32[i]);
+  c.v = make_uint2(0u, 0u);
+  cells[i] = c;
+}
+__global__ void selectOccupiedBricks(int live, const unsigned *occ, int *out_idx,
+                                     int *out_count) {
+  int b = blockIdx.x * blockDim.x + threadIdx.x;
+  if (b >= live)
+    return;
+  const unsigned *u = occ + size_t(b) * 8;
+  if (u[0] | u[1] | u[2] | u[3] | u[4] | u[5] | u[6] | u[7]) {
+    int slot = atomicAdd(out_count, 1);
+    out_idx[slot] = b;
+  }
+}
+__global__ void packOccupiedBricksChunk(int offset, int count, const int *idx_map,
+                                        const I *in_origins, const unsigned *in_occ,
+                                        const Cell *in_cells, int32_t *out_origins,
+                                        uint32_t *out_occ, uint32_t *out_s32) {
+  int local = blockIdx.x;
+  if (local >= count)
+    return;
+  int b_in = idx_map[offset + local];
+  int t = threadIdx.x;
+  if (t == 0) {
+    I o = in_origins[b_in];
+    out_origins[local * 3 + 0] = o.x;
+    out_origins[local * 3 + 1] = o.y;
+    out_origins[local * 3 + 2] = o.z;
+  }
+  if (t < 8) {
+    out_occ[size_t(local) * 8 + t] = in_occ[size_t(b_in) * 8 + t];
+  }
+  const size_t src_base = size_t(b_in) * 512;
+  const size_t dst_base = size_t(local) * 512;
+  out_s32[dst_base + t] = packSnap32(in_cells[src_base + t].s);
+  out_s32[dst_base + t + 256] = packSnap32(in_cells[src_base + t + 256].s);
+}
+int snapshot_display(const void *handle, int *r_res, int *r_pages, int *r_frame, float *r_detail,
+                     int32_t *out_origins, uint32_t *out_occ, uint64_t *out_s_u64) {
+  if (!handle)
+    return 0;
+  /* Lock ONLY copy_lock (not rt->lock) so main-thread solve/draw never stalls on D2H snapshots! */
+  std::lock_guard<std::mutex> guard(rt->copy_lock);
+  try {
+    CHECK(cudaSetDevice(rt->device));
+    const auto &v = *static_cast<const Volume *>(handle);
+    auto cstream = rt->copy_stream;
+    if (v.ready_event) {
+      CHECK(cudaStreamWaitEvent(cstream, v.ready_event, 0));
+    }
+    int live = 0;
+    if (v.g.count > 0 && v.g.active) {
+      CHECK(cudaMemcpyAsync(&rt->pin_count[0], v.g.active, sizeof(int), cudaMemcpyDeviceToHost,
+                            cstream));
+      CHECK(cudaStreamSynchronize(cstream));
+      live = rt->pin_count[0];
+    }
+    if (r_res)
+      *r_res = v.g.n;
+    if (r_frame)
+      *r_frame = v.frame;
+    if (r_detail)
+      *r_detail = v.detail;
+    if (live <= 0) {
+      if (r_pages)
+        *r_pages = 0;
+      return 1;
+    }
+    /* Compact only occupied bricks (skips empty velocity-halo bricks). */
+    int *d_idx = nullptr;
+    int *d_cnt = nullptr;
+    CHECK(cudaMallocFromPoolAsync((void **)&d_idx, size_t(live) * sizeof(int), rt->pool, cstream));
+    CHECK(cudaMallocFromPoolAsync((void **)&d_cnt, sizeof(int), rt->pool, cstream));
+    CHECK(cudaMemsetAsync(d_cnt, 0, sizeof(int), cstream));
+    selectOccupiedBricks<<<(live + 255) / 256, 256, 0, cstream>>>(live, v.occupancy.ptr, d_idx,
+                                                                  d_cnt);
+    CHECK(cudaMemcpyAsync(&rt->pin_count[1], d_cnt, sizeof(int), cudaMemcpyDeviceToHost, cstream));
+    CHECK(cudaStreamSynchronize(cstream));
+    int packed = rt->pin_count[1];
+    if (r_pages)
+      *r_pages = packed;
+    if (packed <= 0) {
+      cudaFreeAsync(d_idx, cstream);
+      cudaFreeAsync(d_cnt, cstream);
+      return 1;
+    }
+    /* Double-buffered 32-bit compact display snapshot (2 KiB/brick = 50% bandwidth & RAM!) in
+     * 16384-brick (32 MiB) slices with 4-thread parallel host copy overlapped with GPU DMA. */
+    uint32_t *out_s32 = reinterpret_cast<uint32_t *>(out_s_u64);
+    const int kChunk = 16384;
+    const int slice_cap = std::min(packed, kChunk);
+    rt->ensure_pinned(size_t(kChunk));
+    int32_t *d_orig[2] = {nullptr, nullptr};
+    uint32_t *d_occ[2] = {nullptr, nullptr};
+    uint32_t *d_s[2] = {nullptr, nullptr};
+    for (int k = 0; k < 2; ++k) {
+      CHECK(cudaMallocFromPoolAsync((void **)&d_orig[k], size_t(slice_cap) * 3 * sizeof(int32_t),
+                                    rt->pool, cstream));
+      CHECK(cudaMallocFromPoolAsync((void **)&d_occ[k], size_t(slice_cap) * 8 * sizeof(uint32_t),
+                                    rt->pool, cstream));
+      CHECK(cudaMallocFromPoolAsync((void **)&d_s[k], size_t(slice_cap) * 512 * sizeof(uint32_t),
+                                    rt->pool, cstream));
+    }
+    auto launch_chunk = [&](int slot, int off, int cnt) {
+      packOccupiedBricksChunk<<<cnt, 256, 0, cstream>>>(off, cnt, d_idx, v.origins.ptr,
+                                                        v.occupancy.ptr, v.data.ptr, d_orig[slot],
+                                                        d_occ[slot], d_s[slot]);
+      if (out_origins) {
+        CHECK(cudaMemcpyAsync(rt->pin_origins[slot], d_orig[slot],
+                              size_t(cnt) * 3 * sizeof(int32_t), cudaMemcpyDeviceToHost, cstream));
+      }
+      if (out_occ) {
+        CHECK(cudaMemcpyAsync(rt->pin_occ[slot], d_occ[slot], size_t(cnt) * 8 * sizeof(uint32_t),
+                              cudaMemcpyDeviceToHost, cstream));
+      }
+      if (out_s32) {
+        CHECK(cudaMemcpyAsync(rt->pin_s[slot], d_s[slot], size_t(cnt) * 512 * sizeof(uint32_t),
+                              cudaMemcpyDeviceToHost, cstream));
+      }
+      CHECK(cudaEventRecord(rt->copy_done[slot], cstream));
+    };
+    auto finish_chunk = [&](int slot, int off, int cnt) {
+      CHECK(cudaEventSynchronize(rt->copy_done[slot]));
+      if (out_origins)
+        memcpy(out_origins + size_t(off) * 3, rt->pin_origins[slot],
+               size_t(cnt) * 3 * sizeof(int32_t));
+      if (out_occ)
+        memcpy(out_occ + size_t(off) * 8, rt->pin_occ[slot], size_t(cnt) * 8 * sizeof(uint32_t));
+      if (out_s32)
+        parallel_memcpy(out_s32 + size_t(off) * 512, rt->pin_s[slot],
+                        size_t(cnt) * 512 * sizeof(uint32_t));
+    };
+
+    const int n_chunks = (packed + kChunk - 1) / kChunk;
+    launch_chunk(0, 0, std::min(kChunk, packed));
+    for (int ci = 0; ci < n_chunks; ++ci) {
+      const int cur = ci & 1;
+      const int nxt = cur ^ 1;
+      const int cur_off = ci * kChunk;
+      const int cur_cnt = std::min(kChunk, packed - cur_off);
+      if (ci + 1 < n_chunks) {
+        const int nxt_off = (ci + 1) * kChunk;
+        const int nxt_cnt = std::min(kChunk, packed - nxt_off);
+        launch_chunk(nxt, nxt_off, nxt_cnt);
+      }
+      finish_chunk(cur, cur_off, cur_cnt);
+    }
+
+    cudaFreeAsync(d_idx, cstream);
+    cudaFreeAsync(d_cnt, cstream);
+    for (int k = 0; k < 2; ++k) {
+      cudaFreeAsync(d_orig[k], cstream);
+      cudaFreeAsync(d_occ[k], cstream);
+      cudaFreeAsync(d_s[k], cstream);
+    }
+    return 1;
+  } catch (...) {
+    return 0;
+  }
+}
+void *restore_display(int res, int pages, int frame, float detail, const int32_t *origins,
+                      const uint32_t *occ, const uint64_t *s_u64) {
+  if (res < 8 || pages < 0)
+    return nullptr;
+  std::lock_guard<std::mutex> guard(rt->lock);
+  try {
+    CHECK(cudaSetDevice(rt->device));
+    auto stream = rt->stream;
+    auto result = std::make_unique<Volume>();
+    result->frame = frame;
+    result->detail = detail;
+    auto &g = result->g;
+    g.n = res;
+    g.m = (res + 7) / 8;
+    g.ground = 0;
+    g.walls = 0;
+    g.count = pages;
+    int total = g.m * g.m * g.m;
+    result->deviceCount.alloc(1);
+    g.active = result->deviceCount.ptr;
+    CHECK(cudaMemcpyAsync(g.active, &pages, sizeof(int), cudaMemcpyHostToDevice, stream));
+    result->map.alloc(total, true);
+    g.map = result->map.ptr;
+    if (pages > 0) {
+      result->list.alloc(pages);
+      g.list = result->list.ptr;
+      result->origins.alloc(pages);
+      g.origins = result->origins.ptr;
+      result->adj.alloc(size_t(pages) * 6);
+      g.adj = result->adj.ptr;
+      result->occupancy.alloc(size_t(pages) * 8);
+      result->data.alloc(size_t(pages) * 512);
+      CHECK(cudaMemcpyAsync(g.origins, origins, size_t(pages) * 3 * sizeof(int32_t),
+                            cudaMemcpyHostToDevice, stream));
+      CHECK(cudaMemcpyAsync(result->occupancy.ptr, occ, size_t(pages) * 8 * sizeof(uint32_t),
+                            cudaMemcpyHostToDevice, stream));
+      Buf<uint32_t> ds;
+      ds.alloc(size_t(pages) * 512);
+      CHECK(cudaMemcpyAsync(ds.ptr, reinterpret_cast<const uint32_t *>(s_u64), ds.bytes,
+                            cudaMemcpyHostToDevice, stream));
+      restoreDisplayMap<<<(pages + 255) / 256, 256, 0, stream>>>(g, pages);
+      adjacency<<<(pages + 255) / 256, 256, 0, stream>>>(g);
+      restoreDisplayCells<<<(pages * 512 + 255) / 256, 256, 0, stream>>>(pages, ds.ptr,
+                                                                         result->data.ptr);
+    }
+    CHECK(cudaGetLastError());
+    return result.release();
+  } catch (const std::exception &ex) {
+    fprintf(stderr, "[Pool] restore_display error: %s\n", ex.what());
+    return nullptr;
+  }
+}
+__device__ __forceinline__ float4 fetchCellField(const Grid &g, const Cell *cells, int x, int y,
+                                                 int z, int channel) {
+  if (unsigned(x) >= unsigned(g.n) || unsigned(y) >= unsigned(g.n) || unsigned(z) >= unsigned(g.n))
+    return make_float4(0.f, 0.f, 0.f, 0.f);
+  int idx = g.index(P(x, y, z));
+  if (idx < 0)
+    return make_float4(0.f, 0.f, 0.f, 0.f);
+  Cell c = cells[idx];
+  return (channel == 3) ? unpack(c.v) : unpack(c.s);
+}
+__global__ void samplePointsKernel(Grid g, const Cell *cells, int channel, int interp,
+                                   F dmin, F sz, const float *pos_xyz, int count, float *out_vals) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= count)
+    return;
+  float px = pos_xyz[i * 3 + 0];
+  float py = pos_xyz[i * 3 + 1];
+  float pz = pos_xyz[i * 3 + 2];
+  float inv_dx = float(g.n) / fmaxf(sz.x, 1e-4f);
+  float inv_dy = float(g.n) / fmaxf(sz.y, 1e-4f);
+  float inv_dz = float(g.n) / fmaxf(sz.z, 1e-4f);
+  float ix = (px - dmin.x) * inv_dx - 0.5f;
+  float iy = (py - dmin.y) * inv_dy - 0.5f;
+  float iz = (pz - dmin.z) * inv_dz - 0.5f;
+  float gx = ix;
+  float gy = iz;
+  float gz = float(g.n - 1) - iy;
+
+  float4 val = make_float4(0.f, 0.f, 0.f, 0.f);
+  if (interp == 0) {
+    int rx = int(floorf(gx + 0.5f));
+    int ry = int(floorf(gy + 0.5f));
+    int rz = int(floorf(gz + 0.5f));
+    val = fetchCellField(g, cells, rx, ry, rz, channel);
+  } else {
+    int x0 = int(floorf(gx));
+    int y0 = int(floorf(gy));
+    int z0 = int(floorf(gz));
+    float fx = gx - float(x0);
+    float fy = gy - float(y0);
+    float fz = gz - float(z0);
+    float4 c000 = fetchCellField(g, cells, x0, y0, z0, channel);
+    float4 c100 = fetchCellField(g, cells, x0 + 1, y0, z0, channel);
+    float4 c010 = fetchCellField(g, cells, x0, y0 + 1, z0, channel);
+    float4 c110 = fetchCellField(g, cells, x0 + 1, y0 + 1, z0, channel);
+    float4 c001 = fetchCellField(g, cells, x0, y0, z0 + 1, channel);
+    float4 c101 = fetchCellField(g, cells, x0 + 1, y0, z0 + 1, channel);
+    float4 c011 = fetchCellField(g, cells, x0, y0 + 1, z0 + 1, channel);
+    float4 c111 = fetchCellField(g, cells, x0 + 1, y0 + 1, z0 + 1, channel);
+    float4 c00 = mix(c000, c100, fx);
+    float4 c10 = mix(c010, c110, fx);
+    float4 c01 = mix(c001, c101, fx);
+    float4 c11 = mix(c011, c111, fx);
+    val = mix(mix(c00, c10, fy), mix(c01, c11, fy), fz);
+  }
+  if (channel == 0) {
+    out_vals[i] = val.x;
+  } else if (channel == 1) {
+    out_vals[i] = val.y;
+  } else if (channel == 2) {
+    out_vals[i] = val.z;
+  } else {
+    /* GTE Y-up (vx, vy, vz) -> Blender Z-up (vx*sz.x, -vz*sz.y, vy*sz.z). */
+    out_vals[i * 3 + 0] = val.x * sz.x;
+    out_vals[i * 3 + 1] = -val.z * sz.y;
+    out_vals[i * 3 + 2] = val.y * sz.z;
+  }
+}
+__global__ void scatterPointsRandomKernel(Grid g, const Cell *cells, int pages, int channel,
+                                          float density, unsigned seed, F dmin, F sz,
+                                          int max_points, float *out_pos, int *out_cnt) {
+  int id = blockIdx.x * blockDim.x + threadIdx.x;
+  int total = pages * 512;
+  if (id >= total)
+    return;
+  int b = id >> 9;
+  int loc = id & 511;
+  float4 s = unpack(cells[id].s);
+  float val = (channel == 0) ? s.x : ((channel == 1) ? s.y : s.z);
+  if (val <= 1e-5f)
+    return;
+  float dx = sz.x / float(g.n);
+  float dy = sz.y / float(g.n);
+  float dz = sz.z / float(g.n);
+  float mean = val * density * (dx * dy * dz);
+  if (mean <= 1e-7f)
+    return;
+  I orig = g.origins[b] * 8;
+  int gx = orig.x + (loc & 7);
+  int gy = orig.y + ((loc >> 3) & 7);
+  int gz = orig.z + (loc >> 6);
+  unsigned hbase = hash32(unsigned(gx * 73856093) ^ unsigned(gy * 19349663) ^
+                          unsigned(gz * 83492791) ^ (seed * 2654435761u));
+  int n = int(floorf(mean));
+  if (random01(hbase) < (mean - float(n)))
+    n++;
+  if (n <= 0)
+    return;
+  if (n > 64)
+    n = 64;
+  int base = atomicAdd(out_cnt, n);
+  if (base >= max_points)
+    return;
+  int emit = min(n, max_points - base);
+  int iy_base = g.n - 1 - gz;
+  for (int k = 0; k < emit; ++k) {
+    unsigned hk = hash32(hbase ^ unsigned((k + 1) * 2246822519u));
+    float jx = random01(hk);
+    float jy = random01(hk ^ 0x9e3779b9u);
+    float jz = random01(hk ^ 0x85ebca6bu);
+    int dst = (base + k) * 3;
+    out_pos[dst + 0] = dmin.x + (float(gx) + jx) * dx;
+    out_pos[dst + 1] = dmin.y + (float(iy_base) + jy) * dy;
+    out_pos[dst + 2] = dmin.z + (float(gy) + jz) * dz;
+  }
+}
+__global__ void scatterPointsGridKernel(Grid g, const Cell *cells, int pages, int channel,
+                                        float threshold, F spacing, F dmin, F sz,
+                                        int max_points, float *out_pos, int *out_cnt) {
+  int id = blockIdx.x * blockDim.x + threadIdx.x;
+  int total = pages * 512;
+  if (id >= total)
+    return;
+  int b = id >> 9;
+  int loc = id & 511;
+  float4 s = unpack(cells[id].s);
+  float val = (channel == 0) ? s.x : ((channel == 1) ? s.y : s.z);
+  if (val < threshold)
+    return;
+  float dx = sz.x / float(g.n);
+  float dy = sz.y / float(g.n);
+  float dz = sz.z / float(g.n);
+  float spx = fmaxf(fabsf(spacing.x), 1e-4f);
+  float spy = fmaxf(fabsf(spacing.y), 1e-4f);
+  float spz = fmaxf(fabsf(spacing.z), 1e-4f);
+  I orig = g.origins[b] * 8;
+  int gx = orig.x + (loc & 7);
+  int gy = orig.y + ((loc >> 3) & 7);
+  int gz = orig.z + (loc >> 6);
+  int iy = g.n - 1 - gz;
+  /* OpenVDB box in index space: [ix-0.5, ix+0.5] -> in world space: [dmin + ix*dx, dmin + (ix+1)*dx]. */
+  float x0 = dmin.x + float(gx) * dx;
+  float x1 = x0 + dx;
+  float y0 = dmin.y + float(iy) * dy;
+  float y1 = y0 + dy;
+  float z0 = dmin.z + float(gy) * dz;
+  float z1 = z0 + dz;
+  int kx0 = int(ceilf((x0 - dmin.x - 0.5f * dx) / spx));
+  int kx1 = int(floorf((x1 - dmin.x - 0.5f * dx - 1e-6f) / spx));
+  int ky0 = int(ceilf((y0 - dmin.y - 0.5f * dy) / spy));
+  int ky1 = int(floorf((y1 - dmin.y - 0.5f * dy - 1e-6f) / spy));
+  int kz0 = int(ceilf((z0 - dmin.z - 0.5f * dz) / spz));
+  int kz1 = int(floorf((z1 - dmin.z - 0.5f * dz - 1e-6f) / spz));
+  if (kx0 > kx1 || ky0 > ky1 || kz0 > kz1)
+    return;
+  int nx = kx1 - kx0 + 1;
+  int ny = ky1 - ky0 + 1;
+  int nz = kz1 - kz0 + 1;
+  int n = nx * ny * nz;
+  if (n <= 0 || n > 64)
+    n = min(max(n, 0), 64);
+  if (n <= 0)
+    return;
+  int base = atomicAdd(out_cnt, n);
+  if (base >= max_points)
+    return;
+  int emitted = 0;
+  for (int kz = kz0; kz <= kz1 && emitted < n && (base + emitted) < max_points; ++kz) {
+    float pz = dmin.z + 0.5f * dz + float(kz) * spz;
+    for (int ky = ky0; ky <= ky1 && emitted < n && (base + emitted) < max_points; ++ky) {
+      float py = dmin.y + 0.5f * dy + float(ky) * spy;
+      for (int kx = kx0; kx <= kx1 && emitted < n && (base + emitted) < max_points; ++kx) {
+        float px = dmin.x + 0.5f * dx + float(kx) * spx;
+        int dst = (base + emitted) * 3;
+        out_pos[dst + 0] = px;
+        out_pos[dst + 1] = py;
+        out_pos[dst + 2] = pz;
+        emitted++;
+      }
+    }
+  }
+}
+int sample_points(const void *handle, int channel, int interpolation, const float *domain_min,
+                  const float *domain_max, const float *positions_xyz, int count,
+                  float *out_values) {
+  if (!handle || !domain_min || !domain_max || !positions_xyz || !out_values || count <= 0)
+    return 0;
+  std::lock_guard<std::mutex> guard(rt->lock);
+  try {
+    CHECK(cudaSetDevice(rt->device));
+    auto &v = *static_cast<const Volume *>(handle);
+    auto stream = rt->stream;
+    int out_comps = (channel == 3) ? 3 : 1;
+    if (v.g.count <= 0 || v.data.ptr == nullptr) {
+      memset(out_values, 0, size_t(count) * size_t(out_comps) * sizeof(float));
+      return 1;
+    }
+    F dmin = V(domain_min[0], domain_min[1], domain_min[2]);
+    F dmax = V(domain_max[0], domain_max[1], domain_max[2]);
+    F sz = V(fmaxf(dmax.x - dmin.x, 1e-4f), fmaxf(dmax.y - dmin.y, 1e-4f),
+             fmaxf(dmax.z - dmin.z, 1e-4f));
+    const size_t pos_n = size_t(count) * 3;
+    const size_t out_n = size_t(count) * size_t(out_comps);
+    rt->ensure_gn_scratch(pos_n, out_n);
+    CHECK(cudaMemcpyAsync(rt->d_gn_pos, positions_xyz, pos_n * sizeof(float),
+                          cudaMemcpyHostToDevice, stream));
+    samplePointsKernel<<<(count + 255) / 256, 256, 0, stream>>>(
+        v.g, v.data.ptr, channel, interpolation, dmin, sz, rt->d_gn_pos, count, rt->d_gn_out);
+    CHECK(cudaMemcpyAsync(out_values, rt->d_gn_out, out_n * sizeof(float),
+                          cudaMemcpyDeviceToHost, stream));
+    CHECK(cudaStreamSynchronize(stream));
+    return 1;
+  } catch (const std::exception &ex) {
+    fprintf(stderr, "[Pool] sample_points error: %s\n", ex.what());
+    cudaGetLastError();
+    return 0;
+  }
+}
+int scatter_points(const void *handle, int channel, int mode, float density_or_threshold,
+                   const float *spacing_xyz, int seed, const float *domain_min,
+                   const float *domain_max, int max_points, float *out_positions_xyz,
+                   int *out_count) {
+  if (!handle || !domain_min || !domain_max || !out_positions_xyz || !out_count || max_points <= 0)
+    return 0;
+  *out_count = 0;
+  std::lock_guard<std::mutex> guard(rt->lock);
+  try {
+    CHECK(cudaSetDevice(rt->device));
+    auto &v = *static_cast<const Volume *>(handle);
+    auto stream = rt->stream;
+    int pages = 0;
+    if (v.g.active) {
+      CHECK(cudaMemcpyAsync(&rt->pin_count[2], v.g.active, sizeof(int), cudaMemcpyDeviceToHost,
+                            stream));
+      CHECK(cudaStreamSynchronize(stream));
+      pages = rt->pin_count[2];
+    }
+    if (pages <= 0 || v.data.ptr == nullptr) {
+      *out_count = 0;
+      return 1;
+    }
+    F dmin = V(domain_min[0], domain_min[1], domain_min[2]);
+    F dmax = V(domain_max[0], domain_max[1], domain_max[2]);
+    F sz = V(fmaxf(dmax.x - dmin.x, 1e-4f), fmaxf(dmax.y - dmin.y, 1e-4f),
+             fmaxf(dmax.z - dmin.z, 1e-4f));
+    rt->ensure_gn_scratch(size_t(max_points) * 3, 0);
+    CHECK(cudaMemsetAsync(rt->d_gn_cnt, 0, sizeof(int), stream));
+    int total_vox = pages * 512;
+    if (mode == 0) {
+      scatterPointsRandomKernel<<<(total_vox + 255) / 256, 256, 0, stream>>>(
+          v.g, v.data.ptr, pages, channel, density_or_threshold, unsigned(seed), dmin, sz,
+          max_points, rt->d_gn_pos, rt->d_gn_cnt);
+    } else {
+      F sp = spacing_xyz ? V(spacing_xyz[0], spacing_xyz[1], spacing_xyz[2]) : V(0.3f, 0.3f, 0.3f);
+      scatterPointsGridKernel<<<(total_vox + 255) / 256, 256, 0, stream>>>(
+          v.g, v.data.ptr, pages, channel, density_or_threshold, sp, dmin, sz, max_points,
+          rt->d_gn_pos, rt->d_gn_cnt);
+    }
+    CHECK(cudaMemcpyAsync(&rt->pin_count[3], rt->d_gn_cnt, sizeof(int), cudaMemcpyDeviceToHost,
+                          stream));
+    CHECK(cudaStreamSynchronize(stream));
+    int clamped = min(max(rt->pin_count[3], 0), max_points);
+    if (clamped > 0) {
+      CHECK(cudaMemcpyAsync(out_positions_xyz, rt->d_gn_pos, size_t(clamped) * 3 * sizeof(float),
+                            cudaMemcpyDeviceToHost, stream));
+      CHECK(cudaStreamSynchronize(stream));
+    }
+    *out_count = clamped;
+    return 1;
+  } catch (const std::exception &ex) {
+    fprintf(stderr, "[Pool] scatter_points error: %s\n", ex.what());
+    cudaGetLastError();
+    return 0;
+  }
+}
+} // namespace
+extern "C" __declspec(dllexport) const Api *gte_bricks(int abi) {
+  if (abi != brickfx::version)
+    return nullptr;
+  try {
+    static Runtime *singleton = new Runtime();
+    rt = singleton;
+    static Api api{brickfx::version, solve, draw, map_image, unmap_image, release, ingest,
+                   solve_ex, map_depth, unmap_depth, draw_3d, get_info, readback_bricks,
+                   snapshot_display, restore_display, solve_full, map_gl_image, unmap_gl_image,
+                   draw_3d_gl, sample_points, scatter_points};
+    fprintf(stderr, "[Pool] CUDA backend ready device=%d ABI=%x\n", rt->device, abi);
+    return &api;
+  } catch (...) {
+    return nullptr;
+  }
+}

@@ -10,9 +10,21 @@ namespace ac = blender::geometry::armature_constraints;
 namespace anu = blender::nodes::armature_node_util;
 
 static const EnumPropertyItem mode_items[] = {
-    {int(ac::MaintainVolumeMode::Strict), "STRICT", 0, N_("Strict"), ""},
-    {int(ac::MaintainVolumeMode::Uniform), "UNIFORM", 0, N_("Uniform"), ""},
-    {int(ac::MaintainVolumeMode::SingleAxis), "SINGLE_AXIS", 0, N_("Single Axis"), ""},
+    {int(ac::MaintainVolumeMode::Strict),
+     "STRICT",
+     0,
+     N_("Strict"),
+     N_("Strictly preserve volume, overriding non-free axis scaling")},
+    {int(ac::MaintainVolumeMode::Uniform),
+     "UNIFORM",
+     0,
+     N_("Uniform"),
+     N_("Preserve volume relative to uniform scale, passing through non-free axis deviations")},
+    {int(ac::MaintainVolumeMode::SingleAxis),
+     "SINGLE_AXIS",
+     0,
+     N_("Single Axis"),
+     N_("Preserve volume when scaled only on the free axis, passing through non-free scaling")},
     {0, nullptr, 0, nullptr, nullptr},
 };
 

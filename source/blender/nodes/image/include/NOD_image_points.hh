@@ -52,6 +52,13 @@ constexpr StringRefNull attr_id = "id";
 /** Point Stamp Bundle: coverage mask (1 on valid stamp texels, 0 outside). Not a point attr. */
 constexpr StringRefNull attr_alpha = "alpha";
 
+/** Source menu identifiers shared by Import Geometry and editor drop operators. */
+enum class ImportGeoSource : int {
+  NodeGroup = 0,
+  Object = 1,
+  Collection = 2,
+};
+
 /** IDProperty name on locked nested GeometryNodeTree (int 1). */
 constexpr StringRefNull import_points_locked_prop = "import_points_locked";
 constexpr StringRefNull import_geo_locked_prop = "import_geo_locked";

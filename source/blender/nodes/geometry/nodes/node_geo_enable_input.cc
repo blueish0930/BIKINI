@@ -45,11 +45,15 @@ static void node_declare(NodeDeclarationBuilder &b)
   }
   const eNodeSocketDatatype data_type = eNodeSocketDatatype(node->custom1);
 
-  b.add_input(data_type, "Value"_ustr).hide_value().structure_type(StructureType::Dynamic);
+  b.add_input(data_type, "Value"_ustr)
+      .hide_value()
+      .structure_type(StructureType::Dynamic)
+      .description("Group input value used when Enable is true");
   b.add_output(data_type, "Value"_ustr)
       .align_with_previous()
       .inferred_structure_type()
-      .propagate_all();
+      .propagate_all()
+      .description("Input value when enabled, or the group interface default when disabled");
 }
 
 static void node_layout(ui::Layout &layout, bContext * /*C*/, PointerRNA *ptr)
@@ -339,7 +343,7 @@ static void node_rna(StructRNA *srna)
   RNA_def_node_enum(srna,
                     "data_type",
                     "Data Type",
-                    "",
+                    "Type of data controlled by this node",
                     rna_enum_node_socket_data_type_items,
                     NOD_inline_enum_accessors(custom1),
                     SOCK_FLOAT,

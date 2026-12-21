@@ -80,6 +80,12 @@ class VKDiscardPool {
   friend class VKBackend;
 
  private:
+  struct ExternalTimeline {
+    VkSemaphore semaphore;
+    void *object;
+    void (*release)(void *);
+  };
+  TimelineResources<ExternalTimeline> external_timelines_;
   TimelineResources<ResourceHandle> swapchain_images_;
   TimelineResources<std::pair<ResourceHandle, VmaAllocation>> images_;
   TimelineResources<std::pair<ResourceHandle, VmaAllocation>> buffers_;
@@ -99,6 +105,7 @@ class VKDiscardPool {
  public:
   void deinit(VKDevice &device);
 
+  void discard_external_timeline(VkSemaphore semaphore, void *object, void (*release)(void *));
   void discard_swapchain_image(ResourceHandle image_handle);
   /**
    * Discard an image view that belongs to a resource removed outside the discard flow (e.g. a

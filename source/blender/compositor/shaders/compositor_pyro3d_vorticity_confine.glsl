@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 #include "infos/compositor_pyro3d_infos.hh"
+#include "gpu_shader_pyro_blocks_lib.glsl"
 
 #ifdef PYRO_VEL_F32
 COMPUTE_SHADER_CREATE_INFO(compositor_pyro3d_vorticity_confine_f32)
@@ -13,6 +14,14 @@ COMPUTE_SHADER_CREATE_INFO(compositor_pyro3d_vorticity_confine)
 void main()
 {
   int3 texel = int3(gl_GlobalInvocationID.xyz);
+  if (pyro_blocks[0] != 0xffffffffu) {
+    int mode_brick = 0;
+    uint brick = gl_WorkGroupID.y * 32u + gl_WorkGroupID.x / (mode_brick == 1 ? 2u : 4u);
+    if (brick >= pyro_blocks[0]) {
+      return;
+    }
+    texel = pyro_brick_coord(mode_brick, pyro_blocks[4u + brick]);
+  }
   int3 size = imageSize(velocity_img);
   if (any(greaterThanEqual(texel, size))) {
     return;
@@ -48,5 +57,10 @@ void main()
     v += f_conf;
   }
 
+  for (int c = 0; c < 3; c++) {
+    if ((floatBitsToUint(v[c]) & 0x7fffffffu) > 0x477fe000u) {
+      v[c] = 0.0f;
+    }
+  }
   imageStore(velocity_img, texel, float4(v, 0.0f));
 }

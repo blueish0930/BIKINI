@@ -40,6 +40,7 @@
 #include "BKE_texture.h"
 
 #include "NOD_image.hh"
+#include "NOD_image_points.hh"
 #include "NOD_task.hh"
 
 #include "IMB_colormanagement.hh"
@@ -699,6 +700,26 @@ void NODE_OT_swap_group_asset(wmOperatorType *ot)
 /** \name Add Node Object Operator
  * \{ */
 
+/* Import Geometry opens a geometry tree inside an image editor. The current edit tree
+ * determines which node consumes the dropped ID, including inside nested groups. */
+static bNode *add_dropped_geometry_node(bContext &C, const int info_type)
+{
+  SpaceNode &snode = *CTX_wm_space_node(&C);
+  bNodeTree &tree = *snode.edittree;
+  if (tree.type != NTREE_IMAGE) {
+    return add_static_node(C, info_type, snode.runtime->cursor);
+  }
+
+  using nodes::image_points::ImportGeoSource;
+  bNode *node = add_node(C, "ImageNodeImportGeo"_ustr, snode.runtime->cursor);
+  bNodeSocket *source = bke::node_find_socket(*node, SOCK_IN, "Source"_ustr);
+  source->default_value_typed<bNodeSocketValueMenu>()->value = int(
+      info_type == GEO_NODE_OBJECT_INFO ? ImportGeoSource::Object : ImportGeoSource::Collection);
+  BKE_ntree_update_tag_socket_property(&tree, source);
+  BKE_ntree_update_tag_node_property(&tree, node);
+  return node;
+}
+
 static wmOperatorStatus node_add_object_exec(bContext *C, wmOperator *op)
 {
   Main *bmain = CTX_data_main(C);
@@ -714,7 +735,7 @@ static wmOperatorStatus node_add_object_exec(bContext *C, wmOperator *op)
 
   ED_preview_kill_jobs(CTX_wm_manager(C), CTX_data_main(C));
 
-  bNode *object_node = add_static_node(*C, GEO_NODE_OBJECT_INFO, snode->runtime->cursor);
+  bNode *object_node = add_dropped_geometry_node(*C, GEO_NODE_OBJECT_INFO);
   if (!object_node) {
     BKE_report(op->reports, RPT_WARNING, "Could not add node object");
     return OPERATOR_CANCELLED;
@@ -760,7 +781,7 @@ static bool node_add_object_poll(bContext *C)
 {
   const SpaceNode *snode = CTX_wm_space_node(C);
   return ED_operator_node_editable(C) &&
-         ELEM(snode->nodetree->type, NTREE_GEOMETRY, NTREE_COMPOSIT);
+         ELEM(snode->edittree->type, NTREE_GEOMETRY, NTREE_COMPOSIT, NTREE_IMAGE);
 }
 
 void NODE_OT_add_object(wmOperatorType *ot)
@@ -802,7 +823,7 @@ static wmOperatorStatus node_add_collection_exec(bContext *C, wmOperator *op)
 
   ED_preview_kill_jobs(CTX_wm_manager(C), CTX_data_main(C));
 
-  bNode *collection_node = add_static_node(*C, GEO_NODE_COLLECTION_INFO, snode.runtime->cursor);
+  bNode *collection_node = add_dropped_geometry_node(*C, GEO_NODE_COLLECTION_INFO);
   if (!collection_node) {
     BKE_report(op->reports, RPT_WARNING, "Could not add node collection");
     return OPERATOR_CANCELLED;
@@ -850,7 +871,7 @@ static wmOperatorStatus node_add_collection_invoke(bContext *C,
 static bool node_add_collection_poll(bContext *C)
 {
   const SpaceNode *snode = CTX_wm_space_node(C);
-  return ED_operator_node_editable(C) && ELEM(snode->nodetree->type, NTREE_GEOMETRY);
+  return ED_operator_node_editable(C) && ELEM(snode->edittree->type, NTREE_GEOMETRY, NTREE_IMAGE);
 }
 
 void NODE_OT_add_collection(wmOperatorType *ot)

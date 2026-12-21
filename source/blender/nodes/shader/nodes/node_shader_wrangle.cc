@@ -1099,6 +1099,7 @@ static void node_declare(NodeDeclarationBuilder &b)
     }
   }
   b.add_output<decl::Extend>(""_ustr, "__extend__wrangle_out"_ustr)
+      .description("Connect a socket here to add a new output written by the VEX code")
       .custom_draw(socket_items::ui::draw_extend_socket_fn<ShaderWrangleOutputItemsAccessor>());
 
   if (node && tree && node->storage) {
@@ -1113,6 +1114,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       const UString identifier{ShaderWrangleInputItemsAccessor::socket_identifier_for_item(item)};
       const UString name{item.name ? item.name : ""};
       constant_panel.add_input(socket_type, name, identifier)
+          .description("Constant parameter value created from a channel call in VEX")
           .socket_name_ptr(&tree->id, *ShaderWrangleInputItemsAccessor::item_srna, &item, "name")
           .structure_type(StructureType::Single);
     }
@@ -1126,13 +1128,15 @@ static void node_declare(NodeDeclarationBuilder &b)
       const UString identifier{ShaderWrangleFieldItemsAccessor::socket_identifier_for_item(item)};
       const UString name{item.name ? item.name : ""};
       field_panel.add_input(socket_type, name, identifier)
+          .description("Field input read in VEX via @name using the socket name")
           .socket_name_ptr(&tree->id, *ShaderWrangleFieldItemsAccessor::item_srna, &item, "name")
           .custom_draw([i](CustomSocketDrawParams &params) {
             socket_items::ui::draw_item_socket_with_remove<ShaderWrangleFieldItemsAccessor>(params, i);
           });
     }
   }
-  field_panel.add_input<decl::Extend>(""_ustr, "__extend__wrangle_field"_ustr);
+  field_panel.add_input<decl::Extend>(""_ustr, "__extend__wrangle_field"_ustr)
+      .description("Connect a socket here to add a new Field input for VEX");
 }
 
 static void node_init(bNodeTree *tree, bNode *node)

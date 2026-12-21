@@ -10,10 +10,26 @@ namespace ac = blender::geometry::armature_constraints;
 namespace anu = blender::nodes::armature_node_util;
 
 static const EnumPropertyItem mix_items[] = {
-    {int(ac::CopyRotationMixMode::Replace), "REPLACE", 0, N_("Replace"), ""},
-    {int(ac::CopyRotationMixMode::Add), "ADD", 0, N_("Add"), ""},
-    {int(ac::CopyRotationMixMode::Before), "BEFORE", 0, N_("Before Original"), ""},
-    {int(ac::CopyRotationMixMode::After), "AFTER", 0, N_("After Original"), ""},
+    {int(ac::CopyRotationMixMode::Replace),
+     "REPLACE",
+     0,
+     N_("Replace"),
+     N_("Replace the bone's original rotation with the target rotation")},
+    {int(ac::CopyRotationMixMode::Add),
+     "ADD",
+     0,
+     N_("Add"),
+     N_("Add the target Euler rotation values to the bone's original rotation")},
+    {int(ac::CopyRotationMixMode::Before),
+     "BEFORE",
+     0,
+     N_("Before Original"),
+     N_("Apply the copied rotation before the bone's original rotation")},
+    {int(ac::CopyRotationMixMode::After),
+     "AFTER",
+     0,
+     N_("After Original"),
+     N_("Apply the copied rotation after the bone's original rotation")},
     {0, nullptr, 0, nullptr, nullptr},
 };
 

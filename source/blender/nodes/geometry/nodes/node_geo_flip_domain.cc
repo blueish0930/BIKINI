@@ -17,15 +17,23 @@ static const EnumPropertyItem domain_bounds_mode_items[] = {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
+  b.use_custom_socket_order();
+
+  b.add_output<decl::Bundle>("Domain"_ustr)
+      .description("FLIP Domain bundle fragment for Join Bundle and FLIP Solver");
+
   b.add_input<decl::Menu>("Bounds Mode"_ustr)
       .static_items(domain_bounds_mode_items)
-      .default_value(MenuValue(0));
+      .default_value(MenuValue(0))
+      .description("How the simulation domain bounding box is defined");
   b.add_input<decl::Vector>("Domain Min"_ustr)
       .default_value(float3(-1.0f, -1.0f, 0.0f))
-      .usage_by_menu("Bounds Mode"_ustr, 0);
+      .usage_by_menu("Bounds Mode"_ustr, 0)
+      .description("Minimum corner coordinates of the simulation domain");
   b.add_input<decl::Vector>("Domain Max"_ustr)
       .default_value(float3(1.0f, 1.0f, 2.0f))
-      .usage_by_menu("Bounds Mode"_ustr, 0);
+      .usage_by_menu("Bounds Mode"_ustr, 0)
+      .description("Maximum corner coordinates of the simulation domain");
   b.add_input<decl::Geometry>("Geometry"_ustr)
       .usage_by_menu("Bounds Mode"_ustr, 1)
       .description("Optional domain bounds geometry or custom domain SDF Volume");
@@ -45,16 +53,28 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description("Delete particles that leave the domain bounds");
 
   {
-    auto &panel = b.add_panel("Walls"_ustr).default_closed(true);
-    panel.add_input<decl::Bool>("Wall -X"_ustr).default_value(true);
-    panel.add_input<decl::Bool>("Wall +X"_ustr).default_value(true);
-    panel.add_input<decl::Bool>("Wall -Y"_ustr).default_value(true);
-    panel.add_input<decl::Bool>("Wall +Y"_ustr).default_value(true);
-    panel.add_input<decl::Bool>("Wall -Z"_ustr).default_value(true);
-    panel.add_input<decl::Bool>("Wall +Z"_ustr).default_value(true);
+    auto &panel = b.add_panel("Walls"_ustr)
+                      .default_closed(true)
+                      .description("Configure which faces of the domain box act as closed solid walls");
+    panel.add_input<decl::Bool>("Wall -X"_ustr)
+        .default_value(true)
+        .description("Close the negative X domain boundary as a solid wall");
+    panel.add_input<decl::Bool>("Wall +X"_ustr)
+        .default_value(true)
+        .description("Close the positive X domain boundary as a solid wall");
+    panel.add_input<decl::Bool>("Wall -Y"_ustr)
+        .default_value(true)
+        .description("Close the negative Y domain boundary as a solid wall");
+    panel.add_input<decl::Bool>("Wall +Y"_ustr)
+        .default_value(true)
+        .description("Close the positive Y domain boundary as a solid wall");
+    panel.add_input<decl::Bool>("Wall -Z"_ustr)
+        .default_value(true)
+        .description("Close the negative Z domain boundary (floor) as a solid wall");
+    panel.add_input<decl::Bool>("Wall +Z"_ustr)
+        .default_value(true)
+        .description("Close the positive Z domain boundary (ceiling) as a solid wall");
   }
-
-  b.add_output<decl::Bundle>("Domain"_ustr);
 }
 
 static void node_geo_exec(GeoNodeExecParams params)

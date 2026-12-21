@@ -89,7 +89,8 @@ static void remove_attributes_recursive(GeometrySet &geometry_set, RemoveAttribu
                                              GeometryComponent::Type::Curve,
                                              GeometryComponent::Type::Instance,
                                              GeometryComponent::Type::GreasePencil,
-                                             GeometryComponent::Type::Armature})
+                                             GeometryComponent::Type::Armature,
+                                             GeometryComponent::Type::Surface})
   {
     if (!geometry_set.has(type)) {
       continue;

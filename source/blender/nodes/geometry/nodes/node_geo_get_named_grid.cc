@@ -93,7 +93,10 @@ static void node_geo_exec(GeoNodeExecParams params)
   const bool remove_grid = params.extract_input<bool>("Remove"_ustr);
   const eNodeSocketDatatype socket_type = eNodeSocketDatatype(node.custom1);
 
-  if (Volume *volume = geometry_set.get_volume_for_write()) {
+  const Volume *volume_ro = remove_grid ? nullptr : geometry_set.get_volume();
+  Volume *volume_rw = remove_grid ? geometry_set.get_volume_for_write() : nullptr;
+  Volume *volume = remove_grid ? volume_rw : const_cast<Volume *>(volume_ro);
+  if (volume != nullptr) {
     if (std::optional<SocketValueVariant> value_variant = try_get_named_grid(
             params, *volume, grid_name, remove_grid, socket_type))
     {

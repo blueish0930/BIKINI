@@ -2321,7 +2321,9 @@ bool flip_reconstruct_particle_surface(const FlipSurfaceMeshParams &params,
     }
   } mat_guard;
 
-  if (pc == nullptr && has_resident_pt && params.resident_handle != nullptr) {
+  if ((pc == nullptr || pc->totpoint <= 0) && has_resident_pt &&
+      params.resident_handle != nullptr)
+  {
     FlipParticleData mat_pd;
     std::string mat_err;
     if (flip_resident_fluid_materialize_particles(*params.resident_handle, false, mat_pd, mat_err) &&

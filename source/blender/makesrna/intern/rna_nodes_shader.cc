@@ -3490,6 +3490,7 @@ void RNA_def_nodes_shader(BlenderRNA *brna)
   define("ImageNode", "ImageNodePyroDissipate");
   define("ImageNode", "ImageNodePyroDisturbance");
   define("ImageNode", "ImageNodePyroEmit");
+  define("ImageNode", "ImageNodePyroBurstSource");
   define("ImageNode", "ImageNodePyroFromVolume");
   define("ImageNode", "ImageNodePyroLight");
   define("ImageNode", "ImageNodePyroTurbulence");

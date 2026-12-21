@@ -10,7 +10,7 @@
 namespace blender::nodes::node_geo_pyro_source_cc {
 
 static const EnumPropertyItem source_shape_items[] = {
-    {0, "AUTO", 0, N_("Auto"), N_("Use Geometry if connected, otherwise parametric Sphere")},
+    {0, "AUTO", 0, N_("Geometry"), N_("Emit from input PointCloud, Mesh, or Volume")},
     {1, "SPHERE", 0, N_("Sphere"), N_("Parametric ellipsoid emitter")},
     {2, "BOX", 0, N_("Box"), N_("Parametric box emitter")},
     {0, nullptr, 0, nullptr, nullptr},
@@ -25,52 +25,121 @@ static const EnumPropertyItem source_mode_items[] = {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
+  b.use_custom_socket_order();
+  b.allow_any_socket_order();
+
+  b.add_output<decl::Bundle>("Source"_ustr)
+      .description("Emitter configuration bundle to join into the Pyro World");
   b.add_input<decl::Geometry>("Geometry"_ustr)
       .supported_type({GeometryComponent::Type::Mesh,
                        GeometryComponent::Type::PointCloud,
                        GeometryComponent::Type::Volume})
-      .description("Optional emitter Mesh, PointCloud, or OpenVDB Volume");
-  b.add_input<decl::Bool>("Enable"_ustr).default_value(true);
+      .description("Emitter PointCloud, Mesh, or OpenVDB Volume")
+      .usage_by_menu("Shape"_ustr, 0);
+  b.add_output<decl::Geometry>("Geometry"_ustr)
+      .align_with_previous()
+      .description("Realized emitter geometry passed through for visualization or chaining");
+  b.add_input<decl::Bool>("Enable"_ustr)
+      .default_value(true)
+      .description("Enable this emitter in the simulation");
   b.add_input<decl::Menu>("Shape"_ustr)
       .static_items(source_shape_items)
       .default_value(MenuValue(0))
-      .optional_label();
-  b.add_input<decl::Menu>("Emission Mode"_ustr)
-      .static_items(source_mode_items)
-      .default_value(MenuValue(0))
-      .optional_label();
-  b.add_input<decl::Bool>("Continuous"_ustr)
-      .default_value(true)
-      .description("Emit every step when enabled, or only initialize on frame 1/reset");
-
-  b.add_input<decl::Vector>("Center"_ustr).default_value(float3(0.0f, 0.0f, 0.4f)).subtype(PROP_XYZ);
+      .optional_label()
+      .description("Emitter shape type: input Geometry, parametric Sphere, or parametric Box")
+      .usage_by_bool("Enable"_ustr, true);
+  b.add_input<decl::Vector>("Center"_ustr)
+      .default_value(float3(0.0f, 0.0f, 0.4f))
+      .subtype(PROP_XYZ)
+      .description("Center position of the parametric Sphere or Box emitter in world space")
+      .usage_by_menu("Shape"_ustr, Array<int>({1, 2}));
   b.add_input<decl::Vector>("Radius"_ustr)
       .default_value(float3(0.35f, 0.35f, 0.35f))
       .min(0.01f)
-      .subtype(PROP_XYZ);
-
-  b.add_input<decl::Float>("Density"_ustr).default_value(1.5f).min(0.0f).max(100.0f);
-  b.add_input<decl::Float>("Temperature"_ustr).default_value(2.5f).min(0.0f).max(100.0f);
-  b.add_input<decl::Float>("Fuel"_ustr).default_value(1.0f).min(0.0f).max(100.0f);
-  b.add_input<decl::Float>("Flame"_ustr).default_value(0.0f).min(0.0f).max(100.0f);
-  b.add_input<decl::Float>("Divergence"_ustr).default_value(0.0f).min(-50.0f).max(50.0f);
-  b.add_input<decl::Vector>("Velocity"_ustr).default_value(float3(0.0f, 0.0f, 0.5f));
-  b.add_input<decl::Float>("Radial Speed"_ustr).default_value(0.0f).min(-50.0f).max(100.0f);
+      .subtype(PROP_XYZ)
+      .description("Half-extents (semi-axes) of the parametric Sphere or Box emitter along each axis")
+      .usage_by_menu("Shape"_ustr, Array<int>({1, 2}));
+  b.add_input<decl::Bool>("Continuous"_ustr)
+      .default_value(true)
+      .description("Emit every step when enabled, or only initialize on frame 1/reset")
+      .usage_by_bool("Enable"_ustr, true);
 
   {
-    auto &adv = b.add_panel("Noise & Falloff"_ustr).default_closed(true);
-    adv.add_input<decl::Float>("Noise Amount"_ustr).default_value(0.25f).min(0.0f).max(5.0f);
-    adv.add_input<decl::Float>("Noise Scale"_ustr).default_value(4.0f).min(0.05f).max(100.0f);
-    adv.add_input<decl::Float>("Noise Speed"_ustr).default_value(1.0f);
-    adv.add_input<decl::Float>("Seed"_ustr).default_value(0.0f);
-    adv.add_input<decl::Float>("Falloff"_ustr).default_value(0.35f).min(0.01f).max(0.99f).subtype(
-        PROP_FACTOR);
-    adv.add_input<decl::Float>("Shell Thickness"_ustr).default_value(0.0f).min(0.0f).subtype(
-        PROP_DISTANCE);
+    auto &fields = b.add_panel("Fields"_ustr)
+                       .default_closed(true)
+                       .description("Scalar field quantities and blend mode injected by this emitter");
+    fields.add_input<decl::Menu>("Emission Mode"_ustr)
+        .static_items(source_mode_items)
+        .default_value(MenuValue(0))
+        .optional_label()
+        .description("How emitted values combine with existing simulation fields")
+        .usage_by_bool("Enable"_ustr, true);
+    fields.add_input<decl::Float>("Density"_ustr)
+        .default_value(1.5f)
+        .min(0.0f)
+        .max(100.0f)
+        .description("Amount of smoke density emitted")
+        .usage_by_bool("Enable"_ustr, true);
+    fields.add_input<decl::Float>("Temperature"_ustr)
+        .default_value(2.5f)
+        .min(0.0f)
+        .max(100.0f)
+        .description("Amount of thermal heat emitted")
+        .usage_by_bool("Enable"_ustr, true);
+    fields.add_input<decl::Float>("Fuel"_ustr)
+        .default_value(1.0f)
+        .min(0.0f)
+        .max(100.0f)
+        .description("Amount of combustible fuel emitted")
+        .usage_by_bool("Enable"_ustr, true);
+    fields.add_input<decl::Float>("Flame"_ustr)
+        .default_value(0.0f)
+        .min(0.0f)
+        .max(100.0f)
+        .description("Amount of visible flame intensity emitted")
+        .usage_by_bool("Enable"_ustr, true);
+    fields.add_input<decl::Float>("Divergence"_ustr)
+        .default_value(0.0f)
+        .min(-50.0f)
+        .max(50.0f)
+        .description("Velocity divergence injected to create volumetric expansion or suction")
+        .usage_by_bool("Enable"_ustr, true);
   }
 
-  b.add_output<decl::Bundle>("Source"_ustr);
-  b.add_output<decl::Geometry>("Geometry"_ustr);
+  {
+    auto &vel = b.add_panel("Velocity"_ustr)
+                    .default_closed(true)
+                    .description("Directional and outward radial velocity imparted by this emitter");
+    vel.add_input<decl::Vector>("Velocity"_ustr)
+        .default_value(float3(0.0f, 0.0f, 0.5f))
+        .description("Constant velocity vector imparted to emitted fluid")
+        .usage_by_bool("Enable"_ustr, true);
+    vel.add_input<decl::Float>("Radial Speed"_ustr)
+        .default_value(0.0f)
+        .min(-50.0f)
+        .max(100.0f)
+        .description("Outward radial speed from the emitter center (negative pulls inward)")
+        .usage_by_bool("Enable"_ustr, true);
+  }
+
+  {
+    auto &adv = b.add_panel("Shape Options"_ustr)
+                    .default_closed(true)
+                    .description("Edge falloff and surface shell emission controls");
+    adv.add_input<decl::Float>("Falloff"_ustr)
+        .default_value(0.35f)
+        .min(0.01f)
+        .max(0.99f)
+        .subtype(PROP_FACTOR)
+        .description("Normalized edge feathering width controlling smooth fade near the emitter boundary")
+        .usage_by_menu("Shape"_ustr, Array<int>({1, 2}));
+    adv.add_input<decl::Float>("Shell Thickness"_ustr)
+        .default_value(0.0f)
+        .min(0.0f)
+        .subtype(PROP_DISTANCE)
+        .description("Thickness of the hollow surface shell for emitters (0 fills the entire interior)")
+        .usage_by_menu("Shape"_ustr, Array<int>({1, 2}));
+  }
 }
 
 static void node_geo_exec(GeoNodeExecParams params)
@@ -114,14 +183,10 @@ static void node_geo_exec(GeoNodeExecParams params)
         inner, "Velocity", SOCK_VECTOR, params.extract_input<float3>("Velocity"_ustr));
     pyro_world::bundle_set_val<float>(
         inner, "Radial Speed", SOCK_FLOAT, params.extract_input<float>("Radial Speed"_ustr));
-    pyro_world::bundle_set_val<float>(
-        inner, "Noise Amount", SOCK_FLOAT, params.extract_input<float>("Noise Amount"_ustr));
-    pyro_world::bundle_set_val<float>(
-        inner, "Noise Scale", SOCK_FLOAT, params.extract_input<float>("Noise Scale"_ustr));
-    pyro_world::bundle_set_val<float>(
-        inner, "Noise Speed", SOCK_FLOAT, params.extract_input<float>("Noise Speed"_ustr));
-    pyro_world::bundle_set_val<float>(
-        inner, "Seed", SOCK_FLOAT, params.extract_input<float>("Seed"_ustr));
+    pyro_world::bundle_set_val<float>(inner, "Noise Amount", SOCK_FLOAT, 0.0f);
+    pyro_world::bundle_set_val<float>(inner, "Noise Scale", SOCK_FLOAT, 1.0f);
+    pyro_world::bundle_set_val<float>(inner, "Noise Speed", SOCK_FLOAT, 0.0f);
+    pyro_world::bundle_set_val<float>(inner, "Seed", SOCK_FLOAT, 0.0f);
     pyro_world::bundle_set_val<float>(
         inner, "Falloff", SOCK_FLOAT, params.extract_input<float>("Falloff"_ustr));
     pyro_world::bundle_set_val<float>(

@@ -14,9 +14,12 @@ static void node_declare(NodeDeclarationBuilder &b)
 {
   b.add_output<decl::Matrix>("Transform"_ustr)
       .description("World-space transformation matrix of the specified object");
-  b.add_output<decl::Vector>("Location"_ustr);
-  b.add_output<decl::Rotation>("Rotation"_ustr);
-  b.add_output<decl::Vector>("Scale"_ustr);
+  b.add_output<decl::Vector>("Location"_ustr)
+      .description("World-space location of the specified object");
+  b.add_output<decl::Rotation>("Rotation"_ustr)
+      .description("World-space rotation of the specified object");
+  b.add_output<decl::Vector>("Scale"_ustr)
+      .description("World-space scale of the specified object");
   b.add_output<decl::Int>("Seed"_ustr)
       .description("Session-unique object seed, matching Geometry Nodes Object Info");
 }

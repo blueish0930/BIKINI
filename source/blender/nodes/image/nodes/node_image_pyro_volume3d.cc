@@ -3,6 +3,9 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 #include <algorithm>
+#include <mutex>
+#include "BLI_implicit_sharing_ptr.hh"
+#include <vector>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -14,6 +17,7 @@
 #include "BLI_index_range.hh"
 #include "BLI_map.hh"
 #include "BLI_math_base.hh"
+#include "BLI_math_matrix.hh"
 #include "BLI_math_vector.hh"
 #include "BLI_stack.hh"
 #include "BLI_task.hh"
@@ -26,6 +30,7 @@
 
 #include "COM_utilities.hh"
 
+#include "GPU_capabilities.hh"
 #include "GPU_compute.hh"
 #include "GPU_context.hh"
 #include "GPU_shader.hh"
@@ -36,9 +41,100 @@
 #include "NOD_image_pyro_volume3d.hh"
 #include "NOD_image_sim_zone.hh"
 
+#include "GEO_pyro_bricks.hh"
 #include "GEO_pyro_solver.hh"
 
+#include "pyro_brick_pool.h"
+#ifdef _WIN32
+#  include <windows.h>
+#  undef min
+#  undef max
+#endif
 namespace blender::nodes::pyro3d {
+
+/* Immutable frame references permit fan-out and timeline resets. The CUDA
+ * side owns the compact simulation pages, Blender only holds an opaque handle. */
+#ifdef GTE_PYRO_VK
+extern "C" bool gte_vk_export(gpu::Texture *, uint64_t *, uint64_t *, void *, uint64_t *, uint64_t *);
+extern "C" bool gte_vk_handoff(gpu::Texture *, uint64_t, uint64_t, bool);
+extern "C" void gte_vk_retire(uint64_t, void *, void (*)(void *));
+struct SharedFrameImage {
+  const brickfx::Api *api;
+  gpu::Texture *texture = nullptr;
+  void *image = nullptr;
+  uint64_t external_timeline = 0;
+  mutable uint64_t last_signal = 0;
+  SharedFrameImage(const brickfx::Api *driver, const int2 size, gpu::TextureFormat format)
+      : api(driver)
+  {
+    texture = GPU_texture_create_2d("GTE Pyro External", size.x, size.y, 1, format,
+                                    GPU_TEXTURE_USAGE_GENERAL | GPU_TEXTURE_USAGE_MEMORY_EXPORT,
+                                    nullptr);
+    uint64_t handle = 0, bytes = 0;
+    unsigned char uuid[16] = {};
+    uint64_t nt = 0;
+    if (texture && gte_vk_export(texture, &handle, &bytes, uuid, &external_timeline, &nt)) {
+      image = api->map_image(handle, bytes, uuid, size.x, size.y,
+                             format == gpu::TextureFormat::SFLOAT_16_16_16_16 ? 16 : 32, nt);
+      CloseHandle(HANDLE(nt));
+      CloseHandle(HANDLE(handle));
+    }
+  }
+  ~SharedFrameImage()
+  {
+    if (external_timeline) gte_vk_retire(external_timeline, image, api->unmap_image);
+    if (texture) GPU_texture_free(texture);
+  }
+  bool render(const void *state, const brickfx::Camera &cam) const
+  {
+    if (!image || !gte_vk_handoff(texture, external_timeline, last_signal + 1, false)) return false;
+    /* Pair odd (Vulkan released) and even (CUDA completed) generations.
+     * Never queue a GPU wait if CUDA rejected the corresponding signal. */
+    if (!api->draw(state, &cam, nullptr, nullptr, nullptr, image, last_signal + 1)) return false;
+    last_signal += 2;
+    return gte_vk_handoff(texture, external_timeline, last_signal, true);
+  }
+  SharedFrameImage(const SharedFrameImage &) = delete;
+};
+struct OutputCache {
+  ImplicitSharingPtr<ImplicitSharedValue<SharedFrameImage>> entry;
+  std::mutex lock;
+};
+#endif
+struct BrickFrame {
+#ifdef GTE_PYRO_VK
+  std::shared_ptr<OutputCache> cache = std::make_shared<OutputCache>();
+#endif
+  const brickfx::Api *api = nullptr;
+  std::shared_ptr<void> state;
+  std::vector<brickfx::Command> commands;
+};
+
+static const brickfx::Api *brick_backend()
+{
+#ifdef _WIN32
+  static const brickfx::Api *api = []() -> const brickfx::Api * {
+    if (std::getenv("GTE_PYRO3D_LEGACY") || std::getenv("GTE_PYRO3D_DENSE")) {
+      return nullptr;
+    }
+    wchar_t buf[32768];
+    DWORD n = GetModuleFileNameW(nullptr, buf, 32768);
+    if (!n || n >= 32768) { return nullptr; }
+    std::wstring path(buf, n);
+    path.resize(path.find_last_of(L"\\/") + 1);
+    path += L"gte_pyro_pool.dll";
+    HMODULE mod = LoadLibraryExW(path.c_str(), nullptr,
+      LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!mod) { return nullptr; }
+    auto load = reinterpret_cast<brickfx::Load>(GetProcAddress(mod, "gte_bricks"));
+    const auto *a = load ? load(brickfx::version) : nullptr;
+    return a && a->version == brickfx::version ? a : nullptr;
+  }();
+  return api;
+#else
+  return nullptr;
+#endif
+}
 
 using namespace blender::compositor;
 
@@ -215,7 +311,6 @@ struct LightScratch3DGPU {
   int3 shadow_res = int3(0);
   gpu::Texture *scatter_src = nullptr;
   gpu::Texture *scatter_a = nullptr;
-  gpu::Texture *scatter_b = nullptr;
   gpu::Texture *shadow = nullptr;
   gpu::Texture *brick_max = nullptr;
 
@@ -233,9 +328,6 @@ struct LightScratch3DGPU {
       if (scatter_a) {
         GPU_texture_free(scatter_a);
       }
-      if (scatter_b) {
-        GPU_texture_free(scatter_b);
-      }
       if (shadow) {
         GPU_texture_free(shadow);
       }
@@ -243,7 +335,7 @@ struct LightScratch3DGPU {
         GPU_texture_free(brick_max);
       }
     }
-    scatter_src = scatter_a = scatter_b = shadow = brick_max = nullptr;
+    scatter_src = scatter_a = shadow = brick_max = nullptr;
     full_res = int3(0);
     half_res = int3(0);
   }
@@ -292,7 +384,93 @@ struct LightCache2DGPU {
   }
 };
 
+/* Buffers are per compositor runtime. Never expose a previous frame's
+ * occupancy to a new simulation, including another tree at the same frame. */
+struct PyroBrickDispatch {
+  gpu::StorageBuf *seeds = nullptr;
+  gpu::StorageBuf *flags = nullptr;
+  gpu::StorageBuf *list = nullptr;
+  gpu::StorageBuf *full = nullptr;
+  gpu::StorageBuf *half = nullptr;
+  gpu::StorageBuf *small = nullptr;
+  gpu::StorageBuf *coarse = nullptr;
+  gpu::StorageBuf *reduce = nullptr;
+  uint64_t lighting_id = 0;
+  gpu::StorageBuf *dense = nullptr;
+  int seed_capacity = 0;
+  int tile_capacity = 0;
+  bool collect = false;
+  bool ready = false;
+  bool active = false;
+  int3 old_res = int3(0);
+  int3 old_origin = int3(0);
+
+  void release()
+  {
+    for (gpu::StorageBuf *buf : {seeds, flags, list, full, half, small, coarse, reduce, dense}) {
+      if (buf) {
+        GPU_storagebuf_free(buf);
+      }
+    }
+    *this = {};
+  }
+
+  gpu::StorageBuf *dense_buffer()
+  {
+    if (!dense) {
+      const uint32_t data[4] = {0xffffffffu, 0u, 0u, 0u};
+      dense = GPU_storagebuf_create_ex(sizeof(data), data, GPU_USAGE_STATIC, "pyro_dense");
+    }
+    return dense;
+  }
+
+  bool reserve_seeds(const int count)
+  {
+    if (seeds && count <= seed_capacity) {
+      return true;
+    }
+    if (seeds) {
+      GPU_storagebuf_free(seeds);
+    }
+    seed_capacity = ((count + 65535) / 65536) * 65536;
+    seeds = GPU_storagebuf_create_ex(size_t(seed_capacity) * 4, nullptr, GPU_USAGE_DYNAMIC, "pyro_brick_seed");
+    return seeds != nullptr;
+  }
+
+  bool reserve_tiles(const int count)
+  {
+    if (count > tile_capacity || !list || !flags) {
+      if (list) {
+        GPU_storagebuf_free(list);
+      }
+      if (flags) {
+        GPU_storagebuf_free(flags);
+      }
+      tile_capacity = ((count + 8191) / 8192) * 8192;
+      list = GPU_storagebuf_create_ex(size_t(tile_capacity + 4) * 4, nullptr, GPU_USAGE_DYNAMIC, "pyro_blocks");
+      flags = GPU_storagebuf_create_ex(size_t(tile_capacity) * 4, nullptr, GPU_USAGE_DYNAMIC, "pyro_block_mask");
+    }
+    if (!full) {
+      full = GPU_storagebuf_create_ex(16, nullptr, GPU_USAGE_DYNAMIC, "pyro_full_args");
+    }
+    if (!half) {
+      half = GPU_storagebuf_create_ex(16, nullptr, GPU_USAGE_DYNAMIC, "pyro_half_args");
+    }
+    if (!small) {
+      small = GPU_storagebuf_create_ex(16, nullptr, GPU_USAGE_DYNAMIC, "pyro_light_args");
+    }
+    if (!coarse) {
+      coarse = GPU_storagebuf_create_ex(16, nullptr, GPU_USAGE_DYNAMIC, "pyro_coarse_args");
+    }
+    if (!reduce) {
+      reduce = GPU_storagebuf_create_ex(16, nullptr, GPU_USAGE_DYNAMIC, "pyro_reduce_args");
+    }
+    return list && flags && full && half && small && coarse && reduce;
+  }
+};
+
 struct Pyro3DRuntimeCache {
+  PyroBrickDispatch bricks;
   Map<Tex3DPoolKey, Vector<gpu::Texture *>> tex_pool;
   Map<Tex3DPoolKey, gpu::Texture *> zero_textures;
   Map<Int3Key, std::unique_ptr<MGPyramid3DGPU>> mg_pyramids;
@@ -302,18 +480,26 @@ struct Pyro3DRuntimeCache {
   gpu::StorageBuf *bounds_ssbo[2] = {nullptr, nullptr};
   int bounds_write_idx = 0;
   bool bounds_pending = false;
+  bool bounds_on_host = false;
+  int bounds_frame = 0;
+  uint32_t bounds_host[8] = {};
   int3 bounds_pending_res = int3(0);
   int3 bounds_pending_origin = int3(0);
   int bounds_pending_vres = 0;
   int pooled_count = 0;
   size_t pooled_bytes = 0;
+  size_t pool_budget = 256ULL << 20;
+  int3 pool_res = int3(0);
+  bool keep_scratch = false;
+  gpu::Texture *curl_tile = nullptr;
+  gpu::Texture *hat_tile = nullptr;
 };
 
-static gpu::TextureFormat vel_fmt_for_grid(const int3 res)
+static gpu::TextureFormat vel_fmt_for_grid(const int3 res, const bool half_velocity)
 {
   static const bool force_fp16 = (std::getenv("GTE_PYRO3D_VEL_FP16") != nullptr &&
                                   std::getenv("GTE_PYRO3D_VEL_FP16")[0] != '0');
-  if (force_fp16) {
+  if (force_fp16 || half_velocity) {
     return gpu::TextureFormat::SFLOAT_16_16_16_16;
   }
   const int64_t total_vox = int64_t(std::max(res.x, 1)) * int64_t(std::max(res.y, 1)) *
@@ -407,6 +593,40 @@ static void drain_idle_tex3d_pool()
   rc->pooled_bytes = 0;
 }
 
+/* Keep half-precision vector fields hot across passes. The previous 96 MiB
+ * limit discarded every RGBA16F temporary past 12.58M voxels. Leave room for
+ * the solver, the next domain resize, and other clients of the GPU. */
+static bool plan_working_set(const int3 res, const bool half_velocity)
+{
+  Pyro3DRuntimeCache &rc = runtime_cache();
+  const int64_t vox = int64_t(res.x) * res.y * res.z;
+  static const bool enabled = std::getenv("GTE_PYRO3D_SMALL_POOL") == nullptr;
+  int total_kb = 0, free_kb = 0;
+  if (enabled && half_velocity && vox >= 4000000 && GPU_mem_stats_supported()) {
+    GPU_mem_stats_get(&total_kb, &free_kb);
+  }
+  const size_t free_bytes = size_t(std::max(free_kb, 0)) << 10;
+  const size_t total_bytes = size_t(std::max(total_kb, 0)) << 10;
+  const size_t reserve = std::max<size_t>(768ULL << 20, total_bytes / 5);
+  const size_t room = free_bytes > reserve ? free_bytes - reserve : 0;
+  rc.pool_res = res;
+  rc.keep_scratch = room > size_t(vox) * 56 && total_bytes > size_t(vox) * 164;
+  rc.pool_budget = rc.keep_scratch ?
+                       std::clamp<size_t>(size_t(vox) * 42, 256ULL << 20, 1152ULL << 20) :
+                       (256ULL << 20);
+  if (rc.pooled_bytes > rc.pool_budget) {
+    drain_idle_tex3d_pool();
+  }
+  static const bool log_memory = std::getenv("GTE_PYRO3D_LOG_MEMORY") != nullptr;
+  if (log_memory) {
+    std::fprintf(stderr,
+                 "[Pyro3D VRAM] free=%d total=%d pool=%zu cap=%zu keep=%d vox=%lld\n",
+                 free_kb / 1024, total_kb / 1024, rc.pooled_bytes >> 20,
+                 rc.pool_budget >> 20, int(rc.keep_scratch), (long long)vox);
+  }
+  return rc.keep_scratch;
+}
+
 static gpu::Texture *create_tex3d_internal(const int3 res,
                                          const gpu::TextureFormat fmt,
                                          const bool clear_zero,
@@ -477,9 +697,9 @@ static void recycle_or_free_tex3d(gpu::Texture *tex, const int3 res, const gpu::
   }
   Pyro3DRuntimeCache &rc = *runtime_cache_ptr();
   const size_t sz = tex3d_byte_size(res, fmt);
-  constexpr size_t k_max_pool_bytes = 256ULL * 1024ULL * 1024ULL;
-  if (rc.pooled_count >= 16 || sz >= 96ULL * 1024ULL * 1024ULL ||
-      (rc.pooled_bytes > 0 && (rc.pooled_bytes + sz) > k_max_pool_bytes))
+  const bool large_field = rc.keep_scratch && rc.pool_res == res;
+  if (rc.pooled_count >= 16 || (!large_field && sz >= (96ULL << 20)) ||
+      rc.pooled_bytes + sz > rc.pool_budget)
   {
     GPU_texture_free(tex);
     /* Immediately reclaim heavy 3D VkImages in Vulkan so VMA never stacks stale >64MB allocations
@@ -640,8 +860,7 @@ static MGPyramid3DGPU &get_mg_pyramid(const int3 res)
   const Int3Key key{res};
   std::unique_ptr<MGPyramid3DGPU> *existing = rc.mg_pyramids.lookup_ptr(key);
   if (!existing || !(*existing) || (*existing)->base_res != res ||
-      (*existing)->levels.is_empty() || (*existing)->pcg_x == nullptr ||
-      (*existing)->pcg_p == nullptr)
+      (*existing)->levels.is_empty())
   {
     evict_unused_resolutions(res);
     std::unique_ptr<MGPyramid3DGPU> &ptr = rc.mg_pyramids.lookup_or_add_default(key);
@@ -676,8 +895,6 @@ static MGPyramid3DGPU &get_mg_pyramid(const int3 res)
                  std::max((cur.y + 1) / 2, 2),
                  std::max((cur.z + 1) / 2, 2));
     }
-    ptr->pcg_x = create_tex3d_internal(res, gpu::TextureFormat::SFLOAT_32, true, "pyro3d_pcg_x");
-    ptr->pcg_p = create_tex3d_internal(res, gpu::TextureFormat::SFLOAT_32, true, "pyro3d_pcg_p");
     const int gx = (res.x + 7) / 8;
     const int gy = (res.y + 7) / 8;
     const int gz = (res.z + 7) / 8;
@@ -729,8 +946,6 @@ static LightScratch3DGPU &get_light_scratch(const int3 full_res)
         hres, gpu::TextureFormat::SFLOAT_16_16_16_16, true, "pyro3d_lsrc");
     ptr->scatter_a = create_tex3d_internal(
         hres, gpu::TextureFormat::SFLOAT_16_16_16_16, true, "pyro3d_lsca");
-    ptr->scatter_b = create_tex3d_internal(
-        hres, gpu::TextureFormat::SFLOAT_16_16_16_16, true, "pyro3d_lscb");
     ptr->shadow = create_tex3d_internal(
         sres, gpu::TextureFormat::SFLOAT_16_16_16_16, true, "pyro3d_lshad");
     ptr->brick_max = create_tex3d_internal(
@@ -759,6 +974,102 @@ static void bind_img(gpu::Shader *sh, const char *name, gpu::Texture *tex)
   }
 }
 
+static void build_bricks(Context &context, const int3 res, const int3 origin, const float dt_voxels)
+{
+  PyroBrickDispatch &b = runtime_cache().bricks;
+  if (!b.ready) {
+    return;
+  }
+  const int3 old = (b.old_res + 3) / 4;
+  const int3 grid = (res + 7) / 8;
+  const int count = grid.x * grid.y * grid.z;
+  const int seeds = old.x * old.y * old.z;
+  if (count > 32 * 65535 || math::reduce_max(grid) > 1024 || !b.reserve_tiles(count)) {
+    return;
+  }
+  gpu::Shader *sh = context.get_shader("compositor_pyro3d_blocks");
+  if (!sh) {
+    return;
+  }
+  const uint32_t full_args[4] = {128u, 0u, 1u, 0u};
+  const uint32_t half_args[4] = {64u, 0u, 1u, 0u};
+  GPU_storagebuf_update(b.full, full_args);
+  GPU_storagebuf_update(b.half, half_args);
+  const uint32_t small_args[4] = {16u, 0u, 1u, 0u};
+  GPU_storagebuf_update(b.small, small_args);
+  const uint32_t coarse_args[4] = {2u, 0u, 1u, 0u};
+  GPU_storagebuf_update(b.coarse, coarse_args);
+  const uint32_t reduce_args[4] = {256u, 0u, 1u, 0u};
+  GPU_storagebuf_update(b.reduce, reduce_args);
+  GPU_storagebuf_clear_to_zero(b.list);
+  GPU_storagebuf_clear_to_zero(b.flags);
+  GPU_memory_barrier(GPU_BARRIER_SHADER_STORAGE | GPU_BARRIER_BUFFER_UPDATE);
+  GPU_shader_bind(sh);
+  auto bind = [&](const char *name, gpu::StorageBuf *buf) {
+    GPU_storagebuf_bind(buf, GPU_shader_get_ssbo_binding(sh, name));
+  };
+  bind("brick_seed", b.seeds);
+  bind("brick_flags", b.flags);
+  bind("block_list", b.list);
+  bind("full_args", b.full);
+  bind("half_args", b.half);
+  bind("small_args", b.small);
+  bind("coarse_args", b.coarse);
+  bind("reduce_args", b.reduce);
+  auto set_shape = [&](const char *name, const int3 dims, const int w) {
+    const int values[4] = {dims.x, dims.y, dims.z, w};
+    GPU_shader_uniform_int_ex(sh, GPU_shader_get_uniform(sh, name), 4, 1, values);
+  };
+  set_shape("old_shape", old, seeds);
+  set_shape("new_shape", grid, count);
+  GPU_shader_uniform_1f(sh, "dt_voxels", dt_voxels);
+  for (int phase = 0; phase < 2; phase++) {
+    set_shape("offset_mode", b.old_origin - origin, phase);
+    const uint groups = uint(((phase == 0 ? seeds : count) + 127) / 128);
+    GPU_compute_dispatch(sh, std::min(groups, 1024u), (groups + 1023u) / 1024u, 1u);
+    GPU_memory_barrier(GPU_BARRIER_SHADER_STORAGE | GPU_BARRIER_COMMAND | GPU_BARRIER_BUFFER_UPDATE);
+  }
+  for (gpu::StorageBuf *buf : {b.seeds, b.flags, b.list, b.full, b.half, b.small, b.coarse, b.reduce}) {
+    GPU_storagebuf_unbind(buf);
+  }
+  GPU_shader_unbind();
+  b.active = true;
+  ++b.lighting_id;
+  static const bool audit = std::getenv("GTE_PYRO3D_LOG_BLOCKS") != nullptr;
+  if (audit) {
+    Vector<uint32_t> words;
+    words.resize(b.tile_capacity + 4);
+    GPU_storagebuf_read(b.list, words.data());
+    uint32_t args[4] = {};
+    GPU_storagebuf_read(b.full, args);
+    std::fprintf(stderr,
+                 "[BRICKS] frame=%d tiles=%u total=%d groups=%u dense=%d pct=%.3f\n",
+                 context.get_frame_number(), words[0], count, args[0] * args[1], count * 4,
+                 100.0 * words[0] / count);
+  }
+}
+
+/* A dense sentinel permits the same compiled shader to be used by standalone
+ * nodes, small grids, and coarse multigrid levels. */
+static bool dispatch_bricks(gpu::Shader *sh, const bool sparse, const bool half, const int level = 0)
+{
+  PyroBrickDispatch &b = runtime_cache().bricks;
+  const bool use = sparse && b.active;
+  gpu::StorageBuf *list = use ? b.list : b.dense_buffer();
+  GPU_storagebuf_bind(list, GPU_shader_get_ssbo_binding(sh, "pyro_blocks"));
+  if (use) {
+    GPU_compute_dispatch_indirect(sh, level == 2 ? b.coarse :
+                                      level == 1 ? b.small : (half ? b.half : b.full));
+  }
+  return use;
+}
+
+static void unbind_bricks(const bool sparse)
+{
+  PyroBrickDispatch &b = runtime_cache().bricks;
+  GPU_storagebuf_unbind(sparse ? b.list : b.dense);
+}
+
 static void dispatch3d(gpu::Shader *sh, const int3 size)
 {
   GPU_compute_dispatch(sh,
@@ -769,6 +1080,59 @@ static void dispatch3d(gpu::Shader *sh, const int3 size)
   GPU_texture_image_unbind_all();
   GPU_shader_unbind();
   pyro_barrier();
+}
+
+static bool owns_bricks(const PyroVolumeData &v)
+{
+  return v.lighting_brick_id != 0 && v.lighting_brick_id == runtime_cache().bricks.lighting_id;
+}
+
+static void dispatch_field(gpu::Shader *sh, const int3 size, const bool sparse = true, const bool reuse = false)
+{
+  auto &b = runtime_cache().bricks;
+  const bool active = b.active;
+  b.active = active || reuse;
+  const bool used = dispatch_bricks(sh, sparse, false);
+  b.active = active;
+  if (!used) {
+    GPU_compute_dispatch(sh, uint((size.x + 7) / 8), uint((size.y + 3) / 4), uint((size.z + 3) / 4));
+  }
+  unbind_bricks(used);
+  GPU_texture_unbind_all();
+  GPU_texture_image_unbind_all();
+  GPU_shader_unbind();
+  pyro_barrier();
+}
+
+/* Both fields live in simulation coordinates and are independent of the
+ * moving active box. Generate once on-device, never stage through the CPU. */
+static bool ensure_noise_tiles(Context &context, const bool need_hat)
+{
+  static const bool enabled = std::getenv("GTE_PYRO3D_ANALYTIC_NOISE") == nullptr;
+  if (!enabled) {
+    return false;
+  }
+  auto build = [&](gpu::Texture *&tile, const int side, const char *shader) -> bool {
+    if (tile) {
+      return true;
+    }
+    gpu::Shader *sh = context.get_shader(shader);
+    if (!sh) {
+      return false;
+    }
+    tile = create_tex3d_internal(int3(side), gpu::TextureFormat::SFLOAT_16_16_16_16, false, shader);
+    if (!tile) {
+      return false;
+    }
+    GPU_texture_extend_mode(tile, GPU_SAMPLER_EXTEND_MODE_REPEAT);
+    GPU_shader_bind(sh);
+    bind_img(sh, "tile_img", tile);
+    dispatch3d(sh, int3(side));
+    return true;
+  };
+  Pyro3DRuntimeCache &rc = runtime_cache();
+  return build(rc.curl_tile, 128, "compositor_pyro3d_curl_tile") &&
+         (!need_hat || build(rc.hat_tile, 32, "compositor_pyro3d_hat_tile"));
 }
 
 static gpu::Texture *tex_or_zero(const PyroField3DPtr &f,
@@ -791,7 +1155,7 @@ static PyroField3D *new_gpu_field_raw(const int3 res,
   f->res = res;
   f->gpu_fmt = fmt;
   f->channels = fmt_channels(fmt);
-  f->gpu_tex = acquire_pooled_tex3d(res, fmt, clear_zero);
+  f->gpu_tex = acquire_pooled_tex3d(res, fmt, clear_zero || runtime_cache().bricks.active);
   return f;
 }
 
@@ -905,6 +1269,9 @@ static VolMut clone_vol_mut(const PyroVolumeData &src)
   v->ground_height = src.ground_height;
   v->boundary_mode = src.boundary_mode;
   v->in_sim_zone = src.in_sim_zone;
+  v->half_velocity = src.half_velocity;
+  v->brick_frame = src.brick_frame;
+  v->lighting_brick_id = src.lighting_brick_id;
   v->pending_combustion = src.pending_combustion;
   v->sparse_session_key = src.sparse_session_key;
   v->sim_virtual_res = src.sim_virtual_res;
@@ -1033,6 +1400,9 @@ ImplicitSharingPtr<PyroVolumeData> clone_volume_mutable(const PyroVolumeData &sr
   v->ground_height = src.ground_height;
   v->boundary_mode = src.boundary_mode;
   v->in_sim_zone = src.in_sim_zone;
+  v->half_velocity = src.half_velocity;
+  v->brick_frame = src.brick_frame;
+  v->lighting_brick_id = src.lighting_brick_id;
   v->pending_combustion = src.pending_combustion;
   v->sparse_session_key = src.sparse_session_key;
   v->sim_virtual_res = src.sim_virtual_res;
@@ -1330,6 +1700,15 @@ void free_session_caches()
   const bool has_ctx = (GPU_context_active_get() != nullptr);
 
   rc->sessions.clear();
+  if (has_ctx) {
+    rc->bricks.release();
+  }
+  if (has_ctx && rc->curl_tile) {
+    GPU_texture_free(rc->curl_tile);
+  }
+  if (has_ctx && rc->hat_tile) {
+    GPU_texture_free(rc->hat_tile);
+  }
   for (Vector<gpu::Texture *> &bucket : rc->tex_pool.values()) {
     if (has_ctx) {
       for (gpu::Texture *t : bucket) {
@@ -1367,48 +1746,6 @@ void free_session_caches()
 
   delete rc;
   rc = nullptr;
-}
-
-int resume_frame(const bNodeTree &ntree,
-                 const Scene &scene,
-                 const int target_frame,
-                 const Set<int> *demanded_nodes)
-{
-  const int start_frame = image_sim_zone::scene_sim_start_frame(scene);
-  if (target_frame <= start_frame) {
-    return target_frame;
-  }
-  ntree.ensure_topology_cache();
-  const uint uid = ntree.id.session_uid;
-  int earliest = target_frame;
-  constexpr int k_max_scrub_steps = 64;
-
-  for (const bNode *node : ntree.all_nodes()) {
-    if (!node || node->is_muted() || !node->is_type("ImageNodePyroSimOutput"_ustr) ||
-        (demanded_nodes != nullptr && !demanded_nodes->contains(node->identifier)))
-    {
-      continue;
-    }
-    Pyro3DSimSession *s = lookup_session_ptr(uid, node->identifier);
-    int3 desired_res(128, 128, 128);
-    if (const bNodeSocket *rs = node->input_by_identifier("Voxel Resolution"_ustr)) {
-      if (const bNodeSocketValueInt *iv = rs->default_value_typed<bNodeSocketValueInt>()) {
-        desired_res = sanitize_voxel_res(iv->value);
-      }
-    }
-    const bool res_changed = (s != nullptr && s->committed &&
-                              s->committed->virtual_res != desired_res.x);
-    if (!s || s->last_solved == INT_MIN || s->last_solved > target_frame || res_changed) {
-      reset_zone(uid, node->identifier);
-      const int resume = math::max(start_frame, target_frame - k_max_scrub_steps);
-      earliest = math::min(earliest, resume);
-    }
-    else if (s->last_solved < target_frame) {
-      const int resume = math::max(s->last_solved + 1, target_frame - k_max_scrub_steps);
-      earliest = math::min(earliest, resume);
-    }
-  }
-  return earliest;
 }
 
 bool should_hold_solved_frame(const uint session_uid,
@@ -1728,6 +2065,7 @@ static VolMut resize_volume_3d(Context &context,
   dst->ground_height = src.ground_height;
   dst->boundary_mode = src.boundary_mode;
   dst->in_sim_zone = src.in_sim_zone;
+  dst->half_velocity = src.half_velocity;
   dst->pending_combustion = src.pending_combustion;
 
   if (src.is_empty()) {
@@ -1744,7 +2082,7 @@ static VolMut resize_volume_3d(Context &context,
   }
 
   const int3 delta = new_origin - src.grid_origin;
-  const gpu::TextureFormat vel_fmt = vel_fmt_for_grid(new_res);
+  const gpu::TextureFormat vel_fmt = vel_fmt_for_grid(new_res, src.half_velocity);
 
   if (context.use_gpu()) {
     gpu::Shader *cp_s = context.get_shader("compositor_pyro3d_resize_copy_scalar");
@@ -1870,7 +2208,12 @@ static void adapt_active_bounds_3d(Context &context, VolMut &cur, const float dt
     const int read_slot = write_slot ^ 1;
     gpu::StorageBuf *write_ssbo = get_bounds_ssbo(write_slot);
     if (br_sh && write_ssbo) {
-      const bool have_prev = rc.bounds_pending && rc.bounds_ssbo[read_slot] != nullptr &&
+      /* A newly injected source can reach beyond the previous frame's box.
+       * A seek or resize also invalidates the delayed bounds. */
+      static const bool force_sync = std::getenv("GTE_PYRO3D_SYNC_BOUNDS") != nullptr;
+      const int frame = context.get_frame_number();
+      const bool have_prev = !force_sync && !cur->divergence && rc.bounds_pending &&
+                             rc.bounds_ssbo[read_slot] != nullptr && rc.bounds_frame == frame - 1 &&
                              rc.bounds_pending_res == res && rc.bounds_pending_vres == vres &&
                              rc.bounds_pending_origin == cur->grid_origin;
 
@@ -1879,7 +2222,24 @@ static void adapt_active_bounds_3d(Context &context, VolMut &cur, const float dt
       GPU_storagebuf_update(write_ssbo, init);
       GPU_memory_barrier(GPU_BARRIER_SHADER_STORAGE);
 
+      PyroBrickDispatch &b = rc.bricks;
+      const int3 dims = (res + 3) / 4;
+      b.ready = b.collect && b.reserve_seeds(dims.x * dims.y * dims.z);
+      b.old_origin = cur->grid_origin;
+      b.old_res = res;
+      gpu::StorageBuf *seeds = b.ready ? b.seeds : b.dense_buffer();
+      const bool reuse = b.ready && cur->lighting_brick_id != 0 &&
+                         cur->lighting_brick_id == b.lighting_id &&
+                         (res.x % 8 == 0 && res.y % 8 == 0 && res.z % 8 == 0);
+      if (reuse) {
+        GPU_storagebuf_clear_to_zero(seeds);
+        GPU_memory_barrier(GPU_BARRIER_SHADER_STORAGE | GPU_BARRIER_BUFFER_UPDATE);
+      }
       GPU_shader_bind(br_sh);
+      gpu::StorageBuf *prev_list = reuse ? b.list : b.dense_buffer();
+      GPU_storagebuf_bind(prev_list, GPU_shader_get_ssbo_binding(br_sh, "pyro_blocks"));
+      GPU_shader_uniform_1i(br_sh, "write_seeds", int(b.ready));
+      GPU_storagebuf_bind(seeds, GPU_shader_get_ssbo_binding(br_sh, "brick_seed"));
       bind_tex(br_sh, "density_tx", tex_or_zero(cur->density, res, gpu::TextureFormat::SFLOAT_16));
       bind_tex(br_sh,
                "temperature_tx",
@@ -1888,25 +2248,39 @@ static void adapt_active_bounds_3d(Context &context, VolMut &cur, const float dt
       bind_tex(br_sh, "flame_tx", tex_or_zero(cur->flame, res, gpu::TextureFormat::SFLOAT_16));
       bind_tex(br_sh,
                "velocity_tx",
-               tex_or_zero(cur->velocity, res, vel_fmt_for_grid(res)));
+               tex_or_zero(cur->velocity, res, vel_fmt_for_grid(res, cur->half_velocity)));
       bind_tex(br_sh, "div_tx", tex_or_zero(cur->divergence, res, gpu::TextureFormat::SFLOAT_16));
       GPU_storagebuf_bind(write_ssbo, GPU_shader_get_ssbo_binding(br_sh, "bounds_buf"));
-      GPU_compute_dispatch(br_sh,
-                           uint((res.x + 3) / 4),
-                           uint((res.y + 3) / 4),
-                           uint((res.z + 3) / 4));
+      if (reuse) {
+        GPU_compute_dispatch_indirect(br_sh, b.reduce);
+      }
+      else {
+        GPU_compute_dispatch(br_sh, uint(dims.x), uint(dims.y), uint(dims.z));
+      }
+      GPU_storagebuf_unbind(prev_list);
+      GPU_storagebuf_unbind(seeds);
       GPU_storagebuf_unbind(write_ssbo);
       GPU_texture_unbind_all();
       GPU_shader_unbind();
       GPU_memory_barrier(GPU_BARRIER_SHADER_STORAGE | GPU_BARRIER_BUFFER_UPDATE);
       GPU_storagebuf_sync_to_host(write_ssbo);
 
-      /* Read the PREVIOUS frame's already-completed SSBO (zero mid-frame GPU->CPU stall!).
-       * Only on frame 1 or immediately after a grid resize do we read synchronously once. */
-      gpu::StorageBuf *src_ssbo = have_prev ? rc.bounds_ssbo[read_slot] : write_ssbo;
+      /* Vulkan retains a pending staging copy until read(). Consume it even
+       * if the grid changed, or its stale bounds will survive slot reuse. A
+       * synchronous first read is already on the host, so never read it twice. */
       uint32_t out_buf[8] = {};
-      GPU_storagebuf_read(src_ssbo, out_buf);
-
+      if (rc.bounds_pending && !rc.bounds_on_host && rc.bounds_ssbo[read_slot]) {
+        GPU_storagebuf_read(rc.bounds_ssbo[read_slot], rc.bounds_host);
+      }
+      if (have_prev) {
+        std::memcpy(out_buf, rc.bounds_host, sizeof(out_buf));
+      }
+      else {
+        GPU_storagebuf_read(write_ssbo, out_buf);
+        std::memcpy(rc.bounds_host, out_buf, sizeof(out_buf));
+      }
+      rc.bounds_on_host = !have_prev;
+      rc.bounds_frame = frame;
       rc.bounds_write_idx = read_slot;
       rc.bounds_pending = true;
       rc.bounds_pending_res = res;
@@ -2057,6 +2431,95 @@ static void adapt_active_bounds_3d(Context &context, VolMut &cur, const float dt
  * Emit 3D
  * -------------------------------------------------------------------- */
 
+static PyroVolumeDataPtr queue_op(const PyroVolumeData &src, const brickfx::Command &op)
+{
+  VolMut out = clone_vol_mut(src);
+  out->brick_frame = src.brick_frame ? std::make_shared<BrickFrame>(*src.brick_frame) :
+                                        std::make_shared<BrickFrame>();
+  out->brick_frame->api = brick_backend();
+  out->brick_frame->commands.push_back(op);
+  out->res = int3(src.virtual_res);
+  out->grid_origin = int3(0);
+  return std::move(out);
+}
+
+PyroVolumeDataPtr queue_burst(Context &ctx, const PyroVolumeData *src, const float *args)
+{
+  if (!src || !ctx.use_gpu() || !src->in_sim_zone || !src->half_velocity ||
+      src->is_hold_passthrough || (!src->brick_frame && !src->is_empty()) ||
+      use_shared_sparse_pyro() || !brick_backend()) {
+    return nullptr;
+  }
+  brickfx::Command op{brickfx::BURST, {}};
+  std::copy_n(args, 32, op.p);
+  return queue_op(*src, op);
+}
+
+static void draw_pool(const PyroVolumeData &vol, const Domain &domain,
+                      brickfx::Camera &cam, Result *color, Result *alpha, Result *emission)
+{
+  cam.w = domain.data_size.x;
+  cam.h = domain.data_size.y;
+  auto &frame = *vol.brick_frame;
+#ifdef GTE_PYRO_VK
+  if (frame.state && !cam.slice && color && color->should_compute() &&
+      (!alpha || !alpha->should_compute()) && (!emission || !emission->should_compute()) &&
+      GPU_backend_get_type() == GPU_BACKEND_VULKAN && !std::getenv("GTE_POOL_STAGING") &&
+      gte_vk_export(nullptr, nullptr, nullptr, nullptr, nullptr, nullptr)) {
+    std::lock_guard<std::mutex> guard(frame.cache->lock);
+    auto &slot = frame.cache->entry;
+    const auto format = color->get_gpu_texture_format();
+    if (format == gpu::TextureFormat::SFLOAT_16_16_16_16 ||
+        format == gpu::TextureFormat::SFLOAT_32_32_32_32) {
+      if (!slot || !slot->is_mutable() || !slot->data.image ||
+          GPU_texture_format(slot->data.texture) != format ||
+          GPU_texture_width(slot->data.texture) != cam.w ||
+          GPU_texture_height(slot->data.texture) != cam.h) {
+        slot = ImplicitSharingPtr<ImplicitSharedValue<SharedFrameImage>>(
+            new ImplicitSharedValue<SharedFrameImage>(frame.api, domain.data_size, format));
+      }
+      if (slot && slot->data.render(frame.state.get(), cam)) {
+        color->share_data(slot->data.texture, slot);
+        pyro_barrier();
+        return;
+      }
+      slot = nullptr;
+    }
+  }
+#endif
+  if (std::getenv("GTE_POOL_LOG")) {
+    std::fprintf(stderr, "[Interop] staged backend=%s slice=%d\n", GPU_backend_get_name(), cam.slice);
+  }
+  const size_t pixels = size_t(cam.w) * cam.h;
+  thread_local std::vector<float> staging;
+  Result *outputs[] = {color, alpha, emission};
+  float *data[3] = {};
+  size_t count = 0;
+  for (int j=0; j<3; j++) {
+    if (outputs[j] && outputs[j]->should_compute()) {
+      count += pixels * (j == 1 || cam.slice ? 1 : 4);
+    }
+  }
+  staging.resize(count);
+  count = 0;
+  for (int j=0; j<3; j++) {
+    if (outputs[j] && outputs[j]->should_compute()) {
+      data[j] = staging.data()+count;
+      count += pixels * (j == 1 || cam.slice ? 1 : 4);
+    }
+  }
+  if (!frame.state || !frame.api->draw(frame.state.get(), &cam, data[0], data[1], data[2], nullptr, 0)) {
+    std::fill(staging.begin(), staging.end(), 0.0f);
+  }
+  for (int j=0; j<3; j++) {
+    if (data[j]) {
+      outputs[j]->allocate_texture(domain, true);
+      GPU_texture_update(*outputs[j], GPU_DATA_FLOAT, data[j]);
+    }
+  }
+  pyro_barrier();
+}
+
 PyroVolumeDataPtr emit_3d(Context &context,
                           const PyroVolumeData *in_vol,
                           const int3 default_res,
@@ -2074,8 +2537,15 @@ PyroVolumeDataPtr emit_3d(Context &context,
                           const float vel_noise,
                           const float noise_scale,
                           const float noise_amp,
-                          const float noise_seed)
+                          const float noise_seed,
+                          const float4 trail,
+                          const Span<BurstJet> jets)
 {
+  if (in_vol && in_vol->brick_frame && !in_vol->is_hold_passthrough) {
+    return queue_op(*in_vol, {brickfx::EMIT, {center.x,center.y,center.z,radius.x,radius.y,radius.z,
+        float(shape),float(mode),amount,dens_scale,temp_scale,fuel_scale,div_scale,radial_burst,
+        src_vel.x,src_vel.y,src_vel.z,vel_noise,noise_scale,noise_amp,noise_seed,trail.x,trail.y,trail.z,trail.w}});
+  }
   if (in_vol != nullptr && in_vol->is_hold_passthrough) {
     return clone_vol_mut(*in_vol);
   }
@@ -2083,13 +2553,27 @@ PyroVolumeDataPtr emit_3d(Context &context,
                        std::max(in_vol->sim_virtual_res, in_vol->virtual_res) :
                        std::max({default_res.x, default_res.y, default_res.z, 16});
 
+  /* Preserve the individual operation on the CPU. The GPU combines the
+   * complete fan into a single pass and performs a single box update. */
+  if (!jets.is_empty() && (!context.use_gpu() || use_shared_sparse_pyro() ||
+                           !get_vel_shader(context, "compositor_pyro3d_emit", gpu::TextureFormat::SFLOAT_16_16_16_16))) {
+    PyroVolumeDataPtr result;
+    for (const BurstJet &j : jets) {
+      result = emit_3d(context, result ? result.get() : in_vol, default_res, int(j.tip_shape.w),
+                       j.tip_shape.xyz(), j.radius_mode.xyz(), int(j.radius_mode.w), 1.0f,
+                       j.fields.x, j.fields.y, j.fields.z, j.fields.w, j.velocity.w,
+                       j.velocity.xyz(), j.noise.w, j.noise.x, j.noise.y, j.noise.z, j.root_scale);
+    }
+    return result;
+  }
+
   if (use_shared_sparse_pyro()) {
     VolMut out = (in_vol != nullptr) ?
                      clone_vol_mut(*in_vol) :
                      clone_vol_mut(*create_volume(int3(vres, vres, vres)));
     out->sim_virtual_res = vres;
     out->virtual_res = vres;
-    if (amount <= 1e-6f && mode == 0) {
+    if (amount <= 1e-6f && (mode == 0 || mode == 3)) {
       return std::move(out);
     }
     const geometry::PyroCompactVolumeDesc desc = make_gte_sparse_desc(out.ref(), vres);
@@ -2145,7 +2629,7 @@ PyroVolumeDataPtr emit_3d(Context &context,
     }
   }
 
-  if (amount <= 1e-6f && mode == 0) {
+  if (amount <= 1e-6f && (mode == 0 || mode == 3)) {
     if (in_vol != nullptr) {
       return clone_vol_mut(*in_vol);
     }
@@ -2156,22 +2640,35 @@ PyroVolumeDataPtr emit_3d(Context &context,
       std::max(radius.x, 1e-4f), std::max(radius.y, 1e-4f), std::max(radius.z, 1e-4f));
   const float extent = 1.0f + std::abs(noise_amp) + 0.24f;
   const int pad = (vres <= 48) ? vres : 16;
+  /* Include the entire swept cone, even if its base lies outside the current
+   * adaptive box. Both endpoints are expressed in world-domain coordinates. */
+  const float3 base = (shape == 4) ? float3(trail.x, trail.y, trail.z) : center;
+  const float3 tail_rad = (shape == 4) ? rad * trail.w : rad;
+  float3 lower = math::min(center - rad * extent, base - tail_rad * extent);
+  float3 upper = math::max(center + rad * extent, base + tail_rad * extent);
+  for (const BurstJet &j : jets) {
+    const float3 tip = j.tip_shape.xyz();
+    const float3 root = j.tip_shape.w == 4.0f ? j.root_scale.xyz() : tip;
+    const float3 ext = j.radius_mode.xyz() * (1.24f + std::abs(j.noise.y));
+    lower = math::min(lower, math::min(tip, root) - ext);
+    upper = math::max(upper, math::max(tip, root) + ext);
+  }
   const int3 safe_min(
-      std::clamp(int(std::floor((center.x - rad.x * extent) * vres)) - 2, 0, vres),
-      std::clamp(int(std::floor((center.y - rad.y * extent) * vres)) - 2, 0, vres),
-      std::clamp(int(std::floor((center.z - rad.z * extent) * vres)) - 2, 0, vres));
+      std::clamp(int(std::floor(lower.x * vres)) - 2, 0, vres),
+      std::clamp(int(std::floor(lower.y * vres)) - 2, 0, vres),
+      std::clamp(int(std::floor(lower.z * vres)) - 2, 0, vres));
   const int3 safe_max(
-      std::clamp(int(std::ceil((center.x + rad.x * extent) * vres)) + 2, 0, vres),
-      std::clamp(int(std::ceil((center.y + rad.y * extent) * vres)) + 2, 0, vres),
-      std::clamp(int(std::ceil((center.z + rad.z * extent) * vres)) + 2, 0, vres));
+      std::clamp(int(std::ceil(upper.x * vres)) + 2, 0, vres),
+      std::clamp(int(std::ceil(upper.y * vres)) + 2, 0, vres),
+      std::clamp(int(std::ceil(upper.z * vres)) + 2, 0, vres));
   const int3 emit_min(
-      std::clamp(int(std::floor((center.x - rad.x * extent) * vres)) - pad, 0, vres),
-      std::clamp(int(std::floor((center.y - rad.y * extent) * vres)) - pad, 0, vres),
-      std::clamp(int(std::floor((center.z - rad.z * extent) * vres)) - pad, 0, vres));
+      std::clamp(int(std::floor(lower.x * vres)) - pad, 0, vres),
+      std::clamp(int(std::floor(lower.y * vres)) - pad, 0, vres),
+      std::clamp(int(std::floor(lower.z * vres)) - pad, 0, vres));
   const int3 emit_max(
-      std::clamp(int(std::ceil((center.x + rad.x * extent) * vres)) + pad, 0, vres),
-      std::clamp(int(std::ceil((center.y + rad.y * extent) * vres)) + pad, 0, vres),
-      std::clamp(int(std::ceil((center.z + rad.z * extent) * vres)) + pad, 0, vres));
+      std::clamp(int(std::ceil(upper.x * vres)) + pad, 0, vres),
+      std::clamp(int(std::ceil(upper.y * vres)) + pad, 0, vres),
+      std::clamp(int(std::ceil(upper.z * vres)) + pad, 0, vres));
 
   VolMut out;
   if (in_vol == nullptr || in_vol->is_empty()) {
@@ -2183,6 +2680,7 @@ PyroVolumeDataPtr emit_3d(Context &context,
       v->ground_collision = in_vol->ground_collision;
       v->ground_height = in_vol->ground_height;
       v->boundary_mode = in_vol->boundary_mode;
+      v->half_velocity = in_vol->half_velocity;
     }
     out = VolMut(v);
   }
@@ -2205,10 +2703,11 @@ PyroVolumeDataPtr emit_3d(Context &context,
     }
   }
 
+  out->lighting_brick_id = 0;
   const PyroVolumeData &src = out.ref();
   const int3 res = src.res;
   const float4 oiv = src.origin_inv_vres();
-  const gpu::TextureFormat vel_fmt = vel_fmt_for_grid(res);
+  const gpu::TextureFormat vel_fmt = vel_fmt_for_grid(res, src.half_velocity);
 
   if (context.use_gpu()) {
     if (gpu::Shader *sh = get_vel_shader(context, "compositor_pyro3d_emit", vel_fmt)) {
@@ -2231,6 +2730,7 @@ PyroVolumeDataPtr emit_3d(Context &context,
         const float oiv_a[4] = {oiv.x, oiv.y, oiv.z, oiv.w};
         GPU_shader_uniform_4fv(sh, "center_shape", cs);
         GPU_shader_uniform_4fv(sh, "radius_mode", rm);
+        GPU_shader_uniform_4fv(sh, "trail_start_scale", trail);
         GPU_shader_uniform_4fv(sh, "scale_d_t_f_div", sc);
         GPU_shader_uniform_4fv(sh, "vel_src_burst", vs);
         GPU_shader_uniform_4fv(sh, "noise_params", np);
@@ -2250,7 +2750,89 @@ PyroVolumeDataPtr emit_3d(Context &context,
         bind_img(sh, "velocity_img", v_out->gpu_tex);
         bind_img(sh, "div_img", div_out->gpu_tex);
 
+        static_assert(sizeof(BurstJet) == sizeof(float4) * 6);
+        /* Parameterize each point by its jet and a stable fraction of that jet's
+         * travel. Changes in width and tip animate a deterministic cloud without a
+         * persistent particle cache. Only overlapping 8^3 tiles receive point IDs.
+         * Layout in float4 units: jets, ranges, point records, packed indices. */
+        std::vector<float4> source_data;
+        if (!jets.is_empty()) {
+          const int3 tiles = (res + int3(7)) / 8;
+          const int first = int(jets.size()) * 6;
+          const int blocks = tiles.x * tiles.y * tiles.z;
+          source_data.resize(first + blocks, float4(0));
+          std::memcpy(source_data.data(), jets.data(), jets.size_in_bytes());
+          struct Hit { int tile, point; };
+          std::vector<Hit> hits;
+          for (const BurstJet &j : jets) {
+            if (j.tip_shape.w != 4.0f) {
+              continue;
+            }
+            uint32_t rng = uint32_t(j.noise.z) ^ 0x48fe12d7u;
+            auto rand_unit = [&]() {
+              rng = 1664525u * rng + 1013904223u;
+              return float(rng >> 8) / 16777216.0f;
+            };
+            const float3 root = j.root_scale.xyz();
+            const float3 delta = j.tip_shape.xyz() - root;
+            const float breakup = std::min(j.noise.y, 2.2f);
+            for (int k = 0; k < 112; k++) {
+              const float u = k < 84 ? (float(k) + rand_unit()) / 84.0f : 0.84f + rand_unit() * 0.16f;
+              const float3 scatter = float3(rand_unit(), rand_unit(), rand_unit()) * 2.0f - 1.0f;
+              const float3 drift = scatter / std::max(1.0f, math::length(scatter));
+              const float r = j.radius_mode.x * (0.66f + 0.34f * u);
+              const float3 pos = root + delta * u + drift * (r * (0.28f + 0.34f * breakup));
+              const float h = std::max(1.65f * oiv.w, r * (0.43f + 0.42f * rand_unit()));
+              const float3 coord = (pos - oiv.xyz()) / oiv.w;
+              int3 lo, hi;
+              for (int a = 0; a < 3; a++) {
+                lo[a] = std::max(0, int(std::floor((coord[a] - h / oiv.w) / 8.0f)));
+                hi[a] = std::min(tiles[a] - 1, int(std::floor((coord[a] + h / oiv.w) / 8.0f)));
+              }
+              const int point = int(source_data.size());
+              const float amount = (0.6f + 0.8f * rand_unit()) * (0.13f + 0.87f * u);
+              source_data.emplace_back(pos, 1.0f / (h * h));
+              source_data.push_back(j.fields * amount);
+              source_data.emplace_back(j.velocity.xyz() + drift * (j.noise.w * 0.66f), amount);
+              for (int z = lo.z; z <= hi.z; z++) {
+                for (int y = lo.y; y <= hi.y; y++) {
+                  for (int x = lo.x; x <= hi.x; x++) {
+                    const int tile = first + (z * tiles.y + y) * tiles.x + x;
+                    hits.push_back({tile, point});
+                    source_data[tile].y += 1.0f;
+                  }
+                }
+              }
+            }
+          }
+          int cursor = 0;
+          for (int t = first; t < first + blocks; t++) {
+            source_data[t].x = float(cursor);
+            source_data[t].z = float(source_data.size());
+            cursor += int(source_data[t].y);
+          }
+          const int start = int(source_data.size());
+          source_data.resize(start + (cursor + 3) / 4, float4(0));
+          for (const Hit &hit : hits) {
+            float4 &range = source_data[hit.tile];
+            const int idx = int(range.x + range.w);
+            range.w += 1.0f;
+            source_data[start + idx / 4][idx % 4] = float(hit.point);
+          }
+        }
+        gpu::StorageBuf *payload = jets.is_empty() ? runtime_cache().bricks.dense_buffer() :
+            GPU_storagebuf_create_ex(source_data.size() * sizeof(float4), source_data.data(), GPU_USAGE_DYNAMIC, "pyro_burst");
+        if (!payload) {
+          return std::move(out);
+        }
+        GPU_shader_uniform_1i(sh, "jet_count", int(jets.size()));
+        GPU_storagebuf_bind(payload, GPU_shader_get_ssbo_binding(sh, "jet_data"));
         dispatch3d(sh, res);
+        GPU_storagebuf_unbind(payload);
+        if (!jets.is_empty()) {
+          GPU_storagebuf_free(payload);
+        }
+
 
         out->density = std::move(d_out);
         out->temperature = std::move(t_out);
@@ -2295,7 +2877,17 @@ PyroVolumeDataPtr emit_3d(Context &context,
           const float3 pos = bmin + float3((float(x) + 0.5f) * inv_v,
                                            (float(y) + 0.5f) * inv_v,
                                            (float(z) + 0.5f) * inv_v);
-          const float3 rel = (pos - center) / rad;
+          float3 axis_point = center;
+          float along = 1.0f;
+          if (shape == 4) {
+            const float3 axis = (center - base) / rad;
+            const float len2 = math::dot(axis, axis);
+            if (len2 > 1e-8f) {
+              along = std::clamp(math::dot((pos - base) / rad, axis) / len2, 0.0f, 1.0f);
+              axis_point = math::interpolate(base, center, along);
+            }
+          }
+          const float3 rel = (pos - axis_point) / rad;
           float dist = 0.0f;
           if (shape == 0) {
             dist = math::length(rel);
@@ -2305,6 +2897,9 @@ PyroVolumeDataPtr emit_3d(Context &context,
             if (rel.y < -0.12f) {
               dist = std::max(dist, 1.0f + (-0.12f - rel.y) * 4.0f);
             }
+          }
+          else if (shape == 4) {
+            dist = math::length(rel) / math::interpolate(trail.w, 1.0f, along);
           }
           else if (shape == 2) {
             dist = std::max({std::abs(rel.x), std::abs(rel.y), std::abs(rel.z)});
@@ -2319,6 +2914,9 @@ PyroVolumeDataPtr emit_3d(Context &context,
             n_val = cpu_fbm3(pos * n_scale, noise_seed);
             const float dp = dist - noise_amp * n_val;
             mask = cpu_smoothstep(1.0f, 0.22f, dp);
+            if (shape == 4) {
+              mask *= 0.15f + 0.85f * along;
+            }
           }
 
           if (mask <= 1e-5f) {
@@ -2340,7 +2938,7 @@ PyroVolumeDataPtr emit_3d(Context &context,
           const float f_add = amount * fuel_scale * emit_m;
           const float div_add = amount * div_scale * mask;
 
-          const float3 off = pos - center;
+          const float3 off = pos - axis_point;
           const float olen = math::length(off);
           const float3 rdir = (olen > 1e-5f) ? (off / olen) : float3(0.0f);
           const float3 np_pos = pos * (n_scale * 1.15f);
@@ -2357,6 +2955,13 @@ PyroVolumeDataPtr emit_3d(Context &context,
             od = std::max(old_d + d_add, 0.0f);
             ot = std::max(old_t + t_add, 0.0f);
             of = std::max(old_f + f_add, 0.0f);
+            odiv = old_div + div_add;
+            ov = old_v + v_src;
+          }
+          else if (mode == 3) {
+            od = std::max(old_d + d_add, 0.0f);
+            ot = std::max(old_t, t_add);
+            of = std::max(old_f, f_add);
             odiv = old_div + div_add;
             ov = old_v + v_src;
           }
@@ -2411,6 +3016,7 @@ PyroVolumeDataPtr combustion_3d(Context &context,
                                 const float flame_decay,
                                 const float dt)
 {
+  if (in_vol.brick_frame) { return queue_op(in_vol, {brickfx::BURN, {ignition_temp,burn_rate,smoke_emit,heat_emit,expansion,flame_decay,dt}}); }
   const int3 res = in_vol.res;
   VolMut out = clone_vol_mut(in_vol);
   if (in_vol.is_empty() || dt <= 0.0f) {
@@ -2502,7 +3108,7 @@ PyroVolumeDataPtr combustion_3d(Context &context,
         bind_img(sh, "flame_img", fl_out->gpu_tex);
         bind_img(sh, "div_img", div_out->gpu_tex);
 
-        dispatch3d(sh, res);
+        dispatch_field(sh, res);
 
         out->density = std::move(d_out);
         out->temperature = std::move(t_out);
@@ -2579,6 +3185,7 @@ PyroVolumeDataPtr buoyancy_3d(Context &context,
                               const float3 dir_in,
                               const float dt)
 {
+  if (in_vol.brick_frame) { return queue_op(in_vol, {brickfx::BUOY, {buoyancy,gravity,ambient_temp,dir_in.x,dir_in.y,dir_in.z,dt}}); }
   const int3 res = in_vol.res;
   VolMut out = clone_vol_mut(in_vol);
   if (in_vol.is_empty() || dt <= 0.0f ||
@@ -2625,11 +3232,11 @@ PyroVolumeDataPtr buoyancy_3d(Context &context,
     }
   }
 
-  const gpu::TextureFormat vel_fmt = vel_fmt_for_grid(res);
+  const gpu::TextureFormat vel_fmt = vel_fmt_for_grid(res, in_vol.half_velocity);
   if (context.use_gpu()) {
     if (gpu::Shader *sh = get_vel_shader(context, "compositor_pyro3d_buoyancy", vel_fmt)) {
       PerfScoped _p(&g_perf_stats.emit_forces_ms);
-      FieldMut v_out(new_gpu_field_raw(res, vel_fmt, false));
+      FieldMut v_out(new_gpu_field_raw(res, vel_fmt, owns_bricks(in_vol)));
       if (v_out->gpu_tex) {
         GPU_shader_bind(sh);
         const float ddt[4] = {dir.x, dir.y, dir.z, dt};
@@ -2643,7 +3250,7 @@ PyroVolumeDataPtr buoyancy_3d(Context &context,
         bind_tex(
             sh, "temperature_tx", tex_or_zero(in_vol.temperature, res, gpu::TextureFormat::SFLOAT_16));
         bind_img(sh, "velocity_img", v_out->gpu_tex);
-        dispatch3d(sh, res);
+        dispatch_field(sh, res, true, owns_bricks(in_vol));
         out->velocity = std::move(v_out);
         return std::move(out);
       }
@@ -2689,6 +3296,7 @@ PyroVolumeDataPtr turbulence_3d(Context &context,
                                 const int control_mode,
                                 const float dt)
 {
+  if (in_vol.brick_frame) { return queue_op(in_vol, {brickfx::TURB, {strength,scale,float(octaves),roughness,time,float(control_mode),dt}}); }
   const int3 res = in_vol.res;
   VolMut out = clone_vol_mut(in_vol);
   if (in_vol.is_empty() || dt <= 0.0f || std::abs(strength) <= 1e-7f) {
@@ -2739,13 +3347,20 @@ PyroVolumeDataPtr turbulence_3d(Context &context,
                                                           nullptr;
   const float4 oiv = in_vol.origin_inv_vres();
 
-  const gpu::TextureFormat vel_fmt = vel_fmt_for_grid(res);
+  const gpu::TextureFormat vel_fmt = vel_fmt_for_grid(res, in_vol.half_velocity);
   if (context.use_gpu()) {
-    if (gpu::Shader *sh = get_vel_shader(context, "compositor_pyro3d_turbulence", vel_fmt)) {
+    const bool tiled = in_vol.half_velocity && ensure_noise_tiles(context, false);
+    gpu::Shader *tile_sh = tiled ? context.get_shader("compositor_pyro3d_turbulence_tile") : nullptr;
+    if (gpu::Shader *sh = tile_sh ? tile_sh :
+                                   get_vel_shader(context, "compositor_pyro3d_turbulence", vel_fmt))
+    {
       PerfScoped _p(&g_perf_stats.emit_forces_ms);
-      FieldMut v_out(new_gpu_field_raw(res, vel_fmt, false));
+      FieldMut v_out(new_gpu_field_raw(res, vel_fmt, owns_bricks(in_vol)));
       if (v_out->gpu_tex) {
         GPU_shader_bind(sh);
+        if (tile_sh) {
+          bind_tex(sh, "curl_tile_tx", runtime_cache().curl_tile);
+        }
         const float tp[4] = {strength * dt, scale, roughness, time};
         const float oiv_a[4] = {oiv.x, oiv.y, oiv.z, oiv.w};
         GPU_shader_uniform_4fv(sh, "turb_params", tp);
@@ -2757,7 +3372,7 @@ PyroVolumeDataPtr turbulence_3d(Context &context,
                  tex_or_zero(in_vol.velocity, res, vel_fmt));
         bind_tex(sh, "control_tx", tex_or_zero(ctrl_field, res, gpu::TextureFormat::SFLOAT_16));
         bind_img(sh, "velocity_img", v_out->gpu_tex);
-        dispatch3d(sh, res);
+        dispatch_field(sh, res, true, owns_bricks(in_vol));
         out->velocity = std::move(v_out);
         return std::move(out);
       }
@@ -2827,6 +3442,7 @@ PyroVolumeDataPtr disturbance_3d(Context &context,
                                  const int control_mode,
                                  const float dt)
 {
+  if (in_vol.brick_frame) { return queue_op(in_vol, {brickfx::DIST, {strength,scale,float(rotate_only),seed,float(control_mode),dt}}); }
   const int3 res = in_vol.res;
   VolMut out = clone_vol_mut(in_vol);
   if (in_vol.is_empty() || dt <= 0.0f || std::abs(strength) <= 1e-7f) {
@@ -2870,18 +3486,26 @@ PyroVolumeDataPtr disturbance_3d(Context &context,
     }
   }
 
-  const PyroField3DPtr ctrl_field = (control_mode == 1) ? in_vol.density :
+  const PyroField3DPtr ctrl_field = (control_mode == 1 || control_mode == 3) ? in_vol.density :
                                     (control_mode == 2) ? in_vol.temperature :
                                                           nullptr;
   const float4 oiv = in_vol.origin_inv_vres();
 
-  const gpu::TextureFormat vel_fmt = vel_fmt_for_grid(res);
+  const gpu::TextureFormat vel_fmt = vel_fmt_for_grid(res, in_vol.half_velocity);
   if (context.use_gpu()) {
-    if (gpu::Shader *sh = get_vel_shader(context, "compositor_pyro3d_disturbance", vel_fmt)) {
+    const bool tiled = in_vol.half_velocity && ensure_noise_tiles(context, true);
+    gpu::Shader *tile_sh = tiled ? context.get_shader("compositor_pyro3d_disturbance_tile") : nullptr;
+    if (gpu::Shader *sh = tile_sh ? tile_sh :
+                                   get_vel_shader(context, "compositor_pyro3d_disturbance", vel_fmt))
+    {
       PerfScoped _p(&g_perf_stats.emit_forces_ms);
-      FieldMut v_out(new_gpu_field_raw(res, vel_fmt, false));
+      FieldMut v_out(new_gpu_field_raw(res, vel_fmt, owns_bricks(in_vol)));
       if (v_out->gpu_tex) {
         GPU_shader_bind(sh);
+        if (tile_sh) {
+          bind_tex(sh, "curl_tile_tx", runtime_cache().curl_tile);
+          bind_tex(sh, "hat_tile_tx", runtime_cache().hat_tile);
+        }
         const float dp[4] = {strength, scale, seed, dt};
         const float oiv_a[4] = {oiv.x, oiv.y, oiv.z, oiv.w};
         GPU_shader_uniform_4fv(sh, "disturb_params", dp);
@@ -2893,7 +3517,7 @@ PyroVolumeDataPtr disturbance_3d(Context &context,
                  tex_or_zero(in_vol.velocity, res, vel_fmt));
         bind_tex(sh, "control_tx", tex_or_zero(ctrl_field, res, gpu::TextureFormat::SFLOAT_16));
         bind_img(sh, "velocity_img", v_out->gpu_tex);
-        dispatch3d(sh, res);
+        dispatch_field(sh, res, true, owns_bricks(in_vol));
         out->velocity = std::move(v_out);
         return std::move(out);
       }
@@ -2967,6 +3591,7 @@ PyroVolumeDataPtr dissipate_3d(Context &context,
                                const float min_val,
                                const float dt)
 {
+  if (in_vol.brick_frame) { return queue_op(in_vol, {brickfx::FADE, {float(target_field),rate,float(control_mode),ctrl_min,ctrl_max,float(invert_ctrl),min_val,dt}}); }
   const int3 res = in_vol.res;
   VolMut out = clone_vol_mut(in_vol);
   if (in_vol.is_empty() || dt <= 0.0f || rate <= 1e-7f) {
@@ -3025,7 +3650,7 @@ PyroVolumeDataPtr dissipate_3d(Context &context,
   if (context.use_gpu()) {
     if (gpu::Shader *sh = context.get_shader("compositor_pyro3d_dissipate")) {
       PerfScoped _p(&g_perf_stats.emit_forces_ms);
-      FieldMut out_f(new_gpu_field_raw(res, gpu::TextureFormat::SFLOAT_16, false));
+      FieldMut out_f(new_gpu_field_raw(res, gpu::TextureFormat::SFLOAT_16, owns_bricks(in_vol)));
       if (out_f->gpu_tex) {
         GPU_shader_bind(sh);
         const float dp[4] = {rate, dt, ctrl_min, ctrl_max};
@@ -3036,7 +3661,7 @@ PyroVolumeDataPtr dissipate_3d(Context &context,
         bind_tex(sh, "field_tx", tex_or_zero(src_f, res, gpu::TextureFormat::SFLOAT_16));
         bind_tex(sh, "control_tx", tex_or_zero(ctrl_f, res, gpu::TextureFormat::SFLOAT_16));
         bind_img(sh, "field_img", out_f->gpu_tex);
-        dispatch3d(sh, res);
+        dispatch_field(sh, res, true, owns_bricks(in_vol));
         dst_f = std::move(out_f);
       }
     }
@@ -3131,7 +3756,7 @@ static PyroField3DPtr advect_scalar_gpu(Context &context,
     bind_tex(sl_sh, "field_tx", in_tx);
     bind_tex(sl_sh, "velocity_tx", vel_tex);
     bind_img(sl_sh, "out_img", out_img);
-    dispatch3d(sl_sh, res);
+    dispatch_field(sl_sh, res);
   };
 
   if (maccormack && mc_sh != nullptr) {
@@ -3155,7 +3780,7 @@ static PyroField3DPtr advect_scalar_gpu(Context &context,
       bind_tex(mc_sh, "phi_hat_tx", phi_hat->gpu_tex);
       bind_tex(mc_sh, "velocity_tx", vel_tex);
       bind_img(mc_sh, "out_img", dst->gpu_tex);
-      dispatch3d(mc_sh, res);
+      dispatch_field(mc_sh, res);
       return std::move(dst);
     }
   }
@@ -3200,7 +3825,7 @@ static bool advect_packed_scalars_gpu(Context &context,
   bind_tex(pack_sh, "f2_tx", tex_or_zero(vol.fuel, res, gpu::TextureFormat::SFLOAT_16));
   bind_tex(pack_sh, "f3_tx", tex_or_zero(vol.flame, res, gpu::TextureFormat::SFLOAT_16));
   bind_img(pack_sh, "packed_img", packed_src->gpu_tex);
-  dispatch3d(pack_sh, res);
+  dispatch_field(pack_sh, res);
 
   const float vres_f = float(std::max(virtual_res, 1));
   const float inv_vres = 1.0f / vres_f;
@@ -3220,7 +3845,7 @@ static bool advect_packed_scalars_gpu(Context &context,
     bind_tex(sl4_sh, "field_tx", in_tx);
     bind_tex(sl4_sh, "velocity_tx", vel_tex);
     bind_img(sl4_sh, "out_img", out_img);
-    dispatch3d(sl4_sh, res);
+    dispatch_field(sl4_sh, res);
   };
 
   /* 2. Single RK2 / MacCormack trace across all 4 scalar channels simultaneously. */
@@ -3234,6 +3859,8 @@ static bool advect_packed_scalars_gpu(Context &context,
       const float vsd[4] = {vel_scale.x, vel_scale.y, vel_scale.z, dt};
       GPU_shader_uniform_4fv(mc4_sh, "vel_scale_dt", vsd);
       GPU_shader_uniform_1f(mc4_sh, "dissipation", 1.0f);
+      static const bool skip_empty = std::getenv("GTE_PYRO3D_FULL_CORRECTOR") == nullptr;
+      GPU_shader_uniform_1i(mc4_sh, "skip_empty", int(vol.half_velocity && skip_empty));
       GPU_shader_uniform_1i(mc4_sh, "boundary_mode", boundary_mode);
       GPU_shader_uniform_1i(mc4_sh, "ground_voxels", ground_voxels);
       GPU_shader_uniform_1i(mc4_sh, "wall_mask", wall_mask);
@@ -3242,7 +3869,7 @@ static bool advect_packed_scalars_gpu(Context &context,
       bind_tex(mc4_sh, "phi_hat_tx", phi_hat->gpu_tex);
       bind_tex(mc4_sh, "velocity_tx", vel_tex);
       bind_img(mc4_sh, "out_img", packed_dst->gpu_tex);
-      dispatch3d(mc4_sh, res);
+      dispatch_field(mc4_sh, res);
       advected = true;
     }
   }
@@ -3270,7 +3897,7 @@ static bool advect_packed_scalars_gpu(Context &context,
   bind_img(unpack_sh, "f1_img", t_out->gpu_tex);
   bind_img(unpack_sh, "f2_img", fu_out->gpu_tex);
   bind_img(unpack_sh, "f3_img", fl_out->gpu_tex);
-  dispatch3d(unpack_sh, res);
+  dispatch_field(unpack_sh, res);
 
   if (vol.density) {
     vol.density = std::move(d_out);
@@ -3332,7 +3959,7 @@ static PyroField3DPtr advect_rgba_gpu(Context &context,
     bind_tex(sl_sh, "field_tx", in_tx);
     bind_tex(sl_sh, "velocity_tx", vel_tex);
     bind_img(sl_sh, "out_img", out_img);
-    dispatch3d(sl_sh, res);
+    dispatch_field(sl_sh, res);
   };
 
   if (maccormack && mc_sh != nullptr) {
@@ -3352,7 +3979,7 @@ static PyroField3DPtr advect_rgba_gpu(Context &context,
       bind_tex(mc_sh, "phi_hat_tx", phi_hat->gpu_tex);
       bind_tex(mc_sh, "velocity_tx", vel_tex);
       bind_img(mc_sh, "out_img", dst->gpu_tex);
-      dispatch3d(mc_sh, res);
+      dispatch_field(mc_sh, res);
       return std::move(dst);
     }
   }
@@ -3396,7 +4023,7 @@ static bool solve_multigrid_gpu(Context &context,
 
   MGPyramid3DGPU &mg = get_mg_pyramid(res);
   const int num_levels = mg.levels.size();
-  if (num_levels <= 0 || !mg.pcg_x || !mg.pcg_p || !mg.pcg_partial || !mg.pcg_scalars) {
+  if (num_levels <= 0 || !mg.pcg_partial || !mg.pcg_scalars) {
     return false;
   }
   const float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
@@ -3485,15 +4112,24 @@ static bool solve_multigrid_gpu(Context &context,
     GPU_shader_unbind();
     pyro_barrier();
   };
-  auto dispatch3d_ind = [&](gpu::Shader *sh, const int3 size, gpu::StorageBuf *ind_buf) {
-    if (ind_buf != nullptr) {
+  auto dispatch3d_ind = [&](gpu::Shader *sh, const int3 size, gpu::StorageBuf *ind_buf,
+                            const bool fine = false, const bool half = false, const int level = 0) {
+    const bool field = sh == rb_sh || sh == res_sh || sh == prol_sh || sh == rest_sh;
+    if (field) {
+      GPU_shader_uniform_1i(sh, "brick_level", level);
+    }
+    const bool sparse = field && dispatch_bricks(sh, fine, half, level);
+    if (!sparse && ind_buf != nullptr) {
       GPU_compute_dispatch_indirect(sh, ind_buf);
     }
-    else {
+    else if (!sparse) {
       GPU_compute_dispatch(sh,
                            uint((size.x + 7) / 8),
                            uint((size.y + 3) / 4),
                            uint((size.z + 3) / 4));
+    }
+    if (field) {
+      unbind_bricks(sparse);
     }
     GPU_texture_unbind_all();
     GPU_texture_image_unbind_all();
@@ -3617,6 +4253,41 @@ static bool solve_multigrid_gpu(Context &context,
     dispatch3d_ssbo(updp_sh, res, mg.pcg_scalars);
   };
 
+  /* Direct geometric multigrid keeps fine-grid divergence and gradient.
+   * Closed domains still need the null-space treatment in the PCG solver. */
+  const bool direct_mg = vcycles < 0 && !all_closed && num_levels > 1;
+  static const bool sparse_pressure = std::getenv("GTE_PYRO3D_BOX_PRESSURE") == nullptr;
+  const bool brick_mg = direct_mg && runtime_cache().bricks.active && sparse_pressure &&
+                        num_levels >= 3 && (res.x % 8 == 0 && res.y % 8 == 0 && res.z % 8 == 0);
+  if (brick_mg) {
+    GPU_texture_clear(mg.pcg_x ? mg.pcg_x : mg.levels[0].p_a, GPU_DATA_FLOAT, zero);
+    GPU_texture_clear(mg.levels[0].res, GPU_DATA_FLOAT, zero);
+    GPU_texture_clear(mg.levels[0].rhs, GPU_DATA_FLOAT, zero);
+    for (int level = 1; level <= 2; level++) {
+      GPU_texture_clear(mg.levels[level].p_a, GPU_DATA_FLOAT, zero);
+      GPU_texture_clear(mg.levels[level].res, GPU_DATA_FLOAT, zero);
+      GPU_texture_clear(mg.levels[level].rhs, GPU_DATA_FLOAT, zero);
+    }
+    pyro_barrier();
+  }
+  /* A direct V-cycle needs only its native fine-grid pressure. Allocate both
+   * extra PCG fields only when the Krylov solver actually runs. */
+  if (!direct_mg) {
+    if (!mg.pcg_x) {
+      mg.warm_valid = false;
+      mg.pcg_x = create_tex3d_internal(res, gpu::TextureFormat::SFLOAT_32, false, "pyro3d_pcg_x");
+    }
+    if (!mg.pcg_p) {
+      mg.pcg_p = create_tex3d_internal(res, gpu::TextureFormat::SFLOAT_32, false, "pyro3d_pcg_p");
+    }
+    if (!mg.pcg_x || !mg.pcg_p) {
+      return false;
+    }
+  }
+  static const bool cold = std::getenv("GTE_PYRO3D_COLD_MG") != nullptr;
+  static const bool filter_enabled = std::getenv("GTE_PYRO3D_POINT_TRANSFER") == nullptr;
+  const bool filter_transfer = direct_mg && filter_enabled;
+  const int direct_cycles = std::clamp(-vcycles, 1, 8);
   /* 1. Compute SPD RHS (target_div - div_v) at fine level 0 and zero initial PCG state. */
   {
     PerfScoped _p_div(&g_perf_stats.mg_div_ms);
@@ -3630,16 +4301,18 @@ static bool solve_multigrid_gpu(Context &context,
     bind_tex(div_sh, "velocity_tx", vel_in);
     bind_tex(div_sh, "div_tx", div_target);
     bind_img(div_sh, "rhs_img", mg.levels[0].rhs);
-    dispatch3d(div_sh, res);
+    dispatch_field(div_sh, res, brick_mg);
 
-    GPU_texture_clear(mg.pcg_p, GPU_DATA_FLOAT, zero);
-    GPU_storagebuf_clear_to_zero(mg.pcg_scalars);
-    pyro_barrier();
+    if (!direct_mg) {
+      GPU_texture_clear(mg.pcg_p, GPU_DATA_FLOAT, zero);
+      GPU_storagebuf_clear_to_zero(mg.pcg_scalars);
+      pyro_barrier();
+    }
   }
 
   const bool use_warm = mg.warm_valid && (mg.warm_origin == grid_origin) &&
                         (mg.warm_dir == stencil_dir) && !all_closed;
-  if (!use_warm) {
+  if (!direct_mg && !use_warm) {
     GPU_texture_clear(mg.pcg_x, GPU_DATA_FLOAT, zero);
     pyro_barrier();
   }
@@ -3735,7 +4408,7 @@ static bool solve_multigrid_gpu(Context &context,
 
   /* Pressure warm-start: reuse previous substep's mg.pcg_x and form initial residual
    * r_0 = b - A * x_0 so PCG converges in 2-4 iterations instead of 7-8. */
-  if (use_warm) {
+  if (!direct_mg && use_warm) {
     GPU_shader_bind(appa_sh);
     GPU_shader_uniform_1i(appa_sh, "boundary_mode", boundary_mode);
     GPU_shader_uniform_1i(appa_sh, "ground_voxels", ground_voxels);
@@ -3775,6 +4448,9 @@ static bool solve_multigrid_gpu(Context &context,
     }
   };
 
+  static const bool prune = std::getenv("GTE_PYRO3D_FULL_SWEEPS") == nullptr;
+  const bool red_only = direct_mg && prune;
+  bool red_solved = false;
   auto rbgs_sweep = [&](const int l,
                         const int sweeps,
                         const float omega,
@@ -3790,6 +4466,11 @@ static bool solve_multigrid_gpu(Context &context,
     for (int s = 0; s < sweeps; s++) {
       const int cur_p0 = (s == 0) ? p0 : (reverse ? 2 : 1);
       for (const int phase : {cur_p0, p1}) {
+        /* A reverse unit-weight sweep ends on red. Until black or the RHS
+         * changes, a repeated red update on the same fine grid is redundant. */
+        if (red_solved && l == 0 && !reverse && s == 0 && phase == 1) {
+          continue;
+        }
         GPU_shader_bind(rb_sh);
         GPU_shader_uniform_1f(rb_sh, "omega", omega);
         GPU_shader_uniform_1i(rb_sh, "rb_phase", phase);
@@ -3801,16 +4482,26 @@ static bool solve_multigrid_gpu(Context &context,
         bind_img(rb_sh, "pressure_img", lvl.p_a);
         dispatch3d_ind(rb_sh,
                        int3((lvl.size.x + 1) / 2, lvl.size.y, lvl.size.z),
-                       (use_ind && l == 0) ? mg.ind_rbgs : nullptr);
+                       (use_ind && l == 0) ? mg.ind_rbgs : nullptr, brick_mg, true, l);
       }
     }
   };
 
+  /* A sudden source impulse invalidates the previous pressure. Let the
+   * first projection during ignition start from zero. */
+  bool reuse_fine = direct_mg && !brick_mg && use_warm && !cold && frame_num > 4;
   auto vcycle_spd = [&](auto &self, const int l, const bool use_ind) -> void {
     MGLevel3DGPU &lvl = mg.levels[l];
     int gv_l = 0, bm_l = 0, wm_l = 0, obm_l = 0;
     level_bc(l, gv_l, bm_l, wm_l, obm_l);
 
+    if (brick_mg && l == 2) {
+      /* Continue solving on the restricted support instead of moving
+       * residuals into the unoccupied cells of a dense global grid. */
+      rbgs_sweep(l, 1, 1.0f, false, false, true);
+      rbgs_sweep(l, 5, 1.39f, false);
+      return;
+    }
     if (l >= num_levels - 1) {
       if (coarse_sh && lvl.size.x <= 8 && lvl.size.y <= 8 && lvl.size.z <= 8) {
         PerfScoped _p_rb(&g_perf_stats.mg_rbgs_ms, false);
@@ -3839,7 +4530,7 @@ static bool solve_multigrid_gpu(Context &context,
     }
 
     /* Zero-init pre-smooth skips GPU_texture_clear(lvl.p_a) and 7 reads/voxel on red sweep. */
-    rbgs_sweep(l, 1, 1.0f, false, use_ind, true);
+    rbgs_sweep(l, 1, 1.0f, false, use_ind, !(l == 0 && reuse_fine));
 
     /* Residual */
     {
@@ -3852,7 +4543,7 @@ static bool solve_multigrid_gpu(Context &context,
       bind_tex(res_sh, "pressure_tx", lvl.p_a);
       bind_tex(res_sh, "rhs_tx", lvl.rhs);
       bind_img(res_sh, "residual_img", lvl.res);
-      dispatch3d_ind(res_sh, lvl.size, (use_ind && l == 0) ? mg.ind_full : nullptr);
+      dispatch3d_ind(res_sh, lvl.size, (use_ind && l == 0) ? mg.ind_full : nullptr, brick_mg, false, l);
 
       /* Restrict -> level l + 1 (0.5 matches 4x4x4 P^T * A_f * P ~= 2 A_c) */
       MGLevel3DGPU &nxt = mg.levels[l + 1];
@@ -3863,9 +4554,10 @@ static bool solve_multigrid_gpu(Context &context,
       GPU_shader_uniform_1i(rest_sh, "wall_mask", wm_l);
       GPU_shader_uniform_1i(rest_sh, "open_buf_mask", obm_l);
       GPU_shader_uniform_1i(rest_sh, "coarse_gv", level_gv[l + 1]);
+      GPU_shader_uniform_1i(rest_sh, "filter_transfer", int(filter_transfer));
       bind_tex(rest_sh, "fine_tx", lvl.res);
       bind_img(rest_sh, "coarse_img", nxt.rhs);
-      dispatch3d(rest_sh, nxt.size);
+      dispatch3d_ind(rest_sh, nxt.size, nullptr, brick_mg, false, l + 1);
     }
 
     self(self, l + 1, false);
@@ -3881,9 +4573,17 @@ static bool solve_multigrid_gpu(Context &context,
       GPU_shader_uniform_1i(prol_sh, "wall_mask", wm_l);
       GPU_shader_uniform_1i(prol_sh, "open_buf_mask", obm_l);
       GPU_shader_uniform_1i(prol_sh, "coarse_gv", level_gv[l + 1]);
+      GPU_shader_uniform_1i(prol_sh, "filter_transfer", int(filter_transfer));
+      GPU_shader_uniform_1i(prol_sh, "red_only", int(red_only));
       bind_tex(prol_sh, "coarse_tx", nxt.p_a);
       bind_img(prol_sh, "out_fine_img", lvl.p_a);
-      dispatch3d_ind(prol_sh, lvl.size, (use_ind && l == 0) ? mg.ind_full : nullptr);
+      /* The post-smoother overwrites black from red without reading old black.
+       * The seven-point stencil has no same-colour dependencies. */
+      int3 launch = lvl.size;
+      if (red_only) {
+        launch.x = (launch.x + 1) / 2;
+      }
+      dispatch3d_ind(prol_sh, launch, (use_ind && l == 0) ? mg.ind_full : nullptr, brick_mg, red_only, l);
     }
 
     rbgs_sweep(l, 1, 1.0f, true, use_ind);
@@ -3891,7 +4591,30 @@ static bool solve_multigrid_gpu(Context &context,
 
   /* 3. Zero-stall GPU MG-PCG with device-side residual early-stop via indirect dispatch. */
   const int64_t tdr_vox = int64_t(res.x) * res.y * res.z;
-  const int pcg_iters = std::clamp(vcycles, 1, 16);
+  const int pcg_iters = direct_mg ? 0 : std::clamp(vcycles < 0 ? direct_cycles * 3 + 2 : vcycles, 1, 16);
+  if (direct_mg) {
+    /* Reuse pressure only on matching grids. Coarse corrections always start at zero. */
+    if (mg.pcg_x) {
+      std::swap(mg.pcg_x, mg.levels[0].p_a);
+    }
+    for (int cycle = 0; cycle < direct_cycles; cycle++) {
+      vcycle_spd(vcycle_spd, 0, false);
+      reuse_fine = true;
+      red_solved = red_only;
+    }
+    /* Finish with a fine-grid red/black relaxation to reduce local residuals. */
+    static const bool relax = std::getenv("GTE_PYRO3D_SKIP_RELAX") == nullptr;
+    if (brick_mg) {
+      red_solved = false;
+      rbgs_sweep(0, 1, 1.16f, false);
+    }
+    else if (relax) {
+      rbgs_sweep(0, 1, 1.13f, false);
+    }
+    if (mg.pcg_x) {
+      std::swap(mg.pcg_x, mg.levels[0].p_a);
+    }
+  }
   for (int iter = 0; iter < pcg_iters; iter++) {
     const bool use_ind_v = (iter >= 2);
     const bool use_ind_step = (iter >= 1);
@@ -3960,16 +4683,34 @@ static bool solve_multigrid_gpu(Context &context,
   mg.warm_origin = grid_origin;
   mg.warm_dir = stencil_dir;
 
+  gpu::Texture *pressure = mg.pcg_x ? mg.pcg_x : mg.levels[0].p_a;
   DivStats stats_pcg;
   double max_p = 0.0;
   int nan_p = 0;
   if (should_log) {
     GPU_finish();
     const size_t total = size_t(res.x) * size_t(res.y) * size_t(res.z);
+    if (direct_mg) {
+      GPU_shader_bind(appa_sh);
+      GPU_shader_uniform_1i(appa_sh, "boundary_mode", boundary_mode);
+      GPU_shader_uniform_1i(appa_sh, "ground_voxels", ground_voxels);
+      GPU_shader_uniform_1i(appa_sh, "wall_mask", wall_mask);
+      GPU_shader_uniform_1i(appa_sh, "open_buf_mask", open_buf_mask0);
+      bind_tex(appa_sh, "p_tx", pressure);
+      bind_img(appa_sh, "ap_img", mg.levels[0].res);
+      dispatch3d(appa_sh, res);
+    }
     Vector<float> r_after(total, 0.0f);
     Vector<float> p_vals(total, 0.0f);
     GPU_texture_read(mg.levels[0].rhs, GPU_DATA_FLOAT, 0, r_after.data());
-    GPU_texture_read(mg.pcg_x, GPU_DATA_FLOAT, 0, p_vals.data());
+    GPU_texture_read(pressure, GPU_DATA_FLOAT, 0, p_vals.data());
+    if (direct_mg) {
+      GPU_texture_read(mg.levels[0].res, GPU_DATA_FLOAT, 0, p_vals.data());
+      for (size_t i = 0; i < total; i++) {
+        r_after[i] -= p_vals[i];
+      }
+      GPU_texture_read(pressure, GPU_DATA_FLOAT, 0, p_vals.data());
+    }
     stats_pcg = eval_scalar_stats(r_after);
     for (size_t i = 0; i < total; i++) {
       if (!std::isfinite(p_vals[i])) {
@@ -3990,9 +4731,12 @@ static bool solve_multigrid_gpu(Context &context,
     GPU_shader_uniform_1i(grad_sh, "stencil_dir", stencil_dir);
     GPU_shader_uniform_1i(grad_sh, "wall_mask", wall_mask);
     bind_tex(grad_sh, "velocity_tx", vel_in);
-    bind_tex(grad_sh, "pressure_tx", mg.pcg_x);
+    bind_tex(grad_sh, "pressure_tx", pressure);
     bind_img(grad_sh, "velocity_img", vel_out);
-    dispatch3d(grad_sh, res);
+    gpu::StorageBuf *flags = brick_mg ? runtime_cache().bricks.flags : get_bounds_ssbo(0);
+    GPU_storagebuf_bind(flags, GPU_shader_get_ssbo_binding(grad_sh, "active_flags"));
+    dispatch_field(grad_sh, res, brick_mg);
+    GPU_storagebuf_unbind(flags);
   }
 
   if (should_log) {
@@ -4007,7 +4751,7 @@ static bool solve_multigrid_gpu(Context &context,
     bind_tex(div_sh, "velocity_tx", vel_out);
     bind_tex(div_sh, "div_tx", div_target);
     bind_img(div_sh, "rhs_img", mg.levels[0].rhs);
-    dispatch3d(div_sh, res);
+    dispatch_field(div_sh, res, brick_mg);
     GPU_finish();
 
     const size_t total = size_t(res.x) * size_t(res.y) * size_t(res.z);
@@ -4051,7 +4795,7 @@ static bool solve_multigrid_gpu(Context &context,
         res.y,
         res.z,
         stencil_dir,
-        pcg_iters,
+        direct_mg ? direct_cycles : pcg_iters,
         stats_before.mean_all,
         stats_before.max_all,
         stats_before.l2_all,
@@ -4980,8 +5724,10 @@ PyroVolumeDataPtr advect_3d(Context &context,
                             const float dt,
                             const float dissipation)
 {
+  if (in_vol.brick_frame) { return queue_op(in_vol, {brickfx::ADVECT, {float(target_field),float(maccormack),float(boundary_mode),dt,dissipation}}); }
   const int3 res = in_vol.res;
   VolMut out = clone_vol_mut(in_vol);
+  out->lighting_brick_id = 0;
   if (in_vol.is_empty() || dt <= 0.0f || (!in_vol.velocity && !use_shared_sparse_pyro())) {
     return std::move(out);
   }
@@ -5027,7 +5773,7 @@ PyroVolumeDataPtr advect_3d(Context &context,
   const int gv = in_vol.local_ground_voxels();
   const int wmask = in_vol.wall_mask();
   const float diss_mult = std::exp(-std::max(dissipation, 0.0f) * dt);
-  const gpu::TextureFormat vel_fmt = vel_fmt_for_grid(res);
+  const gpu::TextureFormat vel_fmt = vel_fmt_for_grid(res, in_vol.half_velocity);
 
   if (context.use_gpu()) {
     gpu::Texture *vel_tex = tex_or_zero(in_vol.velocity, res, vel_fmt);
@@ -5312,6 +6058,30 @@ PyroVolumeDataPtr step_solver_3d(Context &context,
   const int nsub = std::clamp(substeps, 1, 8);
   const float sub_dt = std::max(dt, 0.0f) / float(nsub);
 
+  if (cur->brick_frame) {
+    const BrickFrame &src = *in_vol.brick_frame;
+    brickfx::Step step{in_vol.virtual_res, context.get_frame_number(),
+      ground_collision ? int(ground_height*in_vol.virtual_res) : 0,
+      boundary_mode, nsub, std::clamp(std::abs(mg_vcycles),1,8), int(advect), int(project),
+      int(maccormack && !std::getenv("GTE_PYRO3D_LOW_ORDER")), sub_dt, vorticity,
+      vel_diss, field_diss, temp_cool};
+    void *solved = src.api->solve(src.state.get(), &step, src.commands.data(), int(src.commands.size()));
+    if (solved) {
+      cur->brick_frame = std::make_shared<BrickFrame>();
+      cur->brick_frame->api = src.api;
+#ifdef GTE_PYRO_VK
+      cur->brick_frame->cache = src.cache;
+#endif
+      cur->brick_frame->state = std::shared_ptr<void>(solved, src.api->release);
+    }
+    else {
+      std::fprintf(stderr, "[Pyro pool] step failed at %d, retaining prior frame\\n", step.frame);
+      cur->brick_frame = std::make_shared<BrickFrame>(src);
+      cur->brick_frame->commands.clear();
+    }
+    cur->in_sim_zone = false;
+    return std::move(cur);
+  }
   if (sub_dt <= 1e-6f || cur->is_empty()) {
     cur->divergence.reset();
     if (use_shared_sparse_pyro() && cur->sparse_display_dirty && cur->sparse_session_key != 0ULL) {
@@ -5335,7 +6105,7 @@ PyroVolumeDataPtr step_solver_3d(Context &context,
     gp.do_project = project;
     gp.use_maccormack = maccormack;
     gp.vorticity = vorticity;
-    gp.proj_iters = std::max(mg_vcycles, 1);
+    gp.proj_iters = std::max(std::abs(mg_vcycles), 1);
     gp.vel_dissipation = vel_diss;
     gp.field_dissipation = field_diss;
     gp.temp_cooling = temp_cool;
@@ -5359,6 +6129,20 @@ PyroVolumeDataPtr step_solver_3d(Context &context,
     }
   }
 
+  struct BrickScope {
+    PyroBrickDispatch *b;
+    ~BrickScope()
+    {
+      if (b) {
+        b->collect = b->ready = b->active = false;
+      }
+    }
+  } scope{context.use_gpu() ? &runtime_cache().bricks : nullptr};
+  if (scope.b) {
+    static const bool blocks = std::getenv("GTE_PYRO3D_DENSE") == nullptr;
+    scope.b->ready = scope.b->active = false;
+    scope.b->collect = blocks && mg_vcycles < 0 && cur->virtual_res >= 128;
+  }
   /* Dynamically fit sparse tight-AABB active bounds + CFL padding before solving. */
   {
     PerfScoped _p_ab(&g_perf_stats.adapt_bounds_ms, context.use_gpu());
@@ -5374,6 +6158,7 @@ PyroVolumeDataPtr step_solver_3d(Context &context,
   const int gv = cur->local_ground_voxels();
   const int wmask = cur->wall_mask();
   const float inv_v = 1.0f / float(std::max(vres, 1));
+  cur->half_velocity = mg_vcycles < 0;
   g_perf_stats.sim_res = res;
   g_perf_stats.sim_vres = vres;
 
@@ -5395,15 +6180,16 @@ PyroVolumeDataPtr step_solver_3d(Context &context,
 
   if (context.use_gpu()) {
     const int64_t total_vox = int64_t(res.x) * res.y * res.z;
-    const gpu::TextureFormat vel_fmt = vel_fmt_for_grid(res);
-    if (total_vox >= 18000000LL) {
+    const gpu::TextureFormat vel_fmt = vel_fmt_for_grid(res, cur->half_velocity);
+    const bool keep_scratch = plan_working_set(res, cur->half_velocity);
+    if (!keep_scratch && total_vox >= 18000000LL) {
       drop_light_scratches();
       drain_idle_tex3d_pool();
     }
-    /* Velocity MacCormack preserves tight Kelvin-Helmholtz curls when CFL <= ~5 (nsub >= 2);
-     * at 1 substep (high CFL) or >= 18M grids, RK2 velocity avoids dispersion ripples and WDDM
-     * VRAM spilling on 6 GB GPUs. */
-    const bool vel_mc = maccormack && (nsub >= 2) && (total_vox < 18000000LL);
+    build_bricks(context, res, cur->grid_origin, dt * float(vres));
+    static const bool high_order = std::getenv("GTE_PYRO3D_LOW_ORDER") == nullptr;
+    const bool vel_mc = maccormack && ((mg_vcycles < 0 && high_order) ||
+                                       (nsub >= 2 && total_vox < 18000000LL));
     gpu::Shader *curl_sh = context.get_shader("compositor_pyro3d_vorticity_curl");
     gpu::Shader *conf_sh = get_vel_shader(context, "compositor_pyro3d_vorticity_confine", vel_fmt);
     gpu::Shader *cool_sh = context.get_shader("compositor_pyro3d_cool");
@@ -5539,7 +6325,7 @@ PyroVolumeDataPtr step_solver_3d(Context &context,
                    "velocity_tx",
                    tex_or_zero(cur->velocity, res, vel_fmt));
           bind_img(curl_sh, "curl_img", curl_f->gpu_tex);
-          dispatch3d(curl_sh, res);
+          dispatch_field(curl_sh, res);
 
           FieldMut v_conf(new_gpu_field_raw(res, vel_fmt, false));
           if (v_conf->gpu_tex) {
@@ -5552,7 +6338,7 @@ PyroVolumeDataPtr step_solver_3d(Context &context,
                      tex_or_zero(cur->velocity, res, vel_fmt));
             bind_tex(conf_sh, "curl_tx", curl_f->gpu_tex);
             bind_img(conf_sh, "velocity_img", v_conf->gpu_tex);
-            dispatch3d(conf_sh, res);
+            dispatch_field(conf_sh, res);
             curl_f = FieldMut();
             cur->velocity = std::move(v_conf);
           }
@@ -5566,7 +6352,7 @@ PyroVolumeDataPtr step_solver_3d(Context &context,
       if (project) {
         PerfScoped _p_mg(&g_perf_stats.mg_pcg_ms);
         FieldMut v_proj(new_gpu_field_raw(res, vel_fmt, false));
-        const int pcg_iters_1 = std::clamp(mg_vcycles * 3 + 2, 4, 12);
+        const int pcg_iters_1 = mg_vcycles < 0 ? mg_vcycles : std::clamp(mg_vcycles * 3 + 2, 4, 12);
         if (v_proj->gpu_tex && div_tex &&
             solve_multigrid_gpu(context,
                                 res,
@@ -5600,7 +6386,7 @@ PyroVolumeDataPtr step_solver_3d(Context &context,
 
         {
           PerfScoped _p_sc(&g_perf_stats.advect_scalars_ms);
-          const bool packed_ok = (total_vox <= 18000000LL) &&
+          const bool packed_ok = (keep_scratch || total_vox <= 18000000LL) &&
                                  advect_packed_scalars_gpu(context,
                                                            res,
                                                            vres,
@@ -5720,7 +6506,7 @@ PyroVolumeDataPtr step_solver_3d(Context &context,
 
         if (do_final_proj && project) {
           FieldMut v_proj2(new_gpu_field_raw(res, vel_fmt, false));
-          const int pcg_iters_2 = std::clamp(mg_vcycles * 3 + 1, 7, 9);
+          const int pcg_iters_2 = std::clamp(std::abs(mg_vcycles) * 3 + 1, 7, 9);
           if (v_proj2->gpu_tex && div_tex &&
               solve_multigrid_gpu(context,
                                   res,
@@ -5758,7 +6544,7 @@ PyroVolumeDataPtr step_solver_3d(Context &context,
           GPU_shader_uniform_1i(curl_sh, "wall_mask", wmask);
           bind_tex(curl_sh, "velocity_tx", tex_or_zero(cur->velocity, res, vel_fmt));
           bind_img(curl_sh, "curl_img", curl_dump->gpu_tex);
-          dispatch3d(curl_sh, res);
+          dispatch_field(curl_sh, res);
           GPU_finish();
 
           const size_t total = size_t(res.x) * size_t(res.y) * size_t(res.z);
@@ -5803,6 +6589,8 @@ PyroVolumeDataPtr step_solver_3d(Context &context,
     cur->divergence.reset();
     cur->pending_combustion = {};
     cur->in_sim_zone = false;
+    const PyroBrickDispatch &completed = runtime_cache().bricks;
+    cur->lighting_brick_id = completed.active ? completed.lighting_id : 0;
     return std::move(cur);
   }
 
@@ -5834,7 +6622,7 @@ PyroVolumeDataPtr step_solver_3d(Context &context,
     if (project && cur->velocity) {
       const Span<float> v_in = cur->velocity->ensure_cpu();
       const Span<float> div_in = step_div ? step_div->ensure_cpu() : Span<float>();
-      const int pcg_iters_1 = std::clamp(mg_vcycles * 3 + 1, 7, 9);
+      const int pcg_iters_1 = std::clamp(std::abs(mg_vcycles) * 3 + 1, 7, 9);
       FieldMut v_p(new_cpu_field_raw(res, 4, false));
       solve_project_cpu(res,
                         vres,
@@ -6016,6 +6804,22 @@ void render_light_3d(Context &context,
   const float tan_half_fov = std::tan(
       math::clamp(cam_fov_deg, 5.0f, 150.0f) * 0.5f * (float(M_PI) / 180.0f));
   const float aspect = float(domain.data_size.x) / float(std::max(domain.data_size.y, 1));
+  if (in_vol.brick_frame) {
+    brickfx::Camera cam{};
+    for (int k=0;k<3;k++) {
+      cam.pos[k]=cam_pos[k]; cam.forward[k]=cam_fwd[k]; cam.right[k]=cam_right[k];
+      cam.up[k]=cam_up[k]; cam.sun[k]=ldir[k];
+    }
+    cam.light[0]=light_col.r*light_int; cam.light[1]=light_col.g*light_int; cam.light[2]=light_col.b*light_int;
+    cam.ambient[0]=amb_col.r*amb_int; cam.ambient[1]=amb_col.g*amb_int; cam.ambient[2]=amb_col.b*amb_int;
+    cam.smoke[0]=smoke_col.r; cam.smoke[1]=smoke_col.g; cam.smoke[2]=smoke_col.b;
+    cam.fov=tan_half_fov; cam.shadow=shadow_dens; cam.density=density_scale;
+    cam.fire=flame_int; cam.temp=temp_scale; cam.scatter=scatter_glow; cam.radius=scatter_radius;
+    cam.ao=ao_strength; cam.steps=float(steps); cam.legacy=int(legacy_light_coupled_emission);
+    draw_pool(in_vol,domain,cam,out_col,out_a,out_emission);
+    return;
+  }
+
 
   if (context.use_gpu()) {
     const uint64_t lhash_0 = get_default_hash(ldir.x, ldir.y, ldir.z, light_col.r, light_col.g, light_col.b);
@@ -6047,7 +6851,9 @@ void render_light_3d(Context &context,
       return;
     }
 
-    if (int64_t(res.x) * res.y * res.z >= 18000000LL) {
+    if (int64_t(res.x) * res.y * res.z >= 18000000LL &&
+        !(rc_lc.keep_scratch && rc_lc.pool_res == res))
+    {
       drop_mg_pyramids();
       drain_idle_tex3d_pool();
     }
@@ -6058,8 +6864,36 @@ void render_light_3d(Context &context,
     gpu::Shader *ray_sh = context.get_shader("compositor_pyro3d_raymarch");
     if (prep_sh && scat_sh && shad_sh && brick_sh && ray_sh) {
       LightScratch3DGPU &ls = get_light_scratch(res);
-      if (ls.scatter_src && ls.scatter_a && ls.scatter_b && ls.shadow && ls.brick_max) {
+      if (ls.scatter_src && ls.scatter_a && ls.shadow && ls.brick_max) {
         PerfScoped _p_light(&g_perf_stats.pyro_light_ms, false);
+        PyroBrickDispatch &b = runtime_cache().bricks;
+        const bool listed = in_vol.lighting_brick_id != 0 &&
+                            in_vol.lighting_brick_id == b.lighting_id &&
+                            ls.half_res * 2 == res;
+        auto light_dispatch = [&](gpu::Shader *sh, const int3 size) {
+          const bool use = listed && size == ls.half_res;
+          gpu::StorageBuf *list = use ? b.list : b.dense_buffer();
+          GPU_storagebuf_bind(list, GPU_shader_get_ssbo_binding(sh, "pyro_blocks"));
+          if (use) {
+            GPU_compute_dispatch_indirect(sh, b.small);
+          }
+          else {
+            GPU_compute_dispatch(sh, uint((size.x + 7) / 8), uint((size.y + 3) / 4), uint((size.z + 3) / 4));
+          }
+          GPU_storagebuf_unbind(list);
+          GPU_texture_unbind_all();
+          GPU_texture_image_unbind_all();
+          GPU_shader_unbind();
+          pyro_barrier();
+        };
+        if (listed) {
+          const float blank[4] = {};
+          GPU_texture_clear(ls.scatter_src, GPU_DATA_FLOAT, blank);
+          if (ls.shadow_res == ls.half_res) {
+            GPU_texture_clear(ls.shadow, GPU_DATA_FLOAT, blank);
+          }
+          pyro_barrier();
+        }
         gpu::Texture *d_tex = tex_or_zero(in_vol.density, res, gpu::TextureFormat::SFLOAT_16);
         gpu::Texture *t_tex = tex_or_zero(in_vol.temperature, res, gpu::TextureFormat::SFLOAT_16);
         gpu::Texture *fl_tex = tex_or_zero(in_vol.flame, res, gpu::TextureFormat::SFLOAT_16);
@@ -6086,7 +6920,7 @@ void render_light_3d(Context &context,
           bind_tex(prep_sh, "temperature_tx", t_tex);
           bind_tex(prep_sh, "flame_tx", fl_tex);
           bind_img(prep_sh, "scatter_src_img", ls.scatter_src);
-          dispatch3d(prep_sh, ls.half_res);
+          light_dispatch(prep_sh, ls.half_res);
         }
 
         /* Pass 2: Half-res 3D Eddington Red-Black Gauss-Seidel scatter diffusion. */
@@ -6104,11 +6938,9 @@ void render_light_3d(Context &context,
                 GPU_shader_uniform_1f(scat_sh, "omega", 1.0f);
                 GPU_shader_uniform_1i(scat_sh, "rb_phase", phase);
                 GPU_shader_uniform_1f(scat_sh, "virtual_res_half", vres_half);
-                bind_tex(scat_sh, "scatter_tx", ls.scatter_a);
                 bind_tex(scat_sh, "src_tx", ls.scatter_src);
-                bind_img(scat_sh, "scatter_img", ls.scatter_b);
-                dispatch3d(scat_sh, ls.half_res);
-                std::swap(ls.scatter_a, ls.scatter_b);
+                bind_img(scat_sh, "scatter_img", ls.scatter_a);
+                light_dispatch(scat_sh, ls.half_res);
               }
             }
           }
@@ -6137,7 +6969,7 @@ void render_light_3d(Context &context,
           GPU_shader_uniform_4fv(shad_sh, "bounds_size_ao", bsa);
           bind_tex(shad_sh, "density_tx", d_tex);
           bind_img(shad_sh, "light_shadow_img", ls.shadow);
-          dispatch3d(shad_sh, ls.shadow_res);
+          light_dispatch(shad_sh, ls.shadow_res);
         }
 
         /* Pass 4: Tight-AABB 3D Perspective Volumetric Raymarch (crisp hardware trilinear). */
@@ -6168,7 +7000,9 @@ void render_light_3d(Context &context,
           const float c3[4] = {cam_up.x, cam_up.y, cam_up.z, inv_vres};
           const float op[4] = {density_scale, flame_int, temp_scale, scatter_glow};
           const float sm[4] = {smoke_col.r, smoke_col.g, smoke_col.b, ao_strength};
-          int ray_diag = 0;
+          /* Fast multigrid volumes use voxel-bounded integration and hardware
+           * filtered light fields, with no reduction of the output size. */
+          int ray_diag = in_vol.half_velocity ? 9 : 0;
           if (const char *diag_env = std::getenv("GTE_PYRO3D_RAY_DIAG")) {
             ray_diag = std::atoi(diag_env);
           }
@@ -6370,6 +7204,12 @@ void render_preview_slice_3d(Context &context,
                              Result *out_t,
                              Result *out_fl)
 {
+  if (in_vol.brick_frame) {
+    brickfx::Camera cam{};
+    cam.slice=1; cam.z=slice_z;
+    draw_pool(in_vol,domain,cam,out_d,out_t,out_fl);
+    return;
+  }
   if (in_vol.sparse_display_dirty && in_vol.sparse_session_key != 0ULL) {
     if (PyroVolumeDataPtr mat = materialize_sparse_display_vol(context, in_vol)) {
       render_preview_slice_3d(context, domain, *mat, slice_z, out_d, out_t, out_fl);
@@ -6591,6 +7431,141 @@ void perf_end_cook(const int frame)
       g_perf_stats.frame_sync_ms);
   std::fflush(stderr);
   g_perf_stats.active = false;
+}
+
+PyroVolumeDataPtr import_sparse_bricks_3d(const uint64_t snapshot_id,
+                                          const float4x4 &ob_to_world,
+                                          const bool convert_z_up,
+                                          const int max_res,
+                                          const float padding,
+                                          const float dens_scale,
+                                          const float temp_scale,
+                                          const float flame_scale,
+                                          float3 &r_bmin,
+                                          float3 &r_bmax,
+                                          float &r_voxel)
+{
+  const brickfx::Api *api = brick_backend();
+  if (!api || !api->ingest || snapshot_id == 0) {
+    return nullptr;
+  }
+  struct Ctx {
+    const brickfx::Api *api;
+    float4x4 ob_to_world;
+    float4x4 world_to_ob;
+    bool convert_z_up;
+    int max_res;
+    float padding;
+    float dens_scale, temp_scale, flame_scale;
+    float3 bmin, bmax;
+    float voxel;
+    PyroVolumeDataPtr out;
+  };
+  Ctx ctx{api,
+          ob_to_world,
+          math::invert(ob_to_world),
+          convert_z_up,
+          max_res,
+          padding,
+          dens_scale,
+          temp_scale,
+          flame_scale,
+          float3(0.0f),
+          float3(0.0f),
+          1.0f / 96.0f,
+          nullptr};
+  auto consume = [](const geometry::PyroBrickView &v, void *user) -> bool {
+    Ctx &c = *static_cast<Ctx *>(user);
+    if (v.count <= 0 || v.dx <= 0.0f || v.bounds[0] > v.bounds[3] ||
+        v.bounds[1] > v.bounds[4] || v.bounds[2] > v.bounds[5])
+    {
+      return false;
+    }
+    const float sx = math::length(
+        float3(c.ob_to_world[0][0], c.ob_to_world[0][1], c.ob_to_world[0][2]));
+    const float min_vdb_dx = v.dx * std::max(sx, 1e-4f);
+    float3 wmin(1.0e30f), wmax(-1.0e30f);
+    const float3 p0(v.origin[0] + v.bounds[0] * v.dx,
+                    v.origin[1] + v.bounds[1] * v.dx,
+                    v.origin[2] + v.bounds[2] * v.dx);
+    const float3 p1(v.origin[0] + (v.bounds[3] + 1) * v.dx,
+                    v.origin[1] + (v.bounds[4] + 1) * v.dx,
+                    v.origin[2] + (v.bounds[5] + 1) * v.dx);
+    for (int cz = 0; cz < 2; ++cz) {
+      for (int cy = 0; cy < 2; ++cy) {
+        for (int cx = 0; cx < 2; ++cx) {
+          const float3 pl(cx ? p1.x : p0.x, cy ? p1.y : p0.y, cz ? p1.z : p0.z);
+          const float3 pw = math::transform_point(c.ob_to_world, pl);
+          wmin = math::min(wmin, pw);
+          wmax = math::max(wmax, pw);
+        }
+      }
+    }
+    c.bmin = wmin;
+    c.bmax = wmax;
+    const float3 gmin = c.convert_z_up ? float3(wmin.x, wmin.z, -wmax.y) : wmin;
+    const float3 gmax = c.convert_z_up ? float3(wmax.x, wmax.z, -wmin.y) : wmax;
+    const float3 gcent = 0.5f * (gmin + gmax);
+    const float3 gspan = math::max(gmax - gmin, float3(min_vdb_dx));
+    const float max_span = std::max({gspan.x, gspan.y, gspan.z, 1.0e-4f});
+    const float scale_to_gte = (1.0f - 2.0f * c.padding) / max_span;
+    const float norm_dx = std::max(min_vdb_dx * scale_to_gte, 1.0f / float(c.max_res));
+    const int vres = std::clamp(int(std::round(1.0f / norm_dx)), 16, c.max_res);
+    c.voxel = 1.0f / float(vres);
+
+    brickfx::Ingest ing{};
+    ing.resolution = vres;
+    ing.count = v.count;
+    ing.convert_z_up = c.convert_z_up ? 1 : 0;
+    std::copy_n(v.bounds, 6, ing.bounds);
+    std::copy_n(v.origin, 3, ing.origin);
+    ing.dx = v.dx;
+    ing.scale_to_gte = scale_to_gte;
+    ing.gcent[0] = gcent.x;
+    ing.gcent[1] = gcent.y;
+    ing.gcent[2] = gcent.z;
+    ing.dens_scale = c.dens_scale;
+    ing.temp_scale = c.temp_scale;
+    ing.flame_scale = c.flame_scale;
+    std::memcpy(ing.ob_to_world, c.ob_to_world.ptr(), 16 * sizeof(float));
+    std::memcpy(ing.world_to_ob, c.world_to_ob.ptr(), 16 * sizeof(float));
+    ing.coords = v.coords;
+    ing.density = v.density;
+    ing.temperature = v.temperature;
+    ing.flame = v.flame;
+    ing.vx = v.vx;
+    ing.vy = v.vy;
+    ing.vz = v.vz;
+
+    void *handle = c.api->ingest(&ing);
+    if (!handle) {
+      return false;
+    }
+    const float3 nmin = float3(0.5f) + (gmin - gcent) * scale_to_gte;
+    const float3 nmax = float3(0.5f) + (gmax - gcent) * scale_to_gte;
+    const int3 go(std::clamp(int(std::floor(nmin.x * vres)) - 1, 0, vres - 1),
+                  std::clamp(int(std::floor(nmin.y * vres)) - 1, 0, vres - 1),
+                  std::clamp(int(std::floor(nmin.z * vres)) - 1, 0, vres - 1));
+    const int3 ge(std::clamp(int(std::ceil(nmax.x * vres)) + 1, go.x + 1, vres),
+                  std::clamp(int(std::ceil(nmax.y * vres)) + 1, go.y + 1, vres),
+                  std::clamp(int(std::ceil(nmax.z * vres)) + 1, go.z + 1, vres));
+    const int3 res = math::max(ge - go, int3(1));
+    auto *vol = new PyroVolumeData(vres, go, res);
+    vol->ground_collision = false;
+    vol->boundary_mode = 0;
+    vol->brick_frame = std::make_shared<BrickFrame>();
+    vol->brick_frame->api = c.api;
+    vol->brick_frame->state = std::shared_ptr<void>(handle, c.api->release);
+    c.out = PyroVolumeDataPtr(vol);
+    return true;
+  };
+  if (geometry::pyro_visit_bricks(snapshot_id, nullptr, consume, &ctx) && ctx.out) {
+    r_bmin = ctx.bmin;
+    r_bmax = ctx.bmax;
+    r_voxel = ctx.voxel;
+    return ctx.out;
+  }
+  return nullptr;
 }
 
 }  // namespace blender::nodes::pyro3d

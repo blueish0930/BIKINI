@@ -326,6 +326,12 @@ bool pyro_cuda_snapshot_export_sparse(uint64_t snapshot_id,
                                       bool export_div_pressure,
                                       const PyroCudaHostOutBuffers &host_out);
 
+bool pyro_cuda_snapshot_copy_to_vk_buffer(uint64_t snapshot_id,
+                                          PyroCudaSnapshotField field,
+                                          int64_t win32_handle,
+                                          size_t alloc_size,
+                                          size_t byte_size);
+
 /* GTE micro-ops & session stepping (zero roundtrip across micro-ops in SimZone). */
 enum class PyroCudaGteOp : int {
   EnsureInit = 0,

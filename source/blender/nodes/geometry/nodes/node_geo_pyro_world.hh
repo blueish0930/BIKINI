@@ -35,6 +35,7 @@ inline constexpr StringRefNull prefix_collider = "pyro_collider_";
 inline constexpr StringRefNull key_state = "PyroState";
 inline constexpr StringRefNull key_volume = "Volume";
 inline constexpr StringRefNull key_previous_colliders = "PyroPreviousColliders";
+inline constexpr StringRefNull key_carried_world = "PyroCarriedWorld";
 
 inline std::string make_unique_pyro_key(const StringRef prefix, const GeoNodeExecParams &params)
 {
@@ -141,6 +142,32 @@ struct PyroSourceData {
   float seed = 0.0f;
   float falloff = 0.35f;
   float shell_thickness = 0.0f;
+
+  /* Burst emitter fields (used when shape == 3). */
+  int burst_preset = 0; /* 0 = Ground Blast, 1 = Column, 2 = Ground Burst, 3 = Airburst */
+  float3 burst_origin = float3(0.0f, 0.0f, 0.3f);
+  int burst_start_frame = 1;
+  int burst_duration = 6;
+  int burst_seed = 23;
+  int burst_fragments = 12;
+  float burst_scale = 0.78f;
+  float burst_tilt = 14.0f;
+  float burst_spread = 0.81f;
+  float burst_impulse = 0.88f;
+  float burst_smoke = 1.07f;
+  float burst_fire = 0.70f;
+  float burst_breakup = 1.32f;
+  float burst_afterburn = 1.0f;
+  int burst_centers = 3;
+  int burst_stagger = 2;
+  float burst_center_spread = 0.04f;
+  int burst_trail_count = 11;
+  int burst_trail_life = 9;
+  float burst_trail_smoke = 0.42f;
+  float burst_flame_life = 1.78f;
+  float burst_burn_expansion = 0.70f;
+  float burst_shredding = 5.0f;
+  float burst_micro_detail = 1.14f;
 };
 
 struct PyroCombustionData {
@@ -161,6 +188,9 @@ struct PyroCombustionData {
 
 struct PyroColliderData {
   std::string collider_key;
+  std::string source_object_name;
+  bool source_transform_relative = true;
+  bool from_carried_world = false;
   bool enable = true;
   GeometrySet geometry;
   GeometrySet previous_geometry;
@@ -252,6 +282,30 @@ inline void parse_bundle_recursive(const Bundle &b, PyroWorldExtracted &ext)
       src.seed = bundle_read_val<float>(b, "Seed", 0.0f);
       src.falloff = std::clamp(bundle_read_val<float>(b, "Falloff", 0.35f), 0.01f, 0.99f);
       src.shell_thickness = std::max(bundle_read_val<float>(b, "Shell Thickness", 0.0f), 0.0f);
+      src.burst_preset = std::clamp(bundle_read_val<int>(b, "Burst Preset", 0), 0, 3);
+      src.burst_origin = bundle_read_val<float3>(b, "Burst Origin", float3(0.0f, 0.0f, 0.3f));
+      src.burst_start_frame = bundle_read_val<int>(b, "Burst Start Frame", 1);
+      src.burst_duration = std::clamp(bundle_read_val<int>(b, "Burst Duration", 6), 1, 120);
+      src.burst_seed = std::clamp(bundle_read_val<int>(b, "Burst Seed", 23), 0, 65535);
+      src.burst_fragments = std::clamp(bundle_read_val<int>(b, "Burst Fragments", 12), 0, 32);
+      src.burst_scale = std::clamp(bundle_read_val<float>(b, "Burst Scale", 0.78f), 0.01f, 5.0f);
+      src.burst_tilt = bundle_read_val<float>(b, "Burst Tilt", 14.0f);
+      src.burst_spread = std::max(bundle_read_val<float>(b, "Burst Spread", 0.81f), 0.0f);
+      src.burst_impulse = std::max(bundle_read_val<float>(b, "Burst Impulse", 0.88f), 0.0f);
+      src.burst_smoke = std::max(bundle_read_val<float>(b, "Burst Smoke", 1.07f), 0.0f);
+      src.burst_fire = std::max(bundle_read_val<float>(b, "Burst Fire", 0.70f), 0.0f);
+      src.burst_breakup = std::clamp(bundle_read_val<float>(b, "Burst Breakup", 1.32f), 0.0f, 3.0f);
+      src.burst_afterburn = std::clamp(bundle_read_val<float>(b, "Burst Afterburn", 1.0f), 0.0f, 3.0f);
+      src.burst_centers = std::clamp(bundle_read_val<int>(b, "Burst Centers", 3), 1, 12);
+      src.burst_stagger = std::clamp(bundle_read_val<int>(b, "Burst Stagger", 2), 0, 24);
+      src.burst_center_spread = std::max(bundle_read_val<float>(b, "Burst Center Spread", 0.04f), 0.0f);
+      src.burst_trail_count = std::clamp(bundle_read_val<int>(b, "Burst Trail Count", 11), 0, 48);
+      src.burst_trail_life = std::clamp(bundle_read_val<int>(b, "Burst Trail Life", 9), 1, 120);
+      src.burst_trail_smoke = std::max(bundle_read_val<float>(b, "Burst Trail Smoke", 0.42f), 0.0f);
+      src.burst_flame_life = std::max(bundle_read_val<float>(b, "Burst Flame Life", 1.78f), 0.04f);
+      src.burst_burn_expansion = std::max(bundle_read_val<float>(b, "Burst Burn Expansion", 0.70f), 0.0f);
+      src.burst_shredding = std::max(bundle_read_val<float>(b, "Burst Shredding", 5.0f), 0.0f);
+      src.burst_micro_detail = std::max(bundle_read_val<float>(b, "Burst Micro Detail", 1.14f), 0.0f);
       ext.sources.append(std::move(src));
       return;
     }
@@ -300,6 +354,9 @@ inline void parse_bundle_recursive(const Bundle &b, PyroWorldExtracted &ext)
           bundle_read_val<float>(b, "Disturbance Threshold", 0.02f), 0.0f);
       sh.disturbance_octaves = std::clamp(bundle_read_val<int>(b, "Disturbance Octaves", 2), 1, 5);
       sh.disturbance_rotate_only = bundle_read_val<bool>(b, "Rotate Only", true);
+      sh.disturbance_density_edge = bundle_read_val<bool>(b, "Density Edge", true);
+      sh.shredding = std::max(bundle_read_val<float>(b, "Shredding", 0.0f), 0.0f);
+      sh.micro_detail = std::max(bundle_read_val<float>(b, "Micro Detail", 1.0f), 0.0f);
       sh.enable_dissipation = bundle_read_val<bool>(b, "Enable Dissipation", true);
       sh.density_dissipation = std::max(
           bundle_read_val<float>(b, "Density Dissipation", 0.15f), 0.0f);
@@ -312,9 +369,89 @@ inline void parse_bundle_recursive(const Bundle &b, PyroWorldExtracted &ext)
       ext.shapings.append(sh);
       return;
     }
+    if (t == "PyroBuoyancy") {
+      geometry::PyroShapingSettings sh{};
+      sh.enable_buoyancy = true;
+      sh.enable_vorticity = false;
+      sh.enable_turbulence = false;
+      sh.enable_disturbance = false;
+      sh.enable_dissipation = false;
+      sh.buoyancy_lift = bundle_read_val<float>(b, "Buoyancy Lift", 3.5f);
+      sh.density_weight = bundle_read_val<float>(b, "Density Weight", 0.4f);
+      sh.up_axis = bundle_read_val<float3>(b, "Up Axis", float3(0.0f, 0.0f, 1.0f));
+      ext.shapings.append(sh);
+      return;
+    }
+    if (t == "PyroVorticity") {
+      geometry::PyroShapingSettings sh{};
+      sh.enable_buoyancy = false;
+      sh.enable_vorticity = true;
+      sh.enable_turbulence = false;
+      sh.enable_disturbance = false;
+      sh.enable_dissipation = false;
+      sh.vorticity = std::max(bundle_read_val<float>(b, "Strength", 0.35f), 0.0f);
+      ext.shapings.append(sh);
+      return;
+    }
+    if (t == "PyroTurbulence") {
+      geometry::PyroShapingSettings sh{};
+      sh.enable_buoyancy = false;
+      sh.enable_vorticity = false;
+      sh.enable_turbulence = true;
+      sh.enable_disturbance = false;
+      sh.enable_dissipation = false;
+      sh.turbulence_strength = std::max(bundle_read_val<float>(b, "Strength", 0.2f), 0.0f);
+      sh.turbulence_scale = std::max(bundle_read_val<float>(b, "Scale", 1.2f), 0.01f);
+      sh.turbulence_octaves = std::clamp(bundle_read_val<int>(b, "Octaves", 3), 1, 6);
+      sh.turbulence_roughness = std::clamp(
+          bundle_read_val<float>(b, "Roughness", 0.5f), 0.1f, 0.95f);
+      sh.turbulence_speed = bundle_read_val<float>(b, "Speed", 1.0f);
+      sh.turbulence_influence_temp = std::max(bundle_read_val<float>(b, "Temp Influence", 0.0f),
+                                              0.0f);
+      sh.turbulence_influence_density = std::max(
+          bundle_read_val<float>(b, "Density Influence", 0.5f), 0.0f);
+      ext.shapings.append(sh);
+      return;
+    }
+    if (t == "PyroDisturbance") {
+      geometry::PyroShapingSettings sh{};
+      sh.enable_buoyancy = false;
+      sh.enable_vorticity = false;
+      sh.enable_turbulence = false;
+      sh.enable_disturbance = true;
+      sh.enable_dissipation = false;
+      sh.disturbance_strength = std::max(bundle_read_val<float>(b, "Strength", 0.25f), 0.0f);
+      sh.disturbance_scale = std::max(bundle_read_val<float>(b, "Scale", 2.0f), 0.01f);
+      sh.disturbance_threshold = std::max(bundle_read_val<float>(b, "Threshold", 0.02f), 0.0f);
+      sh.disturbance_octaves = std::clamp(bundle_read_val<int>(b, "Octaves", 2), 1, 5);
+      sh.disturbance_rotate_only = bundle_read_val<bool>(b, "Rotate Only", true);
+      sh.disturbance_density_edge = bundle_read_val<bool>(b, "Density Edge", true);
+      sh.shredding = std::max(bundle_read_val<float>(b, "Shredding", 0.0f), 0.0f);
+      sh.micro_detail = std::max(bundle_read_val<float>(b, "Micro Detail", 1.0f), 0.0f);
+      ext.shapings.append(sh);
+      return;
+    }
+    if (t == "PyroDissipation") {
+      geometry::PyroShapingSettings sh{};
+      sh.enable_buoyancy = false;
+      sh.enable_vorticity = false;
+      sh.enable_turbulence = false;
+      sh.enable_disturbance = false;
+      sh.enable_dissipation = true;
+      sh.density_dissipation = std::max(bundle_read_val<float>(b, "Density", 0.15f), 0.0f);
+      sh.temperature_dissipation = std::max(bundle_read_val<float>(b, "Temperature", 0.35f), 0.0f);
+      sh.velocity_dissipation = std::max(bundle_read_val<float>(b, "Velocity", 0.02f), 0.0f);
+      sh.fuel_dissipation = std::max(bundle_read_val<float>(b, "Fuel", 0.0f), 0.0f);
+      sh.flame_dissipation = std::max(bundle_read_val<float>(b, "Flame", 1.5f), 0.0f);
+      ext.shapings.append(sh);
+      return;
+    }
     if (t == "PyroCollider" || t == "FlipCollider") {
       PyroColliderData col;
       col.collider_key = bundle_read_val<std::string>(b, "Collider Key", "");
+      col.source_object_name = bundle_read_val<std::string>(b, "Source Object Name", "");
+      col.source_transform_relative = bundle_read_val<bool>(
+          b, "Source Transform Relative", true);
       col.geometry = bundle_read_val<GeometrySet>(b, "Geometry", GeometrySet());
       col.previous_geometry = bundle_read_val<GeometrySet>(b, "Previous Geometry", GeometrySet());
       col.enable = bundle_read_val<bool>(b, "Enable", true);
@@ -340,6 +477,10 @@ inline void parse_bundle_recursive(const Bundle &b, PyroWorldExtracted &ext)
 
   /* Recurse into child bundles (handles Join Bundle and arbitrary nested Worlds). */
   for (const auto item : b.items()) {
+    const StringRef key_str(item.key.ustr().c_str());
+    if (key_str == key_carried_world || key_str == key_previous_colliders) {
+      continue;
+    }
     const std::optional<BundlePtr> sub = item.value.as<BundlePtr>();
     if (sub.has_value() && *sub) {
       parse_bundle_recursive(**sub, ext);
@@ -370,6 +511,65 @@ inline PyroWorldExtracted extract_pyro_world(const Bundle *world)
     }
   }
   parse_bundle_recursive(*world, ext);
+  /* Fallback to carried-over World config when the user wired Domain/Sources/Colliders
+   * before Simulation Input; any live per-frame nodes joined inside the Simulation Zone
+   * take precedence cleanly regardless of Join Bundle socket order. */
+  if (const std::optional<BundleKey> kcw = BundleKey::from_str(key_carried_world)) {
+    if (const std::optional<BundlePtr> carried_b = world->lookup<BundlePtr>(*kcw)) {
+      if (*carried_b) {
+        PyroWorldExtracted carried;
+        parse_bundle_recursive(**carried_b, carried);
+        if (!ext.domain.present && carried.domain.present) {
+          ext.domain = carried.domain;
+        }
+        if (!carried.sources.is_empty()) {
+          for (PyroSourceData &cs : carried.sources) {
+            bool exists = false;
+            if (!cs.source_key.empty()) {
+              for (const PyroSourceData &es : ext.sources) {
+                if (es.source_key == cs.source_key) {
+                  exists = true;
+                  break;
+                }
+              }
+            }
+            else if (!ext.sources.is_empty()) {
+              exists = true;
+            }
+            if (!exists) {
+              ext.sources.append(std::move(cs));
+            }
+          }
+        }
+        if (ext.combustions.is_empty() && !carried.combustions.is_empty()) {
+          ext.combustions = std::move(carried.combustions);
+        }
+        if (ext.shapings.is_empty() && !carried.shapings.is_empty()) {
+          ext.shapings = std::move(carried.shapings);
+        }
+        if (!carried.colliders.is_empty()) {
+          for (PyroColliderData &cc : carried.colliders) {
+            bool exists = false;
+            if (!cc.collider_key.empty()) {
+              for (const PyroColliderData &ec : ext.colliders) {
+                if (ec.collider_key == cc.collider_key) {
+                  exists = true;
+                  break;
+                }
+              }
+            }
+            else if (!ext.colliders.is_empty()) {
+              exists = true;
+            }
+            if (!exists) {
+              cc.from_carried_world = true;
+              ext.colliders.append(std::move(cc));
+            }
+          }
+        }
+      }
+    }
+  }
   return ext;
 }
 

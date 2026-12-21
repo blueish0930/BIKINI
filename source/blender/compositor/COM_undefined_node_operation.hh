@@ -100,9 +100,11 @@ Span<int> image_process_terminal_filter_get();
 /** Call once at the start of each Image Process cook (clears stale sim input snapshots). */
 void image_process_prepare_cook();
 
-/** Root Image Process tree session_uid for this cook. Fallback when node.owner_tree is null. */
+/** Active Image Process simulation namespace (root tree or nested group instance). */
 void image_process_set_cook_tree_session_uid(uint session_uid);
 uint image_process_cook_tree_session_uid();
+uint image_process_group_instance_uid(uint parent_uid, int32_t node_id, uint group_uid);
+void image_process_foreach_instance_uid(uint tree_uid, FunctionRef<void(uint)> fn);
 
 /** Wipe Image Process Simulation feedback for one zone (by Output node id). */
 void image_process_reset_sim_zone(uint session_uid, int32_t output_node_id);
@@ -120,5 +122,22 @@ void image_process_set_input_skip_fn(ImageProcessInputSkipFn fn);
 bool image_process_should_skip_input(const Context &context,
                                      const bNode &node,
                                      const bNodeSocket &input);
+
+/** Optional hooks allowing Image Process static-frontier nodes to bypass execute() on cache hit
+ * and memoize GPU-resident outputs across frames on cache miss. */
+using ImageProcessStaticCacheLoadFn = bool (*)(const Context &context,
+                                               const bNode &node,
+                                               NodeOperation &operation);
+using ImageProcessStaticCacheStoreFn = void (*)(const Context &context,
+                                                const bNode &node,
+                                                NodeOperation &operation);
+void image_process_set_static_cache_fns(ImageProcessStaticCacheLoadFn load_fn,
+                                        ImageProcessStaticCacheStoreFn store_fn);
+bool image_process_try_load_static_cache(const Context &context,
+                                         const bNode &node,
+                                         NodeOperation &operation);
+void image_process_store_static_cache(const Context &context,
+                                      const bNode &node,
+                                      NodeOperation &operation);
 
 }  // namespace blender::compositor

@@ -35,6 +35,7 @@
 
 #include "box_engine_shared.hh"
 #include "deformable_solver_shared.hh"
+#include "node_geo_rbd_world.hh"
 #include "node_geometry_util.hh"
 
 #include <algorithm>
@@ -124,17 +125,15 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.use_custom_socket_order();
   b.allow_any_socket_order();
 
-  b.add_input<decl::Geometry>("Geometry"_ustr)
-      .description(
-          "Bodies tagged by Jolt Set Rigid Body. Static = colliders, Dynamic = simulated, "
-          "Kinematic = graph-driven");
-  b.add_output<decl::Geometry>("Geometry"_ustr)
-      .propagate_all_geometry()
+  b.add_input<decl::Bundle>("World"_ustr)
+      .bundle_type(rbd_bundles::rbd_world_bundle_type())
+      .description("Combined RBD World State Bundle (bodies, constraints, solver state)");
+  b.add_output<decl::Bundle>("World"_ustr)
+      .bundle_type(rbd_bundles::rbd_world_bundle_type())
       .align_with_previous()
-      .description("Bodies with updated transforms plus velocity / acceleration / mass / inertia");
-
-  b.add_input<decl::Geometry>("Constraints"_ustr)
-      .description("Point Cloud from Jolt Set Constraint (optional Path mesh)");
+      .description("Updated RBD World State Bundle for next Simulation Zone step");
+  b.add_output<decl::Geometry>("Geometry"_ustr)
+      .description("Simulated bodies with updated transforms, velocity, mass, and inertia");
 
   b.add_input<decl::Vector>("Gravity"_ustr)
       .default_value(float3(0.0f, 0.0f, -9.81f))
@@ -148,23 +147,46 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description("Use Scene Time delta inside a Simulation Zone");
 
   b.add_input<decl::Int>("Substeps"_ustr)
-      .default_value(1)
-      .min(1)
-      .max(16)
-      .description("Jolt collision steps of this frame (1 per ~1/60s is typical)");
-  b.add_input<decl::Int>("Velocity Steps"_ustr)
-      .default_value(10)
-      .min(2)
-      .max(30)
-      .description("Constraint velocity iterations (Jolt default 10)");
-  b.add_input<decl::Int>("Position Steps"_ustr)
       .default_value(2)
       .min(1)
-      .max(10)
-      .description("Constraint position iterations (Jolt default 2)");
-  b.add_input<decl::Bool>("CCD"_ustr)
-      .default_value(false)
-      .description("LinearCast motion quality on dynamic bodies (slower, fewer tunnels)");
+      .max(16)
+      .description("Minimum Jolt substeps per frame (auto-upscaled to >= 60 Hz to prevent drift)");
+
+  {
+    auto &panel = b.add_panel("Solver"_ustr)
+                      .default_closed(true)
+                      .description(
+                          "Solver iterations, sleeping, penetration slop, and reset controls");
+    panel.add_input<decl::Int>("Velocity Steps"_ustr)
+        .default_value(12)
+        .min(2)
+        .max(30)
+        .description("Constraint velocity iterations (higher = stiffer stacks, less drift)");
+    panel.add_input<decl::Int>("Position Steps"_ustr)
+        .default_value(4)
+        .min(1)
+        .max(16)
+        .description("Constraint position iterations (higher = less stack creep)");
+    panel.add_input<decl::Bool>("CCD"_ustr)
+        .default_value(false)
+        .description("LinearCast motion quality on dynamic bodies (slower, fewer tunnels)");
+    panel.add_input<decl::Bool>("Allow Sleeping"_ustr)
+        .default_value(true)
+        .description("Put resting bodies to sleep to eliminate micro-drift");
+    panel.add_input<decl::Float>("Sleep Threshold"_ustr)
+        .default_value(0.03f)
+        .min(0.001f)
+        .max(1.0f)
+        .description("Point velocity (m/s) below which a resting body can sleep");
+    panel.add_input<decl::Float>("Penetration Slop"_ustr)
+        .default_value(0.002f)
+        .min(0.0001f)
+        .max(0.05f)
+        .description("Allowed contact overlap (m) before position correction");
+    panel.add_input<decl::Bool>("Reset"_ustr)
+        .default_value(false)
+        .description("Force a clean rebuild of the Jolt physics world from current inputs");
+  }
 }
 
 struct BodyRead {
@@ -378,9 +400,9 @@ static void read_bodies_instances(const GeometrySet &geometry_set, Vector<BodyRe
       attr::prev_rotation, domain, math::Quaternion::identity());
   const VArray<bool> has_prev_flags = get_bool(attributes, attr::has_prev, domain, false);
   const VArray<MStringProperty> body_names = get_mstring(attributes, attr::body_name, domain);
-  const VArray<float> lin_damp = get_float(attributes, attr::linear_damping, domain, 0.1f);
-  const VArray<float> ang_damp = get_float(attributes, attr::angular_damping, domain, 0.25f);
-  const VArray<float> convex_r = get_float(attributes, attr::convex_radius, domain, 0.05f);
+  const VArray<float> lin_damp = get_float(attributes, attr::linear_damping, domain, 0.02f);
+  const VArray<float> ang_damp = get_float(attributes, attr::angular_damping, domain, 0.05f);
+  const VArray<float> convex_r = get_float(attributes, attr::convex_radius, domain, 0.005f);
   const VArray<float> radius_top = get_float(attributes, attr::radius_top, domain, 0.0f);
   const VArray<int> dofs = get_int(attributes, attr::allowed_dofs, domain, 0);
   const VArray<bool> sensors = get_bool(attributes, attr::sensor, domain, false);
@@ -477,7 +499,7 @@ static void read_bodies_instances(const GeometrySet &geometry_set, Vector<BodyRe
     BodyRead b;
     const float4x4 &tf = transforms[i];
     b.position = tf.location();
-    b.rotation = math::to_quaternion(tf);
+    b.rotation = math::normalize(math::to_quaternion(math::normalize(tf)));
     b.angular_velocity = ang_vel[i];
     b.mass = masses[i];
     b.inertia = inertias[i];
@@ -533,7 +555,7 @@ static void read_bodies_instances(const GeometrySet &geometry_set, Vector<BodyRe
                  int(ShapeType::TaperedCylinder)))
     {
       /* Capsule / cylinder are Z-up after the bridge rotates Jolt's Y-axis shape. */
-      b.shape_size.x *= (scale.x + scale.z) * 0.5f;
+      b.shape_size.x *= (scale.x + scale.y) * 0.5f;
       b.shape_size.y *= scale.z;
     }
     b.source_instance = i;
@@ -545,7 +567,8 @@ static void read_bodies_instances(const GeometrySet &geometry_set, Vector<BodyRe
 static void read_bodies_points(const PointCloud &points, Vector<BodyRead> &r_bodies)
 {
   const int n = points.totpoint;
-  r_bodies.reinitialize(n);
+  const int start = r_bodies.size();
+  r_bodies.resize(start + n);
   const Span<float3> positions = points.positions();
   const bke::AttributeAccessor attributes = points.attributes();
   const bke::AttrDomain domain = bke::AttrDomain::Point;
@@ -566,9 +589,9 @@ static void read_bodies_points(const PointCloud &points, Vector<BodyRead> &r_bod
       attr::prev_rotation, domain, math::Quaternion::identity());
   const VArray<bool> has_prev_flags = get_bool(attributes, attr::has_prev, domain, false);
   const VArray<MStringProperty> body_names = get_mstring(attributes, attr::body_name, domain);
-  const VArray<float> lin_damp = get_float(attributes, attr::linear_damping, domain, 0.1f);
-  const VArray<float> ang_damp = get_float(attributes, attr::angular_damping, domain, 0.25f);
-  const VArray<float> convex_r = get_float(attributes, attr::convex_radius, domain, 0.05f);
+  const VArray<float> lin_damp = get_float(attributes, attr::linear_damping, domain, 0.02f);
+  const VArray<float> ang_damp = get_float(attributes, attr::angular_damping, domain, 0.05f);
+  const VArray<float> convex_r = get_float(attributes, attr::convex_radius, domain, 0.005f);
   const VArray<float> radius_top = get_float(attributes, attr::radius_top, domain, 0.0f);
   const VArray<int> dofs = get_int(attributes, attr::allowed_dofs, domain, 0);
   const VArray<bool> sensors = get_bool(attributes, attr::sensor, domain, false);
@@ -576,7 +599,7 @@ static void read_bodies_points(const PointCloud &points, Vector<BodyRead> &r_bod
   const VArray<math::Quaternion> rotations = *attributes.lookup_or_default<math::Quaternion>(
       attr::rotation, domain, math::Quaternion::identity());
   for (const int i : IndexRange(n)) {
-    BodyRead &b = r_bodies[i];
+    BodyRead &b = r_bodies[start + i];
     b.position = positions[i];
     b.rotation = rotations[i];
     b.angular_velocity = ang[i];
@@ -923,72 +946,101 @@ static uint64_t hash_topology(const Span<BodyRead> bodies, const Span<JointRead>
 
 static void node_geo_exec(GeoNodeExecParams params)
 {
-  GeometrySet geometry_set = params.extract_input<GeometrySet>("Geometry"_ustr);
+  BundlePtr world_in = params.extract_input<BundlePtr>("World"_ustr);
+  rbd_world::RbdWorldExtracted world_ext = rbd_world::extract_rbd_world(world_in.get());
+  GeometrySet geometry_set = rbd_world::resolve_world_bodies(world_ext, GeometrySet());
+  GeometrySet constraints_set = rbd_world::resolve_world_constraints(world_ext, GeometrySet());
+
+  const bool has_world_in = (world_in != nullptr);
+  rbd_world::RbdWorldState rbd_state = world_ext.state;
+  rbd_state.present = true;
+  rbd_state.engine = "Jolt";
+
+  auto finish_outputs = [&]() {
+    if (params.output_is_required("World"_ustr)) {
+      params.set_output("World"_ustr,
+                        rbd_world::build_output_world_bundle(
+                            world_in.get(), geometry_set, constraints_set, rbd_state));
+    }
+    params.set_output("Geometry"_ustr, std::move(geometry_set));
+  };
+
 #ifndef WITH_JOLT
   params.error_message_add(NodeWarningType::Error, "Built without WITH_JOLT");
-  params.set_output("Geometry"_ustr, std::move(geometry_set));
+  finish_outputs();
   return;
 #else
-  GeometrySet constraints_set = params.extract_input<GeometrySet>("Constraints"_ustr);
   const float3 gravity = params.extract_input<float3>("Gravity"_ustr);
   const float dt = params.extract_input<float>("Delta Time"_ustr);
   const int substeps = std::max(params.extract_input<int>("Substeps"_ustr), 1);
   const int vel_steps = std::max(params.extract_input<int>("Velocity Steps"_ustr), 2);
   const int pos_steps = std::max(params.extract_input<int>("Position Steps"_ustr), 1);
   const bool ccd = params.extract_input<bool>("CCD"_ustr);
+  const bool allow_sleeping = params.extract_input<bool>("Allow Sleeping"_ustr);
+  const float sleep_threshold = params.extract_input<float>("Sleep Threshold"_ustr);
+  const float penetration_slop = params.extract_input<float>("Penetration Slop"_ustr);
+  const bool reset_btn = params.extract_input<bool>("Reset"_ustr);
   const std::string cache_ns = box_engine::solver_cache_key(params, "jolt");
   const bool in_zone = box_engine::in_simulation_zone(params);
-  if (!in_zone) {
+  if (rbd_state.world_token.empty()) {
+    rbd_state.world_token = cache_ns;
+  }
+  if (!in_zone && !has_world_in) {
     params.error_message_add(
         NodeWarningType::Info,
         TIP_("Not in a Simulation Zone: state lives in a hidden world and is not cached"));
   }
 
   if (geometry_set.is_empty()) {
-    params.set_output("Geometry"_ustr, std::move(geometry_set));
+    finish_outputs();
     return;
   }
 
   Vector<BodyRead> bodies;
-  enum class DomainKind { None, Points, Instances, Mesh } domain = DomainKind::None;
+  IndexRange instance_bodies(0, 0);
+  IndexRange point_bodies(0, 0);
+  int bare_mesh_body = -1;
+
   if (const bke::Instances *instances = geometry_set.get_instances()) {
     if (instances->instances_num() > 0) {
-      domain = DomainKind::Instances;
+      const int start = bodies.size();
       read_bodies_instances(geometry_set, bodies);
-      if (const Mesh *mesh = geometry_set.get_mesh()) {
-        if (box_engine::mesh_is_compound_proxy(*mesh)) {
-          geometry_set.keep_only({GeometryComponent::Type::Instance});
+      instance_bodies = IndexRange(start, bodies.size() - start);
+    }
+  }
+  if (const PointCloud *points = geometry_set.get_pointcloud()) {
+    if (points->totpoint > 0) {
+      const int start = bodies.size();
+      read_bodies_points(*points, bodies);
+      point_bodies = IndexRange(start, bodies.size() - start);
+    }
+  }
+  if (const Mesh *mesh = geometry_set.get_mesh()) {
+    if (box_engine::mesh_is_compound_proxy(*mesh)) {
+      if (!instance_bodies.is_empty()) {
+        geometry_set.remove(GeometryComponent::Type::Mesh);
+      }
+    }
+    else if (mesh->verts_num > 0) {
+      const bool has_other_bodies = !bodies.is_empty();
+      const int mesh_idx = bodies.size();
+      /* Bare mesh is a static collider. Tag Dynamic via Jolt Set Rigid Body. */
+      append_mesh_as_collider(*mesh, bodies);
+      if (bodies.size() > mesh_idx) {
+        bodies.last().write_back = false;
+        bodies.last().graph_driven = false;
+        bodies.last().body_type = 0;
+        if (!has_other_bodies) {
+          bare_mesh_body = mesh_idx;
         }
       }
     }
   }
-  if (domain == DomainKind::None) {
-    if (const PointCloud *points = geometry_set.get_pointcloud()) {
-      if (points->totpoint > 0) {
-        domain = DomainKind::Points;
-        read_bodies_points(*points, bodies);
-      }
-    }
-  }
-  if (domain == DomainKind::None) {
-    if (const Mesh *mesh = geometry_set.get_mesh()) {
-      if (mesh->verts_num > 0) {
-        domain = DomainKind::Mesh;
-        /* Bare mesh is a static collider. Tag Dynamic via Jolt Set Rigid Body. */
-        append_mesh_as_collider(*mesh, bodies);
-        if (!bodies.is_empty()) {
-          bodies.last().write_back = false;
-          bodies.last().graph_driven = false;
-          bodies.last().body_type = 0;
-        }
-      }
-    }
-  }
-  if (domain == DomainKind::None || bodies.is_empty()) {
+  if (bodies.is_empty()) {
     params.error_message_add(
         NodeWarningType::Error,
-        TIP_("Jolt: no bodies. Use Instances, Points, or Mesh (try Jolt Set Rigid Body)"));
-    params.set_output("Geometry"_ustr, std::move(geometry_set));
+        TIP_("Jolt: no bodies. Use World Bundle, Instances, Points, or Mesh (try Jolt Set Rigid Body)"));
+    finish_outputs();
     return;
   }
 
@@ -1176,12 +1228,19 @@ static void node_geo_exec(GeoNodeExecParams params)
   settings.ccd = ccd ? 1 : 0;
   settings.topology_hash = hash_topology(bodies, joints);
   settings.cache_key = cache_ns.c_str();
-  settings.state_from_input = in_zone ? 1 : 0;
+  settings.state_from_input = (in_zone || has_world_in) ? 1 : 0;
+  settings.step_index = has_world_in ? rbd_state.step_index : -1;
+  settings.force_reset = reset_btn ? 1 : 0;
+  settings.allow_sleeping = allow_sleeping ? 1 : 0;
+  settings.sleep_threshold = sleep_threshold;
+  settings.time_before_sleep = 0.35f;
+  settings.penetration_slop = penetration_slop;
   settings.scene_time = 0.0f;
   if (const Depsgraph *depsgraph = params.depsgraph()) {
     settings.scene_time = float(DEG_get_ctime(depsgraph));
   }
 
+  JoltStepStats step_stats{};
   char err[256] = {};
   std::lock_guard<std::mutex> solver_lock(deformable_solver::jolt_engine_mutex());
   const int ok = JOLT_step(&settings,
@@ -1190,11 +1249,12 @@ static void node_geo_exec(GeoNodeExecParams params)
                            states.data(),
                            joints.size(),
                            joints.is_empty() ? nullptr : cdescs.data(),
+                           &step_stats,
                            err,
                            int(sizeof(err)));
   if (!ok) {
     params.error_message_add(NodeWarningType::Error, err[0] ? err : "Jolt step failed");
-    params.set_output("Geometry"_ustr, std::move(geometry_set));
+    finish_outputs();
     return;
   }
 
@@ -1244,47 +1304,56 @@ static void node_geo_exec(GeoNodeExecParams params)
     new_prev_rot[i] = bodies[i].rotation;
   }
 
-  if (domain == DomainKind::Instances) {
+  if (!instance_bodies.is_empty()) {
     if (bke::Instances *instances = geometry_set.get_instances_for_write()) {
       write_instance_results(*instances,
-                             bodies,
-                             new_positions,
-                             new_rots,
-                             new_vel,
-                             new_ang,
-                             new_accel,
-                             new_ang_accel,
-                             new_mass,
-                             new_inertia);
+                             bodies.as_span().slice(instance_bodies),
+                             new_positions.as_span().slice(instance_bodies),
+                             new_rots.as_span().slice(instance_bodies),
+                             new_vel.as_span().slice(instance_bodies),
+                             new_ang.as_span().slice(instance_bodies),
+                             new_accel.as_span().slice(instance_bodies),
+                             new_ang_accel.as_span().slice(instance_bodies),
+                             new_mass.as_span().slice(instance_bodies),
+                             new_inertia.as_span().slice(instance_bodies));
     }
   }
-  else if (domain == DomainKind::Points) {
+  if (!point_bodies.is_empty()) {
     if (PointCloud *points = geometry_set.get_pointcloud_for_write()) {
-      const int n = std::min(points->totpoint, int(new_positions.size()));
+      const Span<float3> pt_pos = new_positions.as_span().slice(point_bodies);
+      const Span<math::Quaternion> pt_rot = new_rots.as_span().slice(point_bodies);
+      const Span<float3> pt_vel = new_vel.as_span().slice(point_bodies);
+      const Span<float3> pt_ang = new_ang.as_span().slice(point_bodies);
+      const Span<float3> pt_acc = new_accel.as_span().slice(point_bodies);
+      const Span<float3> pt_ang_acc = new_ang_accel.as_span().slice(point_bodies);
+      const Span<float> pt_mass = new_mass.as_span().slice(point_bodies);
+      const Span<float3> pt_inertia = new_inertia.as_span().slice(point_bodies);
+      const Span<float3> pt_prev_pos = new_prev_pos.as_span().slice(point_bodies);
+      const Span<math::Quaternion> pt_prev_rot = new_prev_rot.as_span().slice(point_bodies);
+      const Span<bool> pt_has_prev = new_has_prev.as_span().slice(point_bodies);
+      const int n = std::min(points->totpoint, int(pt_pos.size()));
       MutableSpan<float3> pos = points->positions_for_write();
       for (int i = 0; i < n; i++) {
-        pos[i] = new_positions[i];
+        pos[i] = pt_pos[i];
       }
       deformable_solver::write_float3(
-          points->attributes_for_write(), attr::velocity, bke::AttrDomain::Point, new_vel);
-      deformable_solver::write_float3(points->attributes_for_write(),
-                                      attr::angular_velocity,
-                                      bke::AttrDomain::Point,
-                                      new_ang);
+          points->attributes_for_write(), attr::velocity, bke::AttrDomain::Point, pt_vel);
       deformable_solver::write_float3(
-          points->attributes_for_write(), attr::acceleration, bke::AttrDomain::Point, new_accel);
+          points->attributes_for_write(), attr::angular_velocity, bke::AttrDomain::Point, pt_ang);
+      deformable_solver::write_float3(
+          points->attributes_for_write(), attr::acceleration, bke::AttrDomain::Point, pt_acc);
       deformable_solver::write_float3(points->attributes_for_write(),
                                       attr::angular_acceleration,
                                       bke::AttrDomain::Point,
-                                      new_ang_accel);
+                                      pt_ang_acc);
       deformable_solver::write_float(
-          points->attributes_for_write(), attr::mass, bke::AttrDomain::Point, new_mass);
+          points->attributes_for_write(), attr::mass, bke::AttrDomain::Point, pt_mass);
       deformable_solver::write_float3(
-          points->attributes_for_write(), attr::inertia, bke::AttrDomain::Point, new_inertia);
+          points->attributes_for_write(), attr::inertia, bke::AttrDomain::Point, pt_inertia);
       deformable_solver::write_float3(points->attributes_for_write(),
                                       attr::prev_position,
                                       bke::AttrDomain::Point,
-                                      new_prev_pos);
+                                      pt_prev_pos);
       {
         bke::MutableAttributeAccessor attributes = points->attributes_for_write();
         bke::SpanAttributeWriter<math::Quaternion> rot_w =
@@ -1292,7 +1361,7 @@ static void node_geo_exec(GeoNodeExecParams params)
                                                                           bke::AttrDomain::Point);
         if (rot_w) {
           for (int i = 0; i < n; i++) {
-            rot_w.span[i] = new_rots[i];
+            rot_w.span[i] = pt_rot[i];
           }
           rot_w.finish();
         }
@@ -1300,38 +1369,59 @@ static void node_geo_exec(GeoNodeExecParams params)
             attributes.lookup_or_add_for_write_only_span<math::Quaternion>(attr::prev_rotation,
                                                                           bke::AttrDomain::Point);
         if (prev_rot_w) {
-          const int nwrite = std::min(int(prev_rot_w.span.size()), int(new_prev_rot.size()));
+          const int nwrite = std::min(int(prev_rot_w.span.size()), int(pt_prev_rot.size()));
           for (int i = 0; i < nwrite; i++) {
-            prev_rot_w.span[i] = new_prev_rot[i];
+            prev_rot_w.span[i] = pt_prev_rot[i];
           }
           prev_rot_w.finish();
         }
         bke::SpanAttributeWriter<bool> has_prev_w = attributes.lookup_or_add_for_write_only_span<bool>(
             attr::has_prev, bke::AttrDomain::Point);
         if (has_prev_w) {
-          const int nwrite = std::min(int(has_prev_w.span.size()), int(new_has_prev.size()));
+          const int nwrite = std::min(int(has_prev_w.span.size()), int(pt_has_prev.size()));
           for (int i = 0; i < nwrite; i++) {
-            has_prev_w.span[i] = new_has_prev[i];
+            has_prev_w.span[i] = pt_has_prev[i];
           }
           has_prev_w.finish();
         }
       }
     }
   }
-  else if (domain == DomainKind::Mesh) {
-    if (!bodies.is_empty() && !body_pose_from_graph(bodies[0])) {
-      if (Mesh *mesh = geometry_set.get_mesh_for_write()) {
-        const float3 delta = new_positions[0] - bodies[0].position;
-        MutableSpan<float3> verts = mesh->vert_positions_for_write();
-        for (float3 &v : verts) {
-          v += delta;
-        }
-        mesh->tag_positions_changed();
+  if (bare_mesh_body >= 0 && bare_mesh_body < bodies.size() &&
+      !body_pose_from_graph(bodies[bare_mesh_body]))
+  {
+    if (Mesh *mesh = geometry_set.get_mesh_for_write()) {
+      const float3 delta = new_positions[bare_mesh_body] - bodies[bare_mesh_body].position;
+      MutableSpan<float3> verts = mesh->vert_positions_for_write();
+      for (float3 &v : verts) {
+        v += delta;
       }
+      mesh->tag_positions_changed();
     }
   }
 
-  params.set_output("Geometry"_ustr, std::move(geometry_set));
+  if (dt > 0.0f) {
+    if (reset_btn) {
+      rbd_state.step_index = 1;
+      rbd_state.sim_time = dt;
+      rbd_state.total_substeps = step_stats.substeps_run;
+    }
+    else {
+      rbd_state.step_index += 1;
+      rbd_state.sim_time += dt;
+      rbd_state.total_substeps += step_stats.substeps_run;
+    }
+  }
+  else if (reset_btn) {
+    rbd_state.step_index = 0;
+    rbd_state.sim_time = 0.0f;
+    rbd_state.total_substeps = 0;
+  }
+  rbd_state.last_scene_time = settings.scene_time;
+  rbd_state.active_bodies = step_stats.active_bodies;
+  rbd_state.sleeping_bodies = step_stats.sleeping_bodies;
+
+  finish_outputs();
 #endif
 }
 

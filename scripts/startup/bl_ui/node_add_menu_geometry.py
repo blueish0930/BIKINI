@@ -641,6 +641,9 @@ class NODE_MT_gn_input_gizmo_base(node_add_menu.NodeMenu):
         layout = self.layout
         self.node_operator(layout, "GeometryNodeGizmoDial")
         self.node_operator(layout, "GeometryNodeGizmoLinear")
+        self.node_operator(layout, "GeometryNodeGizmoSlider")
+        self.node_operator(layout, "GeometryNodeGizmoToggle")
+        self.node_operator(layout, "GeometryNodeGizmoJoystick")
         self.node_operator(layout, "GeometryNodeGizmoTransform")
 
         self.draw_assets_for_catalog(layout, self.menu_path)
@@ -886,6 +889,7 @@ class NODE_MT_gn_simulation_box_engine_base(node_add_menu.NodeMenu):
         self.node_operator(layout, "GeometryNodeBoxEngineSetRigidBody", label="Box Set Rigid Body")
         self.node_operator(layout, "GeometryNodeBoxEngineSetConstraint", label="Box Set Constraint")
         layout.separator()
+        self.node_operator(layout, "GeometryNodeJoltFollowAnimation", label="Follow Animation")
         self.node_operator(layout, "GeometryNodeBoxEngineSolver", label="Box Solver")
 
         self.draw_assets_for_catalog(layout, self.menu_path)
@@ -1484,12 +1488,20 @@ class NODE_MT_gn_bikini_simulation_pyro_base(node_add_menu.NodeMenu):
     def draw(self, _context):
         layout = self.layout
         self.node_operator(layout, "GeometryNodePyroDomain")
-        self.node_operator(layout, "GeometryNodePyroSource")
-        self.node_operator(layout, "GeometryNodePyroCombustion")
-        self.node_operator(layout, "GeometryNodePyroShaping")
-        self.node_operator(layout, "GeometryNodePyroCollider")
         self.node_operator(layout, "GeometryNodePyroSolver")
         self.node_operator(layout, "GeometryNodePyroExtractVolume")
+        self.node_operator(layout, "GeometryNodePyroBakeVolume")
+        layout.separator()
+        self.node_operator(layout, "GeometryNodePyroSource")
+        self.node_operator(layout, "GeometryNodePyroBurstSource")
+        self.node_operator(layout, "GeometryNodePyroCollider")
+        layout.separator()
+        self.node_operator(layout, "GeometryNodePyroCombustion")
+        self.node_operator(layout, "GeometryNodePyroBuoyancy")
+        self.node_operator(layout, "GeometryNodePyroVorticity")
+        self.node_operator(layout, "GeometryNodePyroTurbulence")
+        self.node_operator(layout, "GeometryNodePyroDisturbance")
+        self.node_operator(layout, "GeometryNodePyroDissipation")
         layout.separator()
         self.node_operator(layout, "NodeJoinBundle")
         self.draw_assets_for_catalog(layout, self.menu_path)
@@ -1844,6 +1856,7 @@ class NODE_MT_gn_lib_box_solver_base(node_add_menu.NodeMenu):
         self.node_operator(layout, "GeometryNodeBoxEngineSetRigidBody", label="Box Set Rigid Body")
         self.node_operator(layout, "GeometryNodeBoxEngineSetConstraint", label="Box Set Constraint")
         layout.separator()
+        self.node_operator(layout, "GeometryNodeJoltFollowAnimation", label="Follow Animation")
         self.node_operator(layout, "GeometryNodeBoxEngineSolver", label="Box Solver")
         self.draw_assets_for_catalog(layout, self.menu_path)
 
@@ -1915,6 +1928,7 @@ class NODE_MT_gn_bikini_base(node_add_menu.NodeMenu):
         self.draw_menu(layout, path="Bikini/Output")
         layout.separator()
         self.draw_menu(layout, path="Bikini/Geometry")
+        self.draw_menu(layout, path="Bikini/NURBS")
         self.draw_menu(layout, path="Bikini/Armature")
         self.draw_menu(layout, path="Bikini/Texture")
         layout.separator()
@@ -1926,6 +1940,298 @@ class NODE_MT_gn_bikini_base(node_add_menu.NodeMenu):
         self.draw_menu(layout, path="Bikini/Simulation")
         layout.separator()
         self.draw_menu(layout, path="Bikini/Utilities")
+        self.draw_assets_for_catalog(layout, self.menu_path)
+
+
+
+
+class NODE_MT_gn_bikini_nurbs_base(node_add_menu.NodeMenu):
+    bl_label = "NURBS"
+    menu_path = "Bikini/NURBS"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.draw_menu(layout, path="Bikini/NURBS/Curves")
+        self.draw_menu(layout, path="Bikini/NURBS/Primitives")
+        self.draw_menu(layout, path="Bikini/NURBS/Create Surface")
+        layout.separator()
+        self.draw_menu(layout, path="Bikini/NURBS/Edit & Continuity")
+        self.draw_menu(layout, path="Bikini/NURBS/Trim & Intersect")
+        self.draw_menu(layout, path="Bikini/NURBS/B-Rep & Solid")
+        self.draw_menu(layout, path="Bikini/NURBS/Morph")
+        layout.separator()
+        self.draw_menu(layout, path="Bikini/NURBS/Analyze")
+        self.draw_menu(layout, path="Bikini/NURBS/Convert & CAD I/O")
+        self.draw_assets_for_catalog(layout, self.menu_path)
+
+
+class NODE_MT_gn_bikini_nurbs_curves_base(node_add_menu.NodeMenu):
+    bl_label = "Curves"
+    menu_path = "Bikini/NURBS/Curves"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.draw_menu(layout, path="Bikini/NURBS/Curves/Create")
+        self.draw_menu(layout, path="Bikini/NURBS/Curves/Edit")
+        self.draw_assets_for_catalog(layout, self.menu_path)
+
+
+class NODE_MT_gn_bikini_nurbs_curves_create_base(node_add_menu.NodeMenu):
+    bl_label = "Create"
+    menu_path = "Bikini/NURBS/Curves/Create"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.node_operator(layout, "GeometryNodeCurveInterpolate")
+        self.node_operator(layout, "GeometryNodeCurveConic")
+        self.node_operator(layout, "GeometryNodeCurveBlend")
+        self.draw_assets_for_catalog(layout, self.menu_path)
+
+
+class NODE_MT_gn_bikini_nurbs_curves_edit_base(node_add_menu.NodeMenu):
+    bl_label = "Edit"
+    menu_path = "Bikini/NURBS/Curves/Edit"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.node_operator(layout, "GeometryNodeCurveMatch")
+        self.node_operator(layout, "GeometryNodeCurveChangeDegree")
+        self.node_operator(layout, "GeometryNodeCurveKnotEdit")
+        self.node_operator(layout, "GeometryNodeCurveRebuild")
+        self.node_operator(layout, "GeometryNodeCurveFair")
+        layout.separator()
+        self.node_operator(layout, "GeometryNodeCurveOffset")
+        self.node_operator(layout, "GeometryNodeCurveExtend")
+        self.node_operator(layout, "GeometryNodeCurveSubcurve")
+        self.draw_assets_for_catalog(layout, self.menu_path)
+
+
+class NODE_MT_gn_bikini_nurbs_primitives_base(node_add_menu.NodeMenu):
+    bl_label = "Primitives"
+    menu_path = "Bikini/NURBS/Primitives"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.node_operator(layout, "GeometryNodeSurfaceFromGrid")
+        self.node_operator(layout, "GeometryNodeSurfacePlane")
+        self.node_operator(layout, "GeometryNodeSurfaceSphere")
+        self.node_operator(layout, "GeometryNodeSurfaceCylinder")
+        self.node_operator(layout, "GeometryNodeSurfaceCone")
+        self.node_operator(layout, "GeometryNodeSurfaceTorus")
+        self.node_operator(layout, "GeometryNodeSurfaceBox")
+        self.draw_assets_for_catalog(layout, self.menu_path)
+
+
+class NODE_MT_gn_bikini_nurbs_create_base(node_add_menu.NodeMenu):
+    bl_label = "Create Surface"
+    menu_path = "Bikini/NURBS/Create Surface"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.draw_menu(layout, path="Bikini/NURBS/Create Surface/Sweep & Loft")
+        self.draw_menu(layout, path="Bikini/NURBS/Create Surface/Patch & Pipe")
+        self.draw_assets_for_catalog(layout, self.menu_path)
+
+
+class NODE_MT_gn_bikini_nurbs_create_sweep_base(node_add_menu.NodeMenu):
+    bl_label = "Sweep & Loft"
+    menu_path = "Bikini/NURBS/Create Surface/Sweep & Loft"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.node_operator(layout, "GeometryNodeSurfaceExtrude")
+        self.node_operator(layout, "GeometryNodeSurfaceRevolve")
+        self.node_operator(layout, "GeometryNodeSurfaceLoft")
+        self.node_operator(layout, "GeometryNodeSurfaceSweep1")
+        self.node_operator(layout, "GeometryNodeSurfaceSweep2")
+        self.draw_assets_for_catalog(layout, self.menu_path)
+
+
+class NODE_MT_gn_bikini_nurbs_create_patch_base(node_add_menu.NodeMenu):
+    bl_label = "Patch & Pipe"
+    menu_path = "Bikini/NURBS/Create Surface/Patch & Pipe"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.node_operator(layout, "GeometryNodeSurfaceNetwork")
+        self.node_operator(layout, "GeometryNodeSurfacePatch")
+        self.node_operator(layout, "GeometryNodeSurfacePlanar")
+        layout.separator()
+        self.node_operator(layout, "GeometryNodeSurfacePipe")
+        self.node_operator(layout, "GeometryNodeSurfaceMultiPipe")
+        self.node_operator(layout, "GeometryNodeSurfaceTween")
+        self.draw_assets_for_catalog(layout, self.menu_path)
+
+
+class NODE_MT_gn_bikini_nurbs_edit_cont_base(node_add_menu.NodeMenu):
+    bl_label = "Edit & Continuity"
+    menu_path = "Bikini/NURBS/Edit & Continuity"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.draw_menu(layout, path="Bikini/NURBS/Edit & Continuity/Parameterization")
+        self.draw_menu(layout, path="Bikini/NURBS/Edit & Continuity/Continuity")
+        self.draw_assets_for_catalog(layout, self.menu_path)
+
+
+class NODE_MT_gn_bikini_nurbs_edit_base(node_add_menu.NodeMenu):
+    bl_label = "Parameterization"
+    menu_path = "Bikini/NURBS/Edit & Continuity/Parameterization"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.node_operator(layout, "GeometryNodeSurfaceRebuild")
+        self.node_operator(layout, "GeometryNodeSurfaceChangeDegree")
+        self.node_operator(layout, "GeometryNodeSurfaceInsertKnot")
+        layout.separator()
+        self.node_operator(layout, "GeometryNodeSurfaceReparameterize")
+        self.node_operator(layout, "GeometryNodeSurfaceFlipUV")
+        self.node_operator(layout, "GeometryNodeSurfaceShiftSeam")
+        layout.separator()
+        self.node_operator(layout, "GeometryNodeSurfaceFair")
+        self.node_operator(layout, "GeometryNodeSurfaceExtend")
+        self.node_operator(layout, "GeometryNodeSurfaceSubsurface")
+        self.draw_assets_for_catalog(layout, self.menu_path)
+
+
+class NODE_MT_gn_bikini_nurbs_continuity_base(node_add_menu.NodeMenu):
+    bl_label = "Continuity"
+    menu_path = "Bikini/NURBS/Edit & Continuity/Continuity"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.node_operator(layout, "GeometryNodeSurfaceMatch")
+        self.node_operator(layout, "GeometryNodeSurfaceBlend")
+        self.node_operator(layout, "GeometryNodeSurfaceMerge")
+        self.node_operator(layout, "GeometryNodeSurfaceConnect")
+        layout.separator()
+        self.node_operator(layout, "GeometryNodeSurfaceOffset")
+        self.draw_assets_for_catalog(layout, self.menu_path)
+
+
+class NODE_MT_gn_bikini_nurbs_trim_intersect_base(node_add_menu.NodeMenu):
+    bl_label = "Trim & Intersect"
+    menu_path = "Bikini/NURBS/Trim & Intersect"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.draw_menu(layout, path="Bikini/NURBS/Trim & Intersect/Trim & Split")
+        self.draw_menu(layout, path="Bikini/NURBS/Trim & Intersect/Intersect & Extract")
+        self.draw_assets_for_catalog(layout, self.menu_path)
+
+
+class NODE_MT_gn_bikini_nurbs_trim_base(node_add_menu.NodeMenu):
+    bl_label = "Trim & Split"
+    menu_path = "Bikini/NURBS/Trim & Intersect/Trim & Split"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.node_operator(layout, "GeometryNodeSurfaceTrimCurve")
+        self.node_operator(layout, "GeometryNodeSurfaceSplitCurve")
+        self.node_operator(layout, "GeometryNodeSurfaceSplitIso")
+        layout.separator()
+        self.node_operator(layout, "GeometryNodeSurfaceUntrim")
+        self.node_operator(layout, "GeometryNodeSurfaceShrinkTrimmed")
+        self.draw_assets_for_catalog(layout, self.menu_path)
+
+
+class NODE_MT_gn_bikini_nurbs_intersect_base(node_add_menu.NodeMenu):
+    bl_label = "Intersect & Extract"
+    menu_path = "Bikini/NURBS/Trim & Intersect/Intersect & Extract"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.node_operator(layout, "GeometryNodeSurfaceSSI")
+        layout.separator()
+        self.node_operator(layout, "GeometryNodeSurfaceProjectCurve")
+        self.node_operator(layout, "GeometryNodeSurfacePullCurve")
+        self.node_operator(layout, "GeometryNodeSurfaceContour")
+        self.node_operator(layout, "GeometryNodeSurfaceSilhouette")
+        self.node_operator(layout, "GeometryNodeSurfaceGeodesic")
+        self.node_operator(layout, "GeometryNodeSurfaceUVCurves")
+        self.draw_assets_for_catalog(layout, self.menu_path)
+
+
+class NODE_MT_gn_bikini_nurbs_brep_base(node_add_menu.NodeMenu):
+    bl_label = "B-Rep & Solid"
+    menu_path = "Bikini/NURBS/B-Rep & Solid"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.draw_menu(layout, path="Bikini/NURBS/B-Rep & Solid/Topology & Boolean")
+        self.draw_menu(layout, path="Bikini/NURBS/B-Rep & Solid/Fillet & Shell")
+        self.draw_assets_for_catalog(layout, self.menu_path)
+
+
+class NODE_MT_gn_bikini_nurbs_brep_topo_base(node_add_menu.NodeMenu):
+    bl_label = "Topology & Boolean"
+    menu_path = "Bikini/NURBS/B-Rep & Solid/Topology & Boolean"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.node_operator(layout, "GeometryNodeBRepJoin")
+        self.node_operator(layout, "GeometryNodeBRepCap")
+        self.node_operator(layout, "GeometryNodeBRepUnifyNormals")
+        self.node_operator(layout, "GeometryNodeBRepBoolean")
+        self.draw_assets_for_catalog(layout, self.menu_path)
+
+
+class NODE_MT_gn_bikini_nurbs_brep_fillet_base(node_add_menu.NodeMenu):
+    bl_label = "Fillet & Shell"
+    menu_path = "Bikini/NURBS/B-Rep & Solid/Fillet & Shell"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.node_operator(layout, "GeometryNodeSurfaceFillet")
+        self.node_operator(layout, "GeometryNodeSurfaceChamfer")
+        self.node_operator(layout, "GeometryNodeBRepEdgeFillet")
+        self.node_operator(layout, "GeometryNodeBRepEdgeChamfer")
+        layout.separator()
+        self.node_operator(layout, "GeometryNodeBRepShell")
+        self.draw_assets_for_catalog(layout, self.menu_path)
+
+
+class NODE_MT_gn_bikini_nurbs_morph_base(node_add_menu.NodeMenu):
+    bl_label = "Morph"
+    menu_path = "Bikini/NURBS/Morph"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.node_operator(layout, "GeometryNodeSurfaceFlowAlongSurface")
+        self.node_operator(layout, "GeometryNodeSurfaceFlowAlongCurve")
+        self.node_operator(layout, "GeometryNodeSurfaceCageEdit")
+        self.node_operator(layout, "GeometryNodeSurfaceUnroll")
+        self.draw_assets_for_catalog(layout, self.menu_path)
+
+
+class NODE_MT_gn_bikini_nurbs_analyze_base(node_add_menu.NodeMenu):
+    bl_label = "Analyze"
+    menu_path = "Bikini/NURBS/Analyze"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.node_operator(layout, "GeometryNodeSurfaceEvaluate")
+        self.node_operator(layout, "GeometryNodeSurfaceInfo")
+        layout.separator()
+        self.node_operator(layout, "GeometryNodeSurfaceContinuityCheck")
+        self.node_operator(layout, "GeometryNodeSurfaceMassProperties")
+        self.node_operator(layout, "GeometryNodeSurfacePointInSolid")
+        self.node_operator(layout, "GeometryNodeSurfaceAnalysisOverlay")
+        self.draw_assets_for_catalog(layout, self.menu_path)
+
+
+class NODE_MT_gn_bikini_nurbs_convert_base(node_add_menu.NodeMenu):
+    bl_label = "Convert & CAD I/O"
+    menu_path = "Bikini/NURBS/Convert & CAD I/O"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.node_operator(layout, "GeometryNodeSurfaceToMesh")
+        self.node_operator(layout, "GeometryNodeMeshToSurface")
+        self.node_operator(layout, "GeometryNodeSubDToSurface")
+        self.node_operator(layout, "GeometryNodeSurfaceToCurves")
+        layout.separator()
+        self.node_operator(layout, "GeometryNodeImportCAD")
         self.draw_assets_for_catalog(layout, self.menu_path)
 
 
@@ -1983,6 +2289,26 @@ add_menus = {
     "NODE_MT_geometry_node_GEO_CURVE_OPERATIONS": NODE_MT_gn_curve_operations_base,
     "NODE_MT_geometry_node_GEO_PRIMITIVES_CURVE": NODE_MT_gn_curve_primitives_base,
     "NODE_MT_geometry_node_curve_topology": NODE_MT_gn_curve_topology_base,
+    "NODE_MT_geometry_node_bikini_nurbs": NODE_MT_gn_bikini_nurbs_base,
+    "NODE_MT_geometry_node_bikini_nurbs_curves": NODE_MT_gn_bikini_nurbs_curves_base,
+    "NODE_MT_geometry_node_bikini_nurbs_curves_create": NODE_MT_gn_bikini_nurbs_curves_create_base,
+    "NODE_MT_geometry_node_bikini_nurbs_curves_edit": NODE_MT_gn_bikini_nurbs_curves_edit_base,
+    "NODE_MT_geometry_node_bikini_nurbs_primitives": NODE_MT_gn_bikini_nurbs_primitives_base,
+    "NODE_MT_geometry_node_bikini_nurbs_create": NODE_MT_gn_bikini_nurbs_create_base,
+    "NODE_MT_geometry_node_bikini_nurbs_create_sweep": NODE_MT_gn_bikini_nurbs_create_sweep_base,
+    "NODE_MT_geometry_node_bikini_nurbs_create_patch": NODE_MT_gn_bikini_nurbs_create_patch_base,
+    "NODE_MT_geometry_node_bikini_nurbs_edit_cont": NODE_MT_gn_bikini_nurbs_edit_cont_base,
+    "NODE_MT_geometry_node_bikini_nurbs_edit": NODE_MT_gn_bikini_nurbs_edit_base,
+    "NODE_MT_geometry_node_bikini_nurbs_continuity": NODE_MT_gn_bikini_nurbs_continuity_base,
+    "NODE_MT_geometry_node_bikini_nurbs_trim_intersect": NODE_MT_gn_bikini_nurbs_trim_intersect_base,
+    "NODE_MT_geometry_node_bikini_nurbs_trim": NODE_MT_gn_bikini_nurbs_trim_base,
+    "NODE_MT_geometry_node_bikini_nurbs_intersect": NODE_MT_gn_bikini_nurbs_intersect_base,
+    "NODE_MT_geometry_node_bikini_nurbs_brep": NODE_MT_gn_bikini_nurbs_brep_base,
+    "NODE_MT_geometry_node_bikini_nurbs_brep_topo": NODE_MT_gn_bikini_nurbs_brep_topo_base,
+    "NODE_MT_geometry_node_bikini_nurbs_brep_fillet": NODE_MT_gn_bikini_nurbs_brep_fillet_base,
+    "NODE_MT_geometry_node_bikini_nurbs_morph": NODE_MT_gn_bikini_nurbs_morph_base,
+    "NODE_MT_geometry_node_bikini_nurbs_analyze": NODE_MT_gn_bikini_nurbs_analyze_base,
+    "NODE_MT_geometry_node_bikini_nurbs_convert": NODE_MT_gn_bikini_nurbs_convert_base,
     "NODE_MT_geometry_node_grease_pencil": NODE_MT_gn_grease_pencil_base,
     "NODE_MT_geometry_node_grease_pencil_read": NODE_MT_gn_grease_pencil_read_base,
     "NODE_MT_geometry_node_grease_pencil_write": NODE_MT_gn_grease_pencil_write_base,
@@ -2143,6 +2469,26 @@ swap_menus = {
     "NODE_MT_geometry_node_bikini_geometry_write_swap": NODE_MT_gn_bikini_geometry_write_base,
     "NODE_MT_geometry_node_bikini_geometry_operations_swap": NODE_MT_gn_bikini_geometry_operations_base,
     "NODE_MT_geometry_node_bikini_geometry_sample_swap": NODE_MT_gn_bikini_geometry_sample_base,
+    "NODE_MT_geometry_node_bikini_nurbs_swap": NODE_MT_gn_bikini_nurbs_base,
+    "NODE_MT_geometry_node_bikini_nurbs_curves_swap": NODE_MT_gn_bikini_nurbs_curves_base,
+    "NODE_MT_geometry_node_bikini_nurbs_curves_create_swap": NODE_MT_gn_bikini_nurbs_curves_create_base,
+    "NODE_MT_geometry_node_bikini_nurbs_curves_edit_swap": NODE_MT_gn_bikini_nurbs_curves_edit_base,
+    "NODE_MT_geometry_node_bikini_nurbs_primitives_swap": NODE_MT_gn_bikini_nurbs_primitives_base,
+    "NODE_MT_geometry_node_bikini_nurbs_create_swap": NODE_MT_gn_bikini_nurbs_create_base,
+    "NODE_MT_geometry_node_bikini_nurbs_create_sweep_swap": NODE_MT_gn_bikini_nurbs_create_sweep_base,
+    "NODE_MT_geometry_node_bikini_nurbs_create_patch_swap": NODE_MT_gn_bikini_nurbs_create_patch_base,
+    "NODE_MT_geometry_node_bikini_nurbs_edit_cont_swap": NODE_MT_gn_bikini_nurbs_edit_cont_base,
+    "NODE_MT_geometry_node_bikini_nurbs_edit_swap": NODE_MT_gn_bikini_nurbs_edit_base,
+    "NODE_MT_geometry_node_bikini_nurbs_continuity_swap": NODE_MT_gn_bikini_nurbs_continuity_base,
+    "NODE_MT_geometry_node_bikini_nurbs_trim_intersect_swap": NODE_MT_gn_bikini_nurbs_trim_intersect_base,
+    "NODE_MT_geometry_node_bikini_nurbs_trim_swap": NODE_MT_gn_bikini_nurbs_trim_base,
+    "NODE_MT_geometry_node_bikini_nurbs_intersect_swap": NODE_MT_gn_bikini_nurbs_intersect_base,
+    "NODE_MT_geometry_node_bikini_nurbs_brep_swap": NODE_MT_gn_bikini_nurbs_brep_base,
+    "NODE_MT_geometry_node_bikini_nurbs_brep_topo_swap": NODE_MT_gn_bikini_nurbs_brep_topo_base,
+    "NODE_MT_geometry_node_bikini_nurbs_brep_fillet_swap": NODE_MT_gn_bikini_nurbs_brep_fillet_base,
+    "NODE_MT_geometry_node_bikini_nurbs_morph_swap": NODE_MT_gn_bikini_nurbs_morph_base,
+    "NODE_MT_geometry_node_bikini_nurbs_analyze_swap": NODE_MT_gn_bikini_nurbs_analyze_base,
+    "NODE_MT_geometry_node_bikini_nurbs_convert_swap": NODE_MT_gn_bikini_nurbs_convert_base,
     "NODE_MT_geometry_node_bikini_curve_swap": NODE_MT_gn_bikini_curve_base,
     "NODE_MT_geometry_node_bikini_curve_operations_swap": NODE_MT_gn_bikini_curve_operations_base,
     "NODE_MT_geometry_node_bikini_mesh_swap": NODE_MT_gn_bikini_mesh_base,

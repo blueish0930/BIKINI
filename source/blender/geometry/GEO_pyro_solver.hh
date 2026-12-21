@@ -55,6 +55,7 @@ enum class PyroShapeType : int {
   Mesh = 2,
   PointCloud = 3,
   Volume = 4,
+  Burst = 5,
 };
 
 enum class PyroCollisionMotionMode : int {
@@ -91,6 +92,32 @@ struct PyroSourceInput {
   const Mesh *mesh = nullptr;
   const PointCloud *pointcloud = nullptr;
   const Volume *volume = nullptr;
+
+  /* Burst emitter fields (used when shape == PyroShapeType::Burst). */
+  int burst_preset = 0;
+  float3 burst_origin = float3(0.0f, 0.0f, 0.3f);
+  int burst_start_frame = 1;
+  int burst_duration = 6;
+  int burst_seed = 23;
+  int burst_fragments = 12;
+  float burst_scale = 0.78f;
+  float burst_tilt = 14.0f;
+  float burst_spread = 0.81f;
+  float burst_impulse = 0.88f;
+  float burst_smoke = 1.07f;
+  float burst_fire = 0.70f;
+  float burst_breakup = 1.32f;
+  float burst_afterburn = 1.0f;
+  int burst_centers = 3;
+  int burst_stagger = 2;
+  float burst_center_spread = 0.04f;
+  int burst_trail_count = 11;
+  int burst_trail_life = 9;
+  float burst_trail_smoke = 0.42f;
+  float burst_flame_life = 1.78f;
+  float burst_burn_expansion = 0.70f;
+  float burst_shredding = 5.0f;
+  float burst_micro_detail = 1.14f;
 };
 
 struct PyroCombustionSettings {
@@ -138,6 +165,9 @@ struct PyroShapingSettings {
   float disturbance_threshold = 0.02f;
   int disturbance_octaves = 2;
   bool disturbance_rotate_only = true;
+  bool disturbance_density_edge = true;
+  float shredding = 0.0f;
+  float micro_detail = 1.0f;
 
   /* Dissipation */
   bool enable_dissipation = true;
@@ -351,6 +381,24 @@ void pyro_solver_reset_cache_key(uint64_t cache_key);
 
 /** Free all persistent CUDA/CPU pyro session caches (safe on exit/undo/file-open). */
 void pyro_solver_free_session_caches();
+
+/** Step modular GN Pyro simulation via GTE's 16B FP16 sparse brick pool CUDA backend. */
+bool pyro_brick_pool_step(const PyroSolverSettings &settings,
+                          float delta_time,
+                          int frame_index,
+                          const Volume *in_state_vol,
+                          Span<PyroSourceInput> sources,
+                          const PyroCombustionSettings *combustion,
+                          Span<PyroShapingSettings> shapings,
+                          Span<PyroColliderInput> colliders,
+                          Volume *out_state_vol,
+                          PyroSolverStats &r_stats);
+
+/** Discard persistent brick-pool session associated with `cache_key`. */
+void pyro_brick_pool_reset_cache_key(uint64_t cache_key);
+
+/** Drain background snapshot worker and free all brick-pool sessions/caches. */
+void pyro_brick_pool_free_all();
 
 /** Step modular GN Pyro simulation (outputs OpenVDB grids onto `out_state_vol`). */
 bool pyro_solver_step(const PyroSolverSettings &settings,

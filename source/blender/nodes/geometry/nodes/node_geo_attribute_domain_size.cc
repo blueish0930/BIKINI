@@ -5,6 +5,7 @@
 #include "NOD_rna_define.hh"
 
 #include "BKE_armature_geometry.hh"
+#include "BKE_surface_geometry.hh"
 #include "BKE_curves.hh"
 #include "BKE_grease_pencil.hh"
 #include "BKE_instances.hh"
@@ -66,7 +67,20 @@ static void node_declare(NodeDeclarationBuilder &b)
                           .make_available([](bNode &node) {
                             node.custom1 = int16_t(GeometryComponent::Type::Armature);
                           })
-                          .available(false);
+                          .available(false)
+                          .description("Number of bones in the armature component");
+  auto &total_surfaces = b.add_output<decl::Int>("Surface Count"_ustr)
+                             .make_available([](bNode &node) {
+                               node.custom1 = int16_t(GeometryComponent::Type::Surface);
+                             })
+                             .available(false)
+                             .description("Number of NURBS surfaces in the surface component");
+  auto &total_brep_edges = b.add_output<decl::Int>("B-Rep Edge Count"_ustr)
+                               .make_available([](bNode &node) {
+                                 node.custom1 = int16_t(GeometryComponent::Type::Surface);
+                               })
+                               .available(false)
+                               .description("Number of B-Rep edges in the surface component");
 
   const bNode *node = b.node_or_null();
   if (node != nullptr) {
@@ -92,6 +106,11 @@ static void node_declare(NodeDeclarationBuilder &b)
         break;
       case GeometryComponent::Type::Armature:
         total_bones.available(true);
+        break;
+      case GeometryComponent::Type::Surface:
+        total_points.available(true);
+        total_surfaces.available(true);
+        total_brep_edges.available(true);
         break;
       default:
         break;
@@ -179,6 +198,18 @@ static void node_geo_exec(GeoNodeExecParams params)
       }
       break;
     }
+    case GeometryComponent::Type::Surface: {
+      if (const bke::SurfaceGeometry *surface = geometry_set.get_surface()) {
+        const AttributeAccessor attributes = surface->attributes();
+        params.set_output("Point Count"_ustr, attributes.domain_size(AttrDomain::Point));
+        params.set_output("Surface Count"_ustr, attributes.domain_size(AttrDomain::Face));
+        params.set_output("B-Rep Edge Count"_ustr, attributes.domain_size(AttrDomain::Edge));
+      }
+      else {
+        params.set_default_remaining_outputs();
+      }
+      break;
+    }
     default:
       params.set_default_remaining_outputs();
       break;
@@ -205,7 +236,8 @@ static void node_rna(StructRNA *srna)
                                                int(GeometryComponent::Type::PointCloud),
                                                int(GeometryComponent::Type::Instance),
                                                int(GeometryComponent::Type::GreasePencil),
-                                               int(GeometryComponent::Type::Armature));
+                                               int(GeometryComponent::Type::Armature),
+                                               int(GeometryComponent::Type::Surface));
                                  });
       });
 }

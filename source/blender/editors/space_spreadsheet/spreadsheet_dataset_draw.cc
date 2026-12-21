@@ -14,6 +14,7 @@
 #include "DNA_windowmanager_types.h"
 
 #include "BKE_armature_geometry.hh"
+#include "BKE_surface_geometry.hh"
 #include "BKE_context.hh"
 #include "BKE_curves.hh"
 #include "BKE_grease_pencil.hh"
@@ -593,6 +594,65 @@ class ArmatureBoneDomainViewItem : public DataSetViewItem {
   }
 };
 
+class SurfaceViewItem : public DataSetViewItem {
+ private:
+  bool has_surface_;
+
+ public:
+  SurfaceViewItem(const bool has_surface) : has_surface_(has_surface)
+  {
+    label_ = IFACE_("NURBS Surface");
+  }
+
+  void build_row(ui::Layout &row) override
+  {
+    if (!has_surface_) {
+      row.active_set(false);
+    }
+    row.label(label_, ICON_SURFACE_DATA);
+  }
+};
+
+class SurfaceDomainViewItem : public DataSetViewItem {
+ private:
+  const bke::SurfaceGeometry *surface_;
+  bke::AttrDomain domain_;
+  int icon_;
+
+ public:
+  SurfaceDomainViewItem(const bke::SurfaceGeometry *surface,
+                        const bke::AttrDomain domain,
+                        StringRefNull label,
+                        const int icon)
+      : surface_(surface), domain_(domain), icon_(icon)
+  {
+    label_ = label;
+  }
+
+  std::optional<GeometryDataIdentifier> get_geometry_data_id() const override
+  {
+    return GeometryDataIdentifier{bke::GeometryComponent::Type::Surface, std::nullopt, domain_};
+  }
+
+  void build_row(ui::Layout &row) override
+  {
+    row.label(label_, icon_);
+    int count = 0;
+    if (surface_) {
+      if (domain_ == bke::AttrDomain::Point) {
+        count = surface_->control_points_num();
+      }
+      else if (domain_ == bke::AttrDomain::Face) {
+        count = surface_->surfaces_num();
+      }
+      else if (domain_ == bke::AttrDomain::Edge) {
+        count = surface_->edges_num();
+      }
+    }
+    draw_count(*this, count);
+  }
+};
+
 class GeometryBundleViewItem : public DataSetViewItem {
  private:
   bool has_bundle_items_;
@@ -715,6 +775,7 @@ class GeometryDataSetTreeView : public ui::AbstractTreeView {
 
     const bke::ArmatureGeometry *armature = geometry.get_armature();
     this->build_tree_for_armature(armature, parent);
+    this->build_tree_for_surface(geometry.get_surface(), parent);
 
     const nodes::Bundle *bundle = geometry.bundle();
     this->build_tree_for_bundle(bundle, parent);
@@ -800,6 +861,22 @@ class GeometryDataSetTreeView : public ui::AbstractTreeView {
     }
 
     armature_item.add_tree_item<ArmatureBoneDomainViewItem>(armature);
+  }
+
+  void build_tree_for_surface(const bke::SurfaceGeometry *surface,
+                              ui::TreeViewItemContainer &parent)
+  {
+    auto &srf_item = parent.add_tree_item<SurfaceViewItem>(surface != nullptr);
+    srf_item.uncollapse_by_default();
+    if (!surface) {
+      return;
+    }
+    srf_item.add_tree_item<SurfaceDomainViewItem>(
+        surface, bke::AttrDomain::Point, IFACE_("Control Point"), ICON_VERTEXSEL);
+    srf_item.add_tree_item<SurfaceDomainViewItem>(
+        surface, bke::AttrDomain::Face, IFACE_("Surface"), ICON_FACESEL);
+    srf_item.add_tree_item<SurfaceDomainViewItem>(
+        surface, bke::AttrDomain::Edge, IFACE_("B-Rep Edge"), ICON_EDGESEL);
   }
 
   void build_tree_for_bundle(const nodes::Bundle *bundle, ui::TreeViewItemContainer &parent)

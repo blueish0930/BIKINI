@@ -104,6 +104,8 @@
 
 /* only for callbacks */
 #include "draw_cache_impl.hh"
+#include "draw_flip_fluid_viewport.hh"
+#include "draw_pyro_brick_viewport.hh"
 
 #include "engines/compositor/compositor_engine.h"
 #include "engines/eevee/eevee_engine.h"
@@ -2688,6 +2690,8 @@ void DRW_engines_free()
   image_engine::Engine::free_static();
   draw::overlay::Engine::free_static();
   draw::edit_select::Engine::free_static();
+  draw::flip_fluid_viewport_free();
+  draw::pyro_brick_viewport_free();
 #ifdef WITH_DRAW_DEBUG
   draw::edit_select_debug::Engine::free_static();
 #endif

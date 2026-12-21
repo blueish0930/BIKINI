@@ -11,6 +11,7 @@
 #include "NOD_inverse_eval_params.hh"
 #include "NOD_inverse_eval_path.hh"
 #include "NOD_inverse_eval_run.hh"
+#include "NOD_menu_value.hh"
 #include "NOD_node_in_compute_context.hh"
 #include "NOD_partial_eval.hh"
 #include "NOD_value_elem_eval.hh"
@@ -414,6 +415,15 @@ static bool set_rna_property(bContext &C,
       }
       break;
     }
+    case PROP_ENUM: {
+      if (array_len != 0 || !std::holds_alternative<int>(value_variant)) {
+        return false;
+      }
+      RNA_property_enum_set(&value_ptr, prop, std::get<int>(value_variant));
+      RNA_property_update(&C, &value_ptr, prop);
+      animrig::autokeyframe_property(&C, scene, &value_ptr, prop, 0, scene->r.cfra, only_when_keyed);
+      return true;
+    }
     case PROP_INT: {
       int value = std::visit([](auto v) { return int(v); }, value_variant);
       int soft_min, soft_max, step;
@@ -487,6 +497,10 @@ static bool set_socket_value(bContext &C,
     case SOCK_FLOAT: {
       const float value = value_variant.copy_as<float>();
       return set_rna_property(C, tree.id, default_value_rna_path, value);
+    }
+    case SOCK_MENU: {
+      const MenuValue value = value_variant.copy_as<MenuValue>();
+      return !value.multi_selection && set_rna_property(C, tree.id, default_value_rna_path, value.value);
     }
     case SOCK_INT: {
       const int value = value_variant.copy_as<int>();
@@ -566,6 +580,10 @@ static bool set_modifier_value(bContext &C,
       const float value = value_variant.copy_as<float>();
       return set_rna_property(C, object.id, main_prop_rna_path, value);
     }
+    case SOCK_MENU: {
+      const MenuValue value = value_variant.copy_as<MenuValue>();
+      return !value.multi_selection && set_rna_property(C, object.id, main_prop_rna_path, value.value);
+    }
     case SOCK_INT: {
       const int value = value_variant.copy_as<int>();
       return set_rna_property(C, object.id, main_prop_rna_path, value);
@@ -595,6 +613,12 @@ std::optional<SocketValueVariant> get_logged_socket_value(eval_log::NodeTreeLog 
     case SOCK_FLOAT: {
       if (const std::optional<float> value = tree_log.find_primitive_socket_value<float>(socket)) {
         return SocketValueVariant{*value};
+      }
+      break;
+    }
+    case SOCK_MENU: {
+      if (const auto value = tree_log.find_primitive_socket_value<MenuValue>(socket)) {
+        return SocketValueVariant::from(*value);
       }
       break;
     }

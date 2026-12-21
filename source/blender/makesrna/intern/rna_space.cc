@@ -90,6 +90,11 @@ const EnumPropertyItem rna_enum_geometry_component_type_items[] = {
      ICON_ARMATURE_DATA,
      "Armature",
      "Armature component containing bone data"},
+    {int(bke::GeometryComponent::Type::Surface),
+     "SURFACE",
+     ICON_SURFACE_DATA,
+     "Surface",
+     "Surface component containing parametric NURBS surfaces and B-Rep topology"},
     {0, nullptr, 0, nullptr, nullptr},
 };
 
@@ -4060,6 +4065,16 @@ static void rna_SpaceSpreadsheet_geometry_component_type_update(Main * /*bmain*/
       sspreadsheet->geometry_id.attribute_domain = uint8_t(bke::AttrDomain::Bone);
       break;
     }
+    case int(bke::GeometryComponent::Type::Surface): {
+      if (!ELEM(bke::AttrDomain(sspreadsheet->geometry_id.attribute_domain),
+                bke::AttrDomain::Point,
+                bke::AttrDomain::Edge,
+                bke::AttrDomain::Face))
+      {
+        sspreadsheet->geometry_id.attribute_domain = uint8_t(bke::AttrDomain::Face);
+      }
+      break;
+    }
   }
 }
 
@@ -4119,6 +4134,15 @@ const EnumPropertyItem *rna_SpaceSpreadsheet_attribute_domain_itemf(bContext * /
     }
     if (component_type == bke::GeometryComponent::Type::Armature) {
       if (bke::AttrDomain(item->value) != bke::AttrDomain::Bone) {
+        continue;
+      }
+    }
+    if (component_type == bke::GeometryComponent::Type::Surface) {
+      if (!ELEM(bke::AttrDomain(item->value),
+                bke::AttrDomain::Point,
+                bke::AttrDomain::Edge,
+                bke::AttrDomain::Face))
+      {
         continue;
       }
     }

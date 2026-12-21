@@ -24,13 +24,25 @@ from mathutils import Matrix, Vector
 
 
 FLIP_NODE_TYPES = (
-    "GeometryNodeFlipContainer",
+    "GeometryNodeFlipDomain",
     "GeometryNodeFlipSource",
     "GeometryNodeFlipBoundary",
     "GeometryNodeFlipCollide",
+    "GeometryNodeFlipForce",
+    "GeometryNodeFlipViscosity",
+    "GeometryNodeFlipSurfaceTension",
+    "GeometryNodeFlipParticleControl",
+    "GeometryNodeFlipExtractFluid",
     "GeometryNodeFlipSolver",
     "GeometryNodeFlipSurface",
 )
+
+
+def domain_bounds(center, size):
+    return (
+        (center[0] - 0.5 * size[0], center[1] - 0.5 * size[1], center[2] - 0.5 * size[2]),
+        (center[0] + 0.5 * size[0], center[1] + 0.5 * size[1], center[2] + 0.5 * size[2]),
+    )
 
 LEGACY_DEMO_PATH = Path(r"E:\BIKINI Demo Files\V3\FLIP_Dam_Break_Demo.blend")
 
@@ -276,29 +288,145 @@ def assert_finite(arr, label):
 # Individual Tests T01 - T12
 # ---------------------------------------------------------------------------
 
+def build_modular_flip_sim(
+    tree,
+    bmin,
+    bmax,
+    psep=0.05,
+    grid_scale=2.0,
+    open_top=True,
+    gravity=(0.0, 0.0, -9.80665),
+    drag=0.0,
+    vorticity=0.0,
+    source_bundles=(),
+    collider_bundles=(),
+    viscosity_cfg=None,
+    surface_tension_cfg=None,
+    particle_control_cfg=None,
+    direct_fluid_socket=None,
+    solver_kwargs=None,
+):
+    jb = tree.nodes.new("NodeJoinBundle")
+
+    dom = tree.nodes.new("GeometryNodeFlipDomain")
+    set_inputs(
+        dom,
+        **{
+            "Bounds Mode": "Box",
+            "Domain Min": bmin,
+            "Domain Max": bmax,
+            "Particle Separation": psep,
+            "Grid Scale": grid_scale,
+            "Kill Outside": True,
+            "Wall +Z": not open_top,
+        },
+    )
+    tree.links.new(dom.outputs["Domain"], jb.inputs["Bundle"])
+
+    frc = tree.nodes.new("GeometryNodeFlipForce")
+    set_inputs(
+        frc,
+        **{
+            "Enable": True,
+            "Mode": "Gravity & Drag",
+            "Gravity": gravity,
+            "Drag": drag,
+            "Vorticity Confinement": vorticity,
+        },
+    )
+    tree.links.new(frc.outputs["Force"], jb.inputs["Bundle"])
+
+    for b_sock in source_bundles:
+        tree.links.new(b_sock, jb.inputs["Bundle"])
+    for b_sock in collider_bundles:
+        tree.links.new(b_sock, jb.inputs["Bundle"])
+
+    if viscosity_cfg is not None:
+        vn = tree.nodes.new("GeometryNodeFlipViscosity")
+        set_inputs(vn, **viscosity_cfg)
+        tree.links.new(vn.outputs["Viscosity"], jb.inputs["Bundle"])
+
+    if surface_tension_cfg is not None:
+        stn = tree.nodes.new("GeometryNodeFlipSurfaceTension")
+        set_inputs(stn, **surface_tension_cfg)
+        tree.links.new(stn.outputs["Surface Tension"], jb.inputs["Bundle"])
+
+    if particle_control_cfg is not None:
+        pcn = tree.nodes.new("GeometryNodeFlipParticleControl")
+        set_inputs(pcn, **particle_control_cfg)
+        tree.links.new(pcn.outputs["Particles"], jb.inputs["Bundle"])
+
+    sim_in, sim_out = create_sim_zone(tree)
+    sim_out.state_items.new("BUNDLE", "World")
+    tree.links.new(jb.outputs["Bundle"], sim_in.inputs["World"])
+    if direct_fluid_socket is not None:
+        tree.links.new(direct_fluid_socket, sim_in.inputs["Geometry"])
+
+    solver = tree.nodes.new("GeometryNodeFlipSolver")
+    tree.links.new(sim_in.outputs["World"], solver.inputs["World"])
+    tree.links.new(sim_in.outputs["Geometry"], solver.inputs["Fluid"])
+    tree.links.new(sim_in.outputs["Delta Time"], solver.inputs["Delta Time"])
+    if solver_kwargs:
+        set_inputs(solver, **solver_kwargs)
+    tree.links.new(solver.outputs["World"], sim_out.inputs["World"])
+    tree.links.new(solver.outputs["Fluid"], sim_out.inputs["Geometry"])
+    return sim_in, sim_out, solver, jb
+
+
 def test_t01_registration_and_legacy_demo(use_gpu=False):
     reset_scene()
-    # 1. Verify all 6 RNA node types exist and can be instantiated.
+    assert not hasattr(bpy.types, "GeometryNodeFlipContainer"), (
+        "Legacy 3-stream GeometryNodeFlipContainer should be removed in Option A"
+    )
+    # 1. Verify all 11 modular Option A RNA node types exist and instantiate cleanly.
     tree = bpy.data.node_groups.new("T01_Check", "GeometryNodeTree")
     for bl_id in FLIP_NODE_TYPES:
         assert hasattr(bpy.types, bl_id), f"Missing RNA type {bl_id}"
         node = tree.nodes.new(bl_id)
         assert node is not None and node.bl_idname == bl_id, f"Failed to create {bl_id}"
 
-    # 2. Load legacy FLIP Dam Break demo if present and step 24 frames.
-    info = {"nodes_registered": len(FLIP_NODE_TYPES)}
+    src_def = tree.nodes.new("GeometryNodeFlipSource")
+    pc_def = tree.nodes.new("GeometryNodeFlipParticleControl")
+    slv_def = tree.nodes.new("GeometryNodeFlipSolver")
+    surf_def = tree.nodes.new("GeometryNodeFlipSurface")
+    assert src_def.inputs["Enable Narrow Band"].default_value is False
+    assert pc_def.inputs["Enable Narrow Band"].default_value is False
+    assert surf_def.inputs["Filtering"].default_value is False
+    assert surf_def.inputs["Smooth Shading"].default_value is True
+    assert surf_def.inputs["Use GPU"].default_value is True
+    assert slv_def.inputs["Use GPU"].default_value is True
+    assert len(slv_def.inputs) <= 18, f"FLIP Solver has too many sockets: {len(slv_def.inputs)}"
+
+    # Verify Extract Fluid works cleanly on a minimal World bundle.
+    dom = tree.nodes.new("GeometryNodeFlipDomain")
+    ext = tree.nodes.new("GeometryNodeFlipExtractFluid")
+    tree.links.new(dom.outputs["Domain"], ext.inputs["World"])
+
+    # 2. Load legacy FLIP Dam Break demo if present and verify 504.16 auto-migration + 24 frames.
+    info = {"nodes_registered": len(FLIP_NODE_TYPES), "solver_inputs": len(slv_def.inputs)}
     if LEGACY_DEMO_PATH.is_file():
         bpy.ops.wm.open_mainfile(filepath=str(LEGACY_DEMO_PATH))
         water = bpy.data.objects.get("Water")
         assert water is not None, "Water object missing in legacy demo"
+        has_domain = False
+        has_join = False
         for mod in water.modifiers:
             if mod.type == "NODES" and mod.node_group:
                 ng = mod.node_group
                 for link in ng.links:
                     assert link.is_valid, f"Broken link in legacy demo: {link.from_node.name} -> {link.to_node.name}"
                 for n in ng.nodes:
-                    if n.bl_idname == "GeometryNodeFlipSolver":
+                    if n.bl_idname == "GeometryNodeFlipDomain":
+                        has_domain = True
+                    elif n.bl_idname == "NodeJoinBundle":
+                        has_join = True
+                    elif n.bl_idname == "GeometryNodeFlipParticleControl":
+                        assert n.inputs["Enable Narrow Band"].default_value is False, (
+                            "Legacy demo unexpectedly enabled Narrow Band"
+                        )
+                    elif n.bl_idname == "GeometryNodeFlipSolver":
                         n.inputs["Use GPU"].default_value = use_gpu
+        assert has_domain and has_join, "504.16 versioning failed to upgrade legacy FLIP Solver into modular graph"
         step_frames(bpy.context.scene, 24)
         pc = extract_pointcloud_data(water)
         assert pc["count"] > 0, "Legacy dam break demo produced 0 particles"
@@ -313,52 +441,35 @@ def test_t01_registration_and_legacy_demo(use_gpu=False):
 def test_t02_hydrostatic_tank(use_gpu=False, frames=48):
     scene = reset_scene()
     obj, tree, g_in, g_out = create_geo_object("T02_Hydrostatic")
-
-    container = tree.nodes.new("GeometryNodeFlipContainer")
-    set_inputs(
-        container,
-        **{
-            "Particle Separation": 0.05,
-            "Grid Scale": 2.0,
-            "Center": (0.0, 0.0, 1.0),
-            "Size": (2.0, 2.0, 2.0),
-            "Closed +Z": False,
-        },
-    )
+    bmin, bmax = domain_bounds((0.0, 0.0, 1.0), (2.0, 2.0, 2.0))
 
     source = tree.nodes.new("GeometryNodeFlipSource")
     set_inputs(
         source,
-        Particles=container.outputs["Particles"],
-        Container=container.outputs["Container"],
-        Collisions=container.outputs["Collisions"],
         **{
-            "Source Mode": "Water Tank",
+            "Emit Mode": "Water Tank",
+            "Particle Separation": 0.05,
             "Water Level": 1.0,
-            "Narrow Band Shell": False,
+            "Enable Narrow Band": False,
             "Jitter": 0.25,
         },
     )
 
-    sim_in, sim_out = create_sim_zone(tree)
-    tree.links.new(source.outputs["Particles"], sim_in.inputs["Geometry"])
-
-    solver = tree.nodes.new("GeometryNodeFlipSolver")
-    set_inputs(
-        solver,
-        Particles=sim_in.outputs["Geometry"],
-        Container=source.outputs["Container"],
-        Collisions=source.outputs["Collisions"],
-        **{
-            "Delta Time": sim_in.outputs["Delta Time"],
+    _, sim_out, _, _ = build_modular_flip_sim(
+        tree,
+        bmin,
+        bmax,
+        psep=0.05,
+        grid_scale=2.0,
+        open_top=True,
+        source_bundles=(source.outputs["Source"],),
+        solver_kwargs={
             "Velocity Transfer": "APIC",
-            "Enable Narrow Band": False,
-            "Use Multigrid Preconditioner": True,
+            "Use Multigrid": True,
             "Output Pressure VDB": True,
             "Use GPU": use_gpu,
         },
     )
-    tree.links.new(solver.outputs["Particles"], sim_out.inputs["Geometry"])
 
     probed = attach_grid_probe(
         tree, sim_out.outputs["Geometry"], "pressure", [(0.0, 0.0, 0.05)], "probe_pressure"
@@ -402,59 +513,56 @@ def test_t02_hydrostatic_tank(use_gpu=False, frames=48):
 def test_t03_dam_break(use_gpu=False, frames=36):
     scene = reset_scene()
     obj, tree, g_in, g_out = create_geo_object("T03_DamBreak")
-
-    container = tree.nodes.new("GeometryNodeFlipContainer")
-    set_inputs(
-        container,
-        **{
-            "Particle Separation": 0.04,
-            "Grid Scale": 2.0,
-            "Center": (1.0, 0.5, 0.75),
-            "Size": (2.0, 1.0, 1.5),
-            "Closed +Z": False,
-        },
-    )
+    bmin, bmax = domain_bounds((1.0, 0.5, 0.75), (2.0, 1.0, 1.5))
 
     col_geo = make_cube_node(tree, size=(0.5, 1.0, 1.0), center=(0.25, 0.5, 0.5))
     source = tree.nodes.new("GeometryNodeFlipSource")
     set_inputs(
         source,
-        Particles=container.outputs["Particles"],
-        Container=container.outputs["Container"],
-        Collisions=container.outputs["Collisions"],
+        Geometry=col_geo,
         **{
-            "Source Geometry": col_geo,
-            "Source Mode": "Geometry",
-            "Narrow Band Shell": False,
+            "Emit Mode": "Initial Fill",
+            "Particle Separation": 0.04,
+            "Enable Narrow Band": False,
         },
     )
 
-    sim_in, sim_out = create_sim_zone(tree)
-    tree.links.new(source.outputs["Particles"], sim_in.inputs["Geometry"])
-
-    solver = tree.nodes.new("GeometryNodeFlipSolver")
-    set_inputs(
-        solver,
-        Particles=sim_in.outputs["Geometry"],
-        Container=source.outputs["Container"],
-        Collisions=source.outputs["Collisions"],
-        **{
-            "Delta Time": sim_in.outputs["Delta Time"],
-            "Velocity Transfer": "APIC",
+    _, sim_out, _, _ = build_modular_flip_sim(
+        tree,
+        bmin,
+        bmax,
+        psep=0.04,
+        grid_scale=2.0,
+        open_top=True,
+        source_bundles=(source.outputs["Source"],),
+        particle_control_cfg={
+            "Enable Reseeding": True,
+            "Max Particles / Cell": 12,
             "Enable Narrow Band": False,
-            "Use Multigrid Preconditioner": True,
+        },
+        solver_kwargs={
+            "Velocity Transfer": "APIC",
+            "CFL Number": 1.0,
+            "Max Substeps": 16,
+            "Pressure Iterations": 500,
+            "Pressure Tolerance": 1e-5,
+            "Use Multigrid": True,
             "Use GPU": use_gpu,
         },
     )
-    tree.links.new(solver.outputs["Particles"], sim_out.inputs["Geometry"])
 
     surface = tree.nodes.new("GeometryNodeFlipSurface")
     set_inputs(
         surface,
+        World=sim_out.outputs["World"],
         Particles=sim_out.outputs["Geometry"],
-        Container=source.outputs["Container"],
-        Collisions=source.outputs["Collisions"],
-        **{"Method": "Average Position", "Enable Filtering": True},
+        **{
+            "Method": "Average Position",
+            "Particle Separation": 0.04,
+            "Grid Scale": 2.0,
+            "Filtering": True,
+            "Use GPU": use_gpu,
+        },
     )
 
     join = tree.nodes.new("GeometryNodeJoinGeometry")
@@ -491,27 +599,18 @@ def test_t03_dam_break(use_gpu=False, frames=36):
 def _run_rotating_cylinder(vel_transfer, flip_ratio, use_gpu=False, frames=32):
     scene = reset_scene()
     obj, tree, g_in, g_out = create_geo_object(f"T04_{vel_transfer}")
-
-    container = tree.nodes.new("GeometryNodeFlipContainer")
-    set_inputs(
-        container,
-        **{
-            "Particle Separation": 0.05,
-            "Grid Scale": 2.0,
-            "Center": (0.0, 0.0, 0.0),
-            "Size": (3.2, 3.2, 1.5),
-            "Gravity": (0.0, 0.0, 0.0),
-        },
-    )
+    bmin, bmax = domain_bounds((0.0, 0.0, 0.0), (3.2, 3.2, 1.5))
 
     cyl = make_cylinder_node(tree, radius=0.5, depth=0.6, center=(0.0, 0.0, 0.0))
     source = tree.nodes.new("GeometryNodeFlipSource")
     set_inputs(
         source,
-        Particles=container.outputs["Particles"],
-        Container=container.outputs["Container"],
-        Collisions=container.outputs["Collisions"],
-        **{"Source Geometry": cyl, "Source Mode": "Geometry", "Narrow Band Shell": False},
+        Geometry=cyl,
+        **{
+            "Emit Mode": "Initial Fill",
+            "Particle Separation": 0.05,
+            "Enable Narrow Band": False,
+        },
     )
 
     # Set tangential initial velocity v = omega x r = (-1*y, 1*x, 0).
@@ -534,30 +633,29 @@ def _run_rotating_cylinder(vel_transfer, flip_ratio, use_gpu=False, frames=32):
     store_v.data_type = "FLOAT_VECTOR"
     store_v.domain = "POINT"
     store_v.inputs["Name"].default_value = "velocity"
-    tree.links.new(source.outputs["Particles"], store_v.inputs["Geometry"])
+    tree.links.new(source.outputs["Geometry"], store_v.inputs["Geometry"])
     tree.links.new(comb.outputs["Vector"], store_v.inputs["Value"])
 
-    sim_in, sim_out = create_sim_zone(tree)
-    tree.links.new(store_v.outputs["Geometry"], sim_in.inputs["Geometry"])
-
-    solver = tree.nodes.new("GeometryNodeFlipSolver")
-    set_inputs(
-        solver,
-        Particles=sim_in.outputs["Geometry"],
-        Container=source.outputs["Container"],
-        Collisions=source.outputs["Collisions"],
-        **{
-            "Delta Time": sim_in.outputs["Delta Time"],
-            "Velocity Transfer": vel_transfer,
-            "Transfer Kernel": "Quadratic B-Spline",
-            "FLIP Ratio": flip_ratio,
-            "Enable Narrow Band": False,
+    _, sim_out, _, _ = build_modular_flip_sim(
+        tree,
+        bmin,
+        bmax,
+        psep=0.05,
+        grid_scale=2.0,
+        open_top=False,
+        gravity=(0.0, 0.0, 0.0),
+        direct_fluid_socket=store_v.outputs["Geometry"],
+        particle_control_cfg={
             "Enable Reseeding": False,
-            "Gravity": (0.0, 0.0, 0.0),
+            "Enable Narrow Band": False,
+        },
+        solver_kwargs={
+            "Velocity Transfer": vel_transfer,
+            "FLIP Ratio": flip_ratio,
+            "Export Internal Attrs": True,
             "Use GPU": use_gpu,
         },
     )
-    tree.links.new(solver.outputs["Particles"], sim_out.inputs["Geometry"])
     tree.links.new(sim_out.outputs["Geometry"], g_out.inputs["Geometry"])
 
     scene.frame_set(1)
@@ -589,30 +687,16 @@ def test_t04_apic_vs_pic_angular_momentum(use_gpu=False):
 
 
 def test_t05_cutcell_ramp_and_swept_collider(use_gpu=False):
-    # Part (a): Liquid block sliding down 30-degree frictionless ramp.
     scene = reset_scene()
     obj, tree, g_in, g_out = create_geo_object("T05_Ramp")
-
-    container = tree.nodes.new("GeometryNodeFlipContainer")
-    set_inputs(
-        container,
-        **{
-            "Particle Separation": 0.05,
-            "Grid Scale": 2.0,
-            "Center": (0.0, 0.0, 1.5),
-            "Size": (4.0, 1.0, 3.0),
-        },
-    )
+    bmin, bmax = domain_bounds((0.0, 0.0, 1.5), (4.0, 1.0, 3.0))
 
     ramp_angle = math.radians(30.0)
     ramp_geo = make_cube_node(tree, size=(5.0, 1.2, 0.4), center=(0.0, 0.0, 1.0), rotation=(0.0, ramp_angle, 0.0))
     collide = tree.nodes.new("GeometryNodeFlipCollide")
     set_inputs(
         collide,
-        Particles=container.outputs["Particles"],
-        Container=container.outputs["Container"],
-        Collisions=container.outputs["Collisions"],
-        Collider=ramp_geo,
+        Geometry=ramp_geo,
         **{"Motion Mode": "Static", "Friction": 0.0, "Bounce": 0.0},
     )
 
@@ -620,29 +704,37 @@ def test_t05_cutcell_ramp_and_swept_collider(use_gpu=False):
     source = tree.nodes.new("GeometryNodeFlipSource")
     set_inputs(
         source,
-        Particles=collide.outputs["Particles"],
-        Container=collide.outputs["Container"],
-        Collisions=collide.outputs["Collisions"],
-        **{"Source Geometry": block_geo, "Source Mode": "Geometry", "Narrow Band Shell": False},
+        Geometry=block_geo,
+        **{
+            "Emit Mode": "Initial Fill",
+            "Particle Separation": 0.05,
+            "Enable Narrow Band": False,
+        },
     )
 
-    sim_in, sim_out = create_sim_zone(tree)
-    tree.links.new(source.outputs["Particles"], sim_in.inputs["Geometry"])
-
-    solver = tree.nodes.new("GeometryNodeFlipSolver")
-    set_inputs(
-        solver,
-        Particles=sim_in.outputs["Geometry"],
-        Container=source.outputs["Container"],
-        Collisions=source.outputs["Collisions"],
-        **{
-            "Delta Time": sim_in.outputs["Delta Time"],
-            "Velocity Transfer": "APIC",
+    _, sim_out, _, _ = build_modular_flip_sim(
+        tree,
+        bmin,
+        bmax,
+        psep=0.05,
+        grid_scale=2.0,
+        open_top=False,
+        source_bundles=(source.outputs["Source"],),
+        collider_bundles=(collide.outputs["Collider"],),
+        particle_control_cfg={
+            "Enable Reseeding": True,
+            "Max Particles / Cell": 12,
             "Enable Narrow Band": False,
+        },
+        solver_kwargs={
+            "Velocity Transfer": "APIC",
+            "CFL Number": 1.0,
+            "Max Substeps": 16,
+            "Pressure Iterations": 500,
+            "Pressure Tolerance": 1e-5,
             "Use GPU": use_gpu,
         },
     )
-    tree.links.new(solver.outputs["Particles"], sim_out.inputs["Geometry"])
     tree.links.new(sim_out.outputs["Geometry"], g_out.inputs["Geometry"])
 
     # Measure down-slope velocity between frames 8 and 18.
@@ -663,66 +755,45 @@ def test_t05_cutcell_ramp_and_swept_collider(use_gpu=False):
 
 
 def test_t06_boundary_source_sink_and_pressure(use_gpu=False):
-    # Sub-test (a): Empty container + continuous Velocity Source + Sink.
+    # Sub-test (a): Empty domain + continuous Velocity Source + Sink via modular FLIP Source.
     scene = reset_scene()
     obj, tree, g_in, g_out = create_geo_object("T06_BoundaryVel")
-
-    container = tree.nodes.new("GeometryNodeFlipContainer")
-    set_inputs(
-        container,
-        **{
-            "Particle Separation": 0.05,
-            "Grid Scale": 2.0,
-            "Center": (0.0, 0.0, 0.75),
-            "Size": (3.0, 1.0, 1.5),
-            "Closed +Z": False,
-        },
-    )
+    bmin, bmax = domain_bounds((0.0, 0.0, 0.75), (3.0, 1.0, 1.5))
 
     emit_box = make_cube_node(tree, size=(0.35, 0.6, 0.5), center=(-1.1, 0.0, 0.8))
     sink_box = make_cube_node(tree, size=(0.6, 1.2, 1.7), center=(1.3, 0.0, 0.75))
 
-    bnd_src = tree.nodes.new("GeometryNodeFlipBoundary")
+    src_emit = tree.nodes.new("GeometryNodeFlipSource")
     set_inputs(
-        bnd_src,
-        Particles=container.outputs["Particles"],
-        Container=container.outputs["Container"],
-        Collisions=container.outputs["Collisions"],
+        src_emit,
+        Geometry=emit_box,
         **{
-            "Boundary Geometry": emit_box,
-            "Role": "Source",
+            "Emit Mode": "Continuous Emitter",
             "Boundary Type": "Velocity",
             "Velocity": (2.0, 0.0, 0.0),
         },
     )
 
-    bnd_sink = tree.nodes.new("GeometryNodeFlipBoundary")
+    src_sink = tree.nodes.new("GeometryNodeFlipSource")
     set_inputs(
-        bnd_sink,
-        Particles=bnd_src.outputs["Particles"],
-        Container=bnd_src.outputs["Container"],
-        Collisions=bnd_src.outputs["Collisions"],
-        **{"Boundary Geometry": sink_box, "Role": "Sink"},
+        src_sink,
+        Geometry=sink_box,
+        **{"Emit Mode": "Drain (Sink)"},
     )
 
-    sim_in, sim_out = create_sim_zone(tree)
-    tree.links.new(container.outputs["Particles"], sim_in.inputs["Geometry"])
-
-    solver = tree.nodes.new("GeometryNodeFlipSolver")
-    set_inputs(
-        solver,
-        Particles=sim_in.outputs["Geometry"],
-        Container=container.outputs["Container"],
-        Collisions=container.outputs["Collisions"],
-        **{
-            "Boundary Flow": bnd_sink.outputs["Particles"],
-            "Delta Time": sim_in.outputs["Delta Time"],
+    _, sim_out, _, _ = build_modular_flip_sim(
+        tree,
+        bmin,
+        bmax,
+        psep=0.05,
+        grid_scale=2.0,
+        open_top=True,
+        source_bundles=(src_emit.outputs["Source"], src_sink.outputs["Source"]),
+        solver_kwargs={
             "Velocity Transfer": "APIC",
-            "Enable Narrow Band": False,
             "Use GPU": use_gpu,
         },
     )
-    tree.links.new(solver.outputs["Particles"], sim_out.inputs["Geometry"])
     tree.links.new(sim_out.outputs["Geometry"], g_out.inputs["Geometry"])
 
     step_frames(scene, 48)
@@ -733,52 +804,34 @@ def test_t06_boundary_source_sink_and_pressure(use_gpu=False):
     in_sink = int(np.sum(pc["positions"][:, 0] > 1.05))
     assert in_sink == 0, f"Found {in_sink} particles surviving inside Sink region"
 
-    # Sub-test (b): Hydrostatic pressure boundary self-throttling at z=0.8m.
+    # Sub-test (b): Hydrostatic pressure boundary self-throttling at z=0.8m via FLIP Boundary Bundle.
     scene2 = reset_scene()
     obj2, tree2, _, g_out2 = create_geo_object("T06_BoundaryPress")
-    c2 = tree2.nodes.new("GeometryNodeFlipContainer")
-    set_inputs(
-        c2,
-        **{
-            "Particle Separation": 0.06,
-            "Grid Scale": 2.0,
-            "Center": (0.0, 0.0, 0.75),
-            "Size": (1.2, 1.2, 1.5),
-            "Closed +Z": False,
-        },
-    )
+    bmin2, bmax2 = domain_bounds((0.0, 0.0, 0.75), (1.2, 1.2, 1.5))
+
     pbox = make_cube_node(tree2, size=(0.4, 0.4, 0.3), center=(0.0, 0.0, 0.2))
     bp = tree2.nodes.new("GeometryNodeFlipBoundary")
     set_inputs(
         bp,
-        Particles=c2.outputs["Particles"],
-        Container=c2.outputs["Container"],
-        Collisions=c2.outputs["Collisions"],
+        Geometry=pbox,
         **{
-            "Boundary Geometry": pbox,
-            "Role": "Source",
+            "Role": "Emitter (Source)",
             "Boundary Type": "Pressure",
             "Pressure Mode": "Hydrostatic",
             "Waterline Origin": (0.0, 0.0, 0.8),
         },
     )
-    si2, so2 = create_sim_zone(tree2)
-    tree2.links.new(c2.outputs["Particles"], si2.inputs["Geometry"])
-    s2 = tree2.nodes.new("GeometryNodeFlipSolver")
-    set_inputs(
-        s2,
-        Particles=si2.outputs["Geometry"],
-        Container=c2.outputs["Container"],
-        Collisions=c2.outputs["Collisions"],
-        **{
-            "Boundary Flow": bp.outputs["Particles"],
-            "Delta Time": si2.outputs["Delta Time"],
-            "Enable Narrow Band": False,
-            "Use GPU": use_gpu,
-        },
+    _, sim_out2, _, _ = build_modular_flip_sim(
+        tree2,
+        bmin2,
+        bmax2,
+        psep=0.06,
+        grid_scale=2.0,
+        open_top=True,
+        source_bundles=(bp.outputs["Boundary"],),
+        solver_kwargs={"Use GPU": use_gpu},
     )
-    tree2.links.new(s2.outputs["Particles"], so2.inputs["Geometry"])
-    tree2.links.new(so2.outputs["Geometry"], g_out2.inputs["Geometry"])
+    tree2.links.new(sim_out2.outputs["Geometry"], g_out2.inputs["Geometry"])
     step_frames(scene2, 48)
     pc2 = extract_pointcloud_data(obj2)
     assert pc2["count"] > 200, "Pressure boundary emitted too few particles"
@@ -796,51 +849,35 @@ def test_t06_boundary_source_sink_and_pressure(use_gpu=False):
 def _run_deep_tank(narrow_band, use_gpu=False, frames=18):
     scene = reset_scene()
     obj, tree, g_in, g_out = create_geo_object(f"T07_NB_{narrow_band}")
-
-    container = tree.nodes.new("GeometryNodeFlipContainer")
-    set_inputs(
-        container,
-        **{
-            "Particle Separation": 0.04,
-            "Grid Scale": 2.0,
-            "Center": (0.0, 0.0, 1.0),
-            "Size": (2.0, 2.0, 2.0),
-            "Closed +Z": False,
-        },
-    )
+    bmin, bmax = domain_bounds((0.0, 0.0, 1.0), (2.0, 2.0, 2.0))
 
     source = tree.nodes.new("GeometryNodeFlipSource")
     set_inputs(
         source,
-        Particles=container.outputs["Particles"],
-        Container=container.outputs["Container"],
-        Collisions=container.outputs["Collisions"],
         **{
-            "Source Mode": "Water Tank",
+            "Emit Mode": "Water Tank",
+            "Particle Separation": 0.04,
             "Water Level": 1.2,
-            "Narrow Band Shell": narrow_band,
-            "Narrow Band Width": 3.0,
-        },
-    )
-
-    sim_in, sim_out = create_sim_zone(tree)
-    tree.links.new(source.outputs["Particles"], sim_in.inputs["Geometry"])
-
-    solver = tree.nodes.new("GeometryNodeFlipSolver")
-    set_inputs(
-        solver,
-        Particles=sim_in.outputs["Geometry"],
-        Container=source.outputs["Container"],
-        Collisions=source.outputs["Collisions"],
-        **{
-            "Delta Time": sim_in.outputs["Delta Time"],
             "Enable Narrow Band": narrow_band,
             "Narrow Band Width": 3.0,
-            "Output Surface VDB": True,
-            "Use GPU": use_gpu,
         },
     )
-    tree.links.new(solver.outputs["Particles"], sim_out.inputs["Geometry"])
+
+    _, sim_out, _, _ = build_modular_flip_sim(
+        tree,
+        bmin,
+        bmax,
+        psep=0.04,
+        grid_scale=2.0,
+        open_top=True,
+        source_bundles=(source.outputs["Source"],),
+        particle_control_cfg={
+            "Enable Reseeding": True,
+            "Enable Narrow Band": narrow_band,
+            "Narrow Band Width": 3.0,
+        },
+        solver_kwargs={"Use GPU": use_gpu},
+    )
 
     probed = attach_grid_probe(
         tree, sim_out.outputs["Geometry"], "surface", [(0.0, 0.0, 0.3)], "probe_surface"
@@ -875,39 +912,30 @@ def test_t07_narrow_band_interior(use_gpu=False):
 def test_t08_variational_viscosity(use_gpu=False):
     scene = reset_scene()
     obj, tree, g_in, g_out = create_geo_object("T08_ViscousSphere")
+    bmin, bmax = domain_bounds((0.0, 0.0, 0.0), (1.6, 1.6, 1.6))
 
-    container = tree.nodes.new("GeometryNodeFlipContainer")
-    set_inputs(
-        container,
-        **{
-            "Particle Separation": 0.05,
-            "Grid Scale": 2.0,
-            "Center": (0.0, 0.0, 0.0),
-            "Size": (1.6, 1.6, 1.6),
-            "Gravity": (0.0, 0.0, 0.0),
-            "Viscosity": 50.0,
-        },
-    )
     sph = make_sphere_node(tree, radius=0.35, center=(0.0, 0.0, 0.0))
     source = tree.nodes.new("GeometryNodeFlipSource")
     set_inputs(
         source,
-        Particles=container.outputs["Particles"],
-        Container=container.outputs["Container"],
-        Collisions=container.outputs["Collisions"],
-        **{"Source Geometry": sph, "Source Mode": "Geometry", "Narrow Band Shell": False},
+        Geometry=sph,
+        **{
+            "Emit Mode": "Initial Fill",
+            "Particle Separation": 0.05,
+            "Enable Narrow Band": False,
+        },
     )
 
-    # Rigid rotation v = (-4y, 4x, 0).
+    # Rigid rotation v = (-1y, 1x, 0).
     pos_n = tree.nodes.new("GeometryNodeInputPosition")
     sep = tree.nodes.new("ShaderNodeSeparateXYZ")
     comb = tree.nodes.new("ShaderNodeCombineXYZ")
     mx = tree.nodes.new("ShaderNodeMath")
     mx.operation = "MULTIPLY"
-    mx.inputs[1].default_value = -4.0
+    mx.inputs[1].default_value = -1.0
     my = tree.nodes.new("ShaderNodeMath")
     my.operation = "MULTIPLY"
-    my.inputs[1].default_value = 4.0
+    my.inputs[1].default_value = 1.0
     tree.links.new(pos_n.outputs["Position"], sep.inputs["Vector"])
     tree.links.new(sep.outputs["Y"], mx.inputs[0])
     tree.links.new(sep.outputs["X"], my.inputs[0])
@@ -918,28 +946,22 @@ def test_t08_variational_viscosity(use_gpu=False):
     store_v.data_type = "FLOAT_VECTOR"
     store_v.domain = "POINT"
     store_v.inputs["Name"].default_value = "velocity"
-    tree.links.new(source.outputs["Particles"], store_v.inputs["Geometry"])
+    tree.links.new(source.outputs["Geometry"], store_v.inputs["Geometry"])
     tree.links.new(comb.outputs["Vector"], store_v.inputs["Value"])
 
-    sim_in, sim_out = create_sim_zone(tree)
-    tree.links.new(store_v.outputs["Geometry"], sim_in.inputs["Geometry"])
-
-    solver = tree.nodes.new("GeometryNodeFlipSolver")
-    set_inputs(
-        solver,
-        Particles=sim_in.outputs["Geometry"],
-        Container=source.outputs["Container"],
-        Collisions=source.outputs["Collisions"],
-        **{
-            "Delta Time": sim_in.outputs["Delta Time"],
-            "Viscosity": 50.0,
-            "Gravity": (0.0, 0.0, 0.0),
-            "Enable Narrow Band": False,
-            "Enable Reseeding": False,
-            "Use GPU": use_gpu,
-        },
+    _, sim_out, _, _ = build_modular_flip_sim(
+        tree,
+        bmin,
+        bmax,
+        psep=0.05,
+        grid_scale=2.0,
+        open_top=False,
+        gravity=(0.0, 0.0, 0.0),
+        direct_fluid_socket=store_v.outputs["Geometry"],
+        viscosity_cfg={"Enable": True, "Viscosity": 50.0},
+        particle_control_cfg={"Enable Reseeding": False, "Enable Narrow Band": False},
+        solver_kwargs={"Use GPU": use_gpu},
     )
-    tree.links.new(solver.outputs["Particles"], sim_out.inputs["Geometry"])
     tree.links.new(sim_out.outputs["Geometry"], g_out.inputs["Geometry"])
 
     scene.frame_set(1)
@@ -962,57 +984,62 @@ def test_t08_variational_viscosity(use_gpu=False):
 def test_t09_surface_tension_cube_to_sphere(use_gpu=False, frames=48):
     scene = reset_scene()
     obj, tree, g_in, g_out = create_geo_object("T09_SurfaceTension")
+    bmin, bmax = domain_bounds((0.0, 0.0, 0.0), (1.2, 1.2, 1.2))
 
-    container = tree.nodes.new("GeometryNodeFlipContainer")
-    set_inputs(
-        container,
-        **{
-            "Particle Separation": 0.03,
-            "Grid Scale": 2.0,
-            "Center": (0.0, 0.0, 0.0),
-            "Size": (1.2, 1.2, 1.2),
-            "Gravity": (0.0, 0.0, 0.0),
-            "Surface Tension": 30.0,
-            "Viscosity": 0.5,
-        },
-    )
     cube = make_cube_node(tree, size=(0.4, 0.4, 0.4), center=(0.0, 0.0, 0.0))
     source = tree.nodes.new("GeometryNodeFlipSource")
     set_inputs(
         source,
-        Particles=container.outputs["Particles"],
-        Container=container.outputs["Container"],
-        Collisions=container.outputs["Collisions"],
-        **{"Source Geometry": cube, "Source Mode": "Geometry", "Narrow Band Shell": False},
+        Geometry=cube,
+        **{
+            "Emit Mode": "Initial Fill",
+            "Particle Separation": 0.03,
+            "Enable Narrow Band": False,
+        },
     )
 
-    sim_in, sim_out = create_sim_zone(tree)
-    tree.links.new(source.outputs["Particles"], sim_in.inputs["Geometry"])
-
-    solver = tree.nodes.new("GeometryNodeFlipSolver")
-    set_inputs(
-        solver,
-        Particles=sim_in.outputs["Geometry"],
-        Container=source.outputs["Container"],
-        Collisions=source.outputs["Collisions"],
-        **{
-            "Delta Time": sim_in.outputs["Delta Time"],
+    _, sim_out, _, _ = build_modular_flip_sim(
+        tree,
+        bmin,
+        bmax,
+        psep=0.03,
+        grid_scale=2.0,
+        open_top=False,
+        gravity=(0.0, 0.0, 0.0),
+        source_bundles=(source.outputs["Source"],),
+        viscosity_cfg={"Enable": True, "Viscosity": 0.5},
+        surface_tension_cfg={
+            "Enable": True,
             "Surface Tension": 30.0,
-            "Viscosity": 0.5,
-            "Gravity": (0.0, 0.0, 0.0),
+            "Curvature Blur": 1.0,
+            "Blur Radius": 1.0,
+        },
+        particle_control_cfg={
+            "Enable Reseeding": True,
+            "Max Particles / Cell": 12,
             "Enable Narrow Band": False,
+        },
+        solver_kwargs={
+            "CFL Number": 1.0,
+            "Max Substeps": 16,
+            "Pressure Iterations": 500,
+            "Pressure Tolerance": 1e-5,
             "Use GPU": use_gpu,
         },
     )
-    tree.links.new(solver.outputs["Particles"], sim_out.inputs["Geometry"])
 
     surface = tree.nodes.new("GeometryNodeFlipSurface")
     set_inputs(
         surface,
+        World=sim_out.outputs["World"],
         Particles=sim_out.outputs["Geometry"],
-        Container=source.outputs["Container"],
-        Collisions=source.outputs["Collisions"],
-        **{"Method": "Average Position"},
+        **{
+            "Method": "Average Position",
+            "Particle Separation": 0.03,
+            "Grid Scale": 2.0,
+            "Filtering": False,
+            "Use GPU": use_gpu,
+        },
     )
 
     join = tree.nodes.new("GeometryNodeJoinGeometry")
@@ -1037,7 +1064,6 @@ def test_t09_surface_tension_cube_to_sphere(use_gpu=False, frames=48):
 
 
 def _nn_percentile_5(positions):
-    # Subsample up to 2000 particles for fast O(N^2) exact nearest-neighbor check.
     n = len(positions)
     if n < 10:
         return 0.0
@@ -1055,45 +1081,36 @@ def test_t10_reseeding_and_separation(use_gpu=False):
     def run_box(enable_sep):
         scene = reset_scene()
         obj, tree, g_in, g_out = create_geo_object(f"T10_Sep_{enable_sep}")
-        container = tree.nodes.new("GeometryNodeFlipContainer")
-        set_inputs(
-            container,
-            **{
-                "Particle Separation": 0.05,
-                "Grid Scale": 2.0,
-                "Center": (0.0, 0.0, 0.5),
-                "Size": (1.0, 1.0, 1.0),
-                "Gravity": (0.0, 0.0, 0.0),
-            },
-        )
+        bmin, bmax = domain_bounds((0.0, 0.0, 0.5), (1.0, 1.0, 1.0))
+
         source = tree.nodes.new("GeometryNodeFlipSource")
         set_inputs(
             source,
-            Particles=container.outputs["Particles"],
-            Container=container.outputs["Container"],
-            Collisions=container.outputs["Collisions"],
-            **{"Source Mode": "Water Tank", "Water Level": 0.6, "Jitter": 1.0, "Narrow Band Shell": False},
-        )
-        sim_in, sim_out = create_sim_zone(tree)
-        tree.links.new(source.outputs["Particles"], sim_in.inputs["Geometry"])
-        solver = tree.nodes.new("GeometryNodeFlipSolver")
-        set_inputs(
-            solver,
-            Particles=sim_in.outputs["Geometry"],
-            Container=source.outputs["Container"],
-            Collisions=source.outputs["Collisions"],
             **{
-                "Delta Time": sim_in.outputs["Delta Time"],
-                "Gravity": (0.0, 0.0, 0.0),
+                "Emit Mode": "Water Tank",
+                "Particle Separation": 0.05,
+                "Water Level": 0.6,
+                "Jitter": 1.0,
                 "Enable Narrow Band": False,
-                "Enable Reseeding": False,
-                "Enable Particle Separation": enable_sep,
-                "Separation Iterations": 2,
-                "Separation Scale": 1.0985,
-                "Use GPU": use_gpu,
             },
         )
-        tree.links.new(solver.outputs["Particles"], sim_out.inputs["Geometry"])
+        _, sim_out, _, _ = build_modular_flip_sim(
+            tree,
+            bmin,
+            bmax,
+            psep=0.05,
+            grid_scale=2.0,
+            open_top=False,
+            gravity=(0.0, 0.0, 0.0),
+            source_bundles=(source.outputs["Source"],),
+            particle_control_cfg={
+                "Enable Reseeding": False,
+                "Enable Separation": enable_sep,
+                "Separation Strength": 1.0,
+                "Enable Narrow Band": False,
+            },
+            solver_kwargs={"Use GPU": use_gpu},
+        )
         tree.links.new(sim_out.outputs["Geometry"], g_out.inputs["Geometry"])
         step_frames(scene, 6)
         return extract_pointcloud_data(obj)
@@ -1113,78 +1130,66 @@ def test_t10_reseeding_and_separation(use_gpu=False):
 def test_t11_particle_fluid_surface(use_gpu=False):
     scene = reset_scene()
     obj, tree, g_in, g_out = create_geo_object("T11_Surface")
-
-    container = tree.nodes.new("GeometryNodeFlipContainer")
-    set_inputs(
-        container,
-        **{
-            "Particle Separation": 0.05,
-            "Grid Scale": 2.0,
-            "Center": (0.0, 0.0, 1.0),
-            "Size": (2.0, 2.0, 2.0),
-            "Closed +Z": False,
-            "Enable Vorticity": True,
-        },
-    )
+    bmin, bmax = domain_bounds((0.0, 0.0, 1.0), (2.0, 2.0, 2.0))
 
     col_sph = make_sphere_node(tree, radius=0.3, center=(0.0, 0.0, 0.5))
     collide = tree.nodes.new("GeometryNodeFlipCollide")
     set_inputs(
         collide,
-        Particles=container.outputs["Particles"],
-        Container=container.outputs["Container"],
-        Collisions=container.outputs["Collisions"],
-        Collider=col_sph,
+        Geometry=col_sph,
         **{"Motion Mode": "Static"},
     )
 
     source = tree.nodes.new("GeometryNodeFlipSource")
     set_inputs(
         source,
-        Particles=collide.outputs["Particles"],
-        Container=collide.outputs["Container"],
-        Collisions=collide.outputs["Collisions"],
         **{
-            "Source Mode": "Water Tank",
+            "Emit Mode": "Water Tank",
+            "Particle Separation": 0.05,
             "Water Level": 1.1,
-            "Narrow Band Shell": True,
+            "Enable Narrow Band": True,
             "Narrow Band Width": 3.0,
             "Velocity": (0.5, 0.0, 0.0),
         },
     )
 
-    sim_in, sim_out = create_sim_zone(tree)
-    tree.links.new(source.outputs["Particles"], sim_in.inputs["Geometry"])
-
-    solver = tree.nodes.new("GeometryNodeFlipSolver")
-    set_inputs(
-        solver,
-        Particles=sim_in.outputs["Geometry"],
-        Container=source.outputs["Container"],
-        Collisions=source.outputs["Collisions"],
-        **{
-            "Delta Time": sim_in.outputs["Delta Time"],
+    _, sim_out, _, _ = build_modular_flip_sim(
+        tree,
+        bmin,
+        bmax,
+        psep=0.05,
+        grid_scale=2.0,
+        open_top=True,
+        vorticity=1.0,
+        source_bundles=(source.outputs["Source"],),
+        collider_bundles=(collide.outputs["Collider"],),
+        particle_control_cfg={
+            "Enable Reseeding": True,
             "Enable Narrow Band": True,
             "Narrow Band Width": 3.0,
-            "Output Surface VDB": True,
-            "Output Velocity VDB": True,
+        },
+        solver_kwargs={
+            "Export Internal Attrs": True,
             "Use GPU": use_gpu,
         },
     )
-    tree.links.new(solver.outputs["Particles"], sim_out.inputs["Geometry"])
 
     surface = tree.nodes.new("GeometryNodeFlipSurface")
     set_inputs(
         surface,
+        World=sim_out.outputs["World"],
         Particles=sim_out.outputs["Geometry"],
-        Container=source.outputs["Container"],
-        Collisions=source.outputs["Collisions"],
+        Colliders=collide.outputs["Geometry"],
         **{
             "Method": "Average Position",
-            "Union Narrow-Band Surface": True,
-            "Subtract Collisions": True,
+            "Particle Separation": 0.05,
+            "Grid Scale": 2.0,
+            "Union Narrow Band": True,
+            "Clip to Domain": True,
+            "Subtract Colliders": True,
             "Transfer Attributes": True,
             "Attributes": "velocity vorticity",
+            "Use GPU": use_gpu,
         },
     )
     tree.links.new(surface.outputs["Surface"], g_out.inputs["Geometry"])
@@ -1194,7 +1199,6 @@ def test_t11_particle_fluid_surface(use_gpu=False):
     assert m["polys_num"] > 1000, f"Too few polygons on reconstructed mesh: {m['polys_num']}"
     assert m["volume"] > 2.0, f"Narrow-band interior looks hollow: volume={m['volume']:.3f} m^3"
 
-    # Check < 0.1% vertices inside collider sphere (radius 0.3 at (0, 0, 0.5)).
     d_col = np.linalg.norm(m["positions"] - np.array([0.0, 0.0, 0.5], dtype=np.float32), axis=1)
     inside_frac = float(np.mean(d_col < 0.285))
     assert inside_frac < 0.001, f"{inside_frac*100:.2f}% of surface vertices penetrated collider"
