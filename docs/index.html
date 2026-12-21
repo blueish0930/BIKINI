@@ -688,8 +688,9 @@
       .hero { min-height: 220px; }
     }
   </style>
+  <link rel="stylesheet" href="bikini-theme.css">
 </head>
-<body>
+<body data-section="index">
   <div class="top-donate" role="region" aria-label="Support BIKINI">
     <div class="top-donate-inner">
       <span class="heart-badge" aria-hidden="true">
@@ -739,7 +740,7 @@
   <div class="main">
     <div class="container">
       <div class="cards">
-        <article class="card">
+        <article class="card" data-mod="geo">
           <div class="card-body">
             <h2><a href="manual.html">
               <span class="en">User Manual</span>
@@ -760,7 +761,7 @@
           </div>
         </article>
 
-        <article class="card">
+        <article class="card" data-mod="flip">
           <div class="card-body">
             <h2><a href="changelog.html">
               <span class="en">Developer Docs</span>
@@ -775,7 +776,7 @@
           </div>
         </article>
 
-        <article class="card">
+        <article class="card" data-mod="vex">
           <div class="card-body">
             <h2><a href="vex.html">VEX</a></h2>
             <p class="en">
@@ -793,7 +794,7 @@
           </div>
         </article>
 
-        <article class="card">
+        <article class="card" data-mod="physics">
           <div class="card-body">
             <h2><a href="https://github.com/blueish0930/BIKINI" target="_blank" rel="noopener">
               <span class="en">Project</span>
@@ -829,51 +830,51 @@
           <div class="ver-block">
             <h3>v1 <span>62</span></h3>
             <ul class="mod-list">
-              <li><a href="manual.html#GeometryNodeNamedPortal"><span class="en">Geometry Nodes</span><span class="zh">几何节点</span> <span class="n">30</span></a></li>
-              <li><a href="manual.html#ui-viewport-overlay-attr"><span class="en">UI</span><span class="zh">界面</span> <span class="n">10</span></a></li>
-              <li><a href="manual.html#ImageNodeImportPoints"><span class="en">GPU Texture Editor</span><span class="zh">GPU 纹理编辑器</span> <span class="n">17</span></a></li>
-              <li><a href="manual.html#CompositorNodeImageProcess"><span class="en">Compositor</span><span class="zh">合成器</span> <span class="n">1</span></a></li>
-              <li><a href="manual.html#shader-image-socket"><span class="en">Shaders</span><span class="zh">着色器</span> <span class="n">4</span></a></li>
+              <li><a data-mod="geo" href="manual.html#GeometryNodeNamedPortal"><span class="en">Geometry Nodes</span><span class="zh">几何节点</span> <span class="n">30</span></a></li>
+              <li><a data-mod="ui" href="manual.html#ui-viewport-overlay-attr"><span class="en">UI</span><span class="zh">界面</span> <span class="n">10</span></a></li>
+              <li><a data-mod="gte" href="manual.html#ImageNodeImportPoints"><span class="en">GPU Texture Editor</span><span class="zh">GPU 纹理编辑器</span> <span class="n">17</span></a></li>
+              <li><a data-mod="comp" href="manual.html#CompositorNodeImageProcess"><span class="en">Compositor</span><span class="zh">合成器</span> <span class="n">1</span></a></li>
+              <li><a data-mod="shader" href="manual.html#shader-image-socket"><span class="en">Shaders</span><span class="zh">着色器</span> <span class="n">4</span></a></li>
             </ul>
           </div>
           <div class="ver-block">
             <h3>v2 <span>200</span></h3>
             <ul class="mod-list">
-              <li><a href="manual.html#GeometryNodeSetGroupInputDefault"><span class="en">Geometry</span><span class="zh">几何</span> <span class="n">9</span></a></li>
-              <li><a href="manual.html#v2-cgal-index">CGAL <span class="n">142</span></a></li>
-              <li><a href="manual.html#GeometryNodeBoxEngineSetRigidBody">Box2D <span class="n">3</span></a></li>
-              <li><a href="manual.html#GeometryNodeJoltSetRigidBody">Jolt <span class="n">3</span></a></li>
-              <li><a href="manual.html#ImageNodeCameraView"><span class="en">Texture / GTE</span><span class="zh">纹理 / GTE</span> <span class="n">10</span></a></li>
-              <li><a href="manual.html#ShaderNodeNamedPortal"><span class="en">Shaders</span><span class="zh">着色器</span> <span class="n">15</span></a></li>
-              <li><a href="manual.html#ObjectNodeObject"><span class="en">Object Editor (removed in v4)</span><span class="zh">物体编辑器（v4 已移除）</span> <span class="n">10</span></a></li>
-              <li><a href="manual.html#ui-v2-g-move"><span class="en">UI</span><span class="zh">界面</span> <span class="n">8</span></a></li>
+              <li><a data-mod="geo" href="manual.html#GeometryNodeSetGroupInputDefault"><span class="en">Geometry</span><span class="zh">几何</span> <span class="n">9</span></a></li>
+              <li><a data-mod="cgal" href="manual.html#v2-cgal-index">CGAL <span class="n">142</span></a></li>
+              <li><a data-mod="physics" href="manual.html#GeometryNodeBoxEngineSetRigidBody">Box2D <span class="n">3</span></a></li>
+              <li><a data-mod="physics" href="manual.html#GeometryNodeJoltSetRigidBody">Jolt <span class="n">3</span></a></li>
+              <li><a data-mod="gte" href="manual.html#ImageNodeCameraView"><span class="en">Texture / GTE</span><span class="zh">纹理 / GTE</span> <span class="n">10</span></a></li>
+              <li><a data-mod="shader" href="manual.html#ShaderNodeNamedPortal"><span class="en">Shaders</span><span class="zh">着色器</span> <span class="n">15</span></a></li>
+              <li><a data-mod="geo" href="manual.html#ObjectNodeObject"><span class="en">Object Editor (removed in v4)</span><span class="zh">物体编辑器（v4 已移除）</span> <span class="n">10</span></a></li>
+              <li><a data-mod="ui" href="manual.html#ui-v2-g-move"><span class="en">UI</span><span class="zh">界面</span> <span class="n">8</span></a></li>
             </ul>
           </div>
           <div class="ver-block wide">
             <h3>v3 <span>24</span></h3>
             <ul class="mod-list">
-              <li><a href="manual.html#v3-curvature"><span class="en">Geometry Nodes</span><span class="zh">几何节点</span> <span class="n">5</span></a></li>
-              <li><a href="manual.html#ShaderNodeParallaxOcclusion"><span class="en">Shaders</span><span class="zh">着色器</span> <span class="n">4</span></a></li>
-              <li><a href="manual.html#v3-denoise-dlss"><span class="en">Render</span><span class="zh">渲染与合成</span> <span class="n">4</span></a></li>
-              <li><a href="manual.html#ui-v3-original-labels"><span class="en">Interface</span><span class="zh">界面</span> <span class="n">11</span></a></li>
-              <li><a href="changelog.html#v3-overview"><span class="en">Release notes</span><span class="zh">更新说明</span></a></li>
-              <li><a href="vex.html">VEX</a></li>
+              <li><a data-mod="geo" href="manual.html#v3-curvature"><span class="en">Geometry Nodes</span><span class="zh">几何节点</span> <span class="n">5</span></a></li>
+              <li><a data-mod="shader" href="manual.html#ShaderNodeParallaxOcclusion"><span class="en">Shaders</span><span class="zh">着色器</span> <span class="n">4</span></a></li>
+              <li><a data-mod="comp" href="manual.html#v3-denoise-dlss"><span class="en">Render</span><span class="zh">渲染与合成</span> <span class="n">4</span></a></li>
+              <li><a data-mod="ui" href="manual.html#ui-v3-original-labels"><span class="en">Interface</span><span class="zh">界面</span> <span class="n">11</span></a></li>
+              <li><a data-mod="flip" href="changelog.html#v3-overview"><span class="en">Release notes</span><span class="zh">更新说明</span></a></li>
+              <li><a data-mod="vex" href="vex.html">VEX</a></li>
             </ul>
           </div>
-          <div class="ver-block wide">
-            <h3>v4 <span>348</span></h3>
+          <div class="ver-block wide ver-latest">
+            <h3>v4 <span>348</span> <span class="ver-badge">Latest</span></h3>
             <ul class="mod-list">
-              <li><a href="manual.html#GeometryNodeBoneCapture"><span class="en">Geometry Nodes</span><span class="zh">几何节点</span> <span class="n">70</span></a></li>
-              <li><a href="manual.html#GeometryNodeSurfaceLoft"><span class="en">NURBS &amp; B-Rep</span><span class="zh">NURBS 曲面</span> <span class="n">80</span></a></li>
-              <li><a href="manual.html#GeometryNodePyroSolver"><span class="en">Pyro 3D Dynamics</span><span class="zh">Pyro 3D 动力学</span> <span class="n">14</span></a></li>
-              <li><a href="manual.html#GeometryNodeFlipDomain"><span class="en">FLIP Fluid</span><span class="zh">FLIP 流体</span> <span class="n">10</span></a></li>
-              <li><a href="manual.html#GeometryNodeGizmoSlider"><span class="en">Gizmo Controls</span><span class="zh">视口操控柄</span> <span class="n">3</span></a></li>
-              <li><a href="manual.html#v4-task-editor"><span class="en">Task Editor</span><span class="zh">任务编辑器</span> <span class="n">103</span></a></li>
-              <li><a href="manual.html#ImageNodeRipple"><span class="en">GTE nodes</span><span class="zh">GTE 节点</span> <span class="n">62</span></a></li>
-              <li><a href="manual.html#ui-v4-recursion"><span class="en">Interface &amp; Rendering</span><span class="zh">界面与渲染</span> <span class="n">4</span></a></li>
-              <li><a href="manual.html#v4-notes"><span class="en">Other changes</span><span class="zh">其他改动</span></a></li>
-              <li><a href="changelog.html#v4-overview"><span class="en">Release notes</span><span class="zh">更新说明</span></a></li>
-              <li><a href="vex.html#armature">VEX / Armature</a></li>
+              <li><a data-mod="armature" href="manual.html#GeometryNodeBoneCapture"><span class="en">Geometry Nodes</span><span class="zh">几何节点</span> <span class="n">70</span></a></li>
+              <li><a data-mod="nurbs" href="manual.html#GeometryNodeSurfaceLoft"><span class="en">NURBS &amp; B-Rep</span><span class="zh">NURBS 曲面</span> <span class="n">80</span></a></li>
+              <li><a data-mod="pyro" href="manual.html#GeometryNodePyroSolver"><span class="en">Pyro 3D Dynamics</span><span class="zh">Pyro 3D 动力学</span> <span class="n">14</span></a></li>
+              <li><a data-mod="flip" href="manual.html#GeometryNodeFlipDomain"><span class="en">FLIP Fluid</span><span class="zh">FLIP 流体</span> <span class="n">10</span></a></li>
+              <li><a data-mod="ui" href="manual.html#GeometryNodeGizmoSlider"><span class="en">Gizmo Controls</span><span class="zh">视口操控柄</span> <span class="n">3</span></a></li>
+              <li><a data-mod="task" href="manual.html#v4-task-editor"><span class="en">Task Editor</span><span class="zh">任务编辑器</span> <span class="n">103</span></a></li>
+              <li><a data-mod="gte" href="manual.html#ImageNodeRipple"><span class="en">GTE nodes</span><span class="zh">GTE 节点</span> <span class="n">62</span></a></li>
+              <li><a data-mod="comp" href="manual.html#ui-v4-recursion"><span class="en">Interface &amp; Rendering</span><span class="zh">界面与渲染</span> <span class="n">4</span></a></li>
+              <li><a data-mod="geo" href="manual.html#v4-notes"><span class="en">Other changes</span><span class="zh">其他改动</span></a></li>
+              <li><a data-mod="flip" href="changelog.html#v4-overview"><span class="en">Release notes</span><span class="zh">更新说明</span></a></li>
+              <li><a data-mod="vex" href="vex.html#armature">VEX / Armature</a></li>
             </ul>
           </div>
         </div>

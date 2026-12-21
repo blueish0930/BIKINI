@@ -484,8 +484,9 @@ footer.page-footer{
       .node-grid li a{display:block;color:inherit;text-decoration:none}
       .node-grid li:hover{border-color:var(--color-link);background:var(--color-background-hover)}
 </style>
+  <link rel="stylesheet" href="bikini-theme.css">
 </head>
-<body>
+<body data-section="changelog">
   <header class="md-header">
     <div class="md-header__inner">
       <button type="button" class="nav-toggle" id="nav-toggle" aria-label="Menu">☰</button>
@@ -698,7 +699,7 @@ footer.page-footer{
 
 
             <!-- Overview -->
-            <article class="page" id="page-overview" data-page="overview">
+            <article class="page" id="page-overview" data-page="overview" data-mod="geo">
               <h1>
                 <span class="en">BIKINI 5.3 Release Notes</span>
                 <span class="zh">BIKINI 5.3 更新说明</span>
@@ -732,19 +733,19 @@ footer.page-footer{
                 <span class="en">Modules</span><span class="zh">模块</span>
               </h2>
               <ul class="module-index">
-                <li><a href="#geometry-nodes" data-page="geometry-nodes"><span class="zh">几何节点</span><span class="en">Geometry Nodes</span></a></li>
-                <li><a href="#user-interface" data-page="user-interface"><span class="en">User Interface</span><span class="zh">用户界面</span></a></li>
-                <li><a href="#shaders" data-page="shaders"><span class="en">Shaders</span><span class="zh">着色器</span></a></li>
-                <li><a href="#image-process" data-page="image-process">Image Process</a></li>
-                <li><a href="#editors" data-page="editors"><span class="en">Editors</span><span class="zh">编辑器</span></a></li>
-                <li><a href="#eevee" data-page="eevee">EEVEE &amp; Viewport</a></li>
-                <li><a href="#zones" data-page="zones">Zones</a></li>
-                <li><a href="#known-issues" data-page="known-issues"><span class="en">Known Issues</span><span class="zh">已知问题</span></a></li>
+                <li><a data-mod="geo" href="#geometry-nodes" data-page="geometry-nodes"><span class="zh">几何节点</span><span class="en">Geometry Nodes</span></a></li>
+                <li><a data-mod="geo" href="#user-interface" data-page="user-interface"><span class="en">User Interface</span><span class="zh">用户界面</span></a></li>
+                <li><a data-mod="shader" href="#shaders" data-page="shaders"><span class="en">Shaders</span><span class="zh">着色器</span></a></li>
+                <li><a data-mod="geo" href="#image-process" data-page="image-process">Image Process</a></li>
+                <li><a data-mod="geo" href="#editors" data-page="editors"><span class="en">Editors</span><span class="zh">编辑器</span></a></li>
+                <li><a data-mod="geo" href="#eevee" data-page="eevee">EEVEE &amp; Viewport</a></li>
+                <li><a data-mod="geo" href="#zones" data-page="zones">Zones</a></li>
+                <li><a data-mod="geo" href="#known-issues" data-page="known-issues"><span class="en">Known Issues</span><span class="zh">已知问题</span></a></li>
               </ul>
             </article>
 
             <!-- Geometry Nodes — content strictly from Achieve List -->
-            <article class="page" id="page-geometry-nodes" data-page="geometry-nodes">
+            <article class="page" id="page-geometry-nodes" data-page="geometry-nodes" data-mod="geo">
               <h1>BIKINI 5.3: Geometry Nodes</h1>
               <p class="en">
                 Custom geometry nodes and related workflows. Layout modelled on
@@ -1065,7 +1066,7 @@ footer.page-footer{
             </article>
 
             <!-- User Interface — from Achieve List UI section + enable I/O -->
-            <article class="page" id="page-user-interface" data-page="user-interface">
+            <article class="page" id="page-user-interface" data-page="user-interface" data-mod="geo">
               <h1>
                 <span class="en">BIKINI 5.3: User Interface</span>
                 <span class="zh">BIKINI 5.3：用户界面</span>
@@ -1118,7 +1119,7 @@ footer.page-footer{
             </article>
 
             <!-- Shaders — image socket, sdf/fractal, expression, HLSL -->
-            <article class="page" id="page-shaders" data-page="shaders">
+            <article class="page" id="page-shaders" data-page="shaders" data-mod="shader">
               <h1>
                 <span class="en">BIKINI 5.3: Shaders</span>
                 <span class="zh">BIKINI 5.3：着色器</span>
@@ -1154,7 +1155,7 @@ footer.page-footer{
             </article>
 
             <!-- Image Process / GPU Texture Editor — from Achieve List -->
-            <article class="page" id="page-image-process" data-page="image-process">
+            <article class="page" id="page-image-process" data-page="image-process" data-mod="geo">
               <h1>BIKINI 5.3: Image Process</h1>
               <p class="en">
                 Dedicated image node tree (<code>ImageNodeTree</code>), also referred to as the
@@ -1213,7 +1214,7 @@ footer.page-footer{
             </article>
 
             <!-- Editors -->
-            <article class="page" id="page-editors" data-page="editors">
+            <article class="page" id="page-editors" data-page="editors" data-mod="geo">
               <h1>
                 <span class="en">BIKINI 5.3: Editors</span>
                 <span class="zh">BIKINI 5.3：编辑器</span>
@@ -1240,7 +1241,7 @@ footer.page-footer{
             </article>
 
             <!-- EEVEE -->
-            <article class="page" id="page-eevee" data-page="eevee">
+            <article class="page" id="page-eevee" data-page="eevee" data-mod="geo">
               <h1>BIKINI 5.3: EEVEE &amp; Viewport</h1>
               <ul class="en">
                 <li>
@@ -1262,7 +1263,7 @@ footer.page-footer{
             </article>
 
             <!-- Zones — Cache Limit + Repeat Break from list -->
-            <article class="page" id="page-zones" data-page="zones">
+            <article class="page" id="page-zones" data-page="zones" data-mod="geo">
               <h1>BIKINI 5.3: Zones</h1>
               <ul class="en">
                 <li>
@@ -1283,7 +1284,7 @@ footer.page-footer{
             </article>
 
             <!-- Known Issues -->
-            <article class="page" id="page-known-issues" data-page="known-issues">
+            <article class="page" id="page-known-issues" data-page="known-issues" data-mod="geo">
               <h1>
                 <span class="en">BIKINI 5.3: Known Issues</span>
                 <span class="zh">BIKINI 5.3：已知问题</span>
@@ -1316,21 +1317,21 @@ footer.page-footer{
             </article>
 
 
-            <article class="page" id="page-v3-overview" data-page="v3-overview">
+            <article class="page" id="page-v3-overview" data-page="v3-overview" data-mod="geo">
               <h1><span class="en">BIKINI v3 Release Notes</span><span class="zh">BIKINI v3 更新说明</span></h1>
               <p class="meta">Blender 5.3 · Windows x64</p>
               <p class="zh">本版对应清单中的 V3。以下说明各项的作用与范围；接口与操作见<a href="manual.html#v3-curvature">用户手册 · v3</a>。</p>
               <p class="en">This drop is the V3 section of the list. The notes below say what each piece is for. Sockets and steps are in the <a href="manual.html#v3-curvature">user manual · v3</a>.</p>
               <h2><span class="en">Modules</span><span class="zh">模块</span></h2>
               <ul class="module-index">
-                <li><a href="#v3-geometry-nodes" data-page="v3-geometry-nodes"><span class="en">Geometry Nodes</span><span class="zh">几何节点</span></a></li>
-                <li><a href="#v3-shaders" data-page="v3-shaders"><span class="en">Shaders</span><span class="zh">着色器</span></a></li>
-                <li><a href="#v3-render" data-page="v3-render"><span class="en">Render &amp; Compositor</span><span class="zh">渲染与合成器</span></a></li>
-                <li><a href="#v3-interface" data-page="v3-interface"><span class="en">Interface</span><span class="zh">界面</span></a></li>
+                <li><a data-mod="geo" href="#v3-geometry-nodes" data-page="v3-geometry-nodes"><span class="en">Geometry Nodes</span><span class="zh">几何节点</span></a></li>
+                <li><a data-mod="shader" href="#v3-shaders" data-page="v3-shaders"><span class="en">Shaders</span><span class="zh">着色器</span></a></li>
+                <li><a data-mod="comp" href="#v3-render" data-page="v3-render"><span class="en">Render &amp; Compositor</span><span class="zh">渲染与合成器</span></a></li>
+                <li><a data-mod="geo" href="#v3-interface" data-page="v3-interface"><span class="en">Interface</span><span class="zh">界面</span></a></li>
               </ul>
             </article>
 
-            <article class="page" id="page-v3-geometry-nodes" data-page="v3-geometry-nodes">
+            <article class="page" id="page-v3-geometry-nodes" data-page="v3-geometry-nodes" data-mod="geo">
               <h1><span class="en">v3: Geometry Nodes</span><span class="zh">v3：几何节点</span></h1>
               <ul class="zh">
                 <li><strong>曲率</strong>新增总曲率输出，即两主曲率的平方和 κ₁² + κ₂²。见<a href="manual.html#v3-curvature">手册</a>。</li>
@@ -1348,7 +1349,7 @@ footer.page-footer{
               </ul>
             </article>
 
-            <article class="page" id="page-v3-shaders" data-page="v3-shaders">
+            <article class="page" id="page-v3-shaders" data-page="v3-shaders" data-mod="shader">
               <h1><span class="en">v3: Shaders</span><span class="zh">v3：着色器</span></h1>
               <ul class="zh">
                 <li><strong>视差遮挡</strong>沿视线以高度图偏移 UV，使平面呈现深度并产生遮挡。EEVEE 与 Cycles 均可求值。</li>
@@ -1366,7 +1367,7 @@ footer.page-footer{
               </ul>
             </article>
 
-            <article class="page" id="page-v3-render" data-page="v3-render">
+            <article class="page" id="page-v3-render" data-page="v3-render" data-mod="comp">
               <h1><span class="en">v3: Render &amp; Compositor</span><span class="zh">v3：渲染与合成器</span></h1>
               <h2><span class="en">Compositor</span><span class="zh">合成器</span></h2>
               <ul class="zh">
@@ -1388,7 +1389,7 @@ footer.page-footer{
               </ul>
             </article>
 
-            <article class="page" id="page-v3-interface" data-page="v3-interface">
+            <article class="page" id="page-v3-interface" data-page="v3-interface" data-mod="geo">
               <h1><span class="en">v3: Interface</span><span class="zh">v3：界面</span></h1>
               <ul class="zh">
                 <li>节点使用自定义标签时，叠加层仍可显示其<strong>原始类型名</strong>。</li>
@@ -1416,23 +1417,23 @@ footer.page-footer{
               </ul>
             </article>
 
-            <article class="page" id="page-v2-overview" data-page="v2-overview">
+            <article class="page" id="page-v2-overview" data-page="v2-overview" data-mod="geo">
               <h1><span class="en">BIKINI v2 Release Notes</span><span class="zh">BIKINI v2 更新说明</span></h1>
               <p class="meta">Blender 5.3.0 Alpha · Windows x64 · 2026-08-24 · this EXE</p>
               <p class="zh">v2 对照 <code>E:\Achieve List.txt</code> 的 <strong>V2</strong> 段，节点 IO 以本编译版 <code>blender.exe</code> 为准。左侧 v1 是上一轮功能，v2 是本次。</p>
               <p class="en">v2 follows the <strong>V2</strong> section of Achieve List. Node IO is dumped from this blender.exe. v1 is the previous drop; v2 is this one.</p>
               <h2><span class="en">Modules</span><span class="zh">模块</span></h2>
               <ul class="module-index">
-                <li><a href="#v2-geometry-nodes" data-page="v2-geometry-nodes"><span class="en">Geometry Nodes</span><span class="zh">几何节点</span></a></li>
-                <li><a href="#v2-cgal" data-page="v2-cgal">CGAL</a></li>
-                <li><a href="#v2-texture" data-page="v2-texture"><span class="en">Texture / GTE</span><span class="zh">纹理 / GTE</span></a></li>
-                <li><a href="#v2-shaders" data-page="v2-shaders"><span class="en">Shaders</span><span class="zh">着色器</span></a></li>
-                <li><a href="#v2-object-editor" data-page="v2-object-editor"><span class="en">Object Editor</span><span class="zh">物体编辑器</span></a></li>
-                <li><a href="#v2-user-interface" data-page="v2-user-interface"><span class="en">User Interface</span><span class="zh">用户界面</span></a></li>
+                <li><a data-mod="geo" href="#v2-geometry-nodes" data-page="v2-geometry-nodes"><span class="en">Geometry Nodes</span><span class="zh">几何节点</span></a></li>
+                <li><a data-mod="cgal" href="#v2-cgal" data-page="v2-cgal">CGAL</a></li>
+                <li><a data-mod="geo" href="#v2-texture" data-page="v2-texture"><span class="en">Texture / GTE</span><span class="zh">纹理 / GTE</span></a></li>
+                <li><a data-mod="shader" href="#v2-shaders" data-page="v2-shaders"><span class="en">Shaders</span><span class="zh">着色器</span></a></li>
+                <li><a data-mod="geo" href="#v2-object-editor" data-page="v2-object-editor"><span class="en">Object Editor</span><span class="zh">物体编辑器</span></a></li>
+                <li><a data-mod="geo" href="#v2-user-interface" data-page="v2-user-interface"><span class="en">User Interface</span><span class="zh">用户界面</span></a></li>
               </ul>
             </article>
 
-            <article class="page" id="page-v2-geometry-nodes" data-page="v2-geometry-nodes">
+            <article class="page" id="page-v2-geometry-nodes" data-page="v2-geometry-nodes" data-mod="geo">
               <h1><span class="en">v2: Geometry Nodes</span><span class="zh">v2：几何节点</span></h1>
               <h2><span class="en">Group / Guide / Transfer</span><span class="zh">组 / 引导 / 传递</span></h2>
               <ul class="en"><li><strong>Set Group Input Default</strong> (<code>GeometryNodeSetGroupInputDefault</code>) — When the matching group input is not linked outside the group, every Group Input node in this tree returns Default for that socket</li><li><strong>Guide Geometry</strong> (<code>GeometryNodeGuideGeometry</code>) — Draw extra geometry in the 3D Viewport while the object is selected. Hidden when the modifier is disabled. Does not affect render or the modifier output, and is not shown in the Spreadsheet</li><li><strong>Attribute Transfer</strong> (<code>GeometryNodeAttributeTransfer</code>) — Sample a point-domain field by kernel-weighted sum of all neighbors inside Smooth Distance. Weighted kernels keep distance falloff (not averaged)</li><li><strong>Optimal Transport</strong> (<code>GeometryNodeCgalOptimalTransport</code>) — One-to-one match Source points onto Target by min total squared distance (discrete optimal transport / assignment). Outputs the original Source plus an anonymous Target Index attribute. Extra source points get -1 when Source has more points than Target.</li><li><strong>Make It Stand</strong> (<code>GeometryNodeMakeItStand</code>) — Make It Stand (SIGGRAPH 2013): carve the heavy-side interior, then Laplacian-deform so the center of mass projects onto the landing. Not smoothing, not base-scale.</li><li><strong>Get Vector Component</strong> (<code>FunctionNodeGetVectorComponent</code>) — Get the X, Y or Z component of a vector by index</li><li><strong>Set Vector Component</strong> (<code>FunctionNodeSetVectorComponent</code>) — Set the X, Y or Z component of a vector by index</li><li><strong>Get Matrix Component</strong> (<code>FunctionNodeGetMatrixComponent</code>) — Get a 4x4 matrix component by column and row index</li><li><strong>Set Matrix Component</strong> (<code>FunctionNodeSetMatrixComponent</code>) — Set a 4x4 matrix component by column and row index</li></ul>
@@ -1450,7 +1451,7 @@ footer.page-footer{
               <p class="en">Full socket pages: <a href="manual.html#GeometryNodeSetGroupInputDefault">User Manual · v2</a>.</p>
             </article>
 
-            <article class="page" id="page-v2-cgal" data-page="v2-cgal">
+            <article class="page" id="page-v2-cgal" data-page="v2-cgal" data-mod="cgal">
               <h1><span class="en">v2: CGAL</span><span class="zh">v2：CGAL</span></h1>
               <p class="zh">本编译版注册并可 <code>nodes.new</code> 的 CGAL 节点 <strong>142</strong> 个（清单写 153）。菜单：Add → Bikini → Lib → CGAL。</p>
               <p class="en">This build instantiates <strong>142</strong> CGAL nodes (Achieve List: 153). Menu: Add → Bikini → Lib → CGAL.</p>
@@ -1476,7 +1477,7 @@ footer.page-footer{
               <p class="en">Per-node IO: <a href="manual.html#v2-cgal-index">Manual CGAL index</a>.</p>
             </article>
 
-            <article class="page" id="page-v2-texture" data-page="v2-texture">
+            <article class="page" id="page-v2-texture" data-page="v2-texture" data-mod="geo">
               <h1><span class="en">v2: Texture / GPU Texture Editor</span><span class="zh">v2：纹理 / GPU 纹理编辑器</span></h1>
               <p class="en">These ten nodes are the manual’s v2 Texture / GTE list. Socket pages are in the <a href="manual.html#ImageNodeCameraView">user manual</a>.</p>
               <p class="zh">下面十个就是手册 v2「纹理 / GTE」。接口页在<a href="manual.html#ImageNodeCameraView">用户手册</a>。</p>
@@ -1484,7 +1485,7 @@ footer.page-footer{
               <ul class="zh"><li><strong>摄像机视图</strong>（<code>ImageNodeCameraView</code>）— 摄像机视口风格预览（线框 / 实体 / 材质 / 渲染）。被使用时每帧更新；不会重算无关节点分支</li><li><strong>岛 UV</strong>（<code>ImageNodeIslandUV</code>）— 每个同色连通岛用该岛 OBB 得到自己的 UV。原点：OBB 中心（中心为 0）或左下（最小为 0）。适配 0-1 归一化该岛；真实尺寸保持它在纹理 0-1 UV 中的大小</li><li><strong>岛填充</strong>（<code>ImageNodeIslandPadding</code>）— 按最近种子把岛颜色扩展到空像素，受距离裁剪</li><li><strong>命名传送门</strong>（<code>CompositorNodeNamedPortal</code>）— 从当前节点树中的存储命名传送门读取值</li><li><strong>存储命名传送门</strong>（<code>CompositorNodeStoreNamedPortal</code>）— 在当前节点树中以唯一名称发布值</li><li><strong>FFT</strong>（<code>ImageNodeFFT</code>）— 把复数场打成 R = 实部、G = 虚部后做二维 FFT（先按行再按列的一维 FFT）</li><li><strong>导入几何</strong>（<code>ImageNodeImportGeo</code>）— GPU 纹理编辑器下的嵌套几何节点（组名 COP-Import Geo[.N]；仅在这些组之间切换；无组输入）。组输出：几何。双击就地编辑。接到栅格化几何</li><li><strong>几何 SDF</strong>（<code>ImageNodeGeoSDF</code>）— 在 0–1 XY 纹理网格上逐像素计算 SDF。三维实体在 z=0 切片；闭合轮廓填充（有符号），开放曲线和点为无符号</li><li><strong>渲染材质</strong>（<code>ImageNodeRenderMaterial</code>）— 临时把材质赋给 UV 平面并渲染成颜色纹理</li><li><strong>ShaderToy</strong>（<code>ImageNodeShaderToy</code>）— 在侧栏粘贴 ShaderToy GLSL（Image / Common / Buffer A–D），编译，输出颜色</li></ul>
             </article>
 
-            <article class="page" id="page-v2-shaders" data-page="v2-shaders">
+            <article class="page" id="page-v2-shaders" data-page="v2-shaders" data-mod="shader">
               <h1><span class="en">v2: Shaders</span><span class="zh">v2：着色器</span></h1>
               <ul class="en">
                 <li><strong>Named Portal / Store Named Portal</strong> — same named-portal pattern as Geometry Nodes, now in ShaderNodeTree.</li>
@@ -1498,7 +1499,7 @@ footer.page-footer{
               <ul class="zh"><li><strong>命名传送门</strong>（<code>ShaderNodeNamedPortal</code>）</li><li><strong>存储命名传送门</strong>（<code>ShaderNodeStoreNamedPortal</code>）</li><li><strong>字符串</strong>（<code>FunctionNodeInputString</code>）</li><li><strong>格式化字符串</strong>（<code>FunctionNodeFormatString</code>）</li><li><strong>匹配字符串</strong>（<code>FunctionNodeMatchString</code>）</li><li><strong>替换字符串</strong>（<code>FunctionNodeReplaceString</code>）</li><li><strong>反转字符串</strong>（<code>FunctionNodeReverseString</code>）</li><li><strong>设置字符串大小写</strong>（<code>FunctionNodeSetStringCase</code>）</li><li><strong>字符串切片</strong>（<code>FunctionNodeSliceString</code>）</li><li><strong>修剪字符串</strong>（<code>FunctionNodeTrimString</code>）</li><li><strong>在字符串中查找</strong>（<code>FunctionNodeFindInString</code>）</li><li><strong>字符串长度</strong>（<code>FunctionNodeStringLength</code>）</li><li><strong>字符串 转为 数值</strong>（<code>FunctionNodeStringToValue</code>）</li><li><strong>数值 转为 字符串</strong>（<code>FunctionNodeValueToString</code>）</li><li><strong>特殊字符</strong>（<code>FunctionNodeInputSpecialCharacters</code>）</li></ul>
             </article>
 
-            <article class="page" id="page-v2-object-editor" data-page="v2-object-editor">
+            <article class="page" id="page-v2-object-editor" data-page="v2-object-editor" data-mod="geo">
               <h1><span class="en">v2: Object Editor</span><span class="zh">v2：物体编辑器</span></h1>
               <p class="zh">新的 <code>ObjectNodeTree</code>：用节点图创建 / 引用物体、改变换与可见性、指定材质槽与修改器、设置父级或删除。默认图：Object → Set Transform → Object Output。</p>
               <p class="en">New <code>ObjectNodeTree</code>: create or pick objects, set transform/visibility, material slots, modifiers, parent, or delete. Default graph: Object → Set Transform → Object Output.</p>
@@ -1506,7 +1507,7 @@ footer.page-footer{
               <ul class="zh"><li><strong>物体</strong>（<code>ObjectNodeObject</code>）— 选取已有物体，或使用视图层活动物体</li><li><strong>创建物体</strong>（<code>ObjectNodeCreate</code>）— 创建场景物体（重评估时复用）。接到物体输出才会实例化</li><li><strong>物体输出</strong>（<code>ObjectNodeOutput</code>）— 把所有连上的物体图应用到场景，类似合并几何。用到的输入保持有效；到不了物体输出的节点不会写入</li><li><strong>设置变换</strong>（<code>ObjectNodeSetTransform</code>）— 写入传入物体的位置、旋转和缩放</li><li><strong>设置可见性</strong>（<code>ObjectNodeSetVisibility</code>）— 设置视口 / 可选 / 渲染可见性，以及阻光与阴影捕捉</li><li><strong>视图显示</strong>（<code>ObjectNodeViewportDisplay</code>）— 设置物体视口显示类型、附加项、包围盒和物体颜色</li><li><strong>设置材质槽</strong>（<code>ObjectNodeSetMaterialSlots</code>）— 指定物体材质槽。可像属性编辑器一样增删槽</li><li><strong>设置修改器</strong>（<code>ObjectNodeSetModifiers</code>）— 编辑物体修改器栈。展开修改器可设置几何节点组、细分级别、应用及其它参数</li><li><strong>设置父级</strong>（<code>ObjectNodeSetParent</code>）— 绑定或清除物体父子。绑定：物体 / 物体（无反向），可选保持变换。清除：清除父级、保持变换，或重置父级反向</li><li><strong>删除物体</strong>（<code>ObjectNodeDelete</code>）— 图求值时从场景中删除传入物体</li></ul>
             </article>
 
-            <article class="page" id="page-v2-user-interface" data-page="v2-user-interface">
+            <article class="page" id="page-v2-user-interface" data-page="v2-user-interface" data-mod="geo">
               <h1><span class="en">v2: User Interface</span><span class="zh">v2：用户界面</span></h1>
               <ul class="en">
                 <li><strong>G</strong> — move only; does not insert into noodles. Drag still can attach.</li>
@@ -1531,18 +1532,18 @@ footer.page-footer{
             </article>
 
 
-            <article class="page is-active" id="page-v4-overview" data-page="v4-overview">
+            <article class="page is-active" id="page-v4-overview" data-page="v4-overview" data-mod="geo">
               <h1><span class="en">BIKINI v4 Release Notes</span><span class="zh">BIKINI v4 更新说明</span></h1>
               <p class="meta">Blender 5.4 · Windows x64</p>
               <p class="zh">本版对应清单中的 V4。骨架成为几何数据，新增 66 个骨骼与绑定节点、任务编辑器、递归节点组和矩阵属性；接口与操作见<a href="manual.html#v4-overview">用户手册 · v4</a>。</p>
               <p class="en">This drop is the V4 section of the list. Armatures become geometry, with 66 new bone and rigging nodes, the Task Editor, recursive node groups and matrix attributes. Sockets and steps are in the <a href="manual.html#v4-overview">user manual · v4</a>.</p>
               <h2><span class="en">Modules</span><span class="zh">模块</span></h2>
               <ul class="module-index">
-                <li><a href="#v4-geometry" data-page="v4-geometry"><span class="en">Geometry Nodes</span><span class="zh">几何节点</span></a></li>
-                <li><a href="#v4-gte" data-page="v4-gte"><span class="en">GPU Texture Editor</span><span class="zh">GPU 纹理编辑器</span></a></li>
-                <li><a href="#v4-shaders" data-page="v4-shaders"><span class="en">Shaders</span><span class="zh">着色器</span></a></li>
-                <li><a href="#v4-interface" data-page="v4-interface"><span class="en">Interface</span><span class="zh">界面</span></a></li>
-                <li><a href="#v4-task-editor" data-page="v4-task-editor"><span class="en">Task Editor</span><span class="zh">任务编辑器</span></a></li>
+                <li><a data-mod="geo" href="#v4-geometry" data-page="v4-geometry"><span class="en">Geometry Nodes</span><span class="zh">几何节点</span></a></li>
+                <li><a data-mod="gte" href="#v4-gte" data-page="v4-gte"><span class="en">GPU Texture Editor</span><span class="zh">GPU 纹理编辑器</span></a></li>
+                <li><a data-mod="shader" href="#v4-shaders" data-page="v4-shaders"><span class="en">Shaders</span><span class="zh">着色器</span></a></li>
+                <li><a data-mod="geo" href="#v4-interface" data-page="v4-interface"><span class="en">Interface</span><span class="zh">界面</span></a></li>
+                <li><a data-mod="task" href="#v4-task-editor" data-page="v4-task-editor"><span class="en">Task Editor</span><span class="zh">任务编辑器</span></a></li>
               </ul>
               <ul class="zh">
                 <li><strong>骨架是几何</strong>：可以在几何节点里生成、读取和修改骨架，Object Info 能直接读取骨架物体。</li>
@@ -1571,7 +1572,7 @@ footer.page-footer{
               </ul>
             </article>
 
-            <article class="page" id="page-v4-geometry" data-page="v4-geometry">
+            <article class="page" id="page-v4-geometry" data-page="v4-geometry" data-mod="geo">
               <h1><span class="en">v4: Geometry Nodes</span><span class="zh">v4：几何节点</span></h1>
               <h2><span class="en">Armature as geometry</span><span class="zh">骨架作为几何</span></h2>
               <ul class="zh">
@@ -1584,6 +1585,7 @@ footer.page-footer{
                 <li><strong>Object Info</strong> reads armature objects. <strong>Edit Armature</strong> (<code>GeometryNodeEditArmature</code>) edits or poses a temporary armature in the 3D Viewport; Esc / Enter / Tab writes back.</li>
                 <li>VEX Wrangle gains a <strong>Bone</strong> domain and <code>bone</code>, <code>nbones</code>, <code>findbone</code>, <code>bonelocal</code>, <code>boneparent</code>, <code>bonelength</code>. See <a href="vex.html">VEX</a>.</li>
               </ul>
+              <section class="mod-section" data-mod="armature">
               <h2><span class="en">Armature nodes (part of Geometry Nodes)</span><span class="zh">骨骼节点（属于几何节点）</span></h2>
               <h3><span class="zh">约束</span><span class="en">Constraints</span><span class="node-count">22</span></h3>
 <ul class="node-grid"><li><a href="manual.html#GeometryNodeBoneConstraintChildOf"><span class="zh">子级约束</span><span class="en">Child Of Constraint</span></a></li><li><a href="manual.html#GeometryNodeBoneConstraintClampTo"><span class="zh">轴向钳制约束</span><span class="en">Clamp To Constraint</span></a></li><li><a href="manual.html#GeometryNodeBoneConstraintCopyLocation"><span class="zh">复制位置约束</span><span class="en">Copy Location Constraint</span></a></li><li><a href="manual.html#GeometryNodeBoneConstraintCopyRotation"><span class="zh">复制旋转约束</span><span class="en">Copy Rotation Constraint</span></a></li><li><a href="manual.html#GeometryNodeBoneConstraintCopyScale"><span class="zh">复制缩放约束</span><span class="en">Copy Scale Constraint</span></a></li><li><a href="manual.html#GeometryNodeBoneConstraintCopyTransforms"><span class="zh">复制变换约束</span><span class="en">Copy Transforms Constraint</span></a></li><li><a href="manual.html#GeometryNodeBoneConstraintDampedTrack"><span class="zh">阻尼追踪约束</span><span class="en">Damped Track Constraint</span></a></li><li><a href="manual.html#GeometryNodeBoneConstraintFloor"><span class="zh">基面约束</span><span class="en">Floor Constraint</span></a></li><li><a href="manual.html#GeometryNodeBoneConstraintFollowPath"><span class="zh">路径跟随约束</span><span class="en">Follow Path Constraint</span></a></li><li><a href="manual.html#GeometryNodeBoneConstraintInverseKinematics"><span class="zh">逆向运动学约束</span><span class="en">Inverse Kinematics Constraint</span></a></li><li><a href="manual.html#GeometryNodeBoneConstraintLimitDistance"><span class="zh">限定距离约束</span><span class="en">Limit Distance Constraint</span></a></li><li><a href="manual.html#GeometryNodeBoneConstraintLimitLocation"><span class="zh">限定位置约束</span><span class="en">Limit Location Constraint</span></a></li><li><a href="manual.html#GeometryNodeBoneConstraintLimitRotation"><span class="zh">限定旋转约束</span><span class="en">Limit Rotation Constraint</span></a></li><li><a href="manual.html#GeometryNodeBoneConstraintLimitScale"><span class="zh">限制缩放约束</span><span class="en">Limit Scale Constraint</span></a></li><li><a href="manual.html#GeometryNodeBoneConstraintLockedTrack"><span class="zh">锁定追踪约束</span><span class="en">Locked Track Constraint</span></a></li><li><a href="manual.html#GeometryNodeBoneConstraintMaintainVolume"><span class="zh">维持体积约束</span><span class="en">Maintain Volume Constraint</span></a></li><li><a href="manual.html#GeometryNodeBoneConstraintPivot"><span class="zh">轴心约束</span><span class="en">Pivot Constraint</span></a></li><li><a href="manual.html#GeometryNodeBoneConstraintShrinkwrap"><span class="zh">缩裹约束</span><span class="en">Shrinkwrap Constraint</span></a></li><li><a href="manual.html#GeometryNodeBoneConstraintSplineIK"><span class="zh">样条线 IK 约束</span><span class="en">Spline IK Constraint</span></a></li><li><a href="manual.html#GeometryNodeBoneConstraintStretchTo"><span class="zh">拉伸约束</span><span class="en">Stretch To Constraint</span></a></li><li><a href="manual.html#GeometryNodeBoneConstraintTrackTo"><span class="zh">标准追踪约束</span><span class="en">Track To Constraint</span></a></li><li><a href="manual.html#GeometryNodeBoneConstraintTransformation"><span class="zh">变换约束</span><span class="en">Transformation Constraint</span></a></li></ul>
@@ -1599,6 +1601,8 @@ footer.page-footer{
 <ul class="node-grid"><li><a href="manual.html#GeometryNodeSetBoneLength"><span class="zh">设置骨骼长度</span><span class="en">Set Bone Length</span></a></li><li><a href="manual.html#GeometryNodeSetBoneName"><span class="zh">设置骨骼名称</span><span class="en">Set Bone Name</span></a></li><li><a href="manual.html#GeometryNodeSetBoneParent"><span class="zh">设置父骨骼</span><span class="en">Set Bone Parent</span></a></li><li><a href="manual.html#GeometryNodeSetBoneShape"><span class="zh">设置骨骼形状</span><span class="en">Set Bone Shape</span></a></li><li><a href="manual.html#GeometryNodeSetBoneTransform"><span class="zh">设置骨骼变换</span><span class="en">Set Bone Transform</span></a></li></ul>
 <h3><span class="zh">绑定工具</span><span class="en">Rigging</span><span class="node-count">13</span></h3>
 <ul class="node-grid"><li><a href="manual.html#GeometryNodeBoneInfo"><span class="zh">骨骼信息</span><span class="en">Bone Info</span></a></li><li><a href="manual.html#GeometryNodeCreateBone"><span class="zh">创建骨骼</span><span class="en">Create Bone</span></a></li><li><a href="manual.html#GeometryNodeCurveToArmature"><span class="zh">曲线转骨架</span><span class="en">Curve to Armature</span></a></li><li><a href="manual.html#GeometryNodeEdgeToArmature"><span class="zh">边转骨架</span><span class="en">Edge to Armature</span></a></li><li><a href="manual.html#GeometryNodeEditArmature"><span class="zh">编辑骨架</span><span class="en">Edit Armature</span></a></li><li><a href="manual.html#GeometryNodeFindBone"><span class="zh">查找骨骼</span><span class="en">Find Bone</span></a></li><li><a href="manual.html#GeometryNodeFootGrounding"><span class="zh">脚部贴地</span><span class="en">Foot Grounding</span></a></li><li><a href="manual.html#GeometryNodeMirrorArmature"><span class="zh">镜像骨架</span><span class="en">Mirror Armature</span></a></li><li><a href="manual.html#GeometryNodeOrientBones"><span class="zh">定向骨骼</span><span class="en">Orient Bones</span></a></li><li><a href="manual.html#GeometryNodeResetArmaturePose"><span class="zh">重置骨架姿态</span><span class="en">Reset Armature Pose</span></a></li><li><a href="manual.html#GeometryNodeRetargetArmature"><span class="zh">骨架重定向</span><span class="en">Retarget Armature</span></a></li><li><a href="manual.html#GeometryNodeReverseFoot"><span class="zh">反向足部</span><span class="en">Reverse Foot</span></a></li><li><a href="manual.html#GeometryNodeRigDoctor"><span class="zh">绑定诊断修复</span><span class="en">Rig Doctor</span></a></li></ul>
+              </section>
+              <section class="mod-section" data-mod="nurbs">
               <h2><span class="en">NURBS &amp; B-Rep Surface Modeling (80)</span><span class="zh">NURBS 曲面与 B-Rep 实体建模（80 个）</span></h2>
               <h3><span class="zh">NURBS 曲线</span><span class="en">NURBS Curves</span><span class="node-count">11</span></h3>
 <ul class="node-grid"><li><a href="manual.html#GeometryNodeCurveInterpolate"><span class="zh">NURBS 插值曲线</span><span class="en">NURBS Interpolate Curve</span></a></li><li><a href="manual.html#GeometryNodeCurveConic"><span class="zh">NURBS 圆锥曲线</span><span class="en">NURBS Conic Curve</span></a></li><li><a href="manual.html#GeometryNodeCurveBlend"><span class="zh">NURBS 桥接曲线</span><span class="en">NURBS Connect Curves</span></a></li><li><a href="manual.html#GeometryNodeCurveMatch"><span class="zh">NURBS 对齐曲线</span><span class="en">NURBS Match Curve</span></a></li><li><a href="manual.html#GeometryNodeCurveChangeDegree"><span class="zh">NURBS 曲线升降阶</span><span class="en">NURBS Curve Degree</span></a></li><li><a href="manual.html#GeometryNodeCurveKnotEdit"><span class="zh">NURBS 编辑曲线节点</span><span class="en">NURBS Edit Curve Knots</span></a></li><li><a href="manual.html#GeometryNodeCurveRebuild"><span class="zh">NURBS 重建曲线</span><span class="en">NURBS Rebuild Curve</span></a></li><li><a href="manual.html#GeometryNodeCurveFair"><span class="zh">NURBS 光顺曲线</span><span class="en">NURBS Fair Curve</span></a></li><li><a href="manual.html#GeometryNodeCurveOffset"><span class="zh">NURBS 偏移曲线</span><span class="en">NURBS Offset Curve</span></a></li><li><a href="manual.html#GeometryNodeCurveExtend"><span class="zh">NURBS 延长曲线</span><span class="en">NURBS Extend Curve</span></a></li><li><a href="manual.html#GeometryNodeCurveSubcurve"><span class="zh">NURBS 提取子曲线</span><span class="en">NURBS Subcurve</span></a></li></ul>
@@ -1620,6 +1624,8 @@ footer.page-footer{
 <ul class="node-grid"><li><a href="manual.html#GeometryNodeSurfaceFlowAlongSurface"><span class="zh">NURBS 沿曲面流动</span><span class="en">NURBS Flow Along Surface</span></a></li><li><a href="manual.html#GeometryNodeSurfaceFlowAlongCurve"><span class="zh">NURBS 沿曲线流动</span><span class="en">NURBS Flow Along Curve</span></a></li><li><a href="manual.html#GeometryNodeSurfaceCageEdit"><span class="zh">NURBS 晶格体变形</span><span class="en">NURBS Surface Cage Deform</span></a></li><li><a href="manual.html#GeometryNodeSurfaceUnroll"><span class="zh">NURBS 展开可展曲面</span><span class="en">NURBS Unroll Surface</span></a></li><li><a href="manual.html#GeometryNodeSurfaceEvaluate"><span class="zh">NURBS 采样曲面导数</span><span class="en">NURBS Evaluate Surface</span></a></li><li><a href="manual.html#GeometryNodeSurfaceInfo"><span class="zh">NURBS 曲面信息</span><span class="en">NURBS Surface Info</span></a></li><li><a href="manual.html#GeometryNodeSurfaceContinuityCheck"><span class="zh">NURBS 曲面差异检测</span><span class="en">NURBS Surface Difference</span></a></li><li><a href="manual.html#GeometryNodeSurfaceMassProperties"><span class="zh">NURBS 曲面属性</span><span class="en">NURBS Surface Properties</span></a></li><li><a href="manual.html#GeometryNodeSurfacePointInSolid"><span class="zh">NURBS 点在实体内判定</span><span class="en">NURBS Point in B-Rep</span></a></li><li><a href="manual.html#GeometryNodeSurfaceAnalysisOverlay"><span class="zh">NURBS 斑马纹/曲率分析</span><span class="en">NURBS Surface Analysis</span></a></li></ul>
               <h3><span class="zh">NURBS 转换与 CAD 读写</span><span class="en">NURBS Convert &amp; CAD I/O</span><span class="node-count">6</span></h3>
 <ul class="node-grid"><li><a href="manual.html#GeometryNodeSurfaceToMesh"><span class="zh">NURBS 曲面转网格</span><span class="en">NURBS Surface to Mesh</span></a></li><li><a href="manual.html#GeometryNodeMeshToSurface"><span class="zh">NURBS 网格拟合曲面</span><span class="en">NURBS Mesh to Surface</span></a></li><li><a href="manual.html#GeometryNodeSubDToSurface"><span class="zh">NURBS 细分转曲面</span><span class="en">NURBS SubD to Surface</span></a></li><li><a href="manual.html#GeometryNodeSurfaceToCurves"><span class="zh">NURBS 曲面转曲线</span><span class="en">NURBS Surface to Curves</span></a></li><li><a href="manual.html#GeometryNodeImportCAD"><span class="zh">NURBS 导入 STEP / IGES</span><span class="en">NURBS Import STEP / IGES</span></a></li><li><a href="manual.html#GeometryNodeExportCAD"><span class="zh">NURBS 导出 CAD (STEP/IGES)</span><span class="en">NURBS Export CAD</span></a></li></ul>
+              </section>
+              <section class="mod-section" data-mod="pyro">
               <h2><span class="en">Declarative GPU Dynamics — FLIP, Pyro 3D &amp; Rigid Body</span><span class="zh">声明式 GPU 加速动力学 — FLIP、Pyro 3D 与刚体解算器</span></h2>
               <p class="zh">FLIP、Pyro 3D、Box Engine 与 Jolt 刚体解算器全部按 Cloth Solver 的声明式数据包架构重新设计，支持模块化叠加力场、源发射、碰撞与塑形，并采用 CUDA GPU 加速计算。</p>
               <p class="en">FLIP, Pyro 3D, Box Engine, and Jolt solvers are redesigned around the Cloth-Solver declarative bundle architecture for modular sources, colliders, forces, and shaping with CUDA GPU acceleration.</p>
@@ -1629,9 +1635,12 @@ footer.page-footer{
 <ul class="node-grid"><li><a href="manual.html#GeometryNodeFlipBoundary"><span class="zh">FLIP 发射 / 吸收</span><span class="en">FLIP Emit / Sink</span></a></li><li><a href="manual.html#GeometryNodeFlipCollide"><span class="zh">FLIP 碰撞体</span><span class="en">FLIP Collider</span></a></li><li><a href="manual.html#GeometryNodeFlipDomain"><span class="zh">FLIP 域</span><span class="en">FLIP Domain</span></a></li><li><a href="manual.html#GeometryNodeFlipExtractFluid"><span class="zh">FLIP 提取流体</span><span class="en">FLIP Extract Fluid</span></a></li><li><a href="manual.html#GeometryNodeFlipForce"><span class="zh">FLIP 力场</span><span class="en">FLIP Force</span></a></li><li><a href="manual.html#GeometryNodeFlipParticleControl"><span class="zh">FLIP 粒子控制</span><span class="en">FLIP Particle Control</span></a></li><li><a href="manual.html#GeometryNodeFlipSolver"><span class="zh">FLIP 求解器</span><span class="en">FLIP Solver</span></a></li><li><a href="manual.html#GeometryNodeFlipSource"><span class="zh">FLIP 源</span><span class="en">FLIP Source</span></a></li><li><a href="manual.html#GeometryNodeFlipSurface"><span class="zh">FLIP 表面</span><span class="en">FLIP Surface</span></a></li><li><a href="manual.html#GeometryNodeFlipSurfaceTension"><span class="zh">FLIP 表面张力</span><span class="en">FLIP Surface Tension</span></a></li><li><a href="manual.html#GeometryNodeFlipViscosity"><span class="zh">FLIP 粘度</span><span class="en">FLIP Viscosity</span></a></li></ul>
               <h3><span class="zh">Jolt 刚体扩展</span><span class="en">Jolt Rigid Body</span><span class="node-count">1</span></h3>
 <ul class="node-grid"><li><a href="manual.html#GeometryNodeJoltFollowAnimation"><span class="zh">Jolt 跟随动画</span><span class="en">Jolt Follow Animation</span></a></li></ul>
+              </section>
+              <section class="mod-section" data-mod="ui">
               <h2><span class="en">Viewport Gizmo Controls (3)</span><span class="zh">视口操控柄 Gizmo 节点（3 个）</span></h2>
               <h3><span class="zh">交互式视口控件</span><span class="en">Interactive Controls</span><span class="node-count">3</span></h3>
 <ul class="node-grid"><li><a href="manual.html#GeometryNodeGizmoSlider"><span class="zh">Slider Gizmo</span><span class="en">Slider Gizmo</span></a></li><li><a href="manual.html#GeometryNodeGizmoToggle"><span class="zh">Toggle Gizmo</span><span class="en">Toggle Gizmo</span></a></li><li><a href="manual.html#GeometryNodeGizmoJoystick"><span class="zh">Joystick Gizmo</span><span class="en">Joystick Gizmo</span></a></li></ul>
+              </section>
               <h2><span class="en">Other geometry</span><span class="zh">其他几何</span></h2>
               <ul class="zh">
                 <li><strong>UV 展开</strong>的 <strong>Method 菜单</strong>提供 Angle Based / Conformal / Minimum Stretch / ARAP / Bijective；ARAP 与 Bijective 是菜单算法，见<a href="manual.html#GeometryNodeUVUnwrap">手册</a>。</li>
@@ -1651,7 +1660,7 @@ footer.page-footer{
               </ul>
             </article>
 
-            <article class="page" id="page-v4-gte" data-page="v4-gte">
+            <article class="page" id="page-v4-gte" data-page="v4-gte" data-mod="gte">
               <h1><span class="en">v4: GPU Texture Editor</span><span class="zh">v4：GPU 纹理编辑器</span></h1>
               <p class="zh">GPU 纹理编辑器是独立的图像节点编辑器（<code>ImageNodeTree</code>），<strong>不是几何节点</strong>。本版新增 62 个节点，节点名如下；接口和用法见<a href="manual.html#ImageNodeRipple">用户手册 · GPU 纹理编辑器</a>。</p>
               <p class="en">The GPU Texture Editor is a separate image node editor (<code>ImageNodeTree</code>), <strong>not geometry nodes</strong>. This version adds the 62 nodes listed below; sockets and usage are in the <a href="manual.html#ImageNodeRipple">user manual · GPU Texture Editor</a>.</p>
@@ -1695,7 +1704,7 @@ footer.page-footer{
               <p class="src en">GPU Texture Editor (ImageNodeTree) changes, not geometry nodes.</p>
             </article>
 
-            <article class="page" id="page-v4-shaders" data-page="v4-shaders">
+            <article class="page" id="page-v4-shaders" data-page="v4-shaders" data-mod="shader">
               <h1><span class="en">v4: Shaders</span><span class="zh">v4：着色器</span></h1>
               <ul class="zh">
                 <li>着色器支持<strong>完整的矩阵类运算</strong>（矩阵乘、求逆、转置、分解等），与几何节点里的矩阵一致。</li>
@@ -1711,7 +1720,7 @@ footer.page-footer{
               </ul>
             </article>
 
-            <article class="page" id="page-v4-interface" data-page="v4-interface">
+            <article class="page" id="page-v4-interface" data-page="v4-interface" data-mod="geo">
               <h1><span class="en">v4: Interface</span><span class="zh">v4：界面</span></h1>
               <ul class="zh">
                 <li><strong>递归节点组</strong>：节点组可以调用自己。编辑器提供递归树，把调用链逐层摊开，每一层可单独选中和 debug 预览。</li>
@@ -1731,7 +1740,7 @@ footer.page-footer{
               </ul>
             </article>
 
-            <article class="page" id="page-v4-task-editor" data-page="v4-task-editor">
+            <article class="page" id="page-v4-task-editor" data-page="v4-task-editor" data-mod="task">
               <h1><span class="en">v4: Task Editor</span><span class="zh">v4：任务编辑器</span></h1>
               <p class="zh">新增任务编辑器，用 <code>TaskNodeTree</code> 显式执行自动化管线：从 <strong>Task Begin</strong> 出发沿执行线运行，
               支持顺序、分支、ForEach / Repeat / While / Wedge 循环、变量、Bundle、Try / Assert 和事件钩子。调度器可暂停、继续并记录日志与快照。

@@ -1,0 +1,486 @@
+/* ==========================================================================
+   BIKINI Documentation — Unified Visual System & Module Color Differentiation
+   Shared across index.html, manual.html, changelog.html, vex.html, vex-functions.html
+   ========================================================================== */
+
+:root {
+  /* Base elevated neutral palette */
+  --bk-ink: #0f172a;
+  --bk-ink-2: #334155;
+  --bk-muted: #64748b;
+  --bk-surface: #ffffff;
+  --bk-surface-2: #f8fafc;
+  --bk-surface-3: #f1f5f9;
+  --bk-border: #e2e8f0;
+  --bk-border-strong: #cbd5e1;
+  --bk-radius: 0.75rem;
+  --bk-radius-sm: 0.45rem;
+  --bk-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 3px rgba(15, 23, 42, 0.04);
+  --bk-shadow-md: 0 6px 20px rgba(15, 23, 42, 0.07), 0 1px 3px rgba(15, 23, 42, 0.04);
+
+  /* Default module accent (ocean blue) */
+  --mod-accent: #0284c7;
+  --mod-accent-dark: #0369a1;
+  --mod-bg: rgba(2, 132, 199, 0.08);
+  --mod-bg-hover: rgba(2, 132, 199, 0.16);
+  --mod-border: rgba(2, 132, 199, 0.28);
+}
+
+/* ---- Distinct Module Visual Identities ---- */
+[data-mod="geo"]      { --mod-accent:#0d9488; --mod-accent-dark:#0f766e; --mod-bg:rgba(13,148,136,.09);  --mod-bg-hover:rgba(13,148,136,.17);  --mod-border:rgba(13,148,136,.30); }
+[data-mod="nurbs"]    { --mod-accent:#0284c7; --mod-accent-dark:#0369a1; --mod-bg:rgba(2,132,199,.09);   --mod-bg-hover:rgba(2,132,199,.17);   --mod-border:rgba(2,132,199,.30); }
+[data-mod="pyro"]     { --mod-accent:#ea580c; --mod-accent-dark:#c2410c; --mod-bg:rgba(234,88,12,.09);   --mod-bg-hover:rgba(234,88,12,.17);   --mod-border:rgba(234,88,12,.32); }
+[data-mod="flip"]     { --mod-accent:#2563eb; --mod-accent-dark:#1d4ed8; --mod-bg:rgba(37,99,235,.09);   --mod-bg-hover:rgba(37,99,235,.17);   --mod-border:rgba(37,99,235,.30); }
+[data-mod="armature"] { --mod-accent:#7c3aed; --mod-accent-dark:#6d28d9; --mod-bg:rgba(124,58,237,.09);  --mod-bg-hover:rgba(124,58,237,.17);  --mod-border:rgba(124,58,237,.30); }
+[data-mod="gte"]      { --mod-accent:#db2777; --mod-accent-dark:#be185d; --mod-bg:rgba(219,39,119,.09);  --mod-bg-hover:rgba(219,39,119,.17);  --mod-border:rgba(219,39,119,.30); }
+[data-mod="task"]     { --mod-accent:#d97706; --mod-accent-dark:#b45309; --mod-bg:rgba(217,119,6,.10);   --mod-bg-hover:rgba(217,119,6,.18);   --mod-border:rgba(217,119,6,.32); }
+[data-mod="shader"]   { --mod-accent:#e11d48; --mod-accent-dark:#be123c; --mod-bg:rgba(225,29,72,.09);   --mod-bg-hover:rgba(225,29,72,.17);   --mod-border:rgba(225,29,72,.30); }
+[data-mod="comp"]     { --mod-accent:#4f46e5; --mod-accent-dark:#4338ca; --mod-bg:rgba(79,70,229,.09);   --mod-bg-hover:rgba(79,70,229,.17);   --mod-border:rgba(79,70,229,.30); }
+[data-mod="cgal"]     { --mod-accent:#0891b2; --mod-accent-dark:#0e7490; --mod-bg:rgba(8,145,178,.09);   --mod-bg-hover:rgba(8,145,178,.17);   --mod-border:rgba(8,145,178,.30); }
+[data-mod="physics"]  { --mod-accent:#475569; --mod-accent-dark:#334155; --mod-bg:rgba(71,85,105,.10);   --mod-bg-hover:rgba(71,85,105,.18);   --mod-border:rgba(71,85,105,.30); }
+[data-mod="ui"]       { --mod-accent:#16a34a; --mod-accent-dark:#15803d; --mod-bg:rgba(22,163,74,.09);   --mod-bg-hover:rgba(22,163,74,.17);   --mod-border:rgba(22,163,74,.30); }
+[data-mod="vex"]      { --mod-accent:#6366f1; --mod-accent-dark:#4f46e5; --mod-bg:rgba(99,102,241,.09);  --mod-bg-hover:rgba(99,102,241,.17);  --mod-border:rgba(99,102,241,.30); }
+
+/* Page-level section accent */
+body[data-section="manual"]    { --sec-accent: #0d9488; --sec-bg: rgba(13, 148, 136, 0.10); }
+body[data-section="changelog"] { --sec-accent: #2563eb; --sec-bg: rgba(37, 99, 235, 0.10); }
+body[data-section="vex"]       { --sec-accent: #6366f1; --sec-bg: rgba(99, 102, 241, 0.10); }
+
+/* ==========================================================================
+   Unified Header (manual, changelog, vex, vex-functions)
+   ========================================================================== */
+.md-header {
+  background: rgba(255, 255, 255, 0.92) !important;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--bk-border) !important;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.8), 0 4px 14px rgba(15, 23, 42, 0.04);
+}
+.md-header::after {
+  content: "";
+  display: block;
+  height: 2px;
+  background: linear-gradient(90deg, transparent 0%, var(--sec-accent, #0284c7) 25%, var(--sec-accent, #0284c7) 75%, transparent 100%);
+  opacity: 0.75;
+}
+.md-header__inner {
+  height: 2.95rem !important;
+  gap: 0.5rem !important;
+}
+.md-header__title {
+  color: var(--bk-ink) !important;
+  letter-spacing: -0.02em;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-right: 0.5rem;
+}
+.md-header__title::before {
+  content: "";
+  width: 0.48rem;
+  height: 0.48rem;
+  border-radius: 50%;
+  background: var(--sec-accent, #0284c7);
+  box-shadow: 0 0 0 3px var(--sec-bg, rgba(2, 132, 199, 0.14));
+  flex-shrink: 0;
+}
+.md-header a {
+  padding: 0.3rem 0.65rem;
+  border-radius: 0.45rem;
+  font-weight: 500 !important;
+  color: var(--bk-ink-2) !important;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.md-header a:hover {
+  background: var(--bk-surface-3);
+  color: var(--bk-ink) !important;
+  text-decoration: none !important;
+}
+.md-header a.is-here {
+  background: var(--sec-bg, rgba(2, 132, 199, 0.10));
+  color: var(--sec-accent, #0284c7) !important;
+  font-weight: 600 !important;
+}
+
+/* Sleek pill language toggle across doc subpages */
+.md-header .lang-switch {
+  border-radius: 999px !important;
+  padding: 2px;
+  background: var(--bk-surface-3) !important;
+  border: 1px solid var(--bk-border) !important;
+}
+.md-header .lang-switch button {
+  border-radius: 999px !important;
+  padding: 0.22rem 0.68rem !important;
+  font-weight: 600;
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+.md-header .lang-switch button[aria-pressed="true"] {
+  background: #ffffff !important;
+  color: var(--bk-ink) !important;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.10);
+}
+
+/* Keep sticky sidebar offset synced with new header height */
+.sidebar, .md-sidebar {
+  top: calc(2.95rem + 2px) !important;
+  height: calc(100vh - 2.95rem - 2px) !important;
+  background: var(--bk-surface-2) !important;
+  border-right-color: var(--bk-border) !important;
+}
+
+/* ==========================================================================
+   Sidebar Visual Hierarchy & Module Color Dots
+   ========================================================================== */
+.nav-fold > summary,
+.nav-version > summary {
+  border-radius: var(--bk-radius-sm);
+  margin: 1px 0.25rem;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.nav-fold[data-mod] > summary::after {
+  content: "";
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 50%;
+  background: var(--mod-accent);
+  margin-left: 0.35rem;
+  flex-shrink: 0;
+  opacity: 0.85;
+  order: 2;
+}
+.nav-fold[data-mod] > summary .count {
+  order: 3;
+  margin-left: auto !important;
+  padding: 0.05rem 0.42rem !important;
+  border-radius: 999px !important;
+  background: var(--mod-bg) !important;
+  color: var(--mod-accent-dark) !important;
+  font-weight: 600 !important;
+  font-size: 0.72rem !important;
+}
+.nav-fold[data-mod] .nav-link.is-active,
+.md-nav__link.is-active {
+  background: var(--mod-bg, var(--sec-bg)) !important;
+  color: var(--mod-accent-dark, var(--sec-accent)) !important;
+  font-weight: 600 !important;
+  border-radius: var(--bk-radius-sm);
+  box-shadow: inset 3px 0 0 var(--mod-accent, var(--sec-accent)) !important;
+}
+.nav-link {
+  border-radius: var(--bk-radius-sm);
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+/* ==========================================================================
+   Manual Node Pages — Module-Colored Cards, Badges, & IO Tables
+   ========================================================================== */
+article.page[data-mod] {
+  position: relative;
+}
+article.page[data-mod]::before {
+  content: "";
+  display: block;
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--mod-accent) 0%, var(--mod-border) 100%);
+  margin-bottom: 1.15rem;
+}
+article.page .node-badge {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.32rem 0.75rem;
+  border-radius: 999px;
+  background: var(--mod-bg);
+  border: 1px solid var(--mod-border);
+  color: var(--mod-accent-dark);
+  font-size: 0.78rem;
+  font-weight: 600;
+  margin-bottom: 0.75rem;
+}
+article.page .node-badge code {
+  background: rgba(255, 255, 255, 0.72);
+  color: var(--bk-ink);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  padding: 0.08em 0.38em;
+  border-radius: 0.3rem;
+  font-size: 0.76rem;
+}
+article.page h1 {
+  color: var(--bk-ink);
+  letter-spacing: -0.025em;
+  margin-bottom: 0.45rem;
+}
+article.page h2 {
+  position: relative;
+  padding-left: 0.7rem;
+  border-bottom: 1px solid var(--bk-border) !important;
+  padding-bottom: 0.38em;
+  color: var(--bk-ink);
+  letter-spacing: -0.015em;
+}
+article.page h2::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.18em;
+  bottom: 0.46em;
+  width: 3.5px;
+  border-radius: 999px;
+  background: var(--mod-accent, var(--sec-accent, #0284c7));
+}
+article.page .tag.new {
+  background: var(--mod-bg);
+  color: var(--mod-accent-dark);
+  border: 1px solid var(--mod-border);
+  border-radius: 999px;
+  padding: 0.12rem 0.55rem;
+  font-weight: 700;
+  font-size: 0.74rem;
+}
+
+/* Polished IO Tables */
+.io-table {
+  border: 1px solid var(--bk-border) !important;
+  border-radius: var(--bk-radius-sm);
+  overflow: hidden;
+  border-collapse: separate !important;
+  border-spacing: 0;
+  background: var(--bk-surface);
+  box-shadow: var(--bk-shadow-sm);
+}
+.io-table thead th {
+  background: var(--bk-surface-2) !important;
+  color: var(--bk-ink-2);
+  font-size: 0.82rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  border-bottom: 1px solid var(--bk-border) !important;
+  padding: 0.6rem 0.8rem !important;
+}
+.io-table tbody tr {
+  transition: background 0.12s ease;
+}
+.io-table tbody tr:hover {
+  background: var(--bk-surface-2);
+}
+.io-table tbody th,
+.io-table tbody td {
+  padding: 0.58rem 0.8rem !important;
+  border-bottom: 1px solid var(--bk-border) !important;
+}
+.io-table tbody tr:last-child th,
+.io-table tbody tr:last-child td {
+  border-bottom: 0 !important;
+}
+.io-table td .desc > code:first-child {
+  background: var(--mod-bg);
+  color: var(--mod-accent-dark);
+  border: 1px solid var(--mod-border);
+  font-weight: 600;
+  padding: 0.08em 0.45em;
+  border-radius: 999px;
+}
+
+/* Node screenshot frame */
+figure.node-shot {
+  background: var(--bk-surface-2);
+  border: 1px solid var(--bk-border);
+  border-radius: var(--bk-radius);
+  padding: 0.75rem;
+  box-shadow: var(--bk-shadow-sm);
+  margin: 0 0 1.25rem;
+}
+figure.node-shot img {
+  border-radius: var(--bk-radius-sm);
+}
+
+/* ==========================================================================
+   Changelog — Module Cards, Category Banners & Tinted Node Grids
+   ========================================================================== */
+body[data-section="changelog"] .module-index {
+  list-style: none !important;
+  padding: 0 !important;
+  display: grid !important;
+  grid-template-columns: repeat(auto-fill, minmax(11.5rem, 1fr));
+  gap: 0.65rem;
+  margin: 0.8rem 0 1.4rem !important;
+}
+body[data-section="changelog"] .module-index li {
+  margin: 0 !important;
+}
+body[data-section="changelog"] .module-index a {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.65rem 0.9rem;
+  border-radius: var(--bk-radius-sm);
+  background: var(--mod-bg, var(--bk-surface-2));
+  border: 1px solid var(--mod-border, var(--bk-border));
+  border-left: 4px solid var(--mod-accent, var(--sec-accent));
+  color: var(--bk-ink) !important;
+  font-weight: 600;
+  font-size: 0.9rem;
+  text-decoration: none !important;
+  transition: transform 0.14s ease, box-shadow 0.14s ease, background 0.14s ease;
+}
+body[data-section="changelog"] .module-index a:hover {
+  transform: translateY(-1px);
+  background: var(--mod-bg-hover, var(--bk-surface-3));
+  box-shadow: var(--bk-shadow-sm);
+}
+
+/* Section-level module tinting inside changelog */
+.mod-section[data-mod] {
+  margin: 1.5rem 0 1.75rem;
+  padding: 1.1rem 1.25rem 1.2rem;
+  border-radius: var(--bk-radius);
+  background: linear-gradient(180deg, var(--mod-bg) 0%, rgba(255, 255, 255, 0.95) 4.5rem);
+  border: 1px solid var(--mod-border);
+  border-top: 3px solid var(--mod-accent);
+  box-shadow: var(--bk-shadow-sm);
+}
+.mod-section[data-mod] > h2 {
+  margin-top: 0 !important;
+  border-bottom-color: var(--mod-border) !important;
+}
+.mod-section[data-mod] > h3 {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  color: var(--bk-ink);
+  font-size: 0.98rem;
+  margin: 1rem 0 0.5rem;
+}
+.mod-section[data-mod] .node-count,
+h3 .node-count {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.08rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  background: var(--mod-bg);
+  color: var(--mod-accent-dark);
+  border: 1px solid var(--mod-border);
+  margin-left: 0.35rem;
+}
+.node-grid li a {
+  border-radius: var(--bk-radius-sm) !important;
+  border: 1px solid var(--mod-border, var(--bk-border)) !important;
+  background: #ffffff !important;
+  color: var(--bk-ink) !important;
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.12s ease, color 0.14s ease;
+}
+.node-grid li a:hover {
+  background: var(--mod-bg) !important;
+  border-color: var(--mod-accent) !important;
+  color: var(--mod-accent-dark) !important;
+  transform: translateY(-1px);
+  text-decoration: none !important;
+}
+
+/* ==========================================================================
+   Index Hub — Card Accents, Version Surface Cards & Color-Coded Module Pills
+   ========================================================================== */
+body[data-section="index"] .card {
+  position: relative;
+  border: 1px solid var(--bk-border);
+  box-shadow: var(--bk-shadow-md);
+}
+body[data-section="index"] .card::before {
+  content: "";
+  display: block;
+  height: 4px;
+  background: var(--mod-accent, #0284c7);
+}
+body[data-section="index"] .card .btn-primary {
+  background-color: var(--mod-bg) !important;
+  color: var(--mod-accent-dark) !important;
+  border: 1px solid var(--mod-border);
+}
+body[data-section="index"] .card .btn-primary:hover {
+  background-color: var(--mod-bg-hover) !important;
+}
+body[data-section="index"] .ver-block {
+  background: var(--bk-surface-2);
+  border: 1px solid var(--bk-border);
+  border-radius: var(--bk-radius);
+  padding: 1rem 1.15rem 1.1rem;
+}
+body[data-section="index"] .ver-block.ver-latest {
+  background: linear-gradient(135deg, rgba(13, 148, 136, 0.05) 0%, rgba(2, 132, 199, 0.05) 55%, rgba(234, 88, 12, 0.04) 100%);
+  border: 1px solid rgba(2, 132, 199, 0.28);
+  box-shadow: var(--bk-shadow-sm);
+}
+body[data-section="index"] .ver-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  background: #0284c7;
+  color: #ffffff !important;
+  margin-left: 0.25rem;
+}
+body[data-section="index"] .mod-list a[data-mod] {
+  background: var(--mod-bg) !important;
+  border: 1px solid var(--mod-border);
+  color: var(--bk-ink) !important;
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+}
+body[data-section="index"] .mod-list a[data-mod]::before {
+  content: "";
+  width: 0.44rem;
+  height: 0.44rem;
+  border-radius: 50%;
+  background: var(--mod-accent);
+  flex-shrink: 0;
+}
+body[data-section="index"] .mod-list a[data-mod]:hover {
+  background: var(--mod-bg-hover) !important;
+  border-color: var(--mod-accent);
+  transform: translateY(-1px);
+}
+body[data-section="index"] .mod-list a[data-mod] .n {
+  color: var(--mod-accent-dark) !important;
+  font-weight: 700 !important;
+}
+
+/* ==========================================================================
+   VEX & VEX Functions — Developer Code Studio Styling
+   ========================================================================== */
+body[data-section="vex"] pre {
+  background: #0f172a !important;
+  color: #e2e8f0 !important;
+  border: 1px solid #1e293b !important;
+  border-radius: var(--bk-radius-sm) !important;
+  padding: 1rem 1.15rem !important;
+  box-shadow: var(--bk-shadow-sm);
+}
+body[data-section="vex"] pre code {
+  color: #e2e8f0 !important;
+}
+body[data-section="vex"] .note {
+  background: rgba(99, 102, 241, 0.07) !important;
+  border: 1px solid rgba(99, 102, 241, 0.22);
+  border-left: 4px solid #6366f1 !important;
+  border-radius: var(--bk-radius-sm);
+  color: var(--bk-ink-2) !important;
+}
+body[data-section="vex"] .doc-donate {
+  margin: 0 0 1.65rem !important;
+  padding: 0.9rem 1.15rem !important;
+  border-radius: var(--bk-radius) !important;
+}
+body[data-section="vex"] .fn-card,
+body[data-section="vex"] .fn-entry {
+  border-radius: var(--bk-radius-sm);
+  border: 1px solid var(--bk-border);
+  box-shadow: var(--bk-shadow-sm);
+}
