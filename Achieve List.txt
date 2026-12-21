@@ -144,7 +144,9 @@ uv unwrap新增bijective，arap；
 新增armature几何数据，object info可直接读取骨架物体；
 完整的骨骼约束，bone capture，bone deform等相关节点64个新节点；
 Flip,Pyro Dynamics System.
-3个new gizmo 节点
+3个new gizmo 节点；
+78个NURBS节点；
+Flip，Pyro，Box，Jolt Solver按照Cloth Solver的declarative system重新设计，同时采用GPU加速计算；
 
 GTE：flow，pyro，reaction diffusion， ripple simulation等等
 adjacency相关节点，许多工具类节点等等
