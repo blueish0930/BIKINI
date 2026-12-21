@@ -26,11 +26,14 @@ The scheduler pauses, resumes and logs every step, so a pipeline is something yo
 instead of a script you have to trace.
 
 **Geometry nodes that reach further.** Much of the node set is aimed at effects that normally mean
-writing code: simulation, remeshing, parametrisation, geodesics, point-cloud reconstruction,
-optimal transport, sparse linear solvers, SDF and fractal primitives. Armatures are geometry too:
-66 bone and rigging nodes cover constraints, capture, deformation, MotionClip and rigging helpers. That is what makes a paper's
-algorithm practical to rebuild as a graph. Bijective UV mapping, heat geodesics, RBF interpolation
-or quad remeshing are graph work here, not a plugin project.
+writing code: GPU-accelerated declarative dynamics (FLIP fluid, Pyro 3D sparse smoke/fire, Box & Jolt
+rigid bodies redesigned around the Cloth-Solver declarative bundle architecture), 80 NURBS & B-Rep
+modeling nodes (curves, surfaces, Class-A continuity, trimming, booleans, fillet/shell, STEP/IGES CAD I/O),
+remeshing, parametrisation, geodesics, point-cloud reconstruction, optimal transport, sparse linear
+solvers, SDF and fractal primitives, and 3 interactive 3D Viewport Gizmo Controls (Slider, Toggle, Joystick).
+Armatures are geometry too: 66 bone and rigging nodes cover constraints, capture, deformation, MotionClip
+and rigging helpers. That is what makes a paper's algorithm practical to rebuild as a graph. Bijective UV
+mapping, heat geodesics, RBF interpolation or quad remeshing are graph work here, not a plugin project.
 
 **The maths is already there.** Vectors, matrices, quaternions, sparse matrices, linear solvers,
 expressions and VEX Wrangle are exposed as nodes and as a language, so the primitives a technique
@@ -83,11 +86,13 @@ SDF 形状、分形、渐变、流体、几何栅格化、烘焙、FFT——整�
 调用操作符、Python 和命令行、渲染，并用 ForEach 与 Wedge 批量处理。调度器可以暂停、继续并记录
 每一步，管线变成能看懂的东西，而不是要追着读的脚本。
 
-**更进一步的几何节点。** 节点集里有很大一部分是冲着那些平时只能写代码的效果去的：模拟、重网格、
-参数化、测地距离、点云重建、最优传输、稀疏线性求解、SDF 与分形图元。骨架也是几何：66 个骨骼与
-绑定节点覆盖约束、捕捉、变形、MotionClip 与绑定工具。正因为这些，把论文里的算法
-复现成一张图才变得可行——双射 UV、热测地、RBF 插值、四边重网格，在这里都是搭图的工作，而不是一个
-插件项目。
+**更进一步的几何节点。** 节点集里有很大一部分是冲着那些平时只能写代码的效果去的：按 Cloth Solver
+声明式架构重设计并采用 CUDA GPU 加速的动力学系统（FLIP 流体、Pyro 3D 稀疏火焰烟雾、Box 与 Jolt 刚体）、
+80 个 NURBS 参数化曲面与 B-Rep 实体建模节点（曲线、曲面、A 级连续性、裁剪、布尔、倒角/抽壳、STEP/IGES CAD 读写）、
+重网格、参数化、测地距离、点云重建、最优传输、稀疏线性求解、SDF 与分形图元，以及 3 个交互式 3D 视口操控柄
+（Slider、Toggle、Joystick）。骨架也是几何：66 个骨骼与绑定节点覆盖约束、捕捉、变形、MotionClip 与绑定工具。
+正因为这些，把论文里的算法复现成一张图才变得可行——双射 UV、热测地、RBF 插值、四边重网格，在这里都是搭图的工作，
+而不是一个插件项目。
 
 **数学工具已经摆在手边。** 向量、矩阵、四元数、稀疏矩阵、线性求解器、表达式和 VEX Wrangle 都开放
 成了节点和一门语言，一项技术需要的底层原语在动手之前就已经在了。少花时间重复造轮子，多花时间在
