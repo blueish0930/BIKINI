@@ -74,10 +74,10 @@ static void declare_existing(NodeDeclarationBuilder &b)
 }
 
 /* Declares an output that matches the type of the given pass. */
-static void declare_pass(NodeDeclarationBuilder &b, const RenderPass &pass)
+static void declare_pass(NodeDeclarationBuilder &b, const ImagePass &pass)
 {
   const UString name(pass.name);
-  switch (pass.channels) {
+  switch (pass.channels_num) {
     case 1:
       b.add_output<decl::Float>(name).structure_type(StructureType::Dynamic);
       return;
@@ -107,57 +107,29 @@ static void node_declare_multi_layer(NodeDeclarationBuilder &b,
                                      Image *image,
                                      const ImageUser *image_user)
 {
-  RenderResult *render_result = BKE_image_acquire_renderresult(nullptr, image);
-  BLI_SCOPED_DEFER([&]() { BKE_image_release_renderresult(nullptr, image, render_result); });
+  ImageLayer *render_layer = BKE_image_user_layer(image, image_user);
 
-  if (!render_result) {
-    declare_existing(b);
-    return;
-  }
-
-  RenderLayer *render_layer = static_cast<RenderLayer *>(
-      BLI_findlink(&render_result->layers, image_user->layer));
   if (!render_layer) {
     declare_existing(b);
     return;
   }
 
   bool has_alpha_pass = false;
-  for (RenderPass &pass : render_layer->passes) {
+  for (ImagePass &pass : render_layer->passes) {
     if (StringRef(pass.name) == "Alpha") {
       has_alpha_pass = true;
       break;
     }
   }
 
-  /* The special 0 view in the image user denotes the view currently being composited, but since
-   * this is not known at declaration time, we add all passes regardless of their view. */
-  const bool should_add_all_views = image_user->view == 0;
-  /* If the special 0 value is not chosen, the selected view will be the image user view minus 1,
-   * to offset for the special value. */
-  const int selected_view = image_user->view - 1;
-
-  Set<StringRef> added_passes;
-  for (RenderPass &pass : render_layer->passes) {
-    if (should_add_all_views) {
-      /* Pass already added from another view. */
-      if (added_passes.contains(pass.name)) {
-        continue;
-      }
-      added_passes.add_new(pass.name);
-    }
-    else {
-      if (pass.view_id != selected_view) {
-        continue;
-      }
-    }
-
+  /* The passes are view-independent, so every pass is declared once. */
+  for (ImagePass &pass : render_layer->passes) {
     declare_pass(b, pass);
 
     /* If the image does not have an alpha pass add an extra alpha pass that is generated based on
      * the combined pass, if the combined pass is an RGBA pass. */
-    if (!has_alpha_pass && StringRef(pass.name) == RE_PASSNAME_COMBINED && pass.channels == 4 &&
-        StringRef(pass.chan_id) == "RGBA")
+    if (!has_alpha_pass && StringRef(pass.name) == RE_PASSNAME_COMBINED &&
+        pass.channels_num == 4 && StringRef(pass.chan_id) == "RGBA")
     {
       b.add_output<decl::Float>("Alpha"_ustr).structure_type(StructureType::Dynamic);
     }
@@ -280,16 +252,17 @@ class ImageOperation : public NodeOperation {
         continue;
       }
 
-      this->compute_output(output->identifier);
+      this->compute_output(output->identifier_ustr());
     }
   }
 
-  void compute_output(StringRef identifier)
+  void compute_output(const UString identifier)
   {
-    Result &result = this->get_result(identifier);
-    if (!result.should_compute()) {
+    if (!this->is_result_needed(identifier)) {
       return;
     }
+
+    Result &result = this->get_result(identifier);
 
     if (identifier == "Alpha") {
       this->compute_alpha();
@@ -298,7 +271,7 @@ class ImageOperation : public NodeOperation {
     }
 
     const Result &cached_image = this->context().cache_manager().cached_images.get(
-        this->context(), *this->get_image(), *this->get_image_user(), identifier.data());
+        this->context(), *this->get_image(), *this->get_image_user(), identifier.c_str());
     if (!cached_image.is_allocated()) {
       result.allocate_invalid();
       return;
@@ -311,7 +284,7 @@ class ImageOperation : public NodeOperation {
 
     /* Image Process: force output to the editor texture resolution (stretch to domain). */
     if (this->context().is_image_process() &&
-        !this->get_input("Native Resolution").get_single_value_default<bool>()) {
+        !this->get_input("Native Resolution"_ustr).get_single_value_default<bool>()) {
       this->force_to_compositing_domain(result);
     }
   }
@@ -332,7 +305,7 @@ class ImageOperation : public NodeOperation {
           GPU_texture_clear(tex, GPU_DATA_FLOAT, color);
           return;
         }
-        result.release();
+        result.reset();
       }
       result.allocate_texture(target, false, ResultStorageType::CPUImage);
       parallel_for(target.data_size, [&](const int2 texel) { result.store_pixel(texel, color); });
@@ -346,11 +319,19 @@ class ImageOperation : public NodeOperation {
     {
       Result stretched = this->context().create_result(ResultType::Color, ResultPrecision::Full);
       if (image_process_stretch_gpu(result, stretched, target)) {
-        stretched.meta_data = result.meta_data;
-        result.free();
+        const MetaData &src_meta = result.meta_data();
+        if (src_meta.is_non_color_data || src_meta.is_cryptomatte_layer() ||
+            !src_meta.fields.is_empty())
+        {
+          MetaData &dst_meta = stretched.meta_data_for_write();
+          dst_meta.is_non_color_data = src_meta.is_non_color_data;
+          dst_meta.cryptomatte = src_meta.cryptomatte;
+          dst_meta.fields = src_meta.fields;
+        }
+        result.reset();
         result.set_precision(stretched.precision());
         result.share_data(stretched);
-        stretched.release();
+        stretched.reset();
         return;
       }
     }
@@ -375,26 +356,26 @@ class ImageOperation : public NodeOperation {
       });
       if (this->context().use_gpu()) {
         Result gpu = dst.upload_to_gpu(true);
-        result.free();
+        result.reset();
         result.set_precision(gpu.precision());
         result.share_data(gpu);
-        gpu.release();
+        gpu.reset();
       }
       else {
-        result.free();
+        result.reset();
         result.set_precision(dst.precision());
         result.share_data(dst);
       }
     }
-    dst.release();
+    dst.reset();
     if (this->context().use_gpu()) {
-      src_cpu.release();
+      src_cpu.reset();
     }
   }
 
   void compute_alpha()
   {
-    Result &result = this->get_result("Alpha");
+    Result &result = this->get_result("Alpha"_ustr);
     const Result &cached_alpha = this->context().cache_manager().cached_images.get(
         this->context(), *this->get_image(), *this->get_image_user(), "Alpha");
 
@@ -407,7 +388,7 @@ class ImageOperation : public NodeOperation {
       }
 
       if (this->context().is_image_process() &&
-          !this->get_input("Native Resolution").get_single_value_default<bool>() &&
+          !this->get_input("Native Resolution"_ustr).get_single_value_default<bool>() &&
           cached_alpha.type() == ResultType::Color)
       {
         Result resized = this->context().create_result(cached_alpha.type(),
@@ -415,7 +396,7 @@ class ImageOperation : public NodeOperation {
         resized.share_data(cached_alpha);
         this->force_to_compositing_domain(resized);
         extract_alpha(this->context(), resized, result);
-        resized.release();
+        resized.reset();
         return;
       }
 
@@ -470,8 +451,7 @@ class ImageOperation : public NodeOperation {
     if (!alpha_output || !is_socket_available(alpha_output)) {
       return false;
     }
-    const Result &result = this->get_result(alpha_output->identifier);
-    return result.should_compute();
+    return this->is_result_needed(alpha_output->identifier_ustr());
   }
 };
 

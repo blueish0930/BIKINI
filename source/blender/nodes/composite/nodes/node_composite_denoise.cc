@@ -51,8 +51,7 @@ static const EnumPropertyItem prefilter_items[] = {
      0,
      N_("Accurate"),
      N_("Prefilter noisy guiding passes before denoising image. Improves quality when guiding "
-        "passes are noisy using extra processing time.")},
-    {0, nullptr, 0, nullptr, nullptr}};
+        "passes are noisy using extra processing time.")}};
 
 static const EnumPropertyItem quality_items[] = {
     {CMP_NODE_DENOISE_QUALITY_SCENE,
@@ -66,8 +65,7 @@ static const EnumPropertyItem quality_items[] = {
      0,
      N_("Balanced"),
      N_("Balanced between performance and quality")},
-    {CMP_NODE_DENOISE_QUALITY_FAST, "FAST", 0, "Fast", "High performance"},
-    {0, nullptr, 0, nullptr, nullptr}};
+    {CMP_NODE_DENOISE_QUALITY_FAST, "FAST", 0, "Fast", "High performance"}};
 
 #ifdef WITH_DLSS
 static const EnumPropertyItem denoiser_items[] = {
@@ -81,7 +79,7 @@ static const EnumPropertyItem denoiser_items[] = {
      0,
      N_("DLSS"),
      N_("Use NVIDIA DLSS Ray Reconstruction")},
-    {0, nullptr, 0, nullptr, nullptr}};
+};
 #endif
 
 static void node_declare(NodeDeclarationBuilder &b)
@@ -257,8 +255,8 @@ class DenoiseOperation : public NodeOperation {
     }
 #endif
 
-    const Result &input_image = this->get_input("Image");
-    Result &output_image = this->get_result("Image");
+    const Result &input_image = this->get_input("Image"_ustr);
+    Result &output_image = this->get_result("Image"_ustr);
 
     if (!is_oidn_supported() || input_image.is_single_value()) {
       output_image.share_data(input_image);
@@ -277,7 +275,6 @@ class DenoiseOperation : public NodeOperation {
     if (this->context().use_gpu()) {
       Result input_image_cpu = input_image.download_to_cpu();
       denoise_input.share_data(input_image_cpu);
-      input_image_cpu.release();
 
       denoise_output = &denoise_input;
     }
@@ -304,11 +301,12 @@ class DenoiseOperation : public NodeOperation {
 
     /* If the albedo input is not a single value input, set it to the albedo input of the filter,
      * denoising it if needed. */
-    Result &input_albedo = this->get_input("Albedo");
+    const Result &input_albedo = this->get_input("Albedo"_ustr);
     Result denoise_albedo = this->context().create_result(input_albedo.type());
     if (!input_albedo.is_single_value()) {
       if (this->should_denoise_auxiliary_passes()) {
-        denoise_albedo.share_data(input_albedo.derived_resources()
+        denoise_albedo.share_data(const_cast<Result &>(input_albedo)
+                                      .derived_resources()
                                       .denoised_auxiliary_passes
                                       .get(this->context(),
                                            input_albedo,
@@ -320,7 +318,6 @@ class DenoiseOperation : public NodeOperation {
         if (this->context().use_gpu()) {
           Result input_albedo_cpu = input_albedo.download_to_cpu();
           denoise_albedo.share_data(input_albedo_cpu);
-          input_albedo_cpu.release();
         }
         else {
           denoise_albedo.share_data(input_albedo);
@@ -336,11 +333,12 @@ class DenoiseOperation : public NodeOperation {
     /* If the albedo and normal inputs are not single value inputs, set the normal input to the
      * albedo input of the filter, denoising it if needed. Notice that we also consider the albedo
      * input because OIDN doesn't support denoising with only the normal auxiliary pass. */
-    Result &input_normal = this->get_input("Normal");
+    const Result &input_normal = this->get_input("Normal"_ustr);
     Result denoise_normal = this->context().create_result(input_normal.type());
     if (!input_albedo.is_single_value() && !input_normal.is_single_value()) {
       if (should_denoise_auxiliary_passes()) {
-        denoise_normal.share_data(input_normal.derived_resources()
+        denoise_normal.share_data(const_cast<Result &>(input_normal)
+                                      .derived_resources()
                                       .denoised_auxiliary_passes
                                       .get(this->context(),
                                            input_normal,
@@ -352,7 +350,6 @@ class DenoiseOperation : public NodeOperation {
         if (this->context().use_gpu()) {
           Result input_normal_cpu = input_normal.download_to_cpu();
           denoise_normal.share_data(input_normal_cpu);
-          input_normal_cpu.release();
         }
         else {
           denoise_normal.share_data(input_normal);
@@ -376,7 +373,6 @@ class DenoiseOperation : public NodeOperation {
     if (this->context().use_gpu()) {
       Result output_gpu = denoise_output->upload_to_gpu(true);
       output_image.share_data(output_gpu);
-      output_gpu.release();
     }
     else {
       /* OIDN already wrote to the output directly, however, OIDN skips the alpha channel, so we
@@ -387,10 +383,6 @@ class DenoiseOperation : public NodeOperation {
             texel, Color(float4(float4(output_image.load_pixel<Color>(texel)).xyz(), alpha)));
       });
     }
-
-    denoise_input.release();
-    denoise_albedo.release();
-    denoise_normal.release();
 #endif
   }
 
@@ -461,7 +453,7 @@ class DenoiseOperation : public NodeOperation {
 
   bool use_hdr()
   {
-    return this->get_input("HDR").get_single_value_default<bool>();
+    return this->get_input("HDR"_ustr).get_single_value_default<bool>();
   }
 
 #ifdef WITH_DLSS
@@ -471,12 +463,12 @@ class DenoiseOperation : public NodeOperation {
       return CMP_NODE_DENOISE_DENOISER_OPENIMAGEDENOISE;
     }
     return CMPNodeDenoiseDenoiser(
-        this->get_input("Denoiser").get_single_value_default<MenuValue>().value);
+        this->get_input("Denoiser"_ustr).get_single_value_default<MenuValue>().value);
   }
 
-  const Result *prepare_cpu_input(const char *identifier, std::optional<Result> &storage)
+  const Result *prepare_cpu_input(const UString identifier, std::optional<Result> &storage)
   {
-    if (!this->has_input(identifier)) {
+    if (!this->has_input(identifier.ref())) {
       return nullptr;
     }
     const Result &input = this->get_input(identifier);
@@ -489,8 +481,8 @@ class DenoiseOperation : public NodeOperation {
 
   void execute_dlss()
   {
-    const Result &input_image = this->get_input("Image");
-    Result &output_image = this->get_result("Image");
+    const Result &input_image = this->get_input("Image"_ustr);
+    Result &output_image = this->get_result("Image"_ustr);
 
     if (this->node().is_muted() || this->context().is_canceled() ||
         !input_image.is_allocated())
@@ -523,14 +515,14 @@ class DenoiseOperation : public NodeOperation {
     std::optional<Result> motion_storage;
     std::optional<Result> specular_motion_storage;
 
-    const Result *albedo = this->prepare_cpu_input("Albedo", albedo_storage);
-    const Result *normal = this->prepare_cpu_input("Normal", normal_storage);
-    const Result *depth = this->prepare_cpu_input("Depth", depth_storage);
-    const Result *specular_albedo = this->prepare_cpu_input("Specular Albedo",
+    const Result *albedo = this->prepare_cpu_input("Albedo"_ustr, albedo_storage);
+    const Result *normal = this->prepare_cpu_input("Normal"_ustr, normal_storage);
+    const Result *depth = this->prepare_cpu_input("Depth"_ustr, depth_storage);
+    const Result *specular_albedo = this->prepare_cpu_input("Specular Albedo"_ustr,
                                                             specular_albedo_storage);
-    const Result *roughness = this->prepare_cpu_input("Roughness", roughness_storage);
-    const Result *motion = this->prepare_cpu_input("Motion", motion_storage);
-    const Result *specular_motion = this->prepare_cpu_input("Specular Motion",
+    const Result *roughness = this->prepare_cpu_input("Roughness"_ustr, roughness_storage);
+    const Result *motion = this->prepare_cpu_input("Motion"_ustr, motion_storage);
+    const Result *specular_motion = this->prepare_cpu_input("Specular Motion"_ustr,
                                                             specular_motion_storage);
 
     Result output_cpu = this->context().create_result(ResultType::Color);
@@ -551,7 +543,7 @@ class DenoiseOperation : public NodeOperation {
 
     auto release_storage = [](std::optional<Result> &storage) {
       if (storage.has_value()) {
-        storage->release();
+        storage->reset();
       }
     };
 
@@ -562,14 +554,14 @@ class DenoiseOperation : public NodeOperation {
     else if (this->context().use_gpu()) {
       Result output_gpu = output_cpu.upload_to_gpu(true);
       output_image.share_data(output_gpu);
-      output_gpu.release();
+      output_gpu.reset();
     }
     else {
       output_image.share_data(output_cpu);
     }
 
     if (output_cpu.is_allocated()) {
-      output_cpu.release();
+      output_cpu.reset();
     }
     release_storage(albedo_storage);
     release_storage(normal_storage);
@@ -584,13 +576,13 @@ class DenoiseOperation : public NodeOperation {
   CMPNodeDenoisePrefilter get_prefilter_mode()
   {
     return CMPNodeDenoisePrefilter(
-        this->get_input("Prefilter").get_single_value_default<MenuValue>().value);
+        this->get_input("Prefilter"_ustr).get_single_value_default<MenuValue>().value);
   }
 
   CMPNodeDenoiseQuality get_quality_mode()
   {
     return CMPNodeDenoiseQuality(
-        this->get_input("Quality").get_single_value_default<MenuValue>().value);
+        this->get_input("Quality"_ustr).get_single_value_default<MenuValue>().value);
   }
 };
 

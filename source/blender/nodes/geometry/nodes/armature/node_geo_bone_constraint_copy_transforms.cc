@@ -35,7 +35,6 @@ static const EnumPropertyItem mix_items[] = {
      0,
      N_("After Original (Split Channels)"),
      N_("Apply location, rotation, and scale separately after the original transform")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

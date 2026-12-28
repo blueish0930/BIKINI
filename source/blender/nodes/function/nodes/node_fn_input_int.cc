@@ -75,11 +75,12 @@ static int gpu_shader_int(GPUMaterial *mat,
                           GPUNodeStack *out)
 {
   if (input_is_live_linked(*node) && in && in[0].link) {
-    return GPU_stack_link(mat, node, "set_int", in, out);
+    return GPU_node_graph_stack_link(GPU_material_node_graph(*mat), node, "set_int", in, out);
   }
   NodeInputInt *node_storage = static_cast<NodeInputInt *>(node->storage);
   int integer = node_storage->integer;
-  return GPU_link(mat, "set_int", GPU_uniform(&integer), &out->link);
+  return GPU_node_graph_link(
+      GPU_material_node_graph(*mat), "set_int", {GPU_uniform(integer)}, {&out->link});
 }
 
 static void node_build_multi_function(NodeMultiFunctionBuilder &builder)

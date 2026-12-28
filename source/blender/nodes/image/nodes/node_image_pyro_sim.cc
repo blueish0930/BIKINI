@@ -72,7 +72,6 @@ static const EnumPropertyItem advect_method_items[] = {
      0,
      N_("Semi-Lagrangian"),
      N_("Unconditionally stable CFL-substepped RK2 3D semi-Lagrangian advection")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 enum class PyroSimBoundaryMode : int {
@@ -91,7 +90,6 @@ static const EnumPropertyItem boundary_items[] = {
      0,
      N_("Closed"),
      N_("Closed domain walls with zero normal velocity and Neumann pressure BC")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void declare_pyro_zone_sockets(NodeDeclarationBuilder &b, const bool is_input_node)
@@ -275,7 +273,7 @@ class PyroSimInputOperation : public NodeOperation {
   PyroSimInputOperation(Context &context, const bNode &node) : NodeOperation(context, node)
   {
     if (this->has_input("Volume")) {
-      InputDescriptor &desc = this->get_input_descriptor("Volume");
+      InputDescriptor &desc = this->get_input_descriptor("Volume"_ustr);
       desc.skip_type_conversion = true;
       desc.expects_single_value = true;
       desc.realization_mode = InputRealizationMode::None;
@@ -312,14 +310,14 @@ class PyroSimInputOperation : public NodeOperation {
     }
 
     if (this->has_result("Delta Time")) {
-      Result &dt_res = this->get_result("Delta Time");
-      if (dt_res.should_compute()) {
+      Result &dt_res = this->get_result("Delta Time"_ustr);
+      if (this->is_result_needed("Delta Time"_ustr)) {
         dt_res.allocate_single_value();
         dt_res.set_single_value(1.0f / fps);
       }
     }
 
-    if (!this->has_result("Volume") || !this->get_result("Volume").should_compute()) {
+    if (!this->has_result("Volume") || !this->is_result_needed("Volume"_ustr)) {
       return;
     }
 
@@ -384,12 +382,12 @@ class PyroSimInputOperation : public NodeOperation {
       mv->is_hold_passthrough = true;
       mv->in_sim_zone = true;
       emit_vol = hv;
-      pyro3d::store_volume(this->context(), this->get_result("Volume"), emit_vol);
+      pyro3d::store_volume(this->context(), this->get_result("Volume"_ustr), emit_vol);
       return;
     }
     if (at_start) {
       if (this->has_input("Volume")) {
-        emit_vol = pyro3d::extract_volume(this->get_input("Volume"));
+        emit_vol = pyro3d::extract_volume(this->get_input("Volume"_ustr));
       }
       if (!emit_vol) {
         emit_vol = pyro3d::create_volume(res, ground, ground_h, boundary);
@@ -406,7 +404,7 @@ class PyroSimInputOperation : public NodeOperation {
         emit_vol = attach_sparse_session(session.committed);
       }
       else if (this->has_input("Volume")) {
-        emit_vol = attach_sparse_session(pyro3d::extract_volume(this->get_input("Volume")));
+        emit_vol = attach_sparse_session(pyro3d::extract_volume(this->get_input("Volume"_ustr)));
       }
       if (!emit_vol) {
         emit_vol = attach_sparse_session(pyro3d::create_volume(res, ground, ground_h, boundary));
@@ -415,7 +413,7 @@ class PyroSimInputOperation : public NodeOperation {
       session.input_snapshot = emit_vol;
     }
 
-    pyro3d::store_volume(this->context(), this->get_result("Volume"), emit_vol);
+    pyro3d::store_volume(this->context(), this->get_result("Volume"_ustr), emit_vol);
   }
 };
 
@@ -424,7 +422,7 @@ class PyroSimOutputOperation : public NodeOperation {
   PyroSimOutputOperation(Context &context, const bNode &node) : NodeOperation(context, node)
   {
     if (this->has_input("Volume")) {
-      InputDescriptor &desc = this->get_input_descriptor("Volume");
+      InputDescriptor &desc = this->get_input_descriptor("Volume"_ustr);
       desc.skip_type_conversion = true;
       desc.expects_single_value = true;
       desc.realization_mode = InputRealizationMode::None;
@@ -445,26 +443,26 @@ class PyroSimOutputOperation : public NodeOperation {
 
     const int res_dim =
         this->has_input("Voxel Resolution") ?
-            this->get_input("Voxel Resolution").get_single_value_default<int>() :
+            this->get_input("Voxel Resolution"_ustr).get_single_value_default<int>() :
             96;
     const int3 res = pyro3d::sanitize_voxel_res(res_dim);
     const int boundary_mode =
         this->has_input("Boundary") ?
-            this->get_input("Boundary").get_single_value_default<MenuValue>().value :
+            this->get_input("Boundary"_ustr).get_single_value_default<MenuValue>().value :
             int(PyroSimBoundaryMode::Open);
     const bool ground_collision =
         this->has_input("Ground Collision") ?
-            this->get_input("Ground Collision").get_single_value_default<bool>() :
+            this->get_input("Ground Collision"_ustr).get_single_value_default<bool>() :
             true;
     const float ground_height =
         this->has_input("Ground Height") ?
-            math::clamp(this->get_input("Ground Height").get_single_value_default<float>(),
+            math::clamp(this->get_input("Ground Height"_ustr).get_single_value_default<float>(),
                         0.0f,
                         0.45f) :
             0.05f;
     const float slice_z =
         this->has_input("Preview Slice") ?
-            this->get_input("Preview Slice").get_single_value_default<float>() :
+            this->get_input("Preview Slice"_ustr).get_single_value_default<float>() :
             -1.0f;
 
     auto emit_outputs = [&](const pyro3d::PyroVolumeDataPtr &vol) {
@@ -472,13 +470,19 @@ class PyroSimOutputOperation : public NodeOperation {
         const_cast<pyro3d::PyroVolumeData *>(vol.get())->sparse_read_only = true;
       }
       if (this->has_result("Volume")) {
-        pyro3d::store_volume(this->context(), this->get_result("Volume"), vol);
+        pyro3d::store_volume(this->context(), this->get_result("Volume"_ustr), vol);
       }
-      Result *out_d = this->has_result("Density") ? &this->get_result("Density") : nullptr;
-      Result *out_t = this->has_result("Temperature") ? &this->get_result("Temperature") : nullptr;
-      Result *out_fl = this->has_result("Flame") ? &this->get_result("Flame") : nullptr;
-      if (vol && ((out_d && out_d->should_compute()) || (out_t && out_t->should_compute()) ||
-                  (out_fl && out_fl->should_compute())))
+      Result *out_d = (this->has_result("Density") && this->is_result_needed("Density"_ustr)) ?
+                          &this->get_result("Density"_ustr) :
+                          nullptr;
+      Result *out_t = (this->has_result("Temperature") &&
+                       this->is_result_needed("Temperature"_ustr)) ?
+                          &this->get_result("Temperature"_ustr) :
+                          nullptr;
+      Result *out_fl = (this->has_result("Flame") && this->is_result_needed("Flame"_ustr)) ?
+                           &this->get_result("Flame"_ustr) :
+                           nullptr;
+      if (vol && (out_d != nullptr || out_t != nullptr || out_fl != nullptr))
       {
         pyro3d::render_preview_slice_3d(
             this->context(), this->compute_domain(), *vol, slice_z, out_d, out_t, out_fl);
@@ -502,54 +506,54 @@ class PyroSimOutputOperation : public NodeOperation {
 
     pyro3d::PyroVolumeDataPtr in_vol;
     if (this->has_input("Volume")) {
-      in_vol = pyro3d::extract_volume(this->get_input("Volume"));
+      in_vol = pyro3d::extract_volume(this->get_input("Volume"_ustr));
     }
     if (!in_vol) {
       in_vol = pyro3d::create_volume(res, ground_collision, ground_height, boundary_mode);
     }
 
     const bool do_advect =
-        this->has_input("Advect") ? this->get_input("Advect").get_single_value_default<bool>() : true;
+        this->has_input("Advect") ? this->get_input("Advect"_ustr).get_single_value_default<bool>() : true;
     const float dt =
         this->has_input("Time Step") ?
-            math::max(this->get_input("Time Step").get_single_value_default<float>(), 0.0f) :
+            math::max(this->get_input("Time Step"_ustr).get_single_value_default<float>(), 0.0f) :
             (1.0f / 24.0f);
     const int substeps =
         this->has_input("Substeps") ?
-            math::clamp(this->get_input("Substeps").get_single_value_default<int>(), 1, 8) :
+            math::clamp(this->get_input("Substeps"_ustr).get_single_value_default<int>(), 1, 8) :
             1;
     const bool use_maccormack =
         this->has_input("Method") ?
-            (this->get_input("Method").get_single_value_default<MenuValue>().value ==
+            (this->get_input("Method"_ustr).get_single_value_default<MenuValue>().value ==
              int(PyroSimAdvectMethod::MacCormack)) :
             true;
     const float vel_diss =
         this->has_input("Velocity Dissipation") ?
-            math::max(this->get_input("Velocity Dissipation").get_single_value_default<float>(),
+            math::max(this->get_input("Velocity Dissipation"_ustr).get_single_value_default<float>(),
                       0.0f) :
             0.0f;
     const float field_diss =
         this->has_input("Field Dissipation") ?
-            math::max(this->get_input("Field Dissipation").get_single_value_default<float>(),
+            math::max(this->get_input("Field Dissipation"_ustr).get_single_value_default<float>(),
                       0.0f) :
             0.0f;
     const float temp_cool =
         this->has_input("Temperature Cooling") ?
-            math::max(this->get_input("Temperature Cooling").get_single_value_default<float>(),
+            math::max(this->get_input("Temperature Cooling"_ustr).get_single_value_default<float>(),
                       0.0f) :
             0.45f;
     const bool do_project =
-        this->has_input("Project") ? this->get_input("Project").get_single_value_default<bool>() :
+        this->has_input("Project") ? this->get_input("Project"_ustr).get_single_value_default<bool>() :
                                      true;
     const float vorticity =
         this->has_input("Vorticity") ?
-            math::max(this->get_input("Vorticity").get_single_value_default<float>(), 0.0f) :
+            math::max(this->get_input("Vorticity"_ustr).get_single_value_default<float>(), 0.0f) :
             0.35f;
     const bool fast_mg = this->has_input("Fast Multigrid") &&
-                         this->get_input("Fast Multigrid").get_single_value_default<bool>();
+                         this->get_input("Fast Multigrid"_ustr).get_single_value_default<bool>();
     const int proj_iters =
         this->has_input("Iterations") ?
-            math::clamp(this->get_input("Iterations").get_single_value_default<int>(), 1, 8) :
+            math::clamp(this->get_input("Iterations"_ustr).get_single_value_default<int>(), 1, 8) :
             2;
 
     if (output_id != 0 && in_vol &&

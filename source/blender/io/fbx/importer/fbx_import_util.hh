@@ -45,12 +45,31 @@ struct FbxSkinnedMesh {
   const ufbx_skin_cluster *bind_cluster;
 };
 
+/* Uniform scale inherited from bones above an ignored parent. */
+struct FbxBoneScale {
+  ufbx_real factor = 1.0;
+  Vector<const ufbx_node *> animated_ancestors;
+
+  ufbx_real evaluate(const ufbx_anim *anim, double time) const
+  {
+    ufbx_real scale = factor;
+    for (const ufbx_node *ancestor : animated_ancestors) {
+      const uint32_t flags = UFBX_TRANSFORM_FLAG_EXPLICIT_INCLUDES |
+                             UFBX_TRANSFORM_FLAG_INCLUDE_SCALE;
+      scale *= anim ? ufbx_evaluate_transform_flags(anim, ancestor, time, flags).scale.x :
+                      ancestor->local_transform.scale.x;
+    }
+    return scale;
+  }
+};
+
 struct FbxElementMapping {
   Set<Object *> imported_objects;
   Map<const ufbx_element *, Object *> el_to_object;
   Map<const ufbx_element *, FbxShapeKey> el_to_shape_key;
   Map<const ufbx_material *, Material *> mat_to_material;
   Map<const ufbx_node *, Object *> bone_to_armature;
+  Map<const ufbx_node *, FbxBoneScale> bone_inherited_scale;
   Vector<FbxSkinnedMesh> skinned_meshes;
   Set<const Object *> meshes_reparented_to_armature;
 
@@ -68,8 +87,8 @@ struct FbxElementMapping {
    * or duplicate, they might not match what was in FBX file. */
   Map<const ufbx_node *, std::string> node_to_name;
   /* Bone node to "bind matrix", i.e. matrix that transforms from bone (in skin bind pose) local
-   * space to world space. This records bone pose or skin cluster bind matrix (skin cluster taking
-   * precedence if it exists). */
+   * space to world space. This records bone pose or skin cluster bind matrix, see
+   * #calc_bone_bind_matrices. */
   Map<const ufbx_node *, ufbx_matrix> bone_to_bind_matrix;
   Map<const ufbx_node *, ufbx_real> bone_to_length;
   /* Bone orientation correction (only rotations).

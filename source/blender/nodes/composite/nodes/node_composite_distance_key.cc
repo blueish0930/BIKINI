@@ -22,7 +22,6 @@ namespace blender::nodes::node_composite_distance_key_cc {
 static const EnumPropertyItem color_space_items[] = {
     {CMP_NODE_DISTANCE_MATTE_COLOR_SPACE_RGBA, "RGB", 0, N_("RGB"), N_("RGB color space")},
     {CMP_NODE_DISTANCE_MATTE_COLOR_SPACE_YCCA, "YCC", 0, N_("YCC"), N_("YCbCr color space")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)
@@ -72,7 +71,8 @@ static int node_gpu_material(GPUMaterial *material,
                              GPUNodeStack *inputs,
                              GPUNodeStack *outputs)
 {
-  return GPU_stack_link(material, node, "node_composite_distance_matte", inputs, outputs);
+  return GPU_node_graph_stack_link(
+      GPU_material_node_graph(*material), node, "node_composite_distance_matte", inputs, outputs);
 }
 
 static void distance_key(const float4 color,

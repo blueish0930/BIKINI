@@ -27,7 +27,6 @@ static const EnumPropertyItem y_scale_items[] = {
      0,
      N_("None"),
      N_("Do not scale bones along the Y axis")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem xz_scale_items[] = {
@@ -51,7 +50,6 @@ static const EnumPropertyItem xz_scale_items[] = {
      0,
      N_("Volume Preservation"),
      N_("Adjust X and Z axis scale to preserve bone volume with bulge limits")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

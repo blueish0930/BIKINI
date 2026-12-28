@@ -19,6 +19,7 @@
 
 #include "BKE_attribute.hh"
 #include "BKE_mesh.hh"
+#include "BKE_mesh_edges.hh"
 #include "BKE_surface_geometry.hh"
 
 #include "attribute_storage_access.hh"

@@ -100,9 +100,9 @@ class LscmUVFieldInput final : public bke::MeshFieldInput {
   {
   }
 
-  GVArray get_varray_for_context(const Mesh &mesh,
-                                 const AttrDomain domain,
-                                 const IndexMask & /*mask*/) const final
+  fn::FieldInputValues get_values_for_context(const Mesh &mesh,
+                                              const AttrDomain domain,
+                                              const IndexMask & /*mask*/) const final
   {
     return construct_lscm_uv_varray(mesh, selection_, seam_, normalize_, domain);
   }

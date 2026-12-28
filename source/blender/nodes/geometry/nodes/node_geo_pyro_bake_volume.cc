@@ -36,20 +36,17 @@ static const EnumPropertyItem bake_preset_items[] = {
      0,
      N_("Dense Smoke"),
      N_("Thick heavy dry-ice or stage fog smoke with soft white multiple scattering")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem fire_source_items[] = {
     {0, "FLAME", 0, N_("Flame"), N_("Drive fire emission directly from the flame field")},
     {1, "TEMPERATURE", 0, N_("Temperature"), N_("Drive fire emission from the temperature field")},
     {2, "COMBUSTION", 0, N_("Combustion"), N_("Combine flame and temperature fields for broad glow")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem fire_color_mode_items[] = {
     {0, "BLACKBODY", 0, N_("Blackbody"), N_("Physical blackbody color mapped from temperature")},
     {1, "COLOR_RAMP", 0, N_("Color Ramp"), N_("Custom 3-stop gradient (Edge, Mid, Core colors)")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void fill_ramp_lut(float lut[32][3],

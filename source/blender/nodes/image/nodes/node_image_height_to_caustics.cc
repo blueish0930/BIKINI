@@ -399,7 +399,7 @@ class HeightToCausticsOperation : public NodeOperation {
 
   Domain compute_domain() override
   {
-    const Result &h = this->get_input("Height");
+    const Result &h = this->get_input("Height"_ustr);
     if (!h.is_single_value()) {
       return h.domain();
     }
@@ -551,14 +551,14 @@ class HeightToCausticsOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &output = this->get_result("Caustics");
-    if (!output.should_compute()) {
+    Result &output = this->get_result("Caustics"_ustr);
+    if (!this->is_result_needed("Caustics"_ustr)) {
       return;
     }
 
-    const Result &h_in = this->get_input("Height");
+    const Result &h_in = this->get_input("Height"_ustr);
     const float intensity = math::max(
-        this->get_input("Intensity").get_single_value_default<float>(), 0.0f);
+        this->get_input("Intensity"_ustr).get_single_value_default<float>(), 0.0f);
     if (h_in.is_single_value()) {
       output.allocate_single_value();
       output.set_single_value(Color(intensity, intensity, intensity, 1.0f));
@@ -574,16 +574,16 @@ class HeightToCausticsOperation : public NodeOperation {
     }
 
     const float height_scale = math::max(
-        this->get_input("Height Scale").get_single_value_default<float>(), 0.0f);
+        this->get_input("Height Scale"_ustr).get_single_value_default<float>(), 0.0f);
     const float depth = math::clamp(
-        this->get_input("Depth").get_single_value_default<float>(), 0.01f, 10.0f);
+        this->get_input("Depth"_ustr).get_single_value_default<float>(), 0.01f, 10.0f);
     const float ior = math::clamp(
-        this->get_input("IOR").get_single_value_default<float>(), 1.0f, 3.0f);
-    const float3 light_dir = this->get_input("Light Direction").get_single_value_default<float3>();
+        this->get_input("IOR"_ustr).get_single_value_default<float>(), 1.0f, 3.0f);
+    const float3 light_dir = this->get_input("Light Direction"_ustr).get_single_value_default<float3>();
     const float dispersion = math::clamp(
-        this->get_input("Dispersion").get_single_value_default<float>(), 0.0f, 0.5f);
+        this->get_input("Dispersion"_ustr).get_single_value_default<float>(), 0.0f, 0.5f);
     const int spectral_bands = math::clamp(
-        this->get_input("Spectral Bands").get_single_value_default<int>(), 1, 64);
+        this->get_input("Spectral Bands"_ustr).get_single_value_default<int>(), 1, 64);
 
     if (this->context().use_gpu() && h_in.is_stored_on_gpu() && h_in.gpu_texture() != nullptr) {
       if (this->execute_gpu(h_in.gpu_texture(),

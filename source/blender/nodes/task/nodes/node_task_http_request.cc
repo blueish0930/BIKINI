@@ -12,14 +12,12 @@ static const EnumPropertyItem method_items[] = {
     {0, "GET", 0, "GET", "Perform an HTTP GET request"},
     {1, "POST", 0, "POST", "Perform an HTTP POST request with optional body"},
     {2, "PUT", 0, "PUT", "Perform an HTTP PUT request with optional body"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem body_mode_items[] = {
     {0, "NONE", 0, "NONE", "Send request without a body payload"},
     {1, "TEXT", 0, "TEXT", "Send raw UTF-8 text from Body Text"},
     {2, "BUNDLE", 0, "BUNDLE", "Serialize Body Bundle as JSON payload"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

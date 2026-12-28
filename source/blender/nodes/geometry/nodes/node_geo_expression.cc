@@ -751,13 +751,12 @@ class ExpressionOperation : public NodeOperation {
 
     for (const int i : IndexRange(storage.expression_items.items_num)) {
       const NodeExpressionItem &item = storage.expression_items.items[i];
-      const std::string identifier = ExpressionItemsAccessor::socket_identifier_for_item(item);
+      const UString identifier(ExpressionItemsAccessor::socket_identifier_for_item(item));
 
       const bNodeTreeInterfaceSocket *interface_socket = node_group.interface_outputs()[i];
 
-      Result &node_group_result = operation.get_result(interface_socket->identifier);
-      Result &expression_node_result = this->get_result(identifier);
-      node_group_result.set_reference_count(expression_node_result.should_compute() ? 1 : 0);
+      operation.set_is_result_needed(UString(interface_socket->identifier),
+                                     this->is_result_needed(identifier));
     }
   }
 
@@ -771,8 +770,7 @@ class ExpressionOperation : public NodeOperation {
     Vector<std::unique_ptr<Result>> temporary_inputs;
     for (const int i : IndexRange(storage.input_items.items_num)) {
       const NodeExpressionInputItem &item = storage.input_items.items[i];
-      const std::string identifier = ExpressionInputItemsAccessor::socket_identifier_for_item(
-          item);
+      const UString identifier(ExpressionInputItemsAccessor::socket_identifier_for_item(item));
 
       const bNodeTreeInterfaceSocket *interface_socket = node_group.interface_inputs()[i];
 
@@ -781,7 +779,8 @@ class ExpressionOperation : public NodeOperation {
           this->context().create_result(input_result.type(), input_result.precision()));
       temporary_input->share_data(input_result);
       temporary_inputs.append(std::move(temporary_input));
-      operation.map_input_to_result(interface_socket->identifier, temporary_inputs.last().get());
+      operation.map_input_to_result(UString(interface_socket->identifier),
+                                    temporary_inputs.last().get());
     }
 
     return temporary_inputs;
@@ -796,15 +795,15 @@ class ExpressionOperation : public NodeOperation {
 
     for (const int i : IndexRange(storage.expression_items.items_num)) {
       const NodeExpressionItem &item = storage.expression_items.items[i];
-      const std::string identifier = ExpressionItemsAccessor::socket_identifier_for_item(item);
+      const UString identifier(ExpressionItemsAccessor::socket_identifier_for_item(item));
 
       const bNodeTreeInterfaceSocket *interface_socket = node_group.interface_outputs()[i];
 
-      Result &node_group_result = operation.get_result(interface_socket->identifier);
+      Result &node_group_result = operation.get_result(UString(interface_socket->identifier));
       Result &expression_node_result = this->get_result(identifier);
-      if (expression_node_result.should_compute()) {
+      if (this->is_result_needed(identifier)) {
         expression_node_result.share_data(node_group_result);
-        node_group_result.release();
+        node_group_result.reset();
       }
     }
   }
@@ -816,7 +815,7 @@ class ExpressionOperation : public NodeOperation {
     Array<std::string> expressions(storage.expression_items.items_num);
     for (const int i : IndexRange(storage.expression_items.items_num)) {
       const NodeExpressionItem &item = storage.expression_items.items[i];
-      const std::string identifier = ExpressionItemsAccessor::socket_identifier_for_item(item);
+      const UString identifier(ExpressionItemsAccessor::socket_identifier_for_item(item));
       expressions[i] = this->get_input(identifier).get_single_value_default<std::string>();
     }
 

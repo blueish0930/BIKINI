@@ -34,7 +34,6 @@ static const EnumPropertyItem aim_mode_items[] = {
      0,
      N_("Align Parent"),
      N_("Align roll orientation to match the parent bone frame")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

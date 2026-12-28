@@ -199,8 +199,8 @@ class USDImportTest(AbstractUSDTest):
         blender_crease_data = [round(d.value, 5) for d in mesh.attributes["crease_edge"].data]
         self.assertEqual(
             blender_crease_data,
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.9, 0.0, 0.0, 0.8, 0.0, 0.0, 0.7, 0.0,
-             0.0, 0.6, 0.0, 0.0, 0.5, 0.0, 0.0, 0.4, 0.0, 0.0, 0.3, 0.0, 0.0, 0.2, 0.0, 0.0, 0.1, 0.0, 0.0,
+            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.9, 0.0, 0.0, 0.8, 0.0, 0.0,
+             0.7, 0.0, 0.0, 0.6, 0.0, 0.0, 0.5, 0.0, 0.0, 0.4, 0.0, 0.0, 0.3, 0.0, 0.0, 0.2, 0.0, 0.1, 0.0,
              0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
 
         # Validate SubdivisionSurface modifier settings
@@ -784,6 +784,11 @@ class USDImportTest(AbstractUSDTest):
         ob_arm2_side_a = bpy.data.objects["side_a"]
         ob_arm2_side_b = bpy.data.objects["side_b"]
         self.assertEqual(bpy.data.objects["Armature.001"].animation_data.action.name, "ArmatureAction_001")
+
+        arm2_side_a_mod = ob_arm2_side_a.modifiers[0]
+        arm2_side_b_mod = ob_arm2_side_b.modifiers[0]
+        self.assertFalse(arm2_side_a_mod.use_deform_preserve_volume)
+        self.assertTrue(arm2_side_b_mod.use_deform_preserve_volume)
 
         bpy.context.scene.frame_set(1)
         self.assertEqual(len(ob_xform.constraints), 1)

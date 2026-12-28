@@ -5461,9 +5461,9 @@ class ShaderToyOperation : public NodeOperation {
     parallel_for(size, [&](const int2 texel) { color_out.store_pixel(texel, color); });
     if (this->context().use_gpu()) {
       Result gpu = color_out.upload_to_gpu(true);
-      color_out.release();
+      color_out.reset();
       color_out.share_data(gpu);
-      gpu.release();
+      gpu.reset();
     }
   }
 
@@ -5660,7 +5660,7 @@ class ShaderToyOperation : public NodeOperation {
       if (!socket_is_linked(this->node(), sock_name)) {
         return nullptr;
       }
-      Result &in = this->get_input(sock_name);
+      const Result &in = this->get_input(UString(sock_name));
       if (in.is_allocated() && in.is_stored_on_gpu()) {
         return in.gpu_texture();
       }
@@ -5825,8 +5825,8 @@ class ShaderToyOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &color_out = this->get_result("Color");
-    if (!color_out.should_compute()) {
+    Result &color_out = this->get_result("Color"_ustr);
+    if (!this->is_result_needed("Color"_ustr)) {
       return;
     }
 
@@ -5851,9 +5851,9 @@ class ShaderToyOperation : public NodeOperation {
     const float st_fps = 60.0f;
     const float i_frame_rate = st_fps;
     const int scene_frame = this->context().get_frame_number();
-    const float scale = math::max(read_float_param(this->get_input("Time Scale"), 1.0f), 0.0f);
+    const float scale = math::max(read_float_param(this->get_input("Time Scale"_ustr), 1.0f), 0.0f);
     const float time_scale = (scale > 0.0f) ? scale : 1.0f;
-    const bool paused = read_bool_param(this->get_input("Pause"), false);
+    const bool paused = read_bool_param(this->get_input("Pause"_ustr), false);
 
     /* ShaderToy buffers are float (Rainforest stores a camera matrix in 3 texels). */
     const gpu::TextureFormat fmt = gpu::TextureFormat::SFLOAT_32_32_32_32;
@@ -6033,7 +6033,7 @@ class ShaderToyOperation : public NodeOperation {
 
     color_out.allocate_texture(domain);
     /* Scene-linear: Texture Editor uses the blend file view transform. */
-    color_out.meta_data.is_non_color_data = false;
+    color_out.meta_data_for_write().is_non_color_data = false;
     if (buffer_failed) {
       this->fill_error_color(color_out, Color(1.0f, 0.15f, 0.45f, 1.0f));
     }

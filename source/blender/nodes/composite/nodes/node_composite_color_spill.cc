@@ -26,7 +26,6 @@ static const EnumPropertyItem rgb_channel_items[] = {
     {int(RGBChannel::R), "R", 0, "R", ""},
     {int(RGBChannel::G), "G", 0, "G", ""},
     {int(RGBChannel::B), "B", 0, "B", ""},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem limit_method_items[] = {
@@ -40,7 +39,6 @@ static const EnumPropertyItem limit_method_items[] = {
      0,
      N_("Average"),
      N_("Limit by the average of the other two channels")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)
@@ -108,7 +106,8 @@ static int node_gpu_material(GPUMaterial *material,
                              GPUNodeStack *inputs,
                              GPUNodeStack *outputs)
 {
-  return GPU_stack_link(material, node, "node_composite_color_spill", inputs, outputs);
+  return GPU_node_graph_stack_link(
+      GPU_material_node_graph(*material), node, "node_composite_color_spill", inputs, outputs);
 }
 
 /* Compute the indices of the channels used to compute the limit value. We always assume the limit

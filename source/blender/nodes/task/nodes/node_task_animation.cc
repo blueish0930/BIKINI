@@ -67,7 +67,6 @@ static void declare_Keyframe(NodeDeclarationBuilder &b) {
        "Delete matching keys at the specified frame."},
       {2, "CLEAR_ALL", 0, "CLEAR_ALL",
        "Clear all entries of the kind handled by this node."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Operation", operation_items,
        "Choose what this node does. The available parameters depend on the "
@@ -80,7 +79,6 @@ static void declare_Keyframe(NodeDeclarationBuilder &b) {
        "Use all transform channels together."},
       {4, "DATA_PATH", 0, "DATA_PATH",
        "Use the named RNA property and optional array index."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Target", target_items,
        "Choose the property or transform channels to key.");
@@ -108,7 +106,6 @@ static void declare_Keyframe(NodeDeclarationBuilder &b) {
        "Interpolate at a constant rate between keys."},
       {3, "CONSTANT", 0, "CONSTANT",
        "Hold each key's value until the next key."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Interpolation", interpolation_items,
        "Interpolation assigned to the inserted keys.");
@@ -146,7 +143,6 @@ static void declare_ActionNLA(NodeDeclarationBuilder &b) {
        "Remove all NLA tracks from the target objects."},
       {5, "SET_TRACK_MUTE", 0, "SET_TRACK_MUTE",
        "Mute or unmute the named NLA track."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Operation", operation_items,
        "Choose what this node does. The available parameters depend on the "
@@ -191,7 +187,6 @@ static void declare_ShapeKeys(NodeDeclarationBuilder &b) {
        "Clear all entries of the kind handled by this node."},
       {5, "APPLY_ALL", 0, "APPLY_ALL",
        "Apply the current shape mix and remove all shape keys."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Operation", operation_items,
        "Choose what this node does. The available parameters depend on the "

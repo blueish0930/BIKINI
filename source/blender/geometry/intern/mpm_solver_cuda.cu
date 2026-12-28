@@ -414,6 +414,7 @@ struct MpmCudaSession {
   const void *cg_hash_ptr = nullptr;
   const void *cg_chunks_ptr = nullptr;
   const void *cg_cols_ptr = nullptr;
+  const void *cg_forces_ptr = nullptr;
 
   void invalidate_cycle_graph()
   {
@@ -1809,7 +1810,8 @@ bool mpm_solver_cuda_step(const MpmCudaSolverConfig &config,
   /* Drift over (stride - 1) substeps must stay inside neighbor27 reach (~1.6 dx incl. 1.25x
    * margin for gravity / collision speed-up within the frame). */
   const float disp_safe = std::max(max_disp_dx * 1.25f, 1e-3f);
-  const int32_t topo_stride = std::clamp(1 + int32_t(1.6f / disp_safe), 1, 10);
+  const int32_t topo_stride = std::clamp(
+      1 + int32_t(1.6f / disp_safe), 1, (num_substeps >= 32) ? 12 : 10);
   sp.topo_stride = topo_stride;
   sp.rpic_damp_fac = (sp.apic_damping <= 0.0f) ?
                          1.0f :
@@ -2352,7 +2354,7 @@ bool mpm_solver_cuda_step(const MpmCudaSolverConfig &config,
     /* Asynchronous GPU substep stream with 2*topo_stride CUDA Graph cycle capture! */
     const int32_t cycle_len = 2 * topo_stride;
     const bool can_use_cycle_graph =
-        (!config.deterministic_mode && forces.empty() && !track_rbd_wrenches &&
+        (!config.deterministic_mode && !track_rbd_wrenches &&
          !do_field_coupling && start_particle_count > 0 &&
          num_substeps >= 1 + 3 * topo_stride);
 
@@ -2380,7 +2382,8 @@ bool mpm_solver_cuda_step(const MpmCudaSolverConfig &config,
             (sess.cg_pt1_ptr == sess.pt_buf[1].pos_mass.data()) &&
             (sess.cg_hash_ptr == sess.hash_keys.data()) &&
             (sess.cg_chunks_ptr == sess.chunks.data()) &&
-            (sess.cg_cols_ptr == sess.d_colliders.data());
+            (sess.cg_cols_ptr == sess.d_colliders.data()) &&
+            (sess.cg_forces_ptr == sess.d_forces.data());
         if (!cg_match) {
           sess.invalidate_cycle_graph();
           cudaGraph_t raw_cg = nullptr;
@@ -2409,6 +2412,7 @@ bool mpm_solver_cuda_step(const MpmCudaSolverConfig &config,
                 sess.cg_hash_ptr = sess.hash_keys.data();
                 sess.cg_chunks_ptr = sess.chunks.data();
                 sess.cg_cols_ptr = sess.d_colliders.data();
+                sess.cg_forces_ptr = sess.d_forces.data();
               }
               cudaGraphDestroy(raw_cg);
             }

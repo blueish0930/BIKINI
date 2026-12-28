@@ -40,6 +40,7 @@
 #include "WM_types.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 
 #include "ED_screen.hh"
@@ -195,16 +196,15 @@ static float falloff_value_vertex_get(const SculptSession &ss,
     return expand_cache.vert_falloff[vert];
   }
   const Brush *brush = expand_cache.brush;
-  const MTex *mtex = BKE_brush_mask_texture_get(brush, PaintMode::Sculpt);
-  if (!mtex->tex) {
+  const MTex &mtex = BKE_brush_mask_texture_get(*brush, PaintMode::Sculpt);
+  if (!mtex.tex) {
     return expand_cache.vert_falloff[vert];
   }
 
-  float4 rgba;
-  const float avg = BKE_brush_sample_tex_3d(
-      expand_cache.paint, brush, mtex, position, 0, ss.tex_pool, rgba);
+  const TextureSampleResult result = BKE_brush_sample_tex_3d(
+      *expand_cache.paint, *brush, mtex, position, 0, ss.tex_pool);
 
-  const float distortion = (avg - 0.5f) * expand_cache.texture_distortion_strength *
+  const float distortion = (result.intensity - 0.5f) * expand_cache.texture_distortion_strength *
                            expand_cache.max_vert_falloff;
   return expand_cache.vert_falloff[vert] + distortion;
 }
@@ -219,8 +219,8 @@ static float max_vert_falloff_get(const Cache &expand_cache)
     return expand_cache.max_vert_falloff;
   }
 
-  const MTex *mask_tex = BKE_brush_mask_texture_get(expand_cache.brush, PaintMode::Sculpt);
-  if (!mask_tex->tex) {
+  const MTex &mask_tex = BKE_brush_mask_texture_get(*expand_cache.brush, PaintMode::Sculpt);
+  if (!mask_tex.tex) {
     return expand_cache.max_vert_falloff;
   }
 
@@ -2521,8 +2521,8 @@ static void sculpt_expand_status(bContext *C, wmOperator *op, Cache *expand_cach
   status.opmodal(IFACE_("Topology Step"), op->type, SCULPT_EXPAND_MODAL_RECURSION_STEP_TOPOLOGY);
 
   if (expand_cache->brush) {
-    const MTex *mask_tex = BKE_brush_mask_texture_get(expand_cache->brush, PaintMode::Sculpt);
-    if (mask_tex->tex) {
+    const MTex &mask_tex = BKE_brush_mask_texture_get(*expand_cache->brush, PaintMode::Sculpt);
+    if (mask_tex.tex) {
       status.opmodal({}, op->type, SCULPT_EXPAND_MODAL_TEXTURE_DISTORTION_INCREASE);
       status.opmodal(
           IFACE_("Texture Distortion"), op->type, SCULPT_EXPAND_MODAL_TEXTURE_DISTORTION_DECREASE);
@@ -2681,14 +2681,15 @@ static wmOperatorStatus sculpt_expand_modal(bContext *C, wmOperator *op, const w
           break;
         }
         if (expand_cache.texture_distortion_strength == 0.0f) {
-          const MTex *mask_tex = BKE_brush_mask_texture_get(expand_cache.brush, PaintMode::Sculpt);
-          if (mask_tex->tex == nullptr) {
+          const MTex &mask_tex = BKE_brush_mask_texture_get(*expand_cache.brush,
+                                                            PaintMode::Sculpt);
+          if (mask_tex.tex == nullptr) {
             BKE_report(op->reports,
                        RPT_WARNING,
                        "Active brush does not contain any texture to distort the expand boundary");
             break;
           }
-          if (mask_tex->brush_map_mode != MTEX_MAP_MODE_3D) {
+          if (mask_tex.brush_map_mode != MTEX_MAP_MODE_3D) {
             BKE_report(op->reports,
                        RPT_WARNING,
                        "Texture mapping not set to 3D, results may be unpredictable");
@@ -3116,7 +3117,6 @@ void modal_keymap(wmKeyConfig *keyconf)
        0,
        "Texture Distortion Decrease",
        ""},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
   static const char *name = "Sculpt Expand Modal";
@@ -3144,7 +3144,7 @@ void SCULPT_OT_expand(wmOperatorType *ot)
 
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO | OPTYPE_DEPENDS_ON_CURSOR;
 
-  static EnumPropertyItem prop_sculpt_expand_falloff_type_items[] = {
+  static const EnumPropertyItem prop_sculpt_expand_falloff_type_items[] = {
       {int(FalloffType::Geodesic), "GEODESIC", 0, "Geodesic", ""},
       {int(FalloffType::Topology), "TOPOLOGY", 0, "Topology", ""},
       {int(FalloffType::TopologyNormals), "TOPOLOGY_DIAGONALS", 0, "Topology Diagonals", ""},
@@ -3153,81 +3153,64 @@ void SCULPT_OT_expand(wmOperatorType *ot)
       {int(FalloffType::BoundaryTopology), "BOUNDARY_TOPOLOGY", 0, "Boundary Topology", ""},
       {int(FalloffType::BoundaryFaceSet), "BOUNDARY_FACE_SET", 0, "Boundary Face Set", ""},
       {int(FalloffType::ActiveFaceSet), "ACTIVE_FACE_SET", 0, "Active Face Set", ""},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
-  static EnumPropertyItem prop_sculpt_expand_target_type_items[] = {
+  static const EnumPropertyItem prop_sculpt_expand_target_type_items[] = {
       {int(TargetType::Mask), "MASK", 0, "Mask", ""},
       {int(TargetType::FaceSets), "FACE_SETS", 0, "Face Sets", ""},
       {int(TargetType::Colors), "COLOR", 0, "Color", ""},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
-  RNA_def_enum(ot->srna,
-               "target",
-               prop_sculpt_expand_target_type_items,
-               int(TargetType::Mask),
-               "Data Target",
-               "Data that is going to be modified in the expand operation");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_enum("target")
+      .label("Data Target")
+      .description("Data that is going to be modified in the expand operation")
+      .items(prop_sculpt_expand_target_type_items)
+      .default_value(int(TargetType::Mask));
 
-  RNA_def_enum(ot->srna,
-               "falloff_type",
-               prop_sculpt_expand_falloff_type_items,
-               int(FalloffType::Geodesic),
-               "Falloff Type",
-               "Initial falloff of the expand operation");
+  srna.add_enum("falloff_type")
+      .label("Falloff Type")
+      .description("Initial falloff of the expand operation")
+      .items(prop_sculpt_expand_falloff_type_items)
+      .default_value(int(FalloffType::Geodesic));
 
-  ot->prop = RNA_def_boolean(
-      ot->srna, "invert", false, "Invert", "Invert the expand active elements");
-  ot->prop = RNA_def_boolean(ot->srna,
-                             "use_mask_preserve",
-                             false,
-                             "Preserve Previous",
-                             "Preserve the previous state of the target data");
-  ot->prop = RNA_def_boolean(ot->srna,
-                             "use_falloff_gradient",
-                             false,
-                             "Falloff Gradient",
-                             "Expand Using a linear falloff");
+  ot->prop = srna.add_bool("invert").label("Invert").description(
+      "Invert the expand active elements");
+  ot->prop = srna.add_bool("use_mask_preserve")
+                 .label("Preserve Previous")
+                 .description("Preserve the previous state of the target data");
+  ot->prop = srna.add_bool("use_falloff_gradient")
+                 .label("Falloff Gradient")
+                 .description("Expand Using a linear falloff");
 
-  ot->prop = RNA_def_boolean(ot->srna,
-                             "use_modify_active",
-                             false,
-                             "Modify Active",
-                             "Modify the active face set instead of creating a new one");
+  ot->prop = srna.add_bool("use_modify_active")
+                 .label("Modify Active")
+                 .description("Modify the active face set instead of creating a new one");
 
-  ot->prop = RNA_def_boolean(
-      ot->srna,
-      "use_reposition_pivot",
-      true,
-      "Reposition Pivot",
-      "Reposition the sculpt transform pivot to the boundary of the expand active area");
+  ot->prop =
+      srna.add_bool("use_reposition_pivot")
+          .label("Reposition Pivot")
+          .description(
+              "Reposition the sculpt transform pivot to the boundary of the expand active area")
+          .default_value(true);
 
-  ot->prop = RNA_def_int(ot->srna,
-                         "max_geodesic_move_preview",
-                         10000,
-                         0,
-                         INT_MAX,
-                         "Max Vertex Count for Geodesic Move Preview",
-                         "Maximum number of vertices in the mesh for using geodesic falloff when "
-                         "moving the origin of expand. If the total number of vertices is greater "
-                         "than this value, the falloff will be set to spherical when moving",
-                         0,
-                         1000000);
-  ot->prop = RNA_def_boolean(ot->srna,
-                             "use_auto_mask",
-                             false,
-                             "Auto Create",
-                             "Fill in mask if nothing is already masked");
-  ot->prop = RNA_def_int(ot->srna,
-                         "normal_falloff_smooth",
-                         2,
-                         0,
-                         10,
-                         "Normal Smooth",
-                         "Blurring steps for normal falloff",
-                         0,
-                         10);
+  ot->prop = srna.add_int("max_geodesic_move_preview")
+                 .label("Max Vertex Count for Geodesic Move Preview")
+                 .description(
+                     "Maximum number of vertices in the mesh for using geodesic falloff when "
+                     "moving the origin of expand. If the total number of vertices is greater "
+                     "than this value, the falloff will be set to spherical when moving")
+                 .default_value(10000)
+                 .range(0, INT_MAX)
+                 .soft_range(0, 1000000);
+  ot->prop = srna.add_bool("use_auto_mask")
+                 .label("Auto Create")
+                 .description("Fill in mask if nothing is already masked");
+  ot->prop = srna.add_int("normal_falloff_smooth")
+                 .label("Normal Smooth")
+                 .description("Blurring steps for normal falloff")
+                 .default_value(2)
+                 .range(0, 10);
 }
 
 }  // namespace ed::sculpt_paint::expand

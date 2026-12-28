@@ -164,7 +164,7 @@ class PyroLightOperation : public NodeOperation {
  public:
   PyroLightOperation(Context &context, const bNode &node) : NodeOperation(context, node)
   {
-    InputDescriptor &desc = this->get_input_descriptor("Volume");
+    InputDescriptor &desc = this->get_input_descriptor("Volume"_ustr);
     desc.skip_type_conversion = true;
     desc.expects_single_value = true;
     desc.realization_mode = InputRealizationMode::None;
@@ -177,67 +177,69 @@ class PyroLightOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &out_col = this->get_result("Color");
-    Result &out_a = this->get_result("Alpha");
-    Result *out_emiss = this->has_result("Emission") ? &this->get_result("Emission") : nullptr;
-    if (!out_col.should_compute() && !out_a.should_compute() &&
-        !(out_emiss && out_emiss->should_compute()))
+    Result &out_col = this->get_result("Color"_ustr);
+    Result &out_a = this->get_result("Alpha"_ustr);
+    Result *out_emiss = (this->has_result("Emission") && this->is_result_needed("Emission"_ustr)) ?
+                            &this->get_result("Emission"_ustr) :
+                            nullptr;
+    if (!this->is_result_needed("Color"_ustr) && !this->is_result_needed("Alpha"_ustr) &&
+        out_emiss == nullptr)
     {
       return;
     }
 
     const Domain domain = this->compute_domain();
     if (domain.data_size.x < 1 || domain.data_size.y < 1) {
-      if (out_col.should_compute()) {
+      if (this->is_result_needed("Color"_ustr)) {
         out_col.allocate_invalid();
       }
-      if (out_a.should_compute()) {
+      if (this->is_result_needed("Alpha"_ustr)) {
         out_a.allocate_invalid();
       }
-      if (out_emiss && out_emiss->should_compute()) {
+      if (out_emiss != nullptr) {
         out_emiss->allocate_invalid();
       }
       return;
     }
 
-    pyro3d::PyroVolumeDataPtr in_vol = pyro3d::extract_volume(this->get_input("Volume"));
+    pyro3d::PyroVolumeDataPtr in_vol = pyro3d::extract_volume(this->get_input("Volume"_ustr));
     if (!in_vol) {
       in_vol = pyro3d::create_volume(int3(64, 64, 64));
     }
 
-    const float3 ldir = this->get_input("Light Direction").get_single_value_default<float3>();
-    const Color lcol = this->get_input("Light Color").get_single_value_default<Color>();
+    const float3 ldir = this->get_input("Light Direction"_ustr).get_single_value_default<float3>();
+    const Color lcol = this->get_input("Light Color"_ustr).get_single_value_default<Color>();
     const float lint = math::max(
-        this->get_input("Light Intensity").get_single_value_default<float>(), 0.0f);
-    const Color acol = this->get_input("Ambient Color").get_single_value_default<Color>();
+        this->get_input("Light Intensity"_ustr).get_single_value_default<float>(), 0.0f);
+    const Color acol = this->get_input("Ambient Color"_ustr).get_single_value_default<Color>();
     const float aint = math::max(
-        this->get_input("Ambient Intensity").get_single_value_default<float>(), 0.0f);
-    const Color scol = this->get_input("Smoke Color").get_single_value_default<Color>();
+        this->get_input("Ambient Intensity"_ustr).get_single_value_default<float>(), 0.0f);
+    const Color scol = this->get_input("Smoke Color"_ustr).get_single_value_default<Color>();
     const float dens_scale = math::max(
-        this->get_input("Density Scale").get_single_value_default<float>(), 0.0f);
+        this->get_input("Density Scale"_ustr).get_single_value_default<float>(), 0.0f);
     const float shad_dens = math::max(
-        this->get_input("Shadow Density").get_single_value_default<float>(), 0.0f);
+        this->get_input("Shadow Density"_ustr).get_single_value_default<float>(), 0.0f);
     const float flm_int = math::max(
-        this->get_input("Flame Intensity").get_single_value_default<float>(), 0.0f);
+        this->get_input("Flame Intensity"_ustr).get_single_value_default<float>(), 0.0f);
     const float temp_scale = math::max(
-        this->get_input("Temperature Scale").get_single_value_default<float>(), 0.0f);
+        this->get_input("Temperature Scale"_ustr).get_single_value_default<float>(), 0.0f);
     const float scat_glow = math::max(
-        this->get_input("Scatter Glow").get_single_value_default<float>(), 0.0f);
+        this->get_input("Scatter Glow"_ustr).get_single_value_default<float>(), 0.0f);
     const float scat_rad = math::max(
-        this->get_input("Scatter Radius").get_single_value_default<float>(), 0.01f);
+        this->get_input("Scatter Radius"_ustr).get_single_value_default<float>(), 0.01f);
     const float ao_str = math::max(
-        this->get_input("Ambient Occlusion").get_single_value_default<float>(), 0.0f);
+        this->get_input("Ambient Occlusion"_ustr).get_single_value_default<float>(), 0.0f);
     const bool legacy_emiss =
         this->has_input("Legacy Light-Coupled Emission") ?
-            this->get_input("Legacy Light-Coupled Emission").get_single_value_default<bool>() :
+            this->get_input("Legacy Light-Coupled Emission"_ustr).get_single_value_default<bool>() :
             false;
 
-    const float cam_yaw = this->get_input("Camera Yaw").get_single_value_default<float>();
-    const float cam_pitch = this->get_input("Camera Pitch").get_single_value_default<float>();
-    const float cam_dist = this->get_input("Camera Distance").get_single_value_default<float>();
-    const float cam_fov = this->get_input("Camera FOV").get_single_value_default<float>();
-    const float3 target_off = this->get_input("Target Offset").get_single_value_default<float3>();
-    const int steps = math::clamp(this->get_input("Steps").get_single_value_default<int>(),
+    const float cam_yaw = this->get_input("Camera Yaw"_ustr).get_single_value_default<float>();
+    const float cam_pitch = this->get_input("Camera Pitch"_ustr).get_single_value_default<float>();
+    const float cam_dist = this->get_input("Camera Distance"_ustr).get_single_value_default<float>();
+    const float cam_fov = this->get_input("Camera FOV"_ustr).get_single_value_default<float>();
+    const float3 target_off = this->get_input("Target Offset"_ustr).get_single_value_default<float3>();
+    const int steps = math::clamp(this->get_input("Steps"_ustr).get_single_value_default<int>(),
                                   16,
                                   256);
 
@@ -266,8 +268,8 @@ class PyroLightOperation : public NodeOperation {
                             target_off,
                             steps,
                             jitter_seed,
-                            &out_col,
-                            &out_a,
+                            this->is_result_needed("Color"_ustr) ? &out_col : nullptr,
+                            this->is_result_needed("Alpha"_ustr) ? &out_a : nullptr,
                             legacy_emiss,
                             out_emiss);
   }

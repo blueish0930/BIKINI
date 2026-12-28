@@ -44,7 +44,6 @@ set(SRC
   intern/bit_bool_conversion.cc
   intern/bit_ref.cc
   intern/bit_span.cc
-  intern/bitmap.cc
   intern/bitmap_draw_2d.cc
   intern/boxpack_2d.cc
   intern/cache_mutex.cc
@@ -251,6 +250,7 @@ set(SRC
   BLI_generic_virtual_array.hh
   BLI_generic_virtual_vector_array.hh
   BLI_ghash.hh
+  BLI_group_values.hh
   BLI_gsqueue.hh
   BLI_hash.hh
   BLI_hash_c.hh

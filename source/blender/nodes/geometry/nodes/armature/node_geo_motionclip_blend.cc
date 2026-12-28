@@ -38,7 +38,6 @@ static const EnumPropertyItem blend_mode_items[] = {
      0,
      N_("Sequence"),
      N_("Concatenate MotionClip B after MotionClip A with a smooth crossfade transition")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

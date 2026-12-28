@@ -311,7 +311,7 @@ class OceanEvaluateOperation : public NodeOperation {
 
   Domain compute_domain() override
   {
-    const Result &spec = this->get_input("Spectrum");
+    const Result &spec = this->get_input("Spectrum"_ustr);
     if (spec.is_allocated() && !spec.is_single_value()) {
       return spec.domain();
     }
@@ -320,12 +320,12 @@ class OceanEvaluateOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &out_h = this->get_result("Height");
-    Result &out_d = this->get_result("Displacement");
-    Result &out_n = this->get_result("Normal");
-    Result &out_f = this->get_result("Foam");
-    if (!out_h.should_compute() && !out_d.should_compute() && !out_n.should_compute() &&
-        !out_f.should_compute())
+    Result &out_h = this->get_result("Height"_ustr);
+    Result &out_d = this->get_result("Displacement"_ustr);
+    Result &out_n = this->get_result("Normal"_ustr);
+    Result &out_f = this->get_result("Foam"_ustr);
+    if (!this->is_result_needed("Height"_ustr) && !this->is_result_needed("Displacement"_ustr) && !this->is_result_needed("Normal"_ustr) &&
+        !this->is_result_needed("Foam"_ustr))
     {
       return;
     }
@@ -333,10 +333,10 @@ class OceanEvaluateOperation : public NodeOperation {
     const Domain domain = this->compute_domain();
     const int2 size = domain.data_size;
     if (size.x < 1 || size.y < 1) {
-      if (out_h.should_compute()) { out_h.allocate_invalid(); }
-      if (out_d.should_compute()) { out_d.allocate_invalid(); }
-      if (out_n.should_compute()) { out_n.allocate_invalid(); }
-      if (out_f.should_compute()) { out_f.allocate_invalid(); }
+      if (this->is_result_needed("Height"_ustr)) { out_h.allocate_invalid(); }
+      if (this->is_result_needed("Displacement"_ustr)) { out_d.allocate_invalid(); }
+      if (this->is_result_needed("Normal"_ustr)) { out_n.allocate_invalid(); }
+      if (this->is_result_needed("Foam"_ustr)) { out_f.allocate_invalid(); }
       return;
     }
 
@@ -404,10 +404,10 @@ class OceanEvaluateOperation : public NodeOperation {
                    gpu::Shader *col_sh,
                    const Domain &domain)
   {
-    const Result &spec = this->get_input("Spectrum");
-    const float choppiness = this->get_input("Choppiness").get_single_value_default<float>();
-    const float height_scale = this->get_input("Height Scale").get_single_value_default<float>();
-    const float foam_thresh = this->get_input("Foam Threshold").get_single_value_default<float>();
+    const Result &spec = this->get_input("Spectrum"_ustr);
+    const float choppiness = this->get_input("Choppiness"_ustr).get_single_value_default<float>();
+    const float height_scale = this->get_input("Height Scale"_ustr).get_single_value_default<float>();
+    const float foam_thresh = this->get_input("Foam Threshold"_ustr).get_single_value_default<float>();
     const int2 size = domain.data_size;
 
     Result transposed = this->context().create_result(ResultType::Color, ResultPrecision::Full);
@@ -443,18 +443,18 @@ class OceanEvaluateOperation : public NodeOperation {
     this->run_gpu_ifft2d(row_sh, col_sh, dy_spec, transposed, dy_spatial, size);
 
     /* Step 3: Assemble Height, Displacement, Normal, and Foam. */
-    Result &out_h = this->get_result("Height");
-    Result &out_d = this->get_result("Displacement");
-    Result &out_n = this->get_result("Normal");
-    Result &out_f = this->get_result("Foam");
+    Result &out_h = this->get_result("Height"_ustr);
+    Result &out_d = this->get_result("Displacement"_ustr);
+    Result &out_n = this->get_result("Normal"_ustr);
+    Result &out_f = this->get_result("Foam"_ustr);
 
     Result dummy_h = this->context().create_result(ResultType::Float);
     Result dummy_d = this->context().create_result(ResultType::Float3);
     Result dummy_n = this->context().create_result(ResultType::Color);
     Result dummy_f = this->context().create_result(ResultType::Float);
 
-    auto prep_out = [&](Result &out, Result &dummy) -> Result & {
-      if (out.should_compute()) {
+    auto prep_out = [&](Result &out, const UString id, Result &dummy) -> Result & {
+      if (this->is_result_needed(id)) {
         out.allocate_texture(domain);
         return out;
       }
@@ -462,10 +462,10 @@ class OceanEvaluateOperation : public NodeOperation {
       return dummy;
     };
 
-    Result &dst_h = prep_out(out_h, dummy_h);
-    Result &dst_d = prep_out(out_d, dummy_d);
-    Result &dst_n = prep_out(out_n, dummy_n);
-    Result &dst_f = prep_out(out_f, dummy_f);
+    Result &dst_h = prep_out(out_h, "Height"_ustr, dummy_h);
+    Result &dst_d = prep_out(out_d, "Displacement"_ustr, dummy_d);
+    Result &dst_n = prep_out(out_n, "Normal"_ustr, dummy_n);
+    Result &dst_f = prep_out(out_f, "Foam"_ustr, dummy_f);
 
     GPU_shader_bind(eval_sh);
     GPU_shader_uniform_1f(eval_sh, "choppiness", choppiness);
@@ -492,24 +492,24 @@ class OceanEvaluateOperation : public NodeOperation {
     dy_spatial.unbind_as_texture();
     GPU_shader_unbind();
 
-    if (dummy_h.is_allocated()) { dummy_h.release(); }
-    if (dummy_d.is_allocated()) { dummy_d.release(); }
-    if (dummy_n.is_allocated()) { dummy_n.release(); }
-    if (dummy_f.is_allocated()) { dummy_f.release(); }
-    h_spatial.release();
-    dx_spatial.release();
-    dy_spatial.release();
-    dx_spec.release();
-    dy_spec.release();
-    transposed.release();
+    if (dummy_h.is_allocated()) { dummy_h.reset(); }
+    if (dummy_d.is_allocated()) { dummy_d.reset(); }
+    if (dummy_n.is_allocated()) { dummy_n.reset(); }
+    if (dummy_f.is_allocated()) { dummy_f.reset(); }
+    h_spatial.reset();
+    dx_spatial.reset();
+    dy_spatial.reset();
+    dx_spec.reset();
+    dy_spec.reset();
+    transposed.reset();
   }
 
   void execute_cpu(const Domain &domain)
   {
-    const Result &spec_in = this->get_input("Spectrum");
-    const float choppiness = this->get_input("Choppiness").get_single_value_default<float>();
-    const float height_scale = this->get_input("Height Scale").get_single_value_default<float>();
-    const float foam_thresh = this->get_input("Foam Threshold").get_single_value_default<float>();
+    const Result &spec_in = this->get_input("Spectrum"_ustr);
+    const float choppiness = this->get_input("Choppiness"_ustr).get_single_value_default<float>();
+    const float height_scale = this->get_input("Height Scale"_ustr).get_single_value_default<float>();
+    const float foam_thresh = this->get_input("Foam Threshold"_ustr).get_single_value_default<float>();
 
     const int2 size = domain.data_size;
     const size_t n = size_t(size.x) * size_t(size.y);
@@ -575,20 +575,20 @@ class OceanEvaluateOperation : public NodeOperation {
       return size_t((y + size.y) % size.y) * size_t(size.x) + size_t((x + size.x) % size.x);
     };
 
-    Result &out_h = this->get_result("Height");
-    Result &out_d = this->get_result("Displacement");
-    Result &out_n = this->get_result("Normal");
-    Result &out_f = this->get_result("Foam");
+    Result &out_h = this->get_result("Height"_ustr);
+    Result &out_d = this->get_result("Displacement"_ustr);
+    Result &out_n = this->get_result("Normal"_ustr);
+    Result &out_f = this->get_result("Foam"_ustr);
 
     Result cpu_h = this->context().create_result(ResultType::Float);
     Result cpu_d = this->context().create_result(ResultType::Float3);
     Result cpu_n = this->context().create_result(ResultType::Color);
     Result cpu_f = this->context().create_result(ResultType::Float);
 
-    if (out_h.should_compute()) { cpu_h.allocate_texture(domain, false, ResultStorageType::CPUImage); }
-    if (out_d.should_compute()) { cpu_d.allocate_texture(domain, false, ResultStorageType::CPUImage); }
-    if (out_n.should_compute()) { cpu_n.allocate_texture(domain, false, ResultStorageType::CPUImage); }
-    if (out_f.should_compute()) { cpu_f.allocate_texture(domain, false, ResultStorageType::CPUImage); }
+    if (this->is_result_needed("Height"_ustr)) { cpu_h.allocate_texture(domain, false, ResultStorageType::CPUImage); }
+    if (this->is_result_needed("Displacement"_ustr)) { cpu_d.allocate_texture(domain, false, ResultStorageType::CPUImage); }
+    if (this->is_result_needed("Normal"_ustr)) { cpu_n.allocate_texture(domain, false, ResultStorageType::CPUImage); }
+    if (this->is_result_needed("Foam"_ustr)) { cpu_f.allocate_texture(domain, false, ResultStorageType::CPUImage); }
 
     parallel_for(size, [&](const int2 texel) {
       const size_t i = idx(texel.x, texel.y);
@@ -596,9 +596,9 @@ class OceanEvaluateOperation : public NodeOperation {
       const float dx = dx_buf[i] * choppiness * height_scale;
       const float dy = dy_buf[i] * choppiness * height_scale;
 
-      if (out_h.should_compute()) { cpu_h.store_pixel(texel, h); }
-      if (out_d.should_compute()) { cpu_d.store_pixel(texel, float3(dx, dy, h)); }
-      if (out_n.should_compute() || out_f.should_compute()) {
+      if (this->is_result_needed("Height"_ustr)) { cpu_h.store_pixel(texel, h); }
+      if (this->is_result_needed("Displacement"_ustr)) { cpu_d.store_pixel(texel, float3(dx, dy, h)); }
+      if (this->is_result_needed("Normal"_ustr) || this->is_result_needed("Foam"_ustr)) {
         const float ch = choppiness * height_scale;
         const float dDx_dx = 0.5f * (dx_buf[idx(texel.x + 1, texel.y)] - dx_buf[idx(texel.x - 1, texel.y)]) * ch;
         const float dDx_dy = 0.5f * (dx_buf[idx(texel.x, texel.y + 1)] - dx_buf[idx(texel.x, texel.y - 1)]) * ch;
@@ -607,39 +607,39 @@ class OceanEvaluateOperation : public NodeOperation {
         const float dH_dx = 0.5f * (h_buf[idx(texel.x + 1, texel.y)] - h_buf[idx(texel.x - 1, texel.y)]) * height_scale;
         const float dH_dy = 0.5f * (h_buf[idx(texel.x, texel.y + 1)] - h_buf[idx(texel.x, texel.y - 1)]) * height_scale;
 
-        if (out_n.should_compute()) {
+        if (this->is_result_needed("Normal"_ustr)) {
           float3 nrm = math::normalize(
               math::cross(float3(1.0f + dDx_dx, dDy_dx, dH_dx),
                           float3(dDx_dy, 1.0f + dDy_dy, dH_dy)));
           if (nrm.z < 0.0f) { nrm = -nrm; }
           cpu_n.store_pixel(texel, Color(nrm.x * 0.5f + 0.5f, nrm.y * 0.5f + 0.5f, nrm.z * 0.5f + 0.5f, 1.0f));
         }
-        if (out_f.should_compute()) {
+        if (this->is_result_needed("Foam"_ustr)) {
           const float jacobian = (1.0f + dDx_dx) * (1.0f + dDy_dy) - dDx_dy * dDy_dx;
           cpu_f.store_pixel(texel, math::clamp(foam_thresh - jacobian, 0.0f, 1.0f));
         }
       }
     });
 
-    auto publish = [&](Result &out, Result &cpu) {
-      if (!out.should_compute()) { return; }
+    auto publish = [&](Result &out, const UString id, Result &cpu) {
+      if (!this->is_result_needed(id)) { return; }
       if (this->context().use_gpu()) {
         Result gpu = cpu.upload_to_gpu(true);
         out.share_data(gpu);
-        gpu.release();
+        gpu.reset();
       }
       else {
         out.share_data(cpu);
       }
-      cpu.release();
+      cpu.reset();
     };
-    publish(out_h, cpu_h);
-    publish(out_d, cpu_d);
-    publish(out_n, cpu_n);
-    publish(out_f, cpu_f);
+    publish(out_h, "Height"_ustr, cpu_h);
+    publish(out_d, "Displacement"_ustr, cpu_d);
+    publish(out_n, "Normal"_ustr, cpu_n);
+    publish(out_f, "Foam"_ustr, cpu_f);
 
     if (spec_cpu_storage.is_allocated()) {
-      spec_cpu_storage.release();
+      spec_cpu_storage.reset();
     }
   }
 };

@@ -234,7 +234,7 @@ void initTransInfo(bContext *C, TransInfo *t, wmOperator *op, const wmEvent *eve
 
   /* Grease Pencil editing context. */
   if (t->obedit_type == OB_GREASE_PENCIL &&
-      (object_mode == OB_MODE_EDIT || object_mode == OB_MODE_PAINT_GREASE_PENCIL) &&
+      (ELEM(object_mode, OB_MODE_EDIT, OB_MODE_PAINT_GREASE_PENCIL)) &&
       ((area == nullptr) || (area->spacetype == SPACE_VIEW3D)))
   {
     t->options |= CTX_GPENCIL_STROKES;
@@ -987,7 +987,7 @@ void calculateCenterCursor2D(TransInfo *t, float r_center[2])
 
       if (t->spacetype == SPACE_IMAGE) {
         SpaceImage *sima = t->area->spacedata.first_as<SpaceImage>();
-        BKE_mask_coord_from_image(sima->image, &sima->iuser, co, cursor);
+        BKE_mask_coord_from_image(ED_space_image(sima), &sima->iuser, co, cursor);
       }
       else if (t->spacetype == SPACE_CLIP) {
         SpaceClip *space_clip = t->area->spacedata.first_as<SpaceClip>();

@@ -223,7 +223,7 @@ inline void bundle_set_type(Bundle &bundle, const StringRefNull type_name)
   const bke::bNodeSocketType *type = bke::node_socket_type_find_static(SOCK_STRING);
   BLI_assert(type);
   bundle.add_override(
-      Bundle::type_item_name,
+      Bundle::type_item_name(),
       BundleItemSocketValue{type, bke::SocketValueVariant::from(std::string(type_name))});
 }
 
@@ -767,7 +767,7 @@ inline BundlePtr build_multi_physics_world(const MultiPhysicsWorldData &data)
     BundlePtr sub = src->copy();
     Bundle &sb = sub.ensure_mutable_inplace();
     /* Keep Type only on the root MultiWorld so Get Nested Bundle Paths recurses into domains. */
-    sb.remove(Bundle::type_item_name);
+    sb.remove(Bundle::type_item_name());
     sb.ensure_owns_direct_data();
     bundle_set_nested(out, key, std::move(sub));
   };

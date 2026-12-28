@@ -28,6 +28,7 @@
 
 #include "BKE_attribute.hh"
 #include "BKE_curves.hh"
+#include "BKE_mesh_edges.hh"
 #include "BKE_mesh.hh"
 #include "BKE_mesh_types.hh"
 #include "GEO_nurbs_surface.hh"

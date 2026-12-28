@@ -15,6 +15,8 @@
 #include "BKE_paint.hh"
 #include "BKE_view3d_runtime.hh"
 
+#include "RE_engine.h"
+
 #include "draw_common_c.hh"
 #include "draw_debug.hh"
 #include "overlay_instance.hh"
@@ -107,7 +109,6 @@ void Instance::init()
       state.overlay.flag = V3D_OVERLAY_HIDE_TEXT | V3D_OVERLAY_HIDE_MOTION_PATHS |
                            V3D_OVERLAY_HIDE_BONES | V3D_OVERLAY_HIDE_OBJECT_XTRAS |
                            V3D_OVERLAY_HIDE_OBJECT_ORIGINS;
-      state.overlay.wireframe_threshold = state.v3d->overlay.wireframe_threshold;
       state.overlay.wireframe_opacity = state.v3d->overlay.wireframe_opacity;
     }
 
@@ -131,7 +132,7 @@ void Instance::init()
     /* During engine initialization phase the `space_image` isn't locked and we are able to
      * retrieve the needed data. During cache_init the image engine locks the `space_image` and
      * makes it impossible to retrieve the data. */
-    state.is_image_valid = bool(space_image->image);
+    state.is_image_valid = bool(ED_space_image(space_image));
     ED_space_image_get_uv_aspect(space_image, &state.image_uv_aspect.x, &state.image_uv_aspect.y);
     ED_space_image_get_size(space_image, &state.image_size.x, &state.image_size.y);
     ED_space_image_get_aspect(space_image, &state.image_aspect.x, &state.image_aspect.y);
@@ -485,15 +486,19 @@ void Resources::update_theme_settings(const DRWContext *ctx, const State &state)
   gb.size_viewport_inv = 1.0f / gb.size_viewport;
 
   if (state.v3d) {
+    eRenderEngineUseBackfaceCulling use_backface_culling = get_use_backface_culling(
+        state.v3d, state.rv3d, ctx->scene);
+
+    gb.backface_culling = use_backface_culling == RE_USE_BACKFACE_CULLING_ALL;
     const View3DShading &shading = state.v3d->shading;
-    gb.backface_culling = (shading.type == OB_SOLID) &&
-                          (shading.flag & V3D_SHADING_BACKFACE_CULLING);
 
     if (is_selection() || state.is_depth_only_drawing) {
       /* This is bad as this makes a solid mode setting affect material preview / render mode
        * selection and auto-depth. But users are relying on this to work in scene using backface
        * culling in shading (see #136335 and #136418). */
-      gb.backface_culling = (shading.flag & V3D_SHADING_BACKFACE_CULLING);
+      if (shading.flag & V3D_SHADING_BACKFACE_CULLING) {
+        gb.backface_culling = true;
+      }
     }
   }
   else {
@@ -555,6 +560,7 @@ void Instance::begin_sync()
     layer.relations.begin_sync(resources, state);
     layer.speakers.begin_sync(resources, state);
     layer.sculpts.begin_sync(resources, state);
+    layer.viewer_flat_geometry.begin_sync(resources, state);
     layer.wireframe.begin_sync(resources, state);
   };
   begin_sync_layer(regular);
@@ -576,6 +582,13 @@ void Instance::object_sync(ObjectRef &ob_ref, Manager &manager)
     }
     return;
   }
+  if (ob_ref.preview_overlay_only()) {
+    /* Geometry from viewer node overlays is only drawn by a dedicated overlay. */
+    OverlayLayer &layer = object_is_in_front(ob_ref.object, state) ? infront : regular;
+    layer.viewer_flat_geometry.object_sync(manager, ob_ref, resources, state);
+    return;
+  }
+
   const bool in_object_mode = ob_ref.object->mode == OB_MODE_OBJECT;
   const bool in_edit_mode = ob_ref.object->mode == OB_MODE_EDIT;
   const bool in_paint_mode = object_is_paint_mode(ob_ref.object);
@@ -849,6 +862,7 @@ void Instance::draw(Manager &manager)
       layer.particles.pre_draw(manager, view);
       layer.pointclouds.pre_draw(manager, view);
       layer.prepass.pre_draw(manager, view);
+      layer.viewer_flat_geometry.pre_draw(manager, view);
       layer.wireframe.pre_draw(manager, view);
     };
 
@@ -958,6 +972,8 @@ void Instance::draw_v3d(Manager &manager, View &view)
     /* NOTE: Temporarily moved after grid drawing (See #136764). */
     // layer.meshes.draw_line(framebuffer, manager, view);
     layer.curves.draw_line(framebuffer, manager, view);
+    /* Drawn last because it can be transparent, so other overlays should show through it. */
+    layer.viewer_flat_geometry.draw_line(framebuffer, manager, view);
   };
 
   auto draw_line_only = [&](OverlayLayer &layer, Framebuffer &framebuffer) {

@@ -75,9 +75,9 @@ class PrincipalScalarFieldInput final : public bke::MeshFieldInput {
   {
   }
 
-  GVArray get_varray_for_context(const Mesh &mesh,
-                                 const AttrDomain domain,
-                                 const IndexMask & /*mask*/) const final
+  fn::FieldInputValues get_values_for_context(const Mesh &mesh,
+                                              const AttrDomain domain,
+                                              const IndexMask & /*mask*/) const final
   {
     PrincipalData d = PrincipalData::compute(mesh);
     Array<float> values = (channel_ == Channel::KMin) ? std::move(d.kmin) : std::move(d.kmax);
@@ -114,9 +114,9 @@ class PrincipalDirectionFieldInput final : public bke::MeshFieldInput {
   {
   }
 
-  GVArray get_varray_for_context(const Mesh &mesh,
-                                 const AttrDomain domain,
-                                 const IndexMask & /*mask*/) const final
+  fn::FieldInputValues get_values_for_context(const Mesh &mesh,
+                                              const AttrDomain domain,
+                                              const IndexMask & /*mask*/) const final
   {
     PrincipalData d = PrincipalData::compute(mesh);
     Array<float3> values = (channel_ == Channel::DMin) ? std::move(d.dmin) : std::move(d.dmax);

@@ -47,7 +47,6 @@ static const EnumPropertyItem inherit_scale_items[] = {
      0,
      N_("None (Legacy)"),
      N_("Ignore parent scale using the legacy compatibility behavior")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b) {

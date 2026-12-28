@@ -118,7 +118,7 @@ class FractalPrimitiveOperation : public NodeOperation {
   /** True when Vector means "generate UV × Scale" rather than a position field. */
   bool vector_uses_generated_uv() const
   {
-    const Result &vector = this->get_input("Vector");
+    const Result &vector = this->get_input("Vector"_ustr);
     if (vector.is_single_value() || !vector.is_allocated()) {
       return true;
     }
@@ -144,7 +144,7 @@ class FractalPrimitiveOperation : public NodeOperation {
   {
     const bNodeSocket *sock = bke::node_find_socket(this->node(), SOCK_IN, "Julia C"_ustr);
     if (sock != nullptr && sock->is_available()) {
-      return this->get_input("Julia C").get_single_value_default<blender::float3>();
+      return this->get_input("Julia C"_ustr).get_single_value_default<blender::float3>();
     }
     if (sock != nullptr) {
       const float *v = sock->default_value_typed<bNodeSocketValueVector>()->value;
@@ -194,15 +194,15 @@ class FractalPrimitiveOperation : public NodeOperation {
     const Domain domain = this->compute_domain();
     const int2 size_px = domain.data_size;
 
-    const float use_power = math::max(read_float_param(this->get_input("Power"), 2.0f), 1.0f);
-    const int use_iters = math::max(int(read_float_param(this->get_input("Iterations"), 64.0f)),
+    const float use_power = math::max(read_float_param(this->get_input("Power"_ustr), 2.0f), 1.0f);
+    const int use_iters = math::max(int(read_float_param(this->get_input("Iterations"_ustr), 64.0f)),
                                     1);
-    const float use_bailout = math::max(read_float_param(this->get_input("Bailout"), 4.0f), 1.01f);
+    const float use_bailout = math::max(read_float_param(this->get_input("Bailout"_ustr), 4.0f), 1.01f);
     const blender::float3 julia_c = this->read_julia_c();
-    const float use_scale = math::max(read_float_param(this->get_input("Scale"), 1.5f), 0.01f);
+    const float use_scale = math::max(read_float_param(this->get_input("Scale"_ustr), 1.5f), 0.01f);
     const int kind = blender::math::clamp(int(this->node().custom1), 0, 1);
 
-    Result &vector_in = this->get_input("Vector");
+    const Result &vector_in = this->get_input("Vector"_ustr);
     const bool use_uv = this->vector_uses_generated_uv();
 
     GPU_shader_uniform_2iv(shader, "domain_size", size_px);
@@ -227,8 +227,8 @@ class FractalPrimitiveOperation : public NodeOperation {
       vector_in.bind_as_texture(shader, "vector_tx");
     }
 
-    Result &color_out = this->get_result("Color");
-    Result &dist_out = this->get_result("Distance");
+    Result &color_out = this->get_result("Color"_ustr);
+    Result &dist_out = this->get_result("Distance"_ustr);
     color_out.allocate_texture(domain);
     dist_out.allocate_texture(domain);
     color_out.bind_as_image(shader, "color_img");
@@ -238,7 +238,7 @@ class FractalPrimitiveOperation : public NodeOperation {
 
     if (use_uv) {
       dummy_vector.unbind_as_texture();
-      dummy_vector.release();
+      dummy_vector.reset();
     }
     else {
       vector_in.unbind_as_texture();
@@ -252,16 +252,16 @@ class FractalPrimitiveOperation : public NodeOperation {
   {
     using namespace blender::nodes::sdf_math;
 
-    Result &vector_in = this->get_input("Vector");
-    Result &color_out = this->get_result("Color");
-    Result &dist_out = this->get_result("Distance");
+    const Result &vector_in = this->get_input("Vector"_ustr);
+    Result &color_out = this->get_result("Color"_ustr);
+    Result &dist_out = this->get_result("Distance"_ustr);
 
-    const float power = math::max(read_float_param(this->get_input("Power"), 2.0f), 1.0f);
-    const int iterations = math::max(int(read_float_param(this->get_input("Iterations"), 64.0f)),
+    const float power = math::max(read_float_param(this->get_input("Power"_ustr), 2.0f), 1.0f);
+    const int iterations = math::max(int(read_float_param(this->get_input("Iterations"_ustr), 64.0f)),
                                      1);
-    const float bailout = math::max(read_float_param(this->get_input("Bailout"), 4.0f), 1.01f);
+    const float bailout = math::max(read_float_param(this->get_input("Bailout"_ustr), 4.0f), 1.01f);
     const blender::float3 julia_c = this->read_julia_c();
-    const float scale = math::max(read_float_param(this->get_input("Scale"), 1.5f), 0.01f);
+    const float scale = math::max(read_float_param(this->get_input("Scale"_ustr), 1.5f), 0.01f);
     const int kind = blender::math::clamp(int(this->node().custom1), 0, 1);
 
     const Domain domain = this->compute_domain();
@@ -298,20 +298,20 @@ class FractalPrimitiveOperation : public NodeOperation {
     });
 
     /* Compositor Viewer / GPU consumers crash if given CPU textures — upload when needed. */
-    auto ensure_gpu = [this](Result &result) {
-      if (!this->context().use_gpu() || !result.should_compute() || result.is_single_value()) {
+    auto ensure_gpu = [this](Result &result, const UString id) {
+      if (!this->context().use_gpu() || !this->is_result_needed(id) || result.is_single_value()) {
         return;
       }
       if (result.is_stored_on_gpu()) {
         return;
       }
       Result gpu = result.upload_to_gpu(true);
-      result.release();
+      result.reset();
       result.share_data(gpu);
-      gpu.release();
+      gpu.reset();
     };
-    ensure_gpu(color_out);
-    ensure_gpu(dist_out);
+    ensure_gpu(color_out, "Color"_ustr);
+    ensure_gpu(dist_out, "Distance"_ustr);
   }
 };
 

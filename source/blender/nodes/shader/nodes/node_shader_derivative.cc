@@ -134,7 +134,8 @@ static int node_gpu(GPUMaterial *mat,
       break;
   }
   /* `kg` is not a socket. Screen-space scale lives on KernelGlobals. */
-  return GPU_stack_link(mat, node, name, in, out, GPU_kernel_globals());
+  return GPU_node_graph_stack_link(
+      GPU_material_node_graph(*mat), node, name, in, out, {GPU_kernel_globals()});
 }
 
 class SocketSearchOp {

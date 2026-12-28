@@ -18,6 +18,7 @@
 #include "GPU_batch.hh"
 #include "draw_cache.hh"
 #include "draw_cache_impl.hh"
+#include "draw_common.hh"
 #include "overlay_attribute_debug_util.hh"
 #include "overlay_base.hh"
 
@@ -275,12 +276,12 @@ class AttributeViewer : Overlay {
         {
           Batch *batch = DRW_cache_mesh_surface_get(&object);
           auto &sub = *instance_sub_;
-          sub.push_constant("ucolor", float4(color));
+          sub.push_constant("color", float4(color));
           sub.draw(batch, res_handle);
         }
         if (Batch *batch = DRW_cache_mesh_loose_edges_get(&object)) {
           auto &sub = *instance_sub_;
-          sub.push_constant("ucolor", float4(color));
+          sub.push_constant("color", float4(color));
           sub.draw(batch, res_handle);
         }
         break;
@@ -289,14 +290,14 @@ class AttributeViewer : Overlay {
         auto &sub = *instance_sub_;
         ResourceHandleRange res_handle = manager.unique_handle(ob_ref);
         Batch *batch = pointcloud_sub_pass_setup(sub, ob_ref, res_handle, nullptr);
-        sub.push_constant("ucolor", float4(color));
+        sub.push_constant("color", float4(color));
         sub.draw(batch, res_handle);
         break;
       }
       case OB_CURVES_LEGACY: {
         Batch *batch = DRW_cache_curve_edge_wire_get(&object);
         auto &sub = *instance_sub_;
-        sub.push_constant("ucolor", float4(color));
+        sub.push_constant("color", float4(color));
         ResourceHandleRange res_handle = manager.unique_handle(ob_ref);
         sub.draw(batch, res_handle);
         break;

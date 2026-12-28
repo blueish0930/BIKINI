@@ -65,9 +65,9 @@ class InputObjectOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &result = this->get_result("Object");
+    Result &result = this->get_result("Object"_ustr);
     if (input_is_live_linked(this->node())) {
-      result.share_data(this->get_input("Object"));
+      result.share_data(this->get_input("Object"_ustr));
       return;
     }
     Object *object = reinterpret_cast<Object *>(this->node().id);

@@ -23,19 +23,16 @@ static const EnumPropertyItem target_field_items[] = {
     {3, "TEMPERATURE", 0, N_("Temperature"), N_("Advect 3D Temperature")},
     {4, "FUEL", 0, N_("Fuel"), N_("Advect 3D Fuel")},
     {5, "FLAME", 0, N_("Flame"), N_("Advect 3D Flame")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem method_items[] = {
     {0, "MACCORMACK", 0, N_("MacCormack"), N_("2nd-order bounded MacCormack advection")},
     {1, "SEMI_LAGRANGIAN", 0, N_("Semi-Lagrangian"), N_("CFL-substepped RK2 semi-Lagrangian")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem boundary_items[] = {
     {0, "OPEN", 0, N_("Open"), N_("Open outflow domain border")},
     {1, "CLOSED", 0, N_("Closed"), N_("Closed clamping domain border")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)
@@ -84,7 +81,7 @@ class PyroAdvectOperation : public NodeOperation {
  public:
   PyroAdvectOperation(Context &context, const bNode &node) : NodeOperation(context, node)
   {
-    InputDescriptor &desc = this->get_input_descriptor("Volume");
+    InputDescriptor &desc = this->get_input_descriptor("Volume"_ustr);
     desc.skip_type_conversion = true;
     desc.expects_single_value = true;
     desc.realization_mode = InputRealizationMode::None;
@@ -92,23 +89,23 @@ class PyroAdvectOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &out_res = this->get_result("Volume");
-    if (!out_res.should_compute()) {
+    Result &out_res = this->get_result("Volume"_ustr);
+    if (!this->is_result_needed("Volume"_ustr)) {
       return;
     }
 
-    pyro3d::PyroVolumeDataPtr in_vol = pyro3d::extract_volume(this->get_input("Volume"));
+    pyro3d::PyroVolumeDataPtr in_vol = pyro3d::extract_volume(this->get_input("Volume"_ustr));
     if (!in_vol) {
       in_vol = pyro3d::create_volume(int3(96, 96, 96));
     }
 
-    const int target = this->get_input("Target Field").get_single_value_default<MenuValue>().value;
+    const int target = this->get_input("Target Field"_ustr).get_single_value_default<MenuValue>().value;
     const bool maccormack =
-        (this->get_input("Method").get_single_value_default<MenuValue>().value == 0);
-    const int boundary = this->get_input("Boundary").get_single_value_default<MenuValue>().value;
-    const float dt = math::max(this->get_input("Time Step").get_single_value_default<float>(),
+        (this->get_input("Method"_ustr).get_single_value_default<MenuValue>().value == 0);
+    const int boundary = this->get_input("Boundary"_ustr).get_single_value_default<MenuValue>().value;
+    const float dt = math::max(this->get_input("Time Step"_ustr).get_single_value_default<float>(),
                                0.0f);
-    const float diss = math::max(this->get_input("Dissipation").get_single_value_default<float>(),
+    const float diss = math::max(this->get_input("Dissipation"_ustr).get_single_value_default<float>(),
                                  0.0f);
 
     pyro3d::PyroVolumeDataPtr out_vol = pyro3d::advect_3d(

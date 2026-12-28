@@ -664,7 +664,6 @@ static void node_rna(StructRNA *srna)
        0,
        "Values",
        "Show the full 4x4 numeric matrix"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
   static const EnumPropertyItem vector_display_items[] = {
@@ -678,7 +677,6 @@ static void node_rna(StructRNA *srna)
        0,
        "Arrows",
        "Draw direction arrows with optional normalize and scale"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
   RNA_def_node_enum(
@@ -689,11 +687,16 @@ static void node_rna(StructRNA *srna)
       rna_enum_attribute_type_items,
       NOD_storage_enum_accessors(data_type),
       CD_PROP_FLOAT,
-      [](bContext * /*C*/, PointerRNA * /*ptr*/, PropertyRNA * /*prop*/, bool *r_free) {
-        *r_free = true;
-        return enum_items_filter(rna_enum_attribute_type_items, [](const EnumPropertyItem &item) {
-          return debug_data_type_supported(eCustomDataType(item.value));
-        });
+      [](bContext * /*C*/,
+         PointerRNA * /*ptr*/,
+         PropertyRNA * /*prop*/,
+         Vector<EnumPropertyItem> &r_items) {
+        return enum_items_filter(
+            rna_enum_attribute_type_items,
+            [](const EnumPropertyItem &item) {
+              return debug_data_type_supported(eCustomDataType(item.value));
+            },
+            r_items);
       });
 
   RNA_def_node_enum(srna,
@@ -713,15 +716,15 @@ static void node_rna(StructRNA *srna)
                     NODE_GEO_DEBUG_MATRIX_COMPONENTS);
 
   /* Changing vector display mode shows/hides Normalize / Arrow Scale sockets. */
-  PropertyRNA *vector_display_prop = RNA_def_node_enum(
+  RNA_def_node_enum(
       srna,
       "vector_display",
       "Vector Display",
       "How vector fields are drawn in the viewport",
       vector_display_items,
       NOD_storage_enum_accessors(vector_display),
-      NODE_GEO_DEBUG_VECTOR_ARROWS);
-  RNA_def_property_update_runtime(vector_display_prop, rna_Node_socket_update);
+      NODE_GEO_DEBUG_VECTOR_ARROWS)
+      .update(NC_NODE | NA_EDITED, rna_Node_socket_update);
 
   /* Must use storage accessors: ptr->data is bNode*, not NodeGeometryDebug. */
   RNA_def_node_boolean(

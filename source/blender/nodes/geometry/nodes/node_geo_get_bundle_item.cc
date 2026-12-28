@@ -151,33 +151,32 @@ class GetBundleItemOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &bundle_output = this->get_result("Bundle");
-    const Result &bundle_input = this->get_input("Bundle");
+    const Result &bundle_input = this->get_input("Bundle"_ustr);
 
-    const std::string path = this->get_input("Path").get_single_value<std::string>();
+    const std::string path = this->get_input("Path"_ustr).get_single_value<std::string>();
     const std::optional<Vector<BundleKey>> split_path = Bundle::split_path(path);
     if (!split_path.has_value()) {
       if (!path.empty()) {
         this->add_warning(NodeWarningType::Warning, "Invalid bundle path");
       }
-      if (bundle_output.should_compute()) {
+      if (this->is_result_needed("Bundle"_ustr)) {
+        Result &bundle_output = this->get_result("Bundle"_ustr);
         bundle_output.share_data(bundle_input);
       }
       this->allocate_default_remaining_outputs();
       return;
     }
 
-    Result &item_output = this->get_result("Item");
-    Result &exists_output = this->get_result("Exists");
-
     nodes::BundlePtr bundle = bundle_input.get_single_value<nodes::BundlePtr>();
 
     const BundleItemValue *item_value = bundle->lookup_path(split_path.value());
     if (!item_value) {
-      if (bundle_output.should_compute()) {
+      if (this->is_result_needed("Bundle"_ustr)) {
+        Result &bundle_output = this->get_result("Bundle"_ustr);
         bundle_output.share_data(bundle_input);
       }
-      if (exists_output.should_compute()) {
+      if (this->is_result_needed("Exists"_ustr)) {
+        Result &exists_output = this->get_result("Exists"_ustr);
         exists_output.allocate_single_value();
         exists_output.set_single_value(false);
       }
@@ -189,9 +188,9 @@ class GetBundleItemOperation : public NodeOperation {
     }
 
     Result bundle_result = BundleItem::get_result(this->context(), *item_value);
-    BLI_SCOPED_DEFER([&]() { bundle_result.release(); });
 
-    if (item_output.should_compute()) {
+    if (this->is_result_needed("Item"_ustr)) {
+      Result &item_output = this->get_result("Item"_ustr);
       if (item_output.type() == bundle_result.type()) {
         item_output.share_data(bundle_result);
       }
@@ -200,13 +199,9 @@ class GetBundleItemOperation : public NodeOperation {
         if (conversions.is_convertible(bundle_result.get_cpp_type(), item_output.get_cpp_type())) {
           ConversionOperation conversion_operation(
               this->context(), bundle_result.type(), item_output.type());
-          Result conversion_input = this->context().create_result(bundle_result.type(),
-                                                                  bundle_result.precision());
-          conversion_input.share_data(bundle_result);
-          conversion_operation.map_input_to_result(&conversion_input);
+          conversion_operation.map_input_to_result(&bundle_result);
           conversion_operation.evaluate();
           item_output.share_data(conversion_operation.get_result());
-          conversion_operation.get_result().release();
         }
         else {
           item_output.allocate_invalid();
@@ -216,15 +211,17 @@ class GetBundleItemOperation : public NodeOperation {
       }
     }
 
-    if (bundle_output.should_compute()) {
-      if (this->get_input("Remove").get_single_value_default<bool>()) {
+    if (this->is_result_needed("Bundle"_ustr)) {
+      Result &bundle_output = this->get_result("Bundle"_ustr);
+      if (this->get_input("Remove"_ustr).get_single_value_default<bool>()) {
         bundle.ensure_mutable_inplace().remove_path(split_path.value());
       }
       bundle_output.allocate_single_value();
       bundle_output.set_single_value(std::move(bundle));
     }
 
-    if (exists_output.should_compute()) {
+    if (this->is_result_needed("Exists"_ustr)) {
+      Result &exists_output = this->get_result("Exists"_ustr);
       exists_output.allocate_single_value();
       exists_output.set_single_value(true);
     }
@@ -250,14 +247,18 @@ static void node_rna(StructRNA *srna)
                     rna_enum_node_socket_data_type_items,
                     NOD_storage_enum_accessors(socket_type),
                     SOCK_FLOAT,
-                    [](bContext * /*C*/, PointerRNA *ptr, PropertyRNA * /*prop*/, bool *r_free) {
-                      *r_free = true;
+                    [](bContext * /*C*/,
+                       PointerRNA *ptr,
+                       PropertyRNA * /*prop*/,
+                       Vector<EnumPropertyItem> &r_items) -> Span<EnumPropertyItem> {
                       const bNodeTree &ntree = *id_cast<const bNodeTree *>(ptr->owner_id);
-                      return enum_items_filter(rna_enum_node_socket_data_type_items,
-                                               [&](const EnumPropertyItem &item) -> bool {
-                                                 return socket_type_supported_in_bundle(
-                                                     eNodeSocketDatatype(item.value), ntree.type);
-                                               });
+                      return enum_items_filter(
+                          rna_enum_node_socket_data_type_items,
+                          [&](const EnumPropertyItem &item) -> bool {
+                            return socket_type_supported_in_bundle(eNodeSocketDatatype(item.value),
+                                                                   ntree.type);
+                          },
+                          r_items);
                     });
   RNA_def_node_enum(srna,
                     "structure_type",

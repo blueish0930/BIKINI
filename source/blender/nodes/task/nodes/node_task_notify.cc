@@ -12,7 +12,6 @@ static const EnumPropertyItem level_items[] = {
     {0, "INFO", 0, "INFO", "Informational notification"},
     {1, "WARNING", 0, "WARNING", "Warning notification"},
     {2, "ERROR", 0, "ERROR", "Error notification"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

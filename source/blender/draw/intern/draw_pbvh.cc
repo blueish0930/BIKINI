@@ -260,6 +260,11 @@ class DrawCacheImpl : public DrawCache {
     gpu::VertBufPtr vbo;
 
     /**
+     * \brief Set when previous buffer was recreated (grown).
+     */
+    bool vbo_recreated = false;
+
+    /**
      * A separate "dirty" bit per node. We track the dirty value separately from deleting the VBO
      * for a node in order to avoid recreating batches with new VBOs. It's also a necessary
      * addition to the flags stored in the PBVH which are cleared after it's used for drawing
@@ -515,23 +520,6 @@ BLI_NOINLINE static void free_ibos(const MutableSpan<gpu::IndexBufPtr> ibos,
   IndexMaskMemory memory;
   const IndexMask mask = IndexMask::from_intersection(node_mask, ibos.index_range(), memory);
   mask.foreach_index([&](const int node_index) { ibos[node_index].reset(); });
-}
-
-/**
- * Upload a node's index data to the shared IBO. Zero-length ranges (a leaf with no visible
- * geometry) are skipped.
- */
-static void update_ibos_subrange(gpu::IndexBuf &ibo_shared,
-                                 const IndexRange dst_range,
-                                 const uint32_t *host_data)
-{
-  if (dst_range.is_empty()) {
-    return;
-  }
-  GPU_indexbuf_update_sub(&ibo_shared,
-                          uint(dst_range.start()) * sizeof(uint32_t),
-                          uint(dst_range.size()) * sizeof(uint32_t),
-                          host_data);
 }
 
 static ScratchOffsets build_scratch_offsets(const Buffer &buffer, const IndexMask &node_mask)
@@ -1109,6 +1097,7 @@ void DrawCacheImpl::AttributeData::ensure_buffer_capacity(const uint64_t needed_
      * buffer. */
     new_vbo->copy_sub(*vbo, 0, 0, vbo->vertex_len);
     vbo.swap(new_vbo);
+    this->vbo_recreated = true;
   }
 }
 
@@ -1434,7 +1423,7 @@ BLI_NOINLINE static void update_normals_grids(const Object &object,
   const Span<float3> positions = subdiv_ccg.positions;
   const Span<float3> normals = subdiv_ccg.normals;
   const CCGKey key = BKE_subdiv_ccg_key_top_level(subdiv_ccg);
-  const Span<int> grid_to_face_map = subdiv_ccg.grid_to_face_map;
+  const RankedBitSpan grid_to_face_map = subdiv_ccg.grid_to_face_map;
   const bke::AttributeAccessor attributes = orig_mesh_data.attributes;
   const VArraySpan sharp_faces = *attributes.lookup<bool>("sharp_face", bke::AttrDomain::Face);
   if (node_mask.is_empty()) {
@@ -1451,7 +1440,7 @@ BLI_NOINLINE static void update_normals_grids(const Object &object,
           for (const int grid : nodes[node_index].grids()) {
             const Span<float3> grid_positions = positions.slice(bke::ccg::grid_range(key, grid));
             const Span<float3> grid_normals = normals.slice(bke::ccg::grid_range(key, grid));
-            if (!sharp_faces.is_empty() && sharp_faces[grid_to_face_map[grid]]) {
+            if (!sharp_faces.is_empty() && sharp_faces[grid_to_face_map.rank(grid)]) {
               for (int y = 0; y < grid_size_1; y++) {
                 for (int x = 0; x < grid_size_1; x++) {
                   float3 no;
@@ -1576,7 +1565,7 @@ BLI_NOINLINE static void update_face_sets_grids(const Object &object,
   const CCGKey key = BKE_subdiv_ccg_key_top_level(subdiv_ccg);
   const int color_default = orig_mesh_data.face_set_default;
   const int color_seed = orig_mesh_data.face_set_seed;
-  const Span<int> grid_to_face_map = subdiv_ccg.grid_to_face_map;
+  const RankedBitSpan grid_to_face_map = subdiv_ccg.grid_to_face_map;
   const bke::AttributeAccessor attributes = orig_mesh_data.attributes;
   if (node_mask.is_empty()) {
     return;
@@ -1597,7 +1586,7 @@ BLI_NOINLINE static void update_face_sets_grids(const Object &object,
           uchar4 *data_start = data;
           for (const int j : grids.index_range()) {
             uchar4 color{UCHAR_MAX};
-            const int fset = face_sets[grid_to_face_map[grids[j]]];
+            const int fset = face_sets[grid_to_face_map.rank(grids[j])];
             if (fset != color_default) {
               BKE_paint_face_set_overlay_color_get(fset, color_seed, color);
             }
@@ -1675,7 +1664,7 @@ static void calc_node_uvs_for_flat_layout(const SubdivCCG &subdiv_ccg,
   threading::parallel_for(grids.index_range(), 1024, [&](const IndexRange range) {
     for (const int i : range) {
       const int grid = grids[i];
-      const int face_index = subdiv_ccg.grid_to_face_map[grid];
+      const int face_index = subdiv_ccg.grid_to_face_map.rank(grid);
       const IndexRange face = subdiv_ccg.faces[face_index];
       const int corner = grid - face.start();
       if (face.size() == 4) {
@@ -1788,7 +1777,7 @@ static void calc_node_uvs_for_standard_layout(const SubdivCCG &subdiv_ccg,
   threading::parallel_for(grids.index_range(), 1024, [&](const IndexRange range) {
     for (const int i : range) {
       const int grid = grids[i];
-      const int face_index = subdiv_ccg.grid_to_face_map[grid];
+      const int face_index = subdiv_ccg.grid_to_face_map.rank(grid);
       const IndexRange face = subdiv_ccg.faces[face_index];
       const int corner = grid - face.start();
       if (face.size() == 4) {
@@ -1916,7 +1905,7 @@ static void interpolate_vert_data_for_flat_layout(
   threading::parallel_for(grids.index_range(), 1024, [&](const IndexRange range) {
     for (const int i : range) {
       const int grid = grids[i];
-      const int face_index = subdiv_ccg.grid_to_face_map[grid];
+      const int face_index = subdiv_ccg.grid_to_face_map.rank(grid);
       const IndexRange face = subdiv_ccg.faces[face_index];
       const int corner = grid - face.start();
       if (face.size() == 4) {
@@ -2009,7 +1998,7 @@ static void interpolate_vert_data_for_standard_layout(
   threading::parallel_for(grids.index_range(), 1024, [&](const IndexRange range) {
     for (const int i : range) {
       const int grid = grids[i];
-      const int face_index = subdiv_ccg.grid_to_face_map[grid];
+      const int face_index = subdiv_ccg.grid_to_face_map.rank(grid);
       const IndexRange face = subdiv_ccg.faces[face_index];
       const int corner = grid - face.start();
       if (face.size() == 4) {
@@ -2107,7 +2096,7 @@ static void interpolate_corner_data_for_flat_layout(
   threading::parallel_for(grids.index_range(), 1024, [&](const IndexRange range) {
     for (const int i : range) {
       const int grid = grids[i];
-      const int face_index = subdiv_ccg.grid_to_face_map[grid];
+      const int face_index = subdiv_ccg.grid_to_face_map.rank(grid);
       const IndexRange face = subdiv_ccg.faces[face_index];
       const int corner = grid - face.start();
       if (face.size() == 4) {
@@ -2197,7 +2186,7 @@ static void interpolate_corner_data_for_standard_layout(
   threading::parallel_for(grids.index_range(), 1024, [&](const IndexRange range) {
     for (const int i : range) {
       const int grid = grids[i];
-      const int face_index = subdiv_ccg.grid_to_face_map[grid];
+      const int face_index = subdiv_ccg.grid_to_face_map.rank(grid);
       const IndexRange face = subdiv_ccg.faces[face_index];
       const int corner = grid - face.start();
       if (face.size() == 4) {
@@ -2285,7 +2274,7 @@ static void fill_face_data_grids(const SubdivCCG &subdiv_ccg,
                                                key.grid_area;
   VBOType *dst = vbo.data();
   for (const int i : grids.index_range()) {
-    const int face_index = subdiv_ccg.grid_to_face_map[grids[i]];
+    const int face_index = subdiv_ccg.grid_to_face_map.rank(grids[i]);
     std::fill_n(dst, verts_per_grid, Converter::convert(src[face_index]));
     dst += verts_per_grid;
   }
@@ -3001,14 +2990,14 @@ static Array<int> calc_material_indices(const Object &object, const OrigMeshData
       }
       Array<int> node_materials(nodes.size());
       const SubdivCCG &subdiv_ccg = *ss.subdiv_ccg;
-      const Span<int> grid_faces = subdiv_ccg.grid_to_face_map;
+      const RankedBitSpan grid_faces = subdiv_ccg.grid_to_face_map;
       threading::parallel_for(nodes.index_range(), 64, [&](const IndexRange range) {
         for (const int i : range) {
           const Span<int> grids = nodes[i].grids();
           if (grids.is_empty()) {
             continue;
           }
-          node_materials[i] = material_indices[grid_faces[grids.first()]];
+          node_materials[i] = material_indices[grid_faces.rank(grids.first())];
         }
       });
       return node_materials;
@@ -3038,7 +3027,7 @@ static BitVector<> calc_use_flat_layout(const Object &object, const OrigMeshData
       }
 
       const SubdivCCG &subdiv_ccg = *object.runtime->sculpt_session->subdiv_ccg;
-      const Span<int> grid_to_face_map = subdiv_ccg.grid_to_face_map;
+      const RankedBitSpan grid_to_face_map = subdiv_ccg.grid_to_face_map;
 
       /* Use boolean array instead of #BitVector for parallelized writing. */
       Array<bool> use_flat_layout(nodes.size());
@@ -3049,7 +3038,7 @@ static BitVector<> calc_use_flat_layout(const Object &object, const OrigMeshData
             continue;
           }
           use_flat_layout[i] = std::any_of(grids.begin(), grids.end(), [&](const int grid) {
-            return sharp_faces[grid_to_face_map[grid]];
+            return sharp_faces[grid_to_face_map.rank(grid)];
           });
         }
       });
@@ -3438,6 +3427,10 @@ DrawCacheImpl::AttributeData &DrawCacheImpl::ensure_attribute_data(
   dirty_mask.foreach_index_optimized<int>(
       [&](const int node_index) { attr_vbo.dirty_nodes[node_index].reset(); });
 
+  if (attr_vbo.vbo_recreated) {
+    attr_vbo.vbo_recreated = false;
+    this->tag_batches_dirty();
+  }
   return attr_vbo;
 }
 
@@ -3537,13 +3530,22 @@ void DrawCacheImpl::IBOFamily::commit_subranges(const IndexMask &node_mask,
                                                 const ScratchOffsets &scratch_offsets,
                                                 const Span<uint32_t> scratch_buffer)
 {
+  Vector<gpu::IndexBufUpdateRange> ranges;
+  ranges.reserve(node_mask.size());
   node_mask.foreach_index([&](const int node_index, const int scratch_index) {
     const IndexRange dst_range = buffer.index_range(node_index);
-    update_ibos_subrange(
-        *ibo, dst_range, scratch_buffer.data() + scratch_offsets.offsets[scratch_index]);
+    if (!dst_range.is_empty()) {
+      ranges.append(gpu::IndexBufUpdateRange{
+          .source_start = uint(scratch_offsets.offsets[scratch_index] * sizeof(uint32_t)),
+          .dest_start = uint(dst_range.start() * sizeof(uint32_t)),
+          .size = uint(dst_range.size() * sizeof(uint32_t))});
+    }
     ibos[node_index] = gpu::IndexBufPtr(
         GPU_indexbuf_create_subrange(ibo.get(), uint(dst_range.start()), uint(dst_range.size())));
   });
+  if (!ranges.is_empty()) {
+    ibo->update_sub(ranges, scratch_buffer.data());
+  }
 }
 
 void DrawCacheImpl::IBOFamily::ensure_capacity()

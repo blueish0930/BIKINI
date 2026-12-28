@@ -20,7 +20,6 @@ static void declare_ManageLibrary(NodeDeclarationBuilder &b) {
        "Refresh the linked library from its existing file."},
       {5, "RELOCATE_LIBRARY", 0, "RELOCATE_LIBRARY",
        "Change the library to use another Blend file."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Operation", operation_items, "Choose a Blender library operation.");
   b.add_input<decl::String>("Blend File"_ustr)
@@ -35,7 +34,6 @@ static void declare_ManageLibrary(NodeDeclarationBuilder &b) {
       {3, "NODE_GROUPS", 0, "NODE_GROUPS", "Load node group datablocks."},
       {4, "ACTIONS", 0, "ACTIONS", "Load animation action datablocks."},
       {5, "WORLDS", 0, "WORLDS", "Load world datablocks."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Data Type", data_type_items, "Datablock type to load.");
   b.add_input<decl::String>("Name Pattern"_ustr)
@@ -93,7 +91,6 @@ static void declare_SetupRigidBody(NodeDeclarationBuilder &b) {
        "Set gravity, time scale, and rigid body solver settings."},
       {3, "ADD_CONSTRAINT", 0, "ADD_CONSTRAINT",
        "Create a constraint that connects two rigid bodies."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Operation", operation_items,
        "Choose which rigid body data to change.");
@@ -105,7 +102,6 @@ static void declare_SetupRigidBody(NodeDeclarationBuilder &b) {
       {0, "ACTIVE", 0, "ACTIVE", "Simulate the body and let physics move it."},
       {1, "PASSIVE", 0, "PASSIVE",
        "Use the object as a collision surface without simulated motion."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Body Type", body_type_items,
        "Choose simulated or passive collision objects.");
@@ -119,7 +115,6 @@ static void declare_SetupRigidBody(NodeDeclarationBuilder &b) {
        "Use a cylinder with rounded ends for collision."},
       {5, "CYLINDER", 0, "CYLINDER", "Use a cylindrical collision shape."},
       {6, "CONE", 0, "CONE", "Use a conical collision shape."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Collision Shape", collision_shape_items,
        "Shape used for collision detection.");
@@ -185,7 +180,6 @@ static void declare_SetupRigidBody(NodeDeclarationBuilder &b) {
        "Allow linear and angular springs as well as motion limits."},
       {7, "MOTOR", 0, "MOTOR",
        "Drive the connected bodies with a linear or angular motor."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Constraint Type", constraint_type_items,
        "Constraint model for the linked bodies.");
@@ -230,7 +224,6 @@ static void declare_SetupForceField(NodeDeclarationBuilder &b) {
        "Create or update the force field of each target object."},
       {1, "REMOVE", 0, "REMOVE",
        "Disable the force field on each target object."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Operation", operation_items,
        "Choose whether to set up or remove fields.");
@@ -257,7 +250,6 @@ static void declare_SetupForceField(NodeDeclarationBuilder &b) {
       {11, "DRAG", 0, "DRAG", "Slow movement through a resisting medium."},
       {12, "FLUID_FLOW", 0, "FLUID_FLOW",
        "Use the velocity of a fluid simulation."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Field Type", field_type_items, "Physical model of the field.");
   b.add_input<decl::Float>("Strength"_ustr)

@@ -38,8 +38,8 @@ class SceneTimeOperation : public NodeOperation {
  private:
   void execute_seconds()
   {
-    Result &result = this->get_result("Seconds");
-    if (!result.should_compute()) {
+    Result &result = this->get_result("Seconds"_ustr);
+    if (!this->is_result_needed("Seconds"_ustr)) {
       return;
     }
     result.allocate_single_value();
@@ -48,8 +48,8 @@ class SceneTimeOperation : public NodeOperation {
 
   void execute_frame()
   {
-    Result &result = this->get_result("Frame");
-    if (!result.should_compute()) {
+    Result &result = this->get_result("Frame"_ustr);
+    if (!this->is_result_needed("Frame"_ustr)) {
       return;
     }
     result.allocate_single_value();

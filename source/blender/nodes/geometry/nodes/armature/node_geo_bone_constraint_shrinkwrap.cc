@@ -32,7 +32,6 @@ static const EnumPropertyItem shrinkwrap_type_items[] = {
      0,
      N_("Target Normal Project"),
      N_("Project to the nearest surface point along the interpolated surface normal")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem wrap_mode_items[] = {
@@ -61,7 +60,6 @@ static const EnumPropertyItem wrap_mode_items[] = {
      0,
      N_("Above Surface"),
      N_("Offset the bone along the smooth surface normal above the target mesh")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem align_axis_items[] = {
@@ -100,7 +98,6 @@ static const EnumPropertyItem align_axis_items[] = {
      0,
      N_("-Z"),
      N_("Align the bone's -Z axis to the sampled surface normal")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

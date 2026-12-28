@@ -29,7 +29,6 @@ static const EnumPropertyItem type_items[] = {
     {CMP_NODE_DILATE_ERODE_DISTANCE_THRESHOLD, "THRESHOLD", 0, N_("Threshold"), ""},
     {CMP_NODE_DILATE_ERODE_DISTANCE, "DISTANCE", 0, N_("Distance"), ""},
     {CMP_NODE_DILATE_ERODE_DISTANCE_FEATHER, "FEATHER", 0, N_("Feather"), ""},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)
@@ -82,8 +81,8 @@ class DilateErodeOperation : public NodeOperation {
 
   void execute() override
   {
-    const Result &input = this->get_input("Mask");
-    Result &output = this->get_result("Mask");
+    const Result &input = this->get_input("Mask"_ustr);
+    Result &output = this->get_result("Mask"_ustr);
 
     if (this->is_identity()) {
       output.share_data(input);
@@ -116,7 +115,6 @@ class DilateErodeOperation : public NodeOperation {
   {
     Result horizontal_pass_result = execute_step_horizontal_pass();
     execute_step_vertical_pass(horizontal_pass_result);
-    horizontal_pass_result.release();
   }
 
   Result execute_step_horizontal_pass()
@@ -134,7 +132,7 @@ class DilateErodeOperation : public NodeOperation {
 
     GPU_shader_uniform_1i(shader, "radius", this->get_structuring_element_size() / 2);
 
-    const Result &input_mask = get_input("Mask");
+    const Result &input_mask = get_input("Mask"_ustr);
     input_mask.bind_as_texture(shader, "input_tx");
 
     /* We allocate an output image of a transposed size, that is, with a height equivalent to the
@@ -163,7 +161,7 @@ class DilateErodeOperation : public NodeOperation {
 
   Result execute_step_horizontal_pass_cpu()
   {
-    const Result &input = get_input("Mask");
+    const Result &input = get_input("Mask"_ustr);
 
     /* We allocate an output image of a transposed size, that is, with a height equivalent to the
      * width of the input and vice versa. This is done as a performance optimization. The shader
@@ -209,7 +207,7 @@ class DilateErodeOperation : public NodeOperation {
     horizontal_pass_result.bind_as_texture(shader, "input_tx");
 
     const Domain domain = compute_domain();
-    Result &output_mask = get_result("Mask");
+    Result &output_mask = get_result("Mask"_ustr);
     output_mask.allocate_texture(domain);
     output_mask.bind_as_image(shader, "output_img");
 
@@ -233,7 +231,7 @@ class DilateErodeOperation : public NodeOperation {
   void execute_step_vertical_pass_cpu(Result &horizontal_pass_result)
   {
     const Domain domain = compute_domain();
-    Result &output_mask = get_result("Mask");
+    Result &output_mask = get_result("Mask"_ustr);
     output_mask.allocate_texture(domain);
 
     if (this->is_dilation()) {
@@ -331,7 +329,8 @@ class DilateErodeOperation : public NodeOperation {
 
   void execute_distance()
   {
-    morphological_distance(context(), get_input("Mask"), get_result("Mask"), this->get_size());
+    morphological_distance(
+        context(), get_input("Mask"_ustr), get_result("Mask"_ustr), this->get_size());
   }
 
   /* ------------------------------------------
@@ -350,13 +349,11 @@ class DilateErodeOperation : public NodeOperation {
     Result flooded_unmasked_pixels = this->context().create_result(ResultType::Int2,
                                                                    ResultPrecision::Half);
     jump_flooding(this->context(), masked_pixels, flooded_masked_pixels);
-    masked_pixels.release();
+    masked_pixels.reset();
     jump_flooding(this->context(), unmasked_pixels, flooded_unmasked_pixels);
-    unmasked_pixels.release();
+    unmasked_pixels.reset();
 
     this->compute_distance_threshold(flooded_masked_pixels, flooded_unmasked_pixels);
-    flooded_masked_pixels.release();
-    flooded_unmasked_pixels.release();
   }
 
   /* Compute an image that marks both masked and unmasked pixels as seed pixels for the jump
@@ -377,7 +374,7 @@ class DilateErodeOperation : public NodeOperation {
         "compositor_morphological_distance_threshold_seeds", ResultPrecision::Half);
     GPU_shader_bind(shader);
 
-    const Result &mask = this->get_input("Mask");
+    const Result &mask = this->get_input("Mask"_ustr);
     mask.bind_as_texture(shader, "mask_tx");
 
     const Domain domain = mask.domain();
@@ -396,7 +393,7 @@ class DilateErodeOperation : public NodeOperation {
 
   void compute_distance_threshold_seeds_cpu(Result &masked_pixels, Result &unmasked_pixels)
   {
-    const Result &mask = this->get_input("Mask");
+    const Result &mask = this->get_input("Mask"_ustr);
 
     const Domain domain = mask.domain();
     masked_pixels.allocate_texture(domain);
@@ -434,14 +431,14 @@ class DilateErodeOperation : public NodeOperation {
     GPU_shader_uniform_1i(shader, "distance_offset", this->get_size());
     GPU_shader_uniform_1f(shader, "falloff_size", this->get_falloff_size());
 
-    const Result &input_mask = this->get_input("Mask");
+    const Result &input_mask = this->get_input("Mask"_ustr);
     input_mask.bind_as_texture(shader, "mask_tx");
 
     flooded_masked_pixels.bind_as_texture(shader, "flooded_masked_pixels_tx");
     flooded_unmasked_pixels.bind_as_texture(shader, "flooded_unmasked_pixels_tx");
 
     const Domain domain = this->compute_domain();
-    Result &output = this->get_result("Mask");
+    Result &output = this->get_result("Mask"_ustr);
     output.allocate_texture(domain);
     output.bind_as_image(shader, "output_img");
 
@@ -455,10 +452,10 @@ class DilateErodeOperation : public NodeOperation {
   void compute_distance_threshold_cpu(const Result &flooded_masked_pixels,
                                       const Result &flooded_unmasked_pixels)
   {
-    const Result &mask = this->get_input("Mask");
+    const Result &mask = this->get_input("Mask"_ustr);
 
     const Domain domain = this->compute_domain();
-    Result &output = this->get_result("Mask");
+    Result &output = this->get_result("Mask"_ustr);
     output.allocate_texture(domain);
 
     const float falloff_size = this->get_falloff_size();
@@ -486,8 +483,11 @@ class DilateErodeOperation : public NodeOperation {
 
   void execute_distance_feather()
   {
-    morphological_distance_feather(
-        context(), get_input("Mask"), get_result("Mask"), this->get_size(), this->get_falloff());
+    morphological_distance_feather(context(),
+                                   get_input("Mask"_ustr),
+                                   get_result("Mask"_ustr),
+                                   this->get_size(),
+                                   this->get_falloff());
   }
 
   /* ---------------
@@ -496,7 +496,7 @@ class DilateErodeOperation : public NodeOperation {
 
   bool is_identity()
   {
-    const Result &input = get_input("Mask");
+    const Result &input = get_input("Mask"_ustr);
     if (input.is_single_value()) {
       return true;
     }
@@ -529,27 +529,27 @@ class DilateErodeOperation : public NodeOperation {
    * sign indicates either dilation or erosion, where negative values means erosion. */
   int get_size()
   {
-    const float pixel_size = math::average(this->get_input("Mask").domain().pixel_size);
-    const int size = this->get_input("Size").get_single_value_default<int>();
+    const float pixel_size = math::average(this->get_input("Mask"_ustr).domain().pixel_size);
+    const int size = this->get_input("Size"_ustr).get_single_value_default<int>();
     return int(size * pixel_size);
   }
 
   float get_falloff_size()
   {
-    const float pixel_size = math::average(this->get_input("Mask").domain().pixel_size);
-    const float size = this->get_input("Falloff Size").get_single_value_default<float>();
+    const float pixel_size = math::average(this->get_input("Mask"_ustr).domain().pixel_size);
+    const float size = this->get_input("Falloff Size"_ustr).get_single_value_default<float>();
     return math::max(10e-6f, size * pixel_size);
   }
 
   CMPNodeDilateErodeMethod get_type()
   {
     return CMPNodeDilateErodeMethod(
-        this->get_input("Type").get_single_value_default<MenuValue>().value);
+        this->get_input("Type"_ustr).get_single_value_default<MenuValue>().value);
   }
 
   int get_falloff()
   {
-    return this->get_input("Falloff").get_single_value_default<MenuValue>().value;
+    return this->get_input("Falloff"_ustr).get_single_value_default<MenuValue>().value;
   }
 };
 

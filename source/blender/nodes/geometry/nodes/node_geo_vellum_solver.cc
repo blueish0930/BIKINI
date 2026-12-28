@@ -46,7 +46,6 @@ static const EnumPropertyItem engine_items[] = {
      N_("NeDO (Neural GPU)"),
      N_("Neural Deformable Optimizer (pretrained GNN + analytical Neo-Hookean FEM + "
         "Divide-and-Truncate collision) on CUDA GPU or CPU")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem integration_items[] = {
@@ -60,7 +59,6 @@ static const EnumPropertyItem integration_items[] = {
      0,
      N_("First Order (BDF1)"),
      N_("Classic 1st-order Symplectic/BDF1 integration")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

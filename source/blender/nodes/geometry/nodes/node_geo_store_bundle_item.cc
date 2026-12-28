@@ -116,13 +116,13 @@ class StoreBundleItemOperation : public NodeOperation {
 
   void execute() override
   {
-    const Result &input_bundle = this->get_input("Bundle");
+    const Result &input_bundle = this->get_input("Bundle"_ustr);
     BundlePtr bundle_ptr = input_bundle.get_single_value<nodes::BundlePtr>();
     Bundle &bundle = bundle_ptr.ensure_mutable_inplace();
 
-    Result &output_bundle = this->get_result("Bundle");
+    Result &output_bundle = this->get_result("Bundle"_ustr);
 
-    const std::string path = this->get_input("Path").get_single_value<std::string>();
+    const std::string path = this->get_input("Path"_ustr).get_single_value<std::string>();
     const std::optional<Vector<BundleKey>> split_path = Bundle::split_path(path);
     if (!split_path.has_value()) {
       if (!path.empty()) {
@@ -132,7 +132,7 @@ class StoreBundleItemOperation : public NodeOperation {
       return;
     }
 
-    Result &input_item = this->get_input("Item");
+    const Result &input_item = this->get_input("Item"_ustr);
     bundle.add_path_override(*split_path,
                              BundleItem::new_bundle_item_value(this->context(), input_item));
     output_bundle.allocate_single_value();
@@ -159,14 +159,18 @@ static void node_rna(StructRNA *srna)
                     rna_enum_node_socket_data_type_items,
                     NOD_storage_enum_accessors(socket_type),
                     SOCK_FLOAT,
-                    [](bContext * /*C*/, PointerRNA *ptr, PropertyRNA * /*prop*/, bool *r_free) {
-                      *r_free = true;
+                    [](bContext * /*C*/,
+                       PointerRNA *ptr,
+                       PropertyRNA * /*prop*/,
+                       Vector<EnumPropertyItem> &r_items) -> Span<EnumPropertyItem> {
                       const bNodeTree &ntree = *id_cast<const bNodeTree *>(ptr->owner_id);
-                      return enum_items_filter(rna_enum_node_socket_data_type_items,
-                                               [&](const EnumPropertyItem &item) -> bool {
-                                                 return socket_type_supported_in_bundle(
-                                                     eNodeSocketDatatype(item.value), ntree.type);
-                                               });
+                      return enum_items_filter(
+                          rna_enum_node_socket_data_type_items,
+                          [&](const EnumPropertyItem &item) -> bool {
+                            return socket_type_supported_in_bundle(eNodeSocketDatatype(item.value),
+                                                                   ntree.type);
+                          },
+                          r_items);
                     });
   RNA_def_node_enum(srna,
                     "structure_type",

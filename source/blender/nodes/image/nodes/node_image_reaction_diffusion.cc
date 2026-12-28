@@ -70,11 +70,9 @@ static void solve_reaction_diffusion_gpu(Context &context,
 {
   const bool use_adj = (adj != nullptr && adj->valid);
   Result zero_f = context.create_result(ResultType::Float);
-  zero_f.set_reference_count(1);
   zero_f.allocate_single_value();
   zero_f.set_single_value(0.0f);
   Result zero_f3 = context.create_result(ResultType::Float3);
-  zero_f3.set_reference_count(1);
   zero_f3.allocate_single_value();
   zero_f3.set_single_value(float3(0.0f));
 
@@ -84,8 +82,6 @@ static void solve_reaction_diffusion_gpu(Context &context,
 
   Result buf_a = context.create_result(ResultType::Color);
   Result buf_b = context.create_result(ResultType::Color);
-  buf_a.set_reference_count(1);
-  buf_b.set_reference_count(1);
   buf_a.allocate_texture(domain, false);
   buf_b.allocate_texture(domain, false);
 
@@ -129,22 +125,20 @@ static void solve_reaction_diffusion_gpu(Context &context,
     run_dispatch(1);
   }
 
-  zero_f.release();
-  zero_f3.release();
+  zero_f.reset();
+  zero_f3.reset();
 
   state_storage.share_data(*src);
 
-  if (out_state && out_state->should_compute()) {
+  if (out_state != nullptr) {
     out_state->share_data(*src);
   }
 
-  const bool want_a = out_a && out_a->should_compute();
-  const bool want_b = out_b && out_b->should_compute();
+  const bool want_a = out_a != nullptr;
+  const bool want_b = out_b != nullptr;
   if (want_a || want_b) {
     Result dummy_a = context.create_result(ResultType::Float);
     Result dummy_b = context.create_result(ResultType::Float);
-    dummy_a.set_reference_count(1);
-    dummy_b.set_reference_count(1);
     Result &dst_a = want_a ? (out_a->allocate_texture(domain), *out_a) :
                              (dummy_a.allocate_texture(Domain(int2(1)), false), dummy_a);
     Result &dst_b = want_b ? (out_b->allocate_texture(domain), *out_b) :
@@ -160,15 +154,15 @@ static void solve_reaction_diffusion_gpu(Context &context,
     GPU_shader_unbind();
 
     if (dummy_a.is_allocated()) {
-      dummy_a.release();
+      dummy_a.reset();
     }
     if (dummy_b.is_allocated()) {
-      dummy_b.release();
+      dummy_b.reset();
     }
   }
 
-  buf_a.release();
-  buf_b.release();
+  buf_a.reset();
+  buf_b.reset();
 }
 
 static void solve_reaction_diffusion_cpu(Context &context,
@@ -347,8 +341,8 @@ static void solve_reaction_diffusion_cpu(Context &context,
   }
 
   state_storage.allocate_texture(domain, false);
-  const bool want_a = out_a && out_a->should_compute();
-  const bool want_b = out_b && out_b->should_compute();
+  const bool want_a = out_a != nullptr;
+  const bool want_b = out_b != nullptr;
   if (want_a) {
     out_a->allocate_texture(domain);
   }
@@ -367,7 +361,7 @@ static void solve_reaction_diffusion_cpu(Context &context,
     }
   });
 
-  if (out_state && out_state->should_compute()) {
+  if (out_state != nullptr) {
     out_state->share_data(state_storage);
   }
 }
@@ -494,7 +488,7 @@ class ReactionDiffusionZoneInputOperation : public NodeOperation {
       : NodeOperation(context, node)
   {
     if (this->has_input("Adjacency")) {
-      InputDescriptor &adj_desc = this->get_input_descriptor("Adjacency");
+      InputDescriptor &adj_desc = this->get_input_descriptor("Adjacency"_ustr);
       adj_desc.skip_type_conversion = true;
       adj_desc.expects_single_value = true;
       adj_desc.realization_mode = InputRealizationMode::None;
@@ -525,11 +519,11 @@ class ReactionDiffusionZoneInputOperation : public NodeOperation {
       const sim_zone::SimFieldPayload *fb = c->feedback.lookup_ptr("State");
       return fb != nullptr && !fb->empty();
     }();
-    if (!has_feedback && this->has_result("State") && this->get_result("State").should_compute() &&
+    if (!has_feedback && this->has_result("State") && this->is_result_needed("State"_ustr) &&
         this->has_input("Seed"))
     {
-      const Result &in_state = this->get_input("State");
-      const Result &in_seed = this->get_input("Seed");
+      const Result &in_state = this->get_input("State"_ustr);
+      const Result &in_seed = this->get_input("Seed"_ustr);
       if (in_state.is_single_value() && in_seed.is_allocated() && !in_seed.is_single_value()) {
         const Domain dom = in_seed.domain();
         const int2 sz = dom.data_size;
@@ -546,18 +540,18 @@ class ReactionDiffusionZoneInputOperation : public NodeOperation {
           cpu_init.store_pixel(texel, Color(a, b, 0.0f, 1.0f));
         });
         if (in_seed.is_stored_on_gpu()) {
-          cpu_seed.release();
+          cpu_seed.reset();
         }
-        Result &out_state = this->get_result("State");
+        Result &out_state = this->get_result("State"_ustr);
         if (this->context().use_gpu()) {
           Result gpu_init = cpu_init.upload_to_gpu(false);
           out_state.share_data(gpu_init);
-          gpu_init.release();
+          gpu_init.reset();
         }
         else {
           out_state.share_data(cpu_init);
         }
-        cpu_init.release();
+        cpu_init.reset();
         if (output_id != 0) {
           sim_zone::SimZoneCache &cache = sim_zone::lookup_or_add_cache(session_uid, output_id);
           sim_zone::SimFieldPayload &snap = cache.input_snapshot.lookup_or_add_default("State");
@@ -584,7 +578,7 @@ class ReactionDiffusionZoneOutputOperation : public NodeOperation {
       : NodeOperation(context, node)
   {
     if (this->has_input("Adjacency")) {
-      InputDescriptor &adj_desc = this->get_input_descriptor("Adjacency");
+      InputDescriptor &adj_desc = this->get_input_descriptor("Adjacency"_ustr);
       adj_desc.skip_type_conversion = true;
       adj_desc.expects_single_value = true;
       adj_desc.realization_mode = InputRealizationMode::None;
@@ -595,14 +589,14 @@ class ReactionDiffusionZoneOutputOperation : public NodeOperation {
   {
     const char *candidates[] = {"State", "Feed Rate", "Kill Rate"};
     for (const char *name : candidates) {
-      const Result &r = this->get_input(name);
+      const Result &r = this->get_input(UString(name));
       if (r.is_allocated() && !r.is_single_value()) {
         return r.domain();
       }
     }
     if (this->has_input("Adjacency")) {
       sim_zone::AdjacencyMaps adj = sim_zone::extract_adjacency_maps(
-          this->context(), &this->get_input("Adjacency"), false);
+          this->context(), &this->get_input("Adjacency"_ustr), false);
       if (adj.valid) {
         const Domain d = adj.mask.domain();
         adj.release();
@@ -619,9 +613,9 @@ class ReactionDiffusionZoneOutputOperation : public NodeOperation {
     const uint session_uid = sim_zone::node_tree_session_uid(this->node());
     const int32_t output_id = this->node().identifier;
 
-    Result &out_state = this->get_result("State");
-    Result &out_a = this->get_result("A");
-    Result &out_b = this->get_result("B");
+    Result &out_state = this->get_result("State"_ustr);
+    Result &out_a = this->get_result("A"_ustr);
+    Result &out_b = this->get_result("B"_ustr);
 
     if (sim_zone::should_hold_solved_frame(session_uid,
                                            output_id,
@@ -637,9 +631,9 @@ class ReactionDiffusionZoneOutputOperation : public NodeOperation {
         const sim_zone::SimFieldPayload *p = c->feedback.lookup_ptr(std::string(id));
         return p != nullptr && !p->empty();
       };
-      const bool ok_state = !out_state.should_compute() || has_fb("State");
-      const bool ok_a = !out_a.should_compute() || has_fb("A");
-      const bool ok_b = !out_b.should_compute() || has_fb("B");
+      const bool ok_state = !this->is_result_needed("State"_ustr) || has_fb("State");
+      const bool ok_a = !this->is_result_needed("A"_ustr) || has_fb("A");
+      const bool ok_b = !this->is_result_needed("B"_ustr) || has_fb("B");
       if (ok_state && ok_a && ok_b) {
         sim_zone::emit_cached_feedback_socket(*this, session_uid, output_id, "State");
         sim_zone::emit_cached_feedback_socket(*this, session_uid, output_id, "A");
@@ -651,33 +645,32 @@ class ReactionDiffusionZoneOutputOperation : public NodeOperation {
 
     const Domain domain = this->compute_domain();
     if (domain.data_size.x < 1 || domain.data_size.y < 1) {
-      if (out_state.should_compute()) {
+      if (this->is_result_needed("State"_ustr)) {
         out_state.allocate_invalid();
       }
-      if (out_a.should_compute()) {
+      if (this->is_result_needed("A"_ustr)) {
         out_a.allocate_invalid();
       }
-      if (out_b.should_compute()) {
+      if (this->is_result_needed("B"_ustr)) {
         out_b.allocate_invalid();
       }
       sim_zone::finish_output_frame(session_uid, output_id);
       return;
     }
 
-    const Result &in_state = this->get_input("State");
-    const Result &in_feed = this->get_input("Feed Rate");
-    const Result &in_kill = this->get_input("Kill Rate");
-    const float da = this->get_input("Diffusion A").get_single_value_default<float>();
-    const float db = this->get_input("Diffusion B").get_single_value_default<float>();
-    const float dt = this->get_input("Time Step").get_single_value_default<float>();
+    const Result &in_state = this->get_input("State"_ustr);
+    const Result &in_feed = this->get_input("Feed Rate"_ustr);
+    const Result &in_kill = this->get_input("Kill Rate"_ustr);
+    const float da = this->get_input("Diffusion A"_ustr).get_single_value_default<float>();
+    const float db = this->get_input("Diffusion B"_ustr).get_single_value_default<float>();
+    const float dt = this->get_input("Time Step"_ustr).get_single_value_default<float>();
     const int substeps = math::clamp(
-        this->get_input("Substeps").get_single_value_default<int>(), 1, 512);
+        this->get_input("Substeps"_ustr).get_single_value_default<int>(), 1, 512);
 
     Result solved_state = this->context().create_result(ResultType::Color);
-    solved_state.set_reference_count(1);
 
     bool ran_gpu = false;
-    const Result *adj_in = this->has_input("Adjacency") ? &this->get_input("Adjacency") : nullptr;
+    const Result *adj_in = this->has_input("Adjacency") ? &this->get_input("Adjacency"_ustr) : nullptr;
     if (this->context().use_gpu() &&
         GPU_shader_create_info_get("compositor_reaction_diffusion") != nullptr &&
         GPU_shader_create_info_get("compositor_reaction_diffusion_split") != nullptr)
@@ -700,9 +693,9 @@ class ReactionDiffusionZoneOutputOperation : public NodeOperation {
                                      dt,
                                      substeps,
                                      solved_state,
-                                     &out_state,
-                                     &out_a,
-                                     &out_b);
+                                     this->is_result_needed("State"_ustr) ? &out_state : nullptr,
+                                     this->is_result_needed("A"_ustr) ? &out_a : nullptr,
+                                     this->is_result_needed("B"_ustr) ? &out_b : nullptr);
         adj.release();
         ran_gpu = true;
       }
@@ -721,9 +714,9 @@ class ReactionDiffusionZoneOutputOperation : public NodeOperation {
                                    dt,
                                    substeps,
                                    solved_state,
-                                   &out_state,
-                                   &out_a,
-                                   &out_b);
+                                   this->is_result_needed("State"_ustr) ? &out_state : nullptr,
+                                   this->is_result_needed("A"_ustr) ? &out_a : nullptr,
+                                   this->is_result_needed("B"_ustr) ? &out_b : nullptr);
       adj.release();
     }
 
@@ -736,7 +729,7 @@ class ReactionDiffusionZoneOutputOperation : public NodeOperation {
       sim_zone::store_feedback_field(this->context(), session_uid, output_id, frame, "B", out_b);
     }
     if (solved_state.is_allocated()) {
-      solved_state.release();
+      solved_state.reset();
     }
     sim_zone::finish_output_frame(session_uid, output_id);
   }
@@ -963,7 +956,7 @@ class ReactionDiffusionOperation : public NodeOperation {
   ReactionDiffusionOperation(Context &context, const bNode &node) : NodeOperation(context, node)
   {
     if (this->has_input("Adjacency")) {
-      InputDescriptor &adj_desc = this->get_input_descriptor("Adjacency");
+      InputDescriptor &adj_desc = this->get_input_descriptor("Adjacency"_ustr);
       adj_desc.skip_type_conversion = true;
       adj_desc.expects_single_value = true;
       adj_desc.realization_mode = InputRealizationMode::None;
@@ -974,7 +967,7 @@ class ReactionDiffusionOperation : public NodeOperation {
   {
     const char *candidates[] = {"State", "Feed Rate", "Kill Rate"};
     for (const char *name : candidates) {
-      const Result &r = this->get_input(name);
+      const Result &r = this->get_input(UString(name));
       if (r.is_allocated() && !r.is_single_value()) {
         return r.domain();
       }
@@ -984,40 +977,39 @@ class ReactionDiffusionOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &out_state = this->get_result("State");
-    Result &out_a = this->get_result("A");
-    Result &out_b = this->get_result("B");
-    if (!out_state.should_compute() && !out_a.should_compute() && !out_b.should_compute()) {
+    Result &out_state = this->get_result("State"_ustr);
+    Result &out_a = this->get_result("A"_ustr);
+    Result &out_b = this->get_result("B"_ustr);
+    if (!this->is_result_needed("State"_ustr) && !this->is_result_needed("A"_ustr) && !this->is_result_needed("B"_ustr)) {
       return;
     }
 
     const Domain domain = this->compute_domain();
     if (domain.data_size.x < 1 || domain.data_size.y < 1) {
-      if (out_state.should_compute()) {
+      if (this->is_result_needed("State"_ustr)) {
         out_state.allocate_invalid();
       }
-      if (out_a.should_compute()) {
+      if (this->is_result_needed("A"_ustr)) {
         out_a.allocate_invalid();
       }
-      if (out_b.should_compute()) {
+      if (this->is_result_needed("B"_ustr)) {
         out_b.allocate_invalid();
       }
       return;
     }
 
-    const Result &in_state = this->get_input("State");
-    const Result &in_feed = this->get_input("Feed Rate");
-    const Result &in_kill = this->get_input("Kill Rate");
-    const float da = this->get_input("Diffusion A").get_single_value_default<float>();
-    const float db = this->get_input("Diffusion B").get_single_value_default<float>();
-    const float dt = this->get_input("Time Step").get_single_value_default<float>();
+    const Result &in_state = this->get_input("State"_ustr);
+    const Result &in_feed = this->get_input("Feed Rate"_ustr);
+    const Result &in_kill = this->get_input("Kill Rate"_ustr);
+    const float da = this->get_input("Diffusion A"_ustr).get_single_value_default<float>();
+    const float db = this->get_input("Diffusion B"_ustr).get_single_value_default<float>();
+    const float dt = this->get_input("Time Step"_ustr).get_single_value_default<float>();
     const int substeps = math::clamp(
-        this->get_input("Substeps").get_single_value_default<int>(), 1, 512);
+        this->get_input("Substeps"_ustr).get_single_value_default<int>(), 1, 512);
 
     Result tmp_state = this->context().create_result(ResultType::Color);
-    tmp_state.set_reference_count(1);
 
-    const Result *adj_in = this->has_input("Adjacency") ? &this->get_input("Adjacency") : nullptr;
+    const Result *adj_in = this->has_input("Adjacency") ? &this->get_input("Adjacency"_ustr) : nullptr;
     if (this->context().use_gpu() &&
         GPU_shader_create_info_get("compositor_reaction_diffusion") != nullptr &&
         GPU_shader_create_info_get("compositor_reaction_diffusion_split") != nullptr)
@@ -1040,12 +1032,12 @@ class ReactionDiffusionOperation : public NodeOperation {
                                      dt,
                                      substeps,
                                      tmp_state,
-                                     &out_state,
-                                     &out_a,
-                                     &out_b);
+                                     this->is_result_needed("State"_ustr) ? &out_state : nullptr,
+                                     this->is_result_needed("A"_ustr) ? &out_a : nullptr,
+                                     this->is_result_needed("B"_ustr) ? &out_b : nullptr);
         adj.release();
         if (tmp_state.is_allocated()) {
-          tmp_state.release();
+          tmp_state.reset();
         }
         return;
       }
@@ -1065,13 +1057,13 @@ class ReactionDiffusionOperation : public NodeOperation {
                                    dt,
                                    substeps,
                                    tmp_state,
-                                   &out_state,
-                                   &out_a,
-                                   &out_b);
+                                   this->is_result_needed("State"_ustr) ? &out_state : nullptr,
+                                   this->is_result_needed("A"_ustr) ? &out_a : nullptr,
+                                   this->is_result_needed("B"_ustr) ? &out_b : nullptr);
       adj.release();
     }
     if (tmp_state.is_allocated()) {
-      tmp_state.release();
+      tmp_state.reset();
     }
   }
 };

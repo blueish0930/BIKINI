@@ -26,7 +26,6 @@ static const EnumPropertyItem context_mode_items[] = {
      0,
      "EDIT_MESH",
      "Enter Edit Mode on target Mesh objects, select all geometry, run mesh.* operator, then restore mode"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

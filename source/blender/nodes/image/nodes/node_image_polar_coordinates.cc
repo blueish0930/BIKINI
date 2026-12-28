@@ -42,7 +42,6 @@ static const EnumPropertyItem polar_mode_items[] = {
      0,
      N_("Polar to UV"),
      N_("Unwrap polar-space image (U = angle, V = radius) back to Cartesian UV")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem extend_mode_items[] = {
@@ -50,7 +49,6 @@ static const EnumPropertyItem extend_mode_items[] = {
     {int(ExtendMode::Clamp), "CLAMP", 0, N_("Clamp"), N_("Extend border pixels")},
     {int(ExtendMode::Repeat), "REPEAT", 0, N_("Repeat"), N_("Tile seamlessly")},
     {int(ExtendMode::Mirror), "MIRROR", 0, N_("Mirror"), N_("Mirror-tile outside bounds")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)
@@ -145,7 +143,7 @@ class PolarCoordinatesOperation : public NodeOperation {
 
   Domain compute_domain() override
   {
-    const Result &src = this->get_input("Image");
+    const Result &src = this->get_input("Image"_ustr);
     if (!src.is_single_value() && src.is_allocated()) {
       return src.domain();
     }
@@ -154,9 +152,9 @@ class PolarCoordinatesOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &res_out = this->get_result("Result");
-    Result &uv_out = this->get_result("UV");
-    if (!res_out.should_compute() && !uv_out.should_compute()) {
+    Result &res_out = this->get_result("Result"_ustr);
+    Result &uv_out = this->get_result("UV"_ustr);
+    if (!this->is_result_needed("Result"_ustr) && !this->is_result_needed("UV"_ustr)) {
       return;
     }
 
@@ -174,19 +172,19 @@ class PolarCoordinatesOperation : public NodeOperation {
     GPU_shader_bind(shader);
 
     const Domain domain = this->compute_domain();
-    const int polar_mode = this->get_input("Mode").get_single_value_default<MenuValue>().value;
-    const float3 center3 = this->get_input("Center").get_single_value_default<float3>();
-    const float angle_offset = this->get_input("Angle Offset").get_single_value_default<float>();
+    const int polar_mode = this->get_input("Mode"_ustr).get_single_value_default<MenuValue>().value;
+    const float3 center3 = this->get_input("Center"_ustr).get_single_value_default<float3>();
+    const float angle_offset = this->get_input("Angle Offset"_ustr).get_single_value_default<float>();
     const float radial_scale = math::max(
-        this->get_input("Scale").get_single_value_default<float>(), 0.001f);
+        this->get_input("Scale"_ustr).get_single_value_default<float>(), 0.001f);
     const int extend_mode =
-        this->get_input("Extend Mode").get_single_value_default<MenuValue>().value;
+        this->get_input("Extend Mode"_ustr).get_single_value_default<MenuValue>().value;
 
-    Result &src = this->get_input("Image");
-    Result &res_out = this->get_result("Result");
-    Result &uv_out = this->get_result("UV");
-    const bool do_res = res_out.should_compute();
-    const bool do_uv = uv_out.should_compute();
+    const Result &src = this->get_input("Image"_ustr);
+    Result &res_out = this->get_result("Result"_ustr);
+    Result &uv_out = this->get_result("UV"_ustr);
+    const bool do_res = this->is_result_needed("Result"_ustr);
+    const bool do_uv = this->is_result_needed("UV"_ustr);
 
     const float2 center_uv(center3.x, center3.y);
     GPU_shader_uniform_2iv(shader, "output_size", domain.data_size);
@@ -228,14 +226,14 @@ class PolarCoordinatesOperation : public NodeOperation {
     }
     else {
       dummy_res.unbind_as_image();
-      dummy_res.release();
+      dummy_res.reset();
     }
     if (do_uv) {
       uv_out.unbind_as_image();
     }
     else {
       dummy_uv.unbind_as_image();
-      dummy_uv.release();
+      dummy_uv.reset();
     }
     GPU_shader_unbind();
   }
@@ -244,22 +242,22 @@ class PolarCoordinatesOperation : public NodeOperation {
   {
     const Domain domain = this->compute_domain();
     const int2 out_size = domain.data_size;
-    Result &src = this->get_input("Image");
+    const Result &src = this->get_input("Image"_ustr);
     const int2 src_size = src.is_single_value() ? int2(1) : src.domain().data_size;
 
-    const int polar_mode = this->get_input("Mode").get_single_value_default<MenuValue>().value;
-    const float3 center3 = this->get_input("Center").get_single_value_default<float3>();
+    const int polar_mode = this->get_input("Mode"_ustr).get_single_value_default<MenuValue>().value;
+    const float3 center3 = this->get_input("Center"_ustr).get_single_value_default<float3>();
     const float2 center_uv(center3.x, center3.y);
-    const float angle_offset = this->get_input("Angle Offset").get_single_value_default<float>();
+    const float angle_offset = this->get_input("Angle Offset"_ustr).get_single_value_default<float>();
     const float radial_scale = math::max(
-        this->get_input("Scale").get_single_value_default<float>(), 0.001f);
+        this->get_input("Scale"_ustr).get_single_value_default<float>(), 0.001f);
     const int extend_mode =
-        this->get_input("Extend Mode").get_single_value_default<MenuValue>().value;
+        this->get_input("Extend Mode"_ustr).get_single_value_default<MenuValue>().value;
 
-    Result &res_out = this->get_result("Result");
-    Result &uv_out = this->get_result("UV");
-    const bool do_res = res_out.should_compute();
-    const bool do_uv = uv_out.should_compute();
+    Result &res_out = this->get_result("Result"_ustr);
+    Result &uv_out = this->get_result("UV"_ustr);
+    const bool do_res = this->is_result_needed("Result"_ustr);
+    const bool do_uv = this->is_result_needed("UV"_ustr);
     if (do_res) {
       res_out.allocate_texture(domain);
     }

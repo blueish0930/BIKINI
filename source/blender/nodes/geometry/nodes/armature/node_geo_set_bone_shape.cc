@@ -41,7 +41,6 @@ static const EnumPropertyItem shape_items[] = {
      0,
      N_("Custom"),
      N_("Use a custom mesh or curve geometry as the bone display shape")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b) {

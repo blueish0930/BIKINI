@@ -58,7 +58,6 @@ static const EnumPropertyItem mode_items[] = {
      0,
      N_("Triangle"),
      N_("6-RoSy / 3-PoSy field-aligned isotropic triangle remesh")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem target_items[] = {
@@ -82,7 +81,6 @@ static const EnumPropertyItem target_items[] = {
      0,
      N_("Vertices"),
      N_("Approximate desired vertex count")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

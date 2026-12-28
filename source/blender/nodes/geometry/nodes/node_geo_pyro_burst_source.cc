@@ -18,7 +18,6 @@ static const EnumPropertyItem burst_preset_items[] = {
     {1, "COLUMN", 0, N_("Column"), N_("Tall rising blast column")},
     {2, "GROUND_BURST", 0, N_("Ground Burst"), N_("Wide lateral ground shockwave burst")},
     {3, "AIRBURST", 0, N_("Airburst"), N_("Spherical mid-air detonation")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

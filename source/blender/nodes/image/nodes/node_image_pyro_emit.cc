@@ -44,7 +44,6 @@ static const EnumPropertyItem shape_items[] = {
      0,
      N_("Burst Trail"),
      N_("Tapered continuous source from Trail Start to the animated Center")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 enum class PyroEmitMode : int {
@@ -63,7 +62,6 @@ static const EnumPropertyItem mode_items[] = {
      N_("Burst"),
      N_("Add smoke, expansion and velocity, keep maximum source temperature and fuel")},
     {int(PyroEmitMode::Set), "SET", 0, N_("Set"), N_("Blend/overwrite existing field inside emitter")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)
@@ -192,7 +190,7 @@ class PyroEmitOperation : public NodeOperation {
  public:
   PyroEmitOperation(Context &context, const bNode &node) : NodeOperation(context, node)
   {
-    InputDescriptor &desc = this->get_input_descriptor("Volume");
+    InputDescriptor &desc = this->get_input_descriptor("Volume"_ustr);
     desc.skip_type_conversion = true;
     desc.expects_single_value = true;
     desc.realization_mode = InputRealizationMode::None;
@@ -200,48 +198,48 @@ class PyroEmitOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &out_res = this->get_result("Volume");
-    if (!out_res.should_compute()) {
+    Result &out_res = this->get_result("Volume"_ustr);
+    if (!this->is_result_needed("Volume"_ustr)) {
       return;
     }
 
-    pyro3d::PyroVolumeDataPtr in_vol = pyro3d::extract_volume(this->get_input("Volume"));
+    pyro3d::PyroVolumeDataPtr in_vol = pyro3d::extract_volume(this->get_input("Volume"_ustr));
     int res_dim = 128;
     if (const bNodeSocket *rs = this->node().input_by_identifier("Voxel Resolution"_ustr)) {
       if (rs->is_available()) {
-        res_dim = this->get_input("Voxel Resolution").get_single_value_default<int>();
+        res_dim = this->get_input("Voxel Resolution"_ustr).get_single_value_default<int>();
       }
       else if (const bNodeSocketValueInt *iv = rs->default_value_typed<bNodeSocketValueInt>()) {
         res_dim = iv->value;
       }
     }
-    const int shape = this->get_input("Shape").get_single_value_default<MenuValue>().value;
-    const float3 center = this->get_input("Center").get_single_value_default<float3>();
-    const float3 radius = this->get_input("Radius").get_single_value_default<float3>();
-    const int mode = this->get_input("Mode").get_single_value_default<MenuValue>().value;
-    const float amount = math::max(this->get_input("Amount").get_single_value_default<float>(),
+    const int shape = this->get_input("Shape"_ustr).get_single_value_default<MenuValue>().value;
+    const float3 center = this->get_input("Center"_ustr).get_single_value_default<float3>();
+    const float3 radius = this->get_input("Radius"_ustr).get_single_value_default<float3>();
+    const int mode = this->get_input("Mode"_ustr).get_single_value_default<MenuValue>().value;
+    const float amount = math::max(this->get_input("Amount"_ustr).get_single_value_default<float>(),
                                    0.0f);
     const float d_scale = math::max(
-        this->get_input("Density Scale").get_single_value_default<float>(), 0.0f);
+        this->get_input("Density Scale"_ustr).get_single_value_default<float>(), 0.0f);
     const float t_scale = math::max(
-        this->get_input("Temperature Scale").get_single_value_default<float>(), 0.0f);
+        this->get_input("Temperature Scale"_ustr).get_single_value_default<float>(), 0.0f);
     const float f_scale = math::max(
-        this->get_input("Fuel Scale").get_single_value_default<float>(), 0.0f);
-    const float div_scale = this->get_input("Divergence Scale").get_single_value_default<float>();
-    const float burst = this->get_input("Radial Burst").get_single_value_default<float>();
-    const float3 svel = this->get_input("Source Velocity").get_single_value_default<float3>();
+        this->get_input("Fuel Scale"_ustr).get_single_value_default<float>(), 0.0f);
+    const float div_scale = this->get_input("Divergence Scale"_ustr).get_single_value_default<float>();
+    const float burst = this->get_input("Radial Burst"_ustr).get_single_value_default<float>();
+    const float3 svel = this->get_input("Source Velocity"_ustr).get_single_value_default<float3>();
     const float vnoise = math::max(
-        this->get_input("Velocity Noise").get_single_value_default<float>(), 0.0f);
-    const float nscale = math::max(this->get_input("Noise Scale").get_single_value_default<float>(),
+        this->get_input("Velocity Noise"_ustr).get_single_value_default<float>(), 0.0f);
+    const float nscale = math::max(this->get_input("Noise Scale"_ustr).get_single_value_default<float>(),
                                    0.1f);
     const float namp = math::max(
-        this->get_input("Noise Amplitude").get_single_value_default<float>(), 0.0f);
-    const float nseed = this->get_input("Noise Seed").get_single_value_default<float>();
+        this->get_input("Noise Amplitude"_ustr).get_single_value_default<float>(), 0.0f);
+    const float nseed = this->get_input("Noise Seed"_ustr).get_single_value_default<float>();
 
     float4 trail(center.x, center.y, center.z, 1.0f);
     if (shape == int(PyroEmitShape::BurstTrail)) {
-      const float3 start = this->get_input("Trail Start").get_single_value_default<float3>();
-      const float scale = this->get_input("Trail Base Scale").get_single_value_default<float>();
+      const float3 start = this->get_input("Trail Start"_ustr).get_single_value_default<float3>();
+      const float scale = this->get_input("Trail Base Scale"_ustr).get_single_value_default<float>();
       trail = float4(start.x, start.y, start.z, std::clamp(scale, 0.05f, 2.0f));
     }
 
@@ -292,7 +290,6 @@ static const EnumPropertyItem burst_items[] = {
     {1, "COLUMN", 0, N_("Rising Column"), N_("Tall narrow hot plume")},
     {2, "FAN", 0, N_("Wide Fan"), N_("Wide lateral burst with a shallow crown")},
     {3, "AIR", 0, N_("Air Burst"), N_("Radial burst without dust or sustained root fire")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void burst_declare(NodeDeclarationBuilder &b)
@@ -363,7 +360,7 @@ class PyroBurstOperation : public NodeOperation {
  public:
   PyroBurstOperation(Context &context, const bNode &node) : NodeOperation(context, node)
   {
-    InputDescriptor &desc = this->get_input_descriptor("Volume");
+    InputDescriptor &desc = this->get_input_descriptor("Volume"_ustr);
     desc.skip_type_conversion = true;
     desc.expects_single_value = true;
     desc.realization_mode = InputRealizationMode::None;
@@ -371,15 +368,15 @@ class PyroBurstOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &result = this->get_result("Volume");
-    if (!result.should_compute()) {
+    Result &result = this->get_result("Volume"_ustr);
+    if (!this->is_result_needed("Volume"_ustr)) {
       return;
     }
-    auto vol = pyro3d::extract_volume(this->get_input("Volume"));
-    auto scalar = [&](const char *name) { return this->get_input(name).get_single_value_default<float>(); };
-    auto integer = [&](const char *name) { return this->get_input(name).get_single_value_default<int>(); };
-    const int preset = this->get_input("Preset").get_single_value_default<MenuValue>().value;
-    const float3 origin = this->get_input("Origin").get_single_value_default<float3>();
+    auto vol = pyro3d::extract_volume(this->get_input("Volume"_ustr));
+    auto scalar = [&](const char *name) { return this->get_input(UString(name)).get_single_value_default<float>(); };
+    auto integer = [&](const char *name) { return this->get_input(UString(name)).get_single_value_default<int>(); };
+    const int preset = this->get_input("Preset"_ustr).get_single_value_default<MenuValue>().value;
+    const float3 origin = this->get_input("Origin"_ustr).get_single_value_default<float3>();
     const int duration = std::clamp(integer("Duration"), 1, 120);
     const float age = float(this->context().get_frame_number()) - float(integer("Start Frame"));
     const float t = 1.0f + age * (6.0f / float(duration));

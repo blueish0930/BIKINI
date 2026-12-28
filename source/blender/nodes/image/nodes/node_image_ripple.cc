@@ -71,11 +71,9 @@ static void solve_ripple_gpu(Context &context,
 {
   const bool use_adj = (adj != nullptr && adj->valid);
   Result zero_f = context.create_result(ResultType::Float);
-  zero_f.set_reference_count(1);
   zero_f.allocate_single_value();
   zero_f.set_single_value(0.0f);
   Result zero_f3 = context.create_result(ResultType::Float3);
-  zero_f3.set_reference_count(1);
   zero_f3.allocate_single_value();
   zero_f3.set_single_value(float3(0.0f));
 
@@ -87,10 +85,6 @@ static void solve_ripple_gpu(Context &context,
   Result h_b = context.create_result(ResultType::Float);
   Result v_a = context.create_result(ResultType::Float);
   Result v_b = context.create_result(ResultType::Float);
-  h_a.set_reference_count(1);
-  h_b.set_reference_count(1);
-  v_a.set_reference_count(1);
-  v_b.set_reference_count(1);
   h_a.allocate_texture(domain, false);
   h_b.allocate_texture(domain, false);
   v_a.allocate_texture(domain, false);
@@ -151,23 +145,23 @@ static void solve_ripple_gpu(Context &context,
     run_dispatch(1);
   }
 
-  zero_f.release();
-  zero_f3.release();
+  zero_f.reset();
+  zero_f3.reset();
 
   solved_h.share_data(*src_h);
   solved_v.share_data(*src_v);
 
-  if (out_h && out_h->should_compute()) {
+  if (out_h != nullptr) {
     out_h->share_data(*src_h);
   }
-  if (out_v && out_v->should_compute()) {
+  if (out_v != nullptr) {
     out_v->share_data(*src_v);
   }
 
-  h_a.release();
-  h_b.release();
-  v_a.release();
-  v_b.release();
+  h_a.reset();
+  h_b.reset();
+  v_a.reset();
+  v_b.reset();
 }
 
 static void solve_ripple_cpu(Context &context,
@@ -393,10 +387,10 @@ static void solve_ripple_cpu(Context &context,
     solved_v.store_pixel(texel, v_cur[i]);
   });
 
-  if (out_h && out_h->should_compute()) {
+  if (out_h != nullptr) {
     out_h->share_data(solved_h);
   }
-  if (out_v && out_v->should_compute()) {
+  if (out_v != nullptr) {
     out_v->share_data(solved_v);
   }
 }
@@ -518,7 +512,7 @@ class RippleZoneInputOperation : public NodeOperation {
   RippleZoneInputOperation(Context &context, const bNode &node) : NodeOperation(context, node)
   {
     if (this->has_input("Adjacency")) {
-      InputDescriptor &adj_desc = this->get_input_descriptor("Adjacency");
+      InputDescriptor &adj_desc = this->get_input_descriptor("Adjacency"_ustr);
       adj_desc.skip_type_conversion = true;
       adj_desc.expects_single_value = true;
       adj_desc.realization_mode = InputRealizationMode::None;
@@ -550,7 +544,7 @@ class RippleZoneOutputOperation : public NodeOperation {
   RippleZoneOutputOperation(Context &context, const bNode &node) : NodeOperation(context, node)
   {
     if (this->has_input("Adjacency")) {
-      InputDescriptor &adj_desc = this->get_input_descriptor("Adjacency");
+      InputDescriptor &adj_desc = this->get_input_descriptor("Adjacency"_ustr);
       adj_desc.skip_type_conversion = true;
       adj_desc.expects_single_value = true;
       adj_desc.realization_mode = InputRealizationMode::None;
@@ -561,14 +555,14 @@ class RippleZoneOutputOperation : public NodeOperation {
   {
     const char *candidates[] = {"Height", "Velocity", "Source", "Obstacle Mask"};
     for (const char *name : candidates) {
-      const Result &r = this->get_input(name);
+      const Result &r = this->get_input(UString(name));
       if (r.is_allocated() && !r.is_single_value()) {
         return r.domain();
       }
     }
     if (this->has_input("Adjacency")) {
       sim_zone::AdjacencyMaps adj = sim_zone::extract_adjacency_maps(
-          this->context(), &this->get_input("Adjacency"), false);
+          this->context(), &this->get_input("Adjacency"_ustr), false);
       if (adj.valid) {
         const Domain d = adj.mask.domain();
         adj.release();
@@ -585,8 +579,8 @@ class RippleZoneOutputOperation : public NodeOperation {
     const uint session_uid = sim_zone::node_tree_session_uid(this->node());
     const int32_t output_id = this->node().identifier;
 
-    Result &out_h = this->get_result("Height");
-    Result &out_v = this->get_result("Velocity");
+    Result &out_h = this->get_result("Height"_ustr);
+    Result &out_v = this->get_result("Velocity"_ustr);
 
     if (sim_zone::should_hold_solved_frame(session_uid,
                                            output_id,
@@ -602,36 +596,34 @@ class RippleZoneOutputOperation : public NodeOperation {
 
     const Domain domain = this->compute_domain();
     if (domain.data_size.x < 1 || domain.data_size.y < 1) {
-      if (out_h.should_compute()) {
+      if (this->is_result_needed("Height"_ustr)) {
         out_h.allocate_invalid();
       }
-      if (out_v.should_compute()) {
+      if (this->is_result_needed("Velocity"_ustr)) {
         out_v.allocate_invalid();
       }
       sim_zone::finish_output_frame(session_uid, output_id);
       return;
     }
 
-    const Result &in_h = this->get_input("Height");
-    const Result &in_v = this->get_input("Velocity");
-    const Result &in_src = this->get_input("Source");
-    const Result &in_obs = this->get_input("Obstacle Mask");
+    const Result &in_h = this->get_input("Height"_ustr);
+    const Result &in_v = this->get_input("Velocity"_ustr);
+    const Result &in_src = this->get_input("Source"_ustr);
+    const Result &in_obs = this->get_input("Obstacle Mask"_ustr);
 
-    const float wave_speed = this->get_input("Wave Speed").get_single_value_default<float>();
+    const float wave_speed = this->get_input("Wave Speed"_ustr).get_single_value_default<float>();
     const float damping = math::max(
-        this->get_input("Damping").get_single_value_default<float>(), 0.0f);
+        this->get_input("Damping"_ustr).get_single_value_default<float>(), 0.0f);
     const float dt = math::max(
-        this->get_input("Time Step").get_single_value_default<float>(), 0.0f);
+        this->get_input("Time Step"_ustr).get_single_value_default<float>(), 0.0f);
     const int substeps = math::clamp(
-        this->get_input("Substeps").get_single_value_default<int>(), 1, 128);
+        this->get_input("Substeps"_ustr).get_single_value_default<int>(), 1, 128);
 
     Result solved_h = this->context().create_result(ResultType::Float);
     Result solved_v = this->context().create_result(ResultType::Float);
-    solved_h.set_reference_count(1);
-    solved_v.set_reference_count(1);
 
     bool ran_gpu = false;
-    const Result *adj_in = this->has_input("Adjacency") ? &this->get_input("Adjacency") : nullptr;
+    const Result *adj_in = this->has_input("Adjacency") ? &this->get_input("Adjacency"_ustr) : nullptr;
     if (this->context().use_gpu() &&
         GPU_shader_create_info_get("compositor_ripple") != nullptr)
     {
@@ -652,8 +644,8 @@ class RippleZoneOutputOperation : public NodeOperation {
                          substeps,
                          solved_h,
                          solved_v,
-                         &out_h,
-                         &out_v);
+                         this->is_result_needed("Height"_ustr) ? &out_h : nullptr,
+                         this->is_result_needed("Velocity"_ustr) ? &out_v : nullptr);
         adj.release();
         ran_gpu = true;
       }
@@ -674,8 +666,8 @@ class RippleZoneOutputOperation : public NodeOperation {
                        substeps,
                        solved_h,
                        solved_v,
-                       &out_h,
-                       &out_v);
+                       this->is_result_needed("Height"_ustr) ? &out_h : nullptr,
+                       this->is_result_needed("Velocity"_ustr) ? &out_v : nullptr);
       adj.release();
     }
 
@@ -685,10 +677,10 @@ class RippleZoneOutputOperation : public NodeOperation {
         this->context(), session_uid, output_id, frame, "Velocity", solved_v);
 
     if (solved_h.is_allocated()) {
-      solved_h.release();
+      solved_h.reset();
     }
     if (solved_v.is_allocated()) {
-      solved_v.release();
+      solved_v.reset();
     }
     sim_zone::finish_output_frame(session_uid, output_id);
   }
@@ -911,7 +903,7 @@ class RippleOperation : public NodeOperation {
   RippleOperation(Context &context, const bNode &node) : NodeOperation(context, node)
   {
     if (this->has_input("Adjacency")) {
-      InputDescriptor &adj_desc = this->get_input_descriptor("Adjacency");
+      InputDescriptor &adj_desc = this->get_input_descriptor("Adjacency"_ustr);
       adj_desc.skip_type_conversion = true;
       adj_desc.expects_single_value = true;
       adj_desc.realization_mode = InputRealizationMode::None;
@@ -922,7 +914,7 @@ class RippleOperation : public NodeOperation {
   {
     const char *candidates[] = {"Height", "Velocity", "Source", "Obstacle Mask"};
     for (const char *name : candidates) {
-      const Result &r = this->get_input(name);
+      const Result &r = this->get_input(UString(name));
       if (r.is_allocated() && !r.is_single_value()) {
         return r.domain();
       }
@@ -932,41 +924,39 @@ class RippleOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &out_h = this->get_result("Height");
-    Result &out_v = this->get_result("Velocity");
-    if (!out_h.should_compute() && !out_v.should_compute()) {
+    Result &out_h = this->get_result("Height"_ustr);
+    Result &out_v = this->get_result("Velocity"_ustr);
+    if (!this->is_result_needed("Height"_ustr) && !this->is_result_needed("Velocity"_ustr)) {
       return;
     }
 
     const Domain domain = this->compute_domain();
     if (domain.data_size.x < 1 || domain.data_size.y < 1) {
-      if (out_h.should_compute()) {
+      if (this->is_result_needed("Height"_ustr)) {
         out_h.allocate_invalid();
       }
-      if (out_v.should_compute()) {
+      if (this->is_result_needed("Velocity"_ustr)) {
         out_v.allocate_invalid();
       }
       return;
     }
 
-    const Result &in_h = this->get_input("Height");
-    const Result &in_v = this->get_input("Velocity");
-    const Result &in_src = this->get_input("Source");
-    const Result &in_obs = this->get_input("Obstacle Mask");
-    const float wave_speed = this->get_input("Wave Speed").get_single_value_default<float>();
+    const Result &in_h = this->get_input("Height"_ustr);
+    const Result &in_v = this->get_input("Velocity"_ustr);
+    const Result &in_src = this->get_input("Source"_ustr);
+    const Result &in_obs = this->get_input("Obstacle Mask"_ustr);
+    const float wave_speed = this->get_input("Wave Speed"_ustr).get_single_value_default<float>();
     const float damping = math::max(
-        this->get_input("Damping").get_single_value_default<float>(), 0.0f);
+        this->get_input("Damping"_ustr).get_single_value_default<float>(), 0.0f);
     const float dt = math::max(
-        this->get_input("Time Step").get_single_value_default<float>(), 0.0f);
+        this->get_input("Time Step"_ustr).get_single_value_default<float>(), 0.0f);
     const int substeps = math::clamp(
-        this->get_input("Substeps").get_single_value_default<int>(), 1, 128);
+        this->get_input("Substeps"_ustr).get_single_value_default<int>(), 1, 128);
 
     Result tmp_h = this->context().create_result(ResultType::Float);
     Result tmp_v = this->context().create_result(ResultType::Float);
-    tmp_h.set_reference_count(1);
-    tmp_v.set_reference_count(1);
 
-    const Result *adj_in = this->has_input("Adjacency") ? &this->get_input("Adjacency") : nullptr;
+    const Result *adj_in = this->has_input("Adjacency") ? &this->get_input("Adjacency"_ustr) : nullptr;
     if (this->context().use_gpu() &&
         GPU_shader_create_info_get("compositor_ripple") != nullptr)
     {
@@ -987,14 +977,14 @@ class RippleOperation : public NodeOperation {
                          substeps,
                          tmp_h,
                          tmp_v,
-                         &out_h,
-                         &out_v);
+                         this->is_result_needed("Height"_ustr) ? &out_h : nullptr,
+                         this->is_result_needed("Velocity"_ustr) ? &out_v : nullptr);
         adj.release();
         if (tmp_h.is_allocated()) {
-          tmp_h.release();
+          tmp_h.reset();
         }
         if (tmp_v.is_allocated()) {
-          tmp_v.release();
+          tmp_v.reset();
         }
         return;
       }
@@ -1016,15 +1006,15 @@ class RippleOperation : public NodeOperation {
                        substeps,
                        tmp_h,
                        tmp_v,
-                       &out_h,
-                       &out_v);
+                       this->is_result_needed("Height"_ustr) ? &out_h : nullptr,
+                       this->is_result_needed("Velocity"_ustr) ? &out_v : nullptr);
       adj.release();
     }
     if (tmp_h.is_allocated()) {
-      tmp_h.release();
+      tmp_h.reset();
     }
     if (tmp_v.is_allocated()) {
-      tmp_v.release();
+      tmp_v.reset();
     }
   }
 };

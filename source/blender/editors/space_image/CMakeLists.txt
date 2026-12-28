@@ -20,6 +20,7 @@ set(SRC
   image_edit.cc
   image_ops.cc
   image_paint_layers.cc
+  image_render_status.cc
   image_sequence.cc
   image_undo.cc
   space_image.cc

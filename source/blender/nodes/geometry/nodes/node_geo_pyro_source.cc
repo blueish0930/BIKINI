@@ -13,14 +13,12 @@ static const EnumPropertyItem source_shape_items[] = {
     {0, "AUTO", 0, N_("Geometry"), N_("Emit from input PointCloud, Mesh, or Volume")},
     {1, "SPHERE", 0, N_("Sphere"), N_("Parametric ellipsoid emitter")},
     {2, "BOX", 0, N_("Box"), N_("Parametric box emitter")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem source_mode_items[] = {
     {0, "ADD", 0, N_("Add"), N_("Accumulate emitted smoke, heat, fuel, and velocity")},
     {1, "MAXIMUM", 0, N_("Maximum"), N_("Take the maximum of existing field and source")},
     {2, "SET", 0, N_("Set"), N_("Blend/overwrite fields toward source targets")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

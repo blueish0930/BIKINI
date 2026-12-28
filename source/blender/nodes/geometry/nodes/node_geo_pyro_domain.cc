@@ -18,7 +18,6 @@ static const EnumPropertyItem bounds_mode_items[] = {
     {0, "BOX", 0, N_("Size & Center"), N_("Define the domain box using Size and Center")},
     {1, "GEOMETRY", 0, N_("Geometry Bounds"), N_("Fit domain bounds tightly to input Geometry")},
     {2, "MIN_MAX", 0, N_("Min / Max"), N_("Define the domain box using explicit Min and Max")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static Mesh *create_box_wireframe(const float3 &bmin, const float3 &bmax)

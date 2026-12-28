@@ -92,8 +92,8 @@ struct UvEdges {
 
     VertOut vert_out;
 
-    float3 world_pos = float3(v_in.uv, 0.0f);
-    vert_out.hs_P = view.point_world_to_homogenous(world_pos);
+    float3 P = float3(v_in.uv, 0.0f);
+    vert_out.hs_P = view.point_world_to_homogenous(P);
     /* Snap vertices to the pixel grid to reduce artifacts. */
     float2 half_viewport_res = uni.uniform_buf.size_viewport * 0.5f;
     float2 half_pixel_offset = uni.uniform_buf.size_viewport_inv * 0.5f;
@@ -355,8 +355,8 @@ void vert_main([[resource_table]] const Resources srt,
   const UniformData &theme = uni.uniform_buf;
   ViewMatrices view = views.get(0);
 
-  float3 world_pos = float3(v_in.au, 0.0f);
-  out_pos = view.point_world_to_homogenous(world_pos);
+  float3 P = float3(v_in.au, 0.0f);
+  out_pos = view.point_world_to_homogenous(P);
 
   /* .x = v_flag (select). .y = e_flag (mirror). A lone uint would drop .y. */
   uint flags = v_in.flag.x | (v_in.flag.y << 8u);
@@ -393,8 +393,8 @@ void vert_main([[resource_table]] const Resources srt,
   const UniformData &theme = uni.uniform_buf;
   const ViewMatrices view = views.get(0);
 
-  const float3 world_pos = float3(v_in.au, 0.0f);
-  out_pos = view.point_world_to_homogenous(world_pos);
+  const float3 P = float3(v_in.au, 0.0f);
+  out_pos = view.point_world_to_homogenous(P);
 
   const uint id = resources.get(inst_index).resource_id<1>();
   const eObjectInfoFlag ob_flag = infos.get(id).flag;
@@ -451,12 +451,12 @@ void vert_main([[resource_table]] const Resources srt,
                                     ((is_selected) ? theme.colors.vert_select : deselect_col);
   v_out.outline_color = (is_pinned) ? pinned_col : float4(v_out.inner_color.rgb, 0.0f);
 
-  float3 world_pos = float3(v_in.au, 0.0f);
+  float3 P = float3(v_in.au, 0.0f);
   /* Move selected vertices to the top
    * Vertices are between 0.0 and 0.2, Edges between 0.2 and 0.4
    * actual pixels are at 0.75, 1.0 is used for the background. */
   float depth = is_selected ? (is_pinned ? 0.05f : 0.10f) : (is_mirror ? 0.10f : 0.15f);
-  out_pos = float4(view.point_world_to_homogenous(world_pos).xy, depth, 1.0f);
+  out_pos = float4(view.point_world_to_homogenous(P).xy, depth, 1.0f);
   out_pt_size = srt.dot_size;
 
   /* Calculate concentric radii in pixels. */
@@ -550,8 +550,8 @@ void vert_main([[resource_table]] const Resources &srt,
 {
   const ViewMatrices view = views.get(0);
 
-  float3 world_pos = float3(v_in.pos, 0.0f);
-  out_pos = view.point_world_to_homogenous(world_pos);
+  float3 P = float3(v_in.pos, 0.0f);
+  out_pos = view.point_world_to_homogenous(P);
 
   float stretch;
   if (consts.do_angle_stretch) [[static_branch]] {

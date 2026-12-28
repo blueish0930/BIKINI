@@ -21,7 +21,6 @@ static const EnumPropertyItem rest_blend_sample_mode_items[] = {
      N_("Closest Surface"),
      N_("Sample the closest point on Target Geometry triangles via BVH (works across different "
         "topologies)")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

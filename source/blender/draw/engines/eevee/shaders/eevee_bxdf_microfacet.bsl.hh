@@ -7,7 +7,7 @@
 #include "eevee_bxdf_types.bsl.hh"
 #include "eevee_ltc_lut_lib.bsl.hh"
 #include "eevee_thickness_lib.bsl.hh"
-#include "gpu_shader_codegen_lib.glsl"
+#include "gpu_shader_codegen_lib.bsl.hh"
 #include "gpu_shader_math_base.bsl.hh"
 #include "gpu_shader_math_fast.bsl.hh"
 #include "gpu_shader_math_safe.bsl.hh"
@@ -492,7 +492,9 @@ struct BsdfMicrofacetRefract : BsdfClosure::Interface {
     float3 R = refract(-V, N, eta);
     float smoothness = 1.0f - m;
     float fac = smoothness * (sqrt(smoothness) + m);
-    return normalize(mix(-N, R, fac));
+    float3 D = mix(-N, R, fac);
+    float D_len_sqr = dot(D, D);
+    return (D_len_sqr > 0.0f) ? D * inversesqrt(D_len_sqr) : float3(0.0f);
   }
 
   float eta(Thickness thickness) const

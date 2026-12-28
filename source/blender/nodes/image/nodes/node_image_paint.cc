@@ -141,7 +141,7 @@ bool image_paint_write_canvas(Image &image, const Span<float> rgba_float4, const
   }
 
   ImageUser iuser;
-  BKE_imageuser_default(&iuser);
+  BKE_image_user_default(&iuser);
   void *lock = nullptr;
   ImBuf *ibuf = BKE_image_acquire_ibuf(&image, &iuser, &lock);
   if (!ibuf) {
@@ -236,8 +236,8 @@ Image *image_paint_ensure_image(Main &bmain,
   node.id = &ima->id;
   id_us_plus(node.id);
   if (ImageUser *iuser = static_cast<ImageUser *>(node.storage)) {
-    BKE_imageuser_default(iuser);
-    BKE_image_init_imageuser(ima, iuser);
+    BKE_image_user_default(iuser);
+    BKE_image_user_init(ima, iuser);
   }
   return ima;
 }
@@ -268,7 +268,7 @@ static void node_init(bNodeTree * /*node_tree*/, bNode *node)
   node->flag |= NODE_PREVIEW | NODE_OPTIONS;
 
   ImageUser *iuser = MEM_new<ImageUser>(__func__);
-  BKE_imageuser_default(iuser);
+  BKE_image_user_default(iuser);
   iuser->frames = 1;
   iuser->sfra = 1;
   node->storage = iuser;
@@ -304,9 +304,9 @@ class PaintOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &color_out = this->get_result("Color");
-    Result &alpha_out = this->get_result("Alpha");
-    Result &color_in = this->get_input("Color");
+    Result &color_out = this->get_result("Color"_ustr);
+    Result &alpha_out = this->get_result("Alpha"_ustr);
+    const Result &color_in = this->get_input("Color"_ustr);
 
     Image *ima = this->get_image();
     ImageUser *iuser = this->get_image_user();
@@ -322,18 +322,18 @@ class PaintOperation : public NodeOperation {
     }
 
     if (use_canvas) {
-      if (color_out.should_compute()) {
+      if (this->is_result_needed("Color"_ustr)) {
         this->output_from_canvas(color_out, *ima, *iuser);
       }
-      if (alpha_out.should_compute()) {
+      if (this->is_result_needed("Alpha"_ustr)) {
         this->output_alpha_from_canvas(alpha_out, *ima, *iuser);
       }
     }
     else {
-      if (color_out.should_compute()) {
+      if (this->is_result_needed("Color"_ustr)) {
         this->output_pass_through_color(color_in, color_out);
       }
-      if (alpha_out.should_compute()) {
+      if (this->is_result_needed("Alpha"_ustr)) {
         this->output_alpha_from_color(color_in, alpha_out);
       }
     }
@@ -354,7 +354,7 @@ class PaintOperation : public NodeOperation {
   }
 
   /** Safe Color pass-through (share_data asserts if unallocated / type mismatch). */
-  void output_pass_through_color(Result &color_in, Result &color_out)
+  void output_pass_through_color(const Result &color_in, Result &color_out)
   {
     if (!color_in.is_allocated() && !color_in.is_single_value()) {
       color_out.allocate_invalid();
@@ -399,21 +399,21 @@ class PaintOperation : public NodeOperation {
       if (this->context().use_gpu()) {
         Result g = dst.upload_to_gpu(true);
         color_out.share_data(g);
-        g.release();
+        g.reset();
       }
       else {
         color_out.share_data(dst);
       }
-      dst.release();
+      dst.reset();
       if (color_in.is_stored_on_gpu()) {
-        cpu.release();
+        cpu.reset();
       }
       return;
     }
     color_out.allocate_invalid();
   }
 
-  void cache_input_for_paint(Result &color_in)
+  void cache_input_for_paint(const Result &color_in)
   {
     if (!color_in.is_allocated() && !color_in.is_single_value()) {
       return;
@@ -480,14 +480,14 @@ class PaintOperation : public NodeOperation {
     }
     else {
       if (own_cpu) {
-        cpu_owned.release();
+        cpu_owned.reset();
       }
       return;
     }
 
     image_paint_cache_input(this->node().owner_tree(), this->node().identifier, rgba, size);
     if (own_cpu) {
-      cpu_owned.release();
+      cpu_owned.reset();
     }
   }
 
@@ -517,7 +517,7 @@ class PaintOperation : public NodeOperation {
     resized.share_data(cached);
     this->force_to_compositing_domain(resized);
     this->output_alpha_from_color(resized, result);
-    resized.release();
+    resized.reset();
   }
 
   void output_alpha_from_color(const Result &color_in, Result &alpha_out)
@@ -562,7 +562,7 @@ class PaintOperation : public NodeOperation {
         return;
       }
       const Color color = result.get_single_value_default<Color>();
-      result.free();
+      result.reset();
       result.allocate_texture(target);
       if (this->context().use_gpu()) {
         GPU_texture_clear(result, GPU_DATA_FLOAT, color);
@@ -588,7 +588,7 @@ class PaintOperation : public NodeOperation {
     }
     if (!src_cpu.is_allocated()) {
       if (was_gpu) {
-        src_cpu.release();
+        src_cpu.reset();
       }
       return;
     }
@@ -605,19 +605,19 @@ class PaintOperation : public NodeOperation {
                 int(float(texel.y) * src_size.y / float(target.data_size.y)), 0, src_size.y - 1));
         dst.store_pixel(texel, src_cpu.load_pixel_zero<Color>(src_texel));
       });
-      result.free();
+      result.reset();
       if (this->context().use_gpu()) {
         Result gpu = dst.upload_to_gpu(true);
         result.share_data(gpu);
-        gpu.release();
+        gpu.reset();
       }
       else {
         result.share_data(dst);
       }
     }
-    dst.release();
+    dst.reset();
     if (was_gpu) {
-      src_cpu.release();
+      src_cpu.reset();
     }
   }
 

@@ -64,7 +64,6 @@ static const EnumPropertyItem velocity_transfer_items[] = {
      0,
      N_("APIC"),
      N_("Affine Particle-In-Cell velocity transfer preserving angular momentum")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

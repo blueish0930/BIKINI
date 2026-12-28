@@ -79,7 +79,7 @@ static std::optional<Result> lookup_bundle_result(Context &ctx,
   }
   Result r = BundleItem::get_result(ctx, *item);
   if (!r.is_allocated()) {
-    r.release();
+    r.reset();
     return std::nullopt;
   }
   return r;
@@ -90,7 +90,7 @@ class SpaceTransformAdjacencyOperation : public NodeOperation {
   SpaceTransformAdjacencyOperation(Context &context, const bNode &node)
       : NodeOperation(context, node)
   {
-    InputDescriptor &adj_desc = this->get_input_descriptor("Adjacency");
+    InputDescriptor &adj_desc = this->get_input_descriptor("Adjacency"_ustr);
     adj_desc.skip_type_conversion = true;
     adj_desc.expects_single_value = true;
     adj_desc.realization_mode = InputRealizationMode::None;
@@ -103,22 +103,22 @@ class SpaceTransformAdjacencyOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &vector_in = this->get_input("Vector");
-    Result &output = this->get_result("Vector");
-    if (!output.should_compute()) {
+    const Result &vector_in = this->get_input("Vector"_ustr);
+    Result &output = this->get_result("Vector"_ustr);
+    if (!this->is_result_needed("Vector"_ustr)) {
       return;
     }
 
     std::optional<Result> seam_res = lookup_bundle_result(
-        this->context(), this->get_input("Adjacency"), "SeamMask");
+        this->context(), this->get_input("Adjacency"_ustr), "SeamMask");
     std::optional<Result> angle_res = lookup_bundle_result(
-        this->context(), this->get_input("Adjacency"), "SeamAngle");
+        this->context(), this->get_input("Adjacency"_ustr), "SeamAngle");
     auto release_bundle_res = [&]() {
       if (seam_res) {
-        seam_res->release();
+        seam_res->reset();
       }
       if (angle_res) {
-        angle_res->release();
+        angle_res->reset();
       }
     };
     if (!seam_res || !angle_res || !this->context().use_gpu()) {
@@ -135,8 +135,8 @@ class SpaceTransformAdjacencyOperation : public NodeOperation {
     }
 
     const Domain domain = this->context().get_compositing_domain();
-    const bool invert = this->get_input("Invert").get_single_value_default<bool>();
-    const bool normalize = this->get_input("Normalize").get_single_value_default<bool>();
+    const bool invert = this->get_input("Invert"_ustr).get_single_value_default<bool>();
+    const bool normalize = this->get_input("Normalize"_ustr).get_single_value_default<bool>();
 
     if (!vector_in.is_allocated()) {
       release_bundle_res();

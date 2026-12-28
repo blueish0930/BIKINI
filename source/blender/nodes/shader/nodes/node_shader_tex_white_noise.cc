@@ -26,12 +26,10 @@ static void sh_node_tex_white_noise_declare(NodeDeclarationBuilder &b)
   b.is_function_node();
 
   const int dimensions = b.node_or_null() ? b.node_or_null()->custom1 : 3;
-  const eNodeTree_Type tree_type = b.tree_or_null() ? eNodeTree_Type(b.tree_or_null()->type) :
-                                                      NTREE_UNDEFINED;
   const NodeDefaultInputType default_input_type =
-      tree_type == NTREE_IMAGE ? NODE_DEFAULT_INPUT_NORMALIZED_IMAGE_COORDINATES :
-      tree_type == NTREE_COMPOSIT ? NODE_DEFAULT_INPUT_UNIFORM_IMAGE_COORDINATES :
-                                    NODE_DEFAULT_INPUT_POSITION_FIELD;
+      (b.tree_or_null() && b.tree_or_null()->type == NTREE_IMAGE) ?
+          NODE_DEFAULT_INPUT_NORMALIZED_IMAGE_COORDINATES :
+          node_shader_texture_default_input(b, NODE_DEFAULT_INPUT_AUTO);
   b.add_input<decl::Vector>("Vector"_ustr)
       .min(-10000.0f)
       .max(10000.0f)
@@ -78,7 +76,7 @@ static int gpu_shader_tex_white_noise(GPUMaterial *mat,
                                       GPUNodeStack *out)
 {
   const char *name = gpu_shader_get_name(node->custom1);
-  return GPU_stack_link(mat, node, name, in, out);
+  return GPU_node_graph_stack_link(GPU_material_node_graph(*mat), node, name, in, out);
 }
 
 class WhiteNoiseFunction : public mf::MultiFunction {

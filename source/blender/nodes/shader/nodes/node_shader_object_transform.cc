@@ -46,11 +46,19 @@ static int node_gpu(GPUMaterial *mat, bNode *node, bNodeExecData * /*execdata*/,
     float hash;
     GPUNodeLink *attribute =
         GPU_uniform_attribute(mat, name.c_str(), false, reinterpret_cast<uint32_t *>(&hash));
-    GPU_link(mat, "node_attribute_uniform", attribute, GPU_constant(&hash), GPU_kernel_globals(),
-             GPU_shading_data(), &values[field]);
+    GPU_node_graph_link(
+        GPU_material_node_graph(*mat),
+        "node_attribute_uniform",
+        {attribute, GPU_constant(hash), GPU_kernel_globals(), GPU_shading_data()},
+        {&values[field]});
   }
-  return GPU_stack_link(mat, node, "node_object_transform", in, out, values[0], values[1],
-                        values[2], values[3], values[4], values[5], values[6]);
+  return GPU_node_graph_stack_link(
+      GPU_material_node_graph(*mat),
+      node,
+      "node_object_transform",
+      in,
+      out,
+      {values[0], values[1], values[2], values[3], values[4], values[5], values[6]});
 }
 } // namespace nodes::node_shader_object_transform_cc
 

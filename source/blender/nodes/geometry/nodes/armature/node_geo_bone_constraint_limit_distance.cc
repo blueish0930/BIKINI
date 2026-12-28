@@ -25,7 +25,6 @@ static const EnumPropertyItem clamp_mode_items[] = {
      0,
      N_("On Surface"),
      N_("Constrain the bone to lie exactly on the surface of the distance sphere")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

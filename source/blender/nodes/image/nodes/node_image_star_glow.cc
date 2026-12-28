@@ -102,7 +102,7 @@ class StarGlowOperation : public NodeOperation {
 
   Domain compute_domain() override
   {
-    const Result &src = this->get_input("Image");
+    const Result &src = this->get_input("Image"_ustr);
     if (!src.is_single_value() && src.is_allocated()) {
       return src.domain();
     }
@@ -111,8 +111,8 @@ class StarGlowOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &output = this->get_result("Image");
-    if (!output.should_compute()) {
+    Result &output = this->get_result("Image"_ustr);
+    if (!this->is_result_needed("Image"_ustr)) {
       return;
     }
     if (this->context().use_gpu()) {
@@ -130,19 +130,19 @@ class StarGlowOperation : public NodeOperation {
 
     const Domain domain = this->compute_domain();
     const float threshold = math::max(
-        this->get_input("Threshold").get_single_value_default<float>(), 0.0f);
-    const int rays = math::clamp(this->get_input("Rays").get_single_value_default<int>(), 2, 16);
-    const float angle = this->get_input("Angle").get_single_value_default<float>();
-    const float length = math::max(this->get_input("Length").get_single_value_default<float>(),
+        this->get_input("Threshold"_ustr).get_single_value_default<float>(), 0.0f);
+    const int rays = math::clamp(this->get_input("Rays"_ustr).get_single_value_default<int>(), 2, 16);
+    const float angle = this->get_input("Angle"_ustr).get_single_value_default<float>();
+    const float length = math::max(this->get_input("Length"_ustr).get_single_value_default<float>(),
                                    0.001f);
     const float intensity = math::max(
-        this->get_input("Intensity").get_single_value_default<float>(), 0.0f);
+        this->get_input("Intensity"_ustr).get_single_value_default<float>(), 0.0f);
     const float decay = math::clamp(
-        this->get_input("Decay").get_single_value_default<float>(), 0.01f, 0.999f);
+        this->get_input("Decay"_ustr).get_single_value_default<float>(), 0.01f, 0.999f);
     const float mix_val = math::clamp(
-        this->get_input("Mix").get_single_value_default<float>(), 0.0f, 1.0f);
+        this->get_input("Mix"_ustr).get_single_value_default<float>(), 0.0f, 1.0f);
 
-    Result &src = this->get_input("Image");
+    const Result &src = this->get_input("Image"_ustr);
 
     GPU_shader_uniform_2iv(shader, "output_size", domain.data_size);
     GPU_shader_uniform_1f(shader, "threshold", threshold);
@@ -156,7 +156,7 @@ class StarGlowOperation : public NodeOperation {
 
     gpu::Texture *single_tx = src.bind_as_texture_or_single_value(shader, "source_tx");
 
-    Result &output = this->get_result("Image");
+    Result &output = this->get_result("Image"_ustr);
     output.allocate_texture(domain);
     output.bind_as_image(shader, "result_img");
 
@@ -171,23 +171,23 @@ class StarGlowOperation : public NodeOperation {
   {
     const Domain domain = this->compute_domain();
     const int2 out_size = domain.data_size;
-    Result &src = this->get_input("Image");
+    const Result &src = this->get_input("Image"_ustr);
     const int2 src_size = src.is_single_value() ? int2(1) : src.domain().data_size;
 
     const float threshold = math::max(
-        this->get_input("Threshold").get_single_value_default<float>(), 0.0f);
-    const int rays = math::clamp(this->get_input("Rays").get_single_value_default<int>(), 2, 16);
-    const float angle = this->get_input("Angle").get_single_value_default<float>();
-    const float length = math::max(this->get_input("Length").get_single_value_default<float>(),
+        this->get_input("Threshold"_ustr).get_single_value_default<float>(), 0.0f);
+    const int rays = math::clamp(this->get_input("Rays"_ustr).get_single_value_default<int>(), 2, 16);
+    const float angle = this->get_input("Angle"_ustr).get_single_value_default<float>();
+    const float length = math::max(this->get_input("Length"_ustr).get_single_value_default<float>(),
                                    0.001f);
     const float intensity = math::max(
-        this->get_input("Intensity").get_single_value_default<float>(), 0.0f);
+        this->get_input("Intensity"_ustr).get_single_value_default<float>(), 0.0f);
     const float decay = math::clamp(
-        this->get_input("Decay").get_single_value_default<float>(), 0.01f, 0.999f);
+        this->get_input("Decay"_ustr).get_single_value_default<float>(), 0.01f, 0.999f);
     const float mix_val = math::clamp(
-        this->get_input("Mix").get_single_value_default<float>(), 0.0f, 1.0f);
+        this->get_input("Mix"_ustr).get_single_value_default<float>(), 0.0f, 1.0f);
 
-    Result &output = this->get_result("Image");
+    Result &output = this->get_result("Image"_ustr);
     output.allocate_texture(domain);
 
     constexpr float two_pi = 6.283185307179586f;

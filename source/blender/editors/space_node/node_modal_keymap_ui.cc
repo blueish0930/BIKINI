@@ -31,6 +31,7 @@
 #include "NOD_geometry_nodes_modal_events.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 #include "RNA_prototypes.hh"
 
@@ -112,8 +113,11 @@ void NODE_OT_modal_keymap_item_add(wmOperatorType *ot)
 
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  RNA_def_string(
-      ot->srna, "event_name", nullptr, MAX_NAME, "Name", "Name of the event to bind a key to");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_string("event_name")
+      .maxlength(MAX_NAME)
+      .label("Name")
+      .description("Name of the event to bind a key to");
 }
 
 static wmOperatorStatus modal_keymap_item_remove_exec(bContext *C, wmOperator *op)
@@ -156,8 +160,13 @@ void NODE_OT_modal_keymap_item_remove(wmOperatorType *ot)
 
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  RNA_def_int(
-      ot->srna, "index", 0, 0, INT_MAX, "Index", "Index of the binding to remove", 0, INT_MAX);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int("index")
+      .default_value(0)
+      .range(0, INT_MAX)
+      .soft_range(0, INT_MAX)
+      .label("Index")
+      .description("Index of the binding to remove");
 }
 
 /** \} */

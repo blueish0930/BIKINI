@@ -301,15 +301,15 @@ class RenderLayerOperation : public NodeOperation {
         continue;
       }
 
-      Result &result = this->get_result(output->identifier);
-      if (!result.should_compute()) {
+      if (!this->is_result_needed(output->identifier_ustr())) {
         continue;
       }
+
+      Result &result = this->get_result(output->identifier_ustr());
 
       if (StringRef(output->identifier) == "Alpha") {
         Result combined_pass = this->context().get_pass(scene, view_layer, RE_PASSNAME_COMBINED);
         extract_alpha(this->context(), combined_pass, result);
-        combined_pass.release();
         continue;
       }
 
@@ -317,7 +317,6 @@ class RenderLayerOperation : public NodeOperation {
       result.set_type(pass.type());
       result.set_precision(pass.precision());
       result.share_data(pass);
-      pass.release();
     }
   }
 
@@ -337,8 +336,7 @@ class RenderLayerOperation : public NodeOperation {
     if (!alpha_output || !is_socket_available(alpha_output)) {
       return false;
     }
-    const Result &result = this->get_result(alpha_output->identifier);
-    return result.should_compute();
+    return this->is_result_needed(alpha_output->identifier_ustr());
   }
 };
 

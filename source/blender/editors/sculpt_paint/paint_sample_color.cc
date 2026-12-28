@@ -33,6 +33,7 @@
 #include "BKE_customdata.hh"
 #include "BKE_global.hh"
 #include "BKE_image.hh"
+#include "BKE_image_tiles.hh"
 #include "BKE_layer.hh"
 #include "BKE_material.hh"
 #include "BKE_mesh.hh"
@@ -45,6 +46,7 @@
 #include "DEG_depsgraph_query.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 
 #include "IMB_imbuf_types.hh"
@@ -210,13 +212,13 @@ static std::optional<float3> sample_texture_paint_color(
 
   /* XXX get appropriate ImageUser instead */
   ImageUser iuser;
-  BKE_imageuser_default(&iuser);
+  BKE_image_user_default(&iuser);
   iuser.framenr = image->lastframe;
 
   float2 uv = imapaint_pick_uv(mesh_eval, scene, ob_eval, tri_index, bary_coord);
   if (image->source == IMA_SRC_TILED) {
     float new_uv[2];
-    iuser.tile = BKE_image_get_tile_from_pos(image, uv, new_uv, nullptr);
+    iuser.tile = BKE_image_tile_from_uv(image, uv, new_uv, nullptr);
     uv[0] = new_uv[0];
     uv[1] = new_uv[1];
   }
@@ -591,14 +593,17 @@ void PAINT_OT_sample_color(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER | OPTYPE_DEPENDS_ON_CURSOR;
 
   /* properties */
-  PropertyRNA *prop;
 
-  prop = RNA_def_int_vector(
-      ot->srna, "location", 2, nullptr, 0, INT_MAX, "Location", "", 0, 16384);
-  RNA_def_property_flag(prop, (PROP_SKIP_SAVE | PROP_HIDDEN));
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int_array("location", 2, PROP_XYZ)
+      .label("Location")
+      .range(0, INT_MAX)
+      .soft_range(0, 16384)
+      .hidden()
+      .skip_save();
 
-  RNA_def_boolean(ot->srna, "merged", false, "Sample Merged", "Sample the output display color");
-  RNA_def_boolean(ot->srna, "palette", false, "Add to Palette", "");
+  srna.add_bool("merged").label("Sample Merged").description("Sample the output display color");
+  srna.add_bool("palette").label("Add to Palette");
 }
 
 }  // namespace blender::ed::sculpt_paint

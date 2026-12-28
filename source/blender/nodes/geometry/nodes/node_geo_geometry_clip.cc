@@ -53,7 +53,6 @@ static void node_declare(NodeDeclarationBuilder &b)
       {int(Mode::Above), "ABOVE", 0, N_("Above"), N_("Keep the side pointed to by the plane normal")},
       {int(Mode::Below), "BELOW", 0, N_("Below"), N_("Keep the side opposite the plane normal")},
       {int(Mode::Both), "BOTH", 0, N_("Both"), N_("Output both clipped sides separately")},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   b.add_output<decl::Geometry>("Geometry"_ustr)
       .propagate_all_geometry()

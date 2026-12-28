@@ -125,15 +125,10 @@ static void node_gather_link_searches(GatherLinkSearchOpParams &params)
 template<typename T> static T calculate_median(MutableSpan<T> values)
 {
   if constexpr (std::is_same<T, float3>::value) {
-    Array<float> x_vals(values.size()), y_vals(values.size()), z_vals(values.size());
-
-    for (const int i : values.index_range()) {
-      float3 value = values[i];
-      x_vals[i] = value.x;
-      y_vals[i] = value.y;
-      z_vals[i] = value.z;
-    }
-
+    Array<float> x_vals(values.size());
+    Array<float> y_vals(values.size());
+    Array<float> z_vals(values.size());
+    aos_to_soa(values.size(), values.data(), x_vals.data(), y_vals.data(), z_vals.data());
     return float3(calculate_median<float>(x_vals),
                   calculate_median<float>(y_vals),
                   calculate_median<float>(z_vals));
@@ -169,8 +164,8 @@ class FieldAverageInput final : public bke::GeometryFieldInput {
   {
   }
 
-  GVArray get_varray_for_context(const bke::GeometryFieldContext &context,
-                                 const IndexMask & /*mask*/) const final
+  fn::FieldInputValues get_values_for_context(const bke::GeometryFieldContext &context,
+                                              const IndexMask & /*mask*/) const final
   {
     const AttributeAccessor attributes = *context.attributes();
     const int64_t domain_size = attributes.domain_size(source_domain_);
@@ -285,14 +280,13 @@ static void node_geo_exec(GeoNodeExecParams params)
 
 static void node_rna(StructRNA *srna)
 {
-  static EnumPropertyItem items[] = {
+  static const EnumPropertyItem items[] = {
       {CD_PROP_FLOAT, "FLOAT", ICON_NODE_SOCKET_FLOAT, "Float", "Floating-point value"},
       {CD_PROP_FLOAT3,
        "FLOAT_VECTOR",
        ICON_NODE_SOCKET_VECTOR,
        "Vector",
        "3D vector with floating-point values"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
   RNA_def_node_enum(srna,

@@ -292,7 +292,7 @@ class SDFShapeOperation : public NodeOperation {
 
   Domain compute_domain() override
   {
-    Result &vector = this->get_input("Vector");
+    const Result &vector = this->get_input("Vector"_ustr);
     if (!vector.is_single_value()) {
       return vector.domain();
     }
@@ -306,7 +306,7 @@ class SDFShapeOperation : public NodeOperation {
       return fallback;
     }
     if (sock->is_available()) {
-      return this->get_input(name).get_single_value_default<float>();
+      return this->get_input(UString(name)).get_single_value_default<float>();
     }
     return sock->default_value_typed<bNodeSocketValueFloat>()->value;
   }
@@ -318,7 +318,7 @@ class SDFShapeOperation : public NodeOperation {
       return fallback;
     }
     if (sock->is_available()) {
-      return this->get_input(name).get_single_value_default<blender::float3>();
+      return this->get_input(UString(name)).get_single_value_default<blender::float3>();
     }
     const float *v = sock->default_value_typed<bNodeSocketValueVector>()->value;
     return blender::float3(v[0], v[1], v[2]);
@@ -350,8 +350,8 @@ class SDFShapeOperation : public NodeOperation {
 
   bool execute_gpu()
   {
-    Result &vector_in = this->get_input("Vector");
-    Result &dist_out = this->get_result("Distance");
+    const Result &vector_in = this->get_input("Vector"_ustr);
+    Result &dist_out = this->get_result("Distance"_ustr);
 
     const SDFShapeParams params = this->read_params();
     const int shape = this->node().custom1;
@@ -430,7 +430,7 @@ class SDFShapeOperation : public NodeOperation {
           reinterpret_cast<const GPUShaderCreateInfo *>(&info));
     });
     if (!shader) {
-      dist_out.release();
+      dist_out.reset();
       return false;
     }
 
@@ -474,8 +474,8 @@ class SDFShapeOperation : public NodeOperation {
       return;
     }
 
-    Result &vector_in = this->get_input("Vector");
-    Result &dist_out = this->get_result("Distance");
+    const Result &vector_in = this->get_input("Vector"_ustr);
+    Result &dist_out = this->get_result("Distance"_ustr);
 
     const SDFShapeParams params = this->read_params();
     const int shape = this->node().custom1;
@@ -513,15 +513,15 @@ class SDFShapeOperation : public NodeOperation {
     if (this->context().use_gpu()) {
       Result dist_gpu = dist_cpu.upload_to_gpu(true);
       dist_out.share_data(dist_gpu);
-      dist_gpu.release();
+      dist_gpu.reset();
     }
     else {
       dist_out.share_data(dist_cpu);
     }
 
-    dist_cpu.release();
+    dist_cpu.reset();
     if (need_download) {
-      vector_cpu_storage.release();
+      vector_cpu_storage.reset();
     }
   }
 };

@@ -129,7 +129,7 @@ class ViewerOperation : public NodeOperation {
          context = context->parent())
     {
       if (context->hash() == active_context->hash()) {
-        this->context().write_viewer(this->get_input("Image"));
+        this->context().write_viewer(this->get_input("Image"_ustr));
         break;
       }
     }
@@ -149,7 +149,7 @@ class ViewerOperation : public NodeOperation {
       return;
     }
 
-    Result &input = this->get_input("Image");
+    const Result &input = this->get_input("Image"_ustr);
     const auto mode = ImagePreviewMode(this->node().custom2);
     const Domain canvas = context.get_compositing_domain();
     Domain preview_domain = canvas;
@@ -180,10 +180,10 @@ class ViewerOperation : public NodeOperation {
         parallel_for(solid_size, [&](const int2 p) { solid.store_pixel(p, col); });
         preview = compute_preview(context, solid);
       }
-      solid.release();
+      solid.reset();
     }
     else if (input.is_allocated()) {
-      Result *result_to_preview = &input;
+      const Result *result_to_preview = &input;
       SimpleOperation *realize_op = nullptr;
       Result realize_input = context.create_result(input.type(), input.precision());
 
@@ -209,7 +209,7 @@ class ViewerOperation : public NodeOperation {
             result_to_preview = &realize_op->get_result();
           }
           else {
-            realize_input.release();
+            realize_input.reset();
           }
         }
       }
@@ -229,7 +229,7 @@ class ViewerOperation : public NodeOperation {
             result_to_preview = &realize_op->get_result();
           }
           else {
-            realize_input.release();
+            realize_input.reset();
           }
         }
       }
@@ -239,13 +239,13 @@ class ViewerOperation : public NodeOperation {
         if (uploaded.gpu_texture() != nullptr) {
           preview = compute_preview(context, uploaded);
         }
-        uploaded.release();
+        uploaded.reset();
       }
       else {
         preview = compute_preview(context, *result_to_preview);
       }
       if (realize_op) {
-        realize_op->get_result().release();
+        realize_op->get_result().reset();
         delete realize_op;
       }
     }

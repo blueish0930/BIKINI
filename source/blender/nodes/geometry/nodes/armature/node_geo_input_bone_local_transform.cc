@@ -18,8 +18,8 @@ class BoneLocalTransformFieldInput final : public bke::ArmatureFieldInput {
   {
   }
 
-  GVArray get_varray_for_context(const bke::ArmatureGeometry &armature,
-                                 const IndexMask & /*mask*/) const final
+  fn::FieldInputValues get_values_for_context(const bke::ArmatureGeometry &armature,
+                                              const IndexMask & /*mask*/) const final
   {
     const int n = armature.bones_num();
     Array<float4x4> locals(n);

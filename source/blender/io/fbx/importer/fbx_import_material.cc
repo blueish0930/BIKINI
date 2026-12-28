@@ -7,6 +7,7 @@
  */
 
 #include "BKE_image.hh"
+#include "BKE_image_pack.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_material.hh"
 #include "BKE_node.hh"
@@ -256,7 +257,7 @@ static Image *load_texture_image(Main *bmain, const std::string &file_dir, const
     BKE_image_free_buffers(image); /* Free cached placeholder images. */
     char *data_dup = MEM_new_array_uninitialized<char>(tex.content.size, __func__);
     memcpy(data_dup, tex.content.data, tex.content.size);
-    BKE_image_packfiles_from_mem(nullptr, image, data_dup, tex.content.size);
+    BKE_image_pack_from_memory(nullptr, image, data_dup, tex.content.size);
 
     /* Make sure the image is not marked as "generated". */
     image->source = IMA_SRC_FILE;
@@ -342,6 +343,7 @@ static void add_image_texture(Main *bmain,
   image_node->id = &image->id;
   bke::node_tex_image_sync_socket_from_id(*image_node);
   NodeTexImage *tex_image = static_cast<NodeTexImage *>(image_node->storage);
+  BKE_image_signal(bmain, image, &tex_image->iuser, IMA_SIGNAL_USER_NEW_IMAGE);
 
   /* Wrap mode. */
   tex_image->extension = SHD_IMAGE_EXTENSION_REPEAT;

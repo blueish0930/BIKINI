@@ -10,6 +10,7 @@
 #include <string>
 
 #include "BLI_hash.hh"
+#include "BLI_implicit_sharing_ptr.hh"
 #include "BLI_listbase.hh"
 #include "BLI_math_matrix.hh"
 #include "BLI_math_vector_types.hh"
@@ -25,8 +26,8 @@
 #include "BKE_compositor.hh"
 #include "BKE_compute_context_cache.hh"
 #include "BKE_cryptomatte.hh"
-#include "BKE_global.hh"
 #include "BKE_image.hh"
+#include "BKE_image_metadata.hh"
 #include "BKE_node.hh"
 #include "BKE_node_runtime.hh"
 #include "BKE_scene.hh"
@@ -44,11 +45,13 @@
 #include "COM_context.hh"
 #include "COM_conversion_operation.hh"
 #include "COM_domain.hh"
+#include "COM_meta_data.hh"
 #include "COM_node_group_operation.hh"
 #include "COM_realize_on_domain_operation.hh"
 #include "COM_render_context.hh"
 #include "COM_result.hh"
 #include "COM_scene_compositor_effects_operation.hh"
+#include "COM_utilities_gpu.hh"
 
 #include "NOD_dependencies.hh"
 #include "NOD_eval_log.hh"
@@ -234,20 +237,11 @@ class Context : public compositor::Context {
         image_buffer->assign_float_data(output_buffer);
       }
       else {
-        if (result.sharing_info()) {
-          image_buffer->float_buffer = ImBufFloatBuffer{
-              .data = static_cast<const float *>(result.cpu_data().data()),
-              .sharing_info = result.sharing_info(),
-              .colorspace = nullptr};
-        }
-        else {
-          float *data = MEM_new_array_uninitialized<float>(
-              4 * size_t(render_result->rectx) * size_t(render_result->recty), __func__);
-          image_buffer->assign_float_data(data);
-          std::memcpy(image_buffer->float_data_for_write(),
-                      result.cpu_data().data(),
-                      render_result->rectx * render_result->recty * 4 * sizeof(float));
-        }
+        image_buffer->float_buffer = ImBufFloatBuffer{
+            .data = static_cast<const float *>(result.cpu_data().data()),
+            .sharing_info = result.sharing_info(),
+            .colorspace = nullptr,
+        };
       }
 
       /* Compositor output is scene linear, previous pixels were replaced. */
@@ -275,13 +269,9 @@ class Context : public compositor::Context {
       return;
     }
 
-    Result realize_input = this->create_result(result.type(), result.precision());
-    realize_input.share_data(result);
-    realization_operation->map_input_to_result(&realize_input);
+    realization_operation->map_input_to_result(&result);
     realization_operation->evaluate();
-    Result &realized_result = realization_operation->get_result();
-    this->write_output_image(realized_result);
-    realized_result.release();
+    this->write_output_image(realization_operation->get_result());
     delete realization_operation;
   }
 
@@ -328,7 +318,10 @@ class Context : public compositor::Context {
 
   void write_viewer_image(const compositor::Result &viewer_result)
   {
-    Image *image = BKE_image_ensure_viewer(G.main, IMA_TYPE_COMPOSITE, "Viewer Node");
+    Image *image = input_data_.viewer_image;
+    if (image == nullptr) {
+      return;
+    }
 
     ImageUser image_user = {};
     const int view_identifier = BKE_scene_multiview_view_id_get(&input_data_.render_data,
@@ -395,7 +388,7 @@ class Context : public compositor::Context {
         if (gpu_result.is_stored_on_gpu() && gpu_result.gpu_texture() != nullptr) {
           GPU_texture_copy(image_buffer->gpu.texture, gpu_result);
         }
-        gpu_result.release();
+        gpu_result.reset();
       }
       image_buffer->userflags |= IB_HOST_BUFFER_INVALID;
     }
@@ -404,18 +397,13 @@ class Context : public compositor::Context {
         IMB_alloc_float_pixels(image_buffer, 4, false);
         IMB_rectfill(image_buffer, viewer_result.get_single_value<compositor::Color>());
       }
-      else if (viewer_result.sharing_info()) {
+      else {
         image_buffer->channels = 4;
         image_buffer->float_buffer = ImBufFloatBuffer{
             .data = static_cast<const float *>(viewer_result.cpu_data().data()),
             .sharing_info = viewer_result.sharing_info(),
-            .colorspace = nullptr};
-      }
-      else if (viewer_result.cpu_data().data() != image_buffer->float_data()) {
-        IMB_alloc_float_pixels(image_buffer, 4, false);
-        std::memcpy(image_buffer->float_data_for_write(),
-                    viewer_result.cpu_data().data(),
-                    size.x * size.y * 4 * sizeof(float));
+            .colorspace = nullptr,
+        };
       }
     }
 
@@ -430,7 +418,7 @@ class Context : public compositor::Context {
       image_buffer->flags &= ~ImBufFlags::HasDisplayWindow;
     }
 
-    if (viewer_result.meta_data.is_non_color_data) {
+    if (viewer_result.meta_data().is_non_color_data) {
       image->flag &= ~IMA_VIEW_AS_RENDER;
       image_buffer->float_buffer.colorspace = IMB_colormanagement_space_get_named(
           IMB_colormanagement_role_colorspace_name_get(COLOR_ROLE_DATA));
@@ -474,7 +462,7 @@ class Context : public compositor::Context {
     viewer_was_written_ = true;
   }
 
-  void write_viewer(compositor::Result &viewer_result) override
+  void write_viewer(const compositor::Result &viewer_result) override
   {
     using namespace compositor;
 
@@ -489,14 +477,10 @@ class Context : public compositor::Context {
       return;
     }
 
-    Result realize_input = this->create_result(ResultType::Color, viewer_result.precision());
-    realize_input.share_data(viewer_result);
-    realization_operation->map_input_to_result(&realize_input);
+    realization_operation->map_input_to_result(&viewer_result);
     realization_operation->evaluate();
 
-    Result &realized_viewer_result = realization_operation->get_result();
-    this->write_viewer_image(realized_viewer_result);
-    realized_viewer_result.release();
+    this->write_viewer_image(realization_operation->get_result());
     delete realization_operation;
   }
 
@@ -581,6 +565,10 @@ class Context : public compositor::Context {
       return this->get_invalid_pass();
     }
 
+    /* Compute before acquiring the result lock, since this acquires it too. Recursive read locks
+     * can deadlock if a writer is waiting. */
+    const compositor::Domain compositing_domain = this->get_compositing_domain();
+
     BLI_SCOPED_DEFER([&]() { RE_ReleaseResult(render); });
 
     RenderResult *render_result = RE_AcquireResultRead(render);
@@ -611,7 +599,9 @@ class Context : public compositor::Context {
           GPUTextureCreateFlags::HighBitDepth | GPUTextureCreateFlags::Premultiplied);
       render->result_has_gpu_texture_caches = true;
       pass_data.set_precision(compositor::Result::precision(GPU_texture_format(pass_texture)));
-      pass_data.share_data(pass_texture);
+      const auto *texture_reference = new ImplicitSharedValue<compositor::GPUTextureReference>(
+          pass_texture);
+      pass_data.share_data(pass_texture, ImplicitSharingPtr<>(texture_reference));
       cached_gpu_passes_.append(pass_texture);
     }
     else {
@@ -629,14 +619,11 @@ class Context : public compositor::Context {
       conversion_operation.map_input_to_result(&pass_data);
       conversion_operation.evaluate();
       pass.share_data(conversion_operation.get_result());
-      conversion_operation.get_result().release();
     }
     else {
       pass.share_data(pass_data);
-      pass_data.release();
     }
 
-    const compositor::Domain compositing_domain = this->get_compositing_domain();
     pass.domain().pixel_size = compositing_domain.pixel_size;
     pass.domain().transformation = compositing_domain.transformation;
 
@@ -648,11 +635,11 @@ class Context : public compositor::Context {
 
     struct StampCallbackData {
       std::string cryptomatte_layer_name;
-      compositor::MetaData *meta_data;
+      compositor::Result *pass;
     };
 
     /* Go over the stamp data and add any Cryptomatte related meta data. */
-    StampCallbackData callback_data = {cryptomatte_layer_name, &pass.meta_data};
+    StampCallbackData callback_data = {cryptomatte_layer_name, &pass};
     BKE_stamp_info_callback(
         &callback_data,
         render_result->stamp_data,
@@ -662,24 +649,24 @@ class Context : public compositor::Context {
           const std::string manifest_key = bke::cryptomatte::BKE_cryptomatte_meta_data_key(
               data->cryptomatte_layer_name, "manifest");
           if (key == manifest_key) {
-            data->meta_data->cryptomatte.manifest = value.data();
+            data->pass->meta_data_for_write().cryptomatte.manifest = value.data();
           }
 
           const std::string hash_key = bke::cryptomatte::BKE_cryptomatte_meta_data_key(
               data->cryptomatte_layer_name, "hash");
           if (key == hash_key) {
-            data->meta_data->cryptomatte.hash = value.data();
+            data->pass->meta_data_for_write().cryptomatte.hash = value.data();
           }
 
           const std::string conversion_key = bke::cryptomatte::BKE_cryptomatte_meta_data_key(
               data->cryptomatte_layer_name, "conversion");
           if (key == conversion_key) {
-            data->meta_data->cryptomatte.conversion = value.data();
+            data->pass->meta_data_for_write().cryptomatte.conversion = value.data();
           }
         },
         false);
 
-    if (pass.meta_data.is_cryptomatte_layer()) {
+    if (pass.meta_data().is_cryptomatte_layer()) {
       pass.domain().realization_options.interpolation = compositor::Interpolation::Nearest;
     }
 
@@ -738,6 +725,11 @@ class Context : public compositor::Context {
    * true. */
   bool write_frame_cache()
   {
+    Image *image = input_data_.viewer_image;
+    if (image == nullptr) {
+      return false;
+    }
+
     const Scene *original_scene = DEG_get_original(&this->get_scene());
     const int view_identifier = BKE_scene_multiview_view_id_get(&input_data_.render_data,
                                                                 input_data_.view_name.c_str());
@@ -750,9 +742,7 @@ class Context : public compositor::Context {
       return false;
     }
 
-    Image *image = BKE_image_ensure_viewer(G.main, IMA_TYPE_COMPOSITE, "Viewer Node");
-
-    ImageUser image_user = {nullptr};
+    ImageUser image_user = {};
     image_user.view = view_identifier;
 
     if (BKE_scene_multiview_is_render_view_first(&input_data_.render_data,
@@ -836,10 +826,10 @@ class Context : public compositor::Context {
        * viewer was written, we free the stale viewer image data. This can happen for instance if
        * the active viewer node is inside a repeat zone whose iterations is zero and thus didn't
        * run. */
-      if (this->viewer_compute_context() && needs_viewer_output && !viewer_was_written_ &&
+      Image *image = input_data_.viewer_image;
+      if (image && this->viewer_compute_context() && needs_viewer_output && !viewer_was_written_ &&
           !this->is_canceled())
       {
-        Image *image = BKE_image_ensure_viewer(G.main, IMA_TYPE_COMPOSITE, "Viewer Node");
         BLI_thread_lock(LOCK_DRAW_IMAGE);
         BKE_image_free_buffers_ex(image, true);
         BLI_thread_unlock(LOCK_DRAW_IMAGE);
@@ -847,7 +837,6 @@ class Context : public compositor::Context {
     });
 
     if (!operation.has_output()) {
-      operation.free_results();
       return;
     }
 
@@ -862,8 +851,6 @@ class Context : public compositor::Context {
     if (this->render_context()) {
       this->write_output(output_result);
     }
-
-    output_result.release();
   }
 };
 

@@ -65,7 +65,7 @@ class PyroBuoyancyOperation : public NodeOperation {
  public:
   PyroBuoyancyOperation(Context &context, const bNode &node) : NodeOperation(context, node)
   {
-    InputDescriptor &desc = this->get_input_descriptor("Volume");
+    InputDescriptor &desc = this->get_input_descriptor("Volume"_ustr);
     desc.skip_type_conversion = true;
     desc.expects_single_value = true;
     desc.realization_mode = InputRealizationMode::None;
@@ -73,21 +73,21 @@ class PyroBuoyancyOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &out_res = this->get_result("Volume");
-    if (!out_res.should_compute()) {
+    Result &out_res = this->get_result("Volume"_ustr);
+    if (!this->is_result_needed("Volume"_ustr)) {
       return;
     }
 
-    pyro3d::PyroVolumeDataPtr in_vol = pyro3d::extract_volume(this->get_input("Volume"));
+    pyro3d::PyroVolumeDataPtr in_vol = pyro3d::extract_volume(this->get_input("Volume"_ustr));
     if (!in_vol) {
       in_vol = pyro3d::create_volume(int3(96, 96, 96));
     }
 
-    const float buoyancy = this->get_input("Buoyancy").get_single_value_default<float>();
-    const float gravity = this->get_input("Gravity").get_single_value_default<float>();
-    const float ambient_t = this->get_input("Ambient Temp").get_single_value_default<float>();
-    const float3 dir = this->get_input("Direction").get_single_value_default<float3>();
-    const float dt = math::max(this->get_input("Time Step").get_single_value_default<float>(),
+    const float buoyancy = this->get_input("Buoyancy"_ustr).get_single_value_default<float>();
+    const float gravity = this->get_input("Gravity"_ustr).get_single_value_default<float>();
+    const float ambient_t = this->get_input("Ambient Temp"_ustr).get_single_value_default<float>();
+    const float3 dir = this->get_input("Direction"_ustr).get_single_value_default<float3>();
+    const float dt = math::max(this->get_input("Time Step"_ustr).get_single_value_default<float>(),
                                0.0f);
 
     pyro3d::PyroVolumeDataPtr out_vol = pyro3d::buoyancy_3d(

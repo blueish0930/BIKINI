@@ -2,7 +2,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-#include "gpu_shader_codegen_lib.glsl"
+#include "gpu_shader_codegen_lib.bsl.hh"
 #include "gpu_shader_material_interface.bsl.hh"
 
 /* Parallax Occlusion Mapping.

@@ -569,8 +569,8 @@ bool emit_cached_feedback_socket(NodeOperation &op,
   if (!op.has_result(socket_id)) {
     return false;
   }
-  Result &out_result = op.get_result(socket_id);
-  if (!out_result.should_compute()) {
+  Result &out_result = op.get_result(UString(socket_id));
+  if (!op.is_result_needed(UString(socket_id))) {
     return true;
   }
   if (const SimZoneCache *cache = lookup_cache_ptr(session_uid, output_node_id)) {
@@ -616,7 +616,7 @@ uint node_tree_session_uid(const bNode &node)
   return compositor::image_process_cook_tree_session_uid();
 }
 
-bool capture_result(Context &context, Result &input, SimFieldPayload &payload)
+bool capture_result(Context &context, const Result &input, SimFieldPayload &payload)
 {
   if (!type_is_cacheable(input.type())) {
     return false;
@@ -688,7 +688,7 @@ bool capture_result(Context &context, Result &input, SimFieldPayload &payload)
     }
     if (!src_tex) {
       if (owns_uploaded) {
-        uploaded.release();
+        uploaded.reset();
       }
       return false;
     }
@@ -702,7 +702,7 @@ bool capture_result(Context &context, Result &input, SimFieldPayload &payload)
           "gte_sim_zone_field", sz.x, sz.y, 1, fmt, GPU_TEXTURE_USAGE_GENERAL, nullptr);
       if (!payload.gpu_tex) {
         if (owns_uploaded) {
-          uploaded.release();
+          uploaded.reset();
         }
         return false;
       }
@@ -719,7 +719,7 @@ bool capture_result(Context &context, Result &input, SimFieldPayload &payload)
     GPU_memory_barrier(GPUBarrier(GPU_BARRIER_TEXTURE_UPDATE | GPU_BARRIER_TEXTURE_FETCH));
 
     if (owns_uploaded) {
-      uploaded.release();
+      uploaded.reset();
     }
     return true;
   }
@@ -874,8 +874,8 @@ bool begin_input_frame(NodeOperation &op,
   }
 
   if (op.has_result("Delta Time")) {
-    Result &dt_out = op.get_result("Delta Time");
-    if (dt_out.should_compute()) {
+    Result &dt_out = op.get_result("Delta Time"_ustr);
+    if (op.is_result_needed("Delta Time"_ustr)) {
       const float fps = scene_fps(op.context().get_scene());
       /* A timeline jump is a single preview step, never a large solver time step. */
       const float dt = 1.0f / fps;
@@ -897,8 +897,8 @@ void emit_stateful_input_socket(NodeOperation &op,
   if (!op.has_result(socket_id)) {
     return;
   }
-  Result &out_result = op.get_result(socket_id);
-  if (!out_result.should_compute()) {
+  Result &out_result = op.get_result(UString(socket_id));
+  if (!op.is_result_needed(UString(socket_id))) {
     return;
   }
 
@@ -924,7 +924,7 @@ void emit_stateful_input_socket(NodeOperation &op,
     }
 
     if (!loaded && op.has_input(socket_id)) {
-      Result &in_result = op.get_input(socket_id);
+      const Result &in_result = op.get_input(UString(socket_id));
       if ((in_result.is_allocated() || in_result.is_single_value()) &&
           in_result.type() == out_result.type())
       {
@@ -942,7 +942,7 @@ void emit_stateful_input_socket(NodeOperation &op,
     }
   }
   else if (op.has_input(socket_id)) {
-    Result &in_result = op.get_input(socket_id);
+    const Result &in_result = op.get_input(UString(socket_id));
     if ((in_result.is_allocated() || in_result.is_single_value()) &&
         in_result.type() == out_result.type())
     {
@@ -959,12 +959,12 @@ void emit_external_input_socket(NodeOperation &op, const char *socket_id)
   if (!op.has_result(socket_id)) {
     return;
   }
-  Result &out_result = op.get_result(socket_id);
-  if (!out_result.should_compute()) {
+  Result &out_result = op.get_result(UString(socket_id));
+  if (!op.is_result_needed(UString(socket_id))) {
     return;
   }
   if (op.has_input(socket_id)) {
-    Result &in_result = op.get_input(socket_id);
+    const Result &in_result = op.get_input(UString(socket_id));
     if ((in_result.is_allocated() || in_result.is_single_value()) &&
         in_result.type() == out_result.type())
     {
@@ -980,7 +980,7 @@ void store_feedback_field(Context &context,
                           const int32_t output_node_id,
                           const int frame,
                           const char *socket_id,
-                          Result &value)
+                          const Result &value)
 {
   if (output_node_id == 0) {
     return;
@@ -1636,10 +1636,6 @@ bool project_velocity_multigrid_gpu(Context &context,
   Result up_obs(context, ResultType::Float, context.get_precision());
   Result up_ovel(context, ResultType::Float2, context.get_precision());
   Result up_ediv(context, ResultType::Float, context.get_precision());
-  up_vel.set_reference_count(1);
-  up_obs.set_reference_count(1);
-  up_ovel.set_reference_count(1);
-  up_ediv.set_reference_count(1);
 
   auto ensure_gpu_or_null = [&](const Result *src, Result &tmp) -> const Result * {
     if (src == nullptr || !src->is_allocated()) {
@@ -1678,8 +1674,6 @@ bool project_velocity_multigrid_gpu(Context &context,
 
   Result vel_a = context.create_result(ResultType::Float2);
   Result vel_b = context.create_result(ResultType::Float2);
-  vel_a.set_reference_count(1);
-  vel_b.set_reference_count(1);
   vel_a.allocate_texture(domain, true);
   if (outer_iters > 1) {
     vel_b.allocate_texture(domain, true);
@@ -1830,22 +1824,22 @@ bool project_velocity_multigrid_gpu(Context &context,
     }
   }
 
-  vel_a.release();
+  vel_a.reset();
   if (vel_b.is_allocated()) {
-    vel_b.release();
+    vel_b.reset();
   }
   UNUSED_VARS(p_total_a, p_total_b);
   if (up_vel.is_allocated()) {
-    up_vel.release();
+    up_vel.reset();
   }
   if (up_obs.is_allocated()) {
-    up_obs.release();
+    up_obs.reset();
   }
   if (up_ovel.is_allocated()) {
-    up_ovel.release();
+    up_ovel.reset();
   }
   if (up_ediv.is_allocated()) {
-    up_ediv.release();
+    up_ediv.reset();
   }
   return true;
 }
@@ -1929,7 +1923,6 @@ bool advect_field_gpu(Context &context,
   }
 
   Result tmp_rgba = context.create_result(ResultType::Color);
-  tmp_rgba.set_reference_count(1);
   if (is_color) {
     out_field.allocate_texture(domain, true);
   }
@@ -1941,8 +1934,6 @@ bool advect_field_gpu(Context &context,
   if (mc_sh != nullptr) {
     Result phi_hat = context.create_result(ResultType::Color);
     Result phi_hat_back = context.create_result(ResultType::Color);
-    phi_hat.set_reference_count(1);
-    phi_hat_back.set_reference_count(1);
     phi_hat.allocate_texture(domain, true);
     phi_hat_back.allocate_texture(domain, true);
 
@@ -1971,8 +1962,8 @@ bool advect_field_gpu(Context &context,
     GPU_shader_unbind();
     mg_barrier();
 
-    phi_hat.release();
-    phi_hat_back.release();
+    phi_hat.reset();
+    phi_hat_back.reset();
   }
   else {
     dispatch_advect_sl(
@@ -1990,7 +1981,7 @@ bool advect_field_gpu(Context &context,
     tmp_rgba.unbind_as_texture();
     GPU_shader_unbind();
     mg_barrier();
-    tmp_rgba.release();
+    tmp_rgba.reset();
   }
   else if (is_float2) {
     out_field.allocate_texture(domain, true);
@@ -2003,7 +1994,7 @@ bool advect_field_gpu(Context &context,
     tmp_rgba.unbind_as_texture();
     GPU_shader_unbind();
     mg_barrier();
-    tmp_rgba.release();
+    tmp_rgba.reset();
   }
 
   return true;
@@ -2032,7 +2023,6 @@ bool apply_vorticity_confinement_gpu(Context &context,
   }
 
   Result curl_res = context.create_result(ResultType::Float);
-  curl_res.set_reference_count(1);
   curl_res.allocate_texture(domain, true);
 
   /* Pass 1: Compute scalar 2D vorticity omega = 0.5 * (dv_y/dx - dv_x/dy). */
@@ -2048,7 +2038,6 @@ bool apply_vorticity_confinement_gpu(Context &context,
   /* Optional Pass 1b: Zero curl inside solid obstacles so circular mask staircases never inject
    * high-frequency rim speckles into Kármán wakes. */
   Result masked_curl = context.create_result(ResultType::Float);
-  masked_curl.set_reference_count(1);
   Result *curl_for_vort = &curl_res;
   const bool has_obs = (obs_mask != nullptr) &&
                        (!obs_mask->is_single_value() ||
@@ -2091,9 +2080,9 @@ bool apply_vorticity_confinement_gpu(Context &context,
   GPU_shader_unbind();
   mg_barrier();
 
-  curl_res.release();
+  curl_res.reset();
   if (masked_curl.is_allocated()) {
-    masked_curl.release();
+    masked_curl.reset();
   }
   return true;
 }
@@ -2761,8 +2750,6 @@ static bool mac_advect_face_gpu_pass(Context &context,
   if (use_maccormack && mc_sh != nullptr) {
     Result phi_hat = context.create_result(ResultType::Float);
     Result phi_hat_back = context.create_result(ResultType::Float);
-    phi_hat.set_reference_count(1);
-    phi_hat_back.set_reference_count(1);
     phi_hat.allocate_texture(Domain(face_size), true);
     phi_hat_back.allocate_texture(Domain(face_size), true);
 
@@ -2796,8 +2783,8 @@ static bool mac_advect_face_gpu_pass(Context &context,
     GPU_shader_unbind();
     mg_barrier();
 
-    phi_hat.release();
-    phi_hat_back.release();
+    phi_hat.reset();
+    phi_hat_back.reset();
   }
   else {
     run_sl(src_face, out_face, dt, damping);
@@ -3280,7 +3267,7 @@ bool project_velocity_mac_gpu(Context &context,
   if (out_p != nullptr && GPU_shader_create_info_get("compositor_sim_resample_float") != nullptr) {
     if (gpu::Shader *copy_sh = context.get_shader("compositor_sim_resample_float")) {
       if (out_p->is_allocated()) {
-        out_p->release();
+        out_p->reset();
       }
       out_p->allocate_texture(domain, true);
       GPU_shader_bind(copy_sh);
@@ -3340,8 +3327,6 @@ bool apply_viscosity_mac_gpu(Context &context,
   auto diffuse_axis = [&](const int axis, const Result &orig_face, Result &dst_face, const int2 sz) {
     Result ping = context.create_result(ResultType::Float);
     Result pong = context.create_result(ResultType::Float);
-    ping.set_reference_count(1);
-    pong.set_reference_count(1);
     ping.allocate_texture(Domain(sz), true);
     pong.allocate_texture(Domain(sz), true);
 
@@ -3374,8 +3359,8 @@ bool apply_viscosity_mac_gpu(Context &context,
       cur = &target;
       next = (cur == &ping) ? &pong : &ping;
     }
-    ping.release();
-    pong.release();
+    ping.reset();
+    pong.reset();
   };
 
   diffuse_axis(0, in_u, out_u, u_sz);
@@ -3463,7 +3448,6 @@ bool advect_field_mac_gpu(Context &context,
   }
 
   Result tmp_rgba = context.create_result(ResultType::Color);
-  tmp_rgba.set_reference_count(1);
   if (is_color) {
     out_field.allocate_texture(domain, true);
   }
@@ -3497,8 +3481,6 @@ bool advect_field_mac_gpu(Context &context,
   if (mc_sh != nullptr) {
     Result phi_hat = context.create_result(ResultType::Color);
     Result phi_hat_back = context.create_result(ResultType::Color);
-    phi_hat.set_reference_count(1);
-    phi_hat_back.set_reference_count(1);
     phi_hat.allocate_texture(domain, true);
     phi_hat_back.allocate_texture(domain, true);
 
@@ -3529,8 +3511,8 @@ bool advect_field_mac_gpu(Context &context,
     GPU_shader_unbind();
     mg_barrier();
 
-    phi_hat.release();
-    phi_hat_back.release();
+    phi_hat.reset();
+    phi_hat_back.reset();
   }
   else {
     run_sl(in_field, rgba_dst, dt, diss);
@@ -3547,7 +3529,7 @@ bool advect_field_mac_gpu(Context &context,
     tmp_rgba.unbind_as_texture();
     GPU_shader_unbind();
     mg_barrier();
-    tmp_rgba.release();
+    tmp_rgba.reset();
   }
   else if (is_float2) {
     out_field.allocate_texture(domain, true);
@@ -3560,7 +3542,7 @@ bool advect_field_mac_gpu(Context &context,
     tmp_rgba.unbind_as_texture();
     GPU_shader_unbind();
     mg_barrier();
-    tmp_rgba.release();
+    tmp_rgba.reset();
   }
 
   return true;
@@ -3720,7 +3702,6 @@ bool apply_vorticity_mac_gpu(Context &context,
                               nullptr;
 
   Result curl_res = context.create_result(ResultType::Float);
-  curl_res.set_reference_count(1);
   curl_res.allocate_texture(domain, true);
 
   GPU_shader_bind(curl_sh);
@@ -3765,7 +3746,7 @@ bool apply_vorticity_mac_gpu(Context &context,
   apply_axis(0, in_u, out_u, u_sz);
   apply_axis(1, in_v, out_v, v_sz);
 
-  curl_res.release();
+  curl_res.reset();
   return true;
 }
 
@@ -3803,7 +3784,6 @@ bool resample_field_gpu(Context &context,
     return false;
   }
   Result uploaded(context, in_field.type(), in_field.precision());
-  uploaded.set_reference_count(1);
   const Result *src_ptr = &in_field;
   if (!in_field.is_stored_on_gpu()) {
     if (in_field.cpu_data().data() == nullptr) {
@@ -3817,7 +3797,7 @@ bool resample_field_gpu(Context &context,
   }
   BLI_SCOPED_DEFER([&]() {
     if (uploaded.is_allocated()) {
-      uploaded.release();
+      uploaded.reset();
     }
   });
   if (src_ptr->domain().data_size == dst_domain.data_size && math::abs(scale - 1.0f) < 1e-6f) {
@@ -4191,7 +4171,7 @@ void project_velocity_mac_cpu(Context &context,
 
   if (out_p != nullptr) {
     if (out_p->is_allocated()) {
-      out_p->release();
+      out_p->reset();
     }
     out_p->allocate_texture(domain, false, ResultStorageType::CPUImage);
     parallel_for(domain.data_size, [&](const int2 t) { out_p->store_pixel(t, p0[idx(t.x, t.y)]); });
@@ -4848,7 +4828,7 @@ std::optional<Result> lookup_bundle_item(Context &ctx,
   }
   Result r = BundleItem::get_result(ctx, *item);
   if (!r.is_allocated()) {
-    r.release();
+    r.reset();
     return std::nullopt;
   }
   return r;
@@ -5053,24 +5033,24 @@ AdjacencyMaps extract_adjacency_maps(Context &context,
         loaded->is_single_value())
     {
       if (loaded) {
-        loaded->release();
+        loaded->reset();
       }
       return false;
     }
     if (upload_for_gpu && context.use_gpu() && !loaded->is_stored_on_gpu()) {
       Result up = loaded->upload_to_gpu(false);
       dst.share_data(up);
-      up.release();
+      up.reset();
     }
     else if (!upload_for_gpu && loaded->is_stored_on_gpu()) {
       Result dl = loaded->download_to_cpu();
       dst.share_data(dl);
-      dl.release();
+      dl.reset();
     }
     else {
       dst.share_data(*loaded);
     }
-    loaded->release();
+    loaded->reset();
     return dst.is_allocated() && dst.domain().data_size.x >= 1 && dst.domain().data_size.y >= 1;
   };
 
@@ -5166,7 +5146,6 @@ bool adj_advect_field_gpu(Context &context,
   }
 
   Result tmp_rgba = context.create_result(ResultType::Color);
-  tmp_rgba.set_reference_count(1);
   if (is_color) {
     out_field.allocate_texture(domain, false);
   }
@@ -5203,8 +5182,6 @@ bool adj_advect_field_gpu(Context &context,
   if (mc_sh != nullptr) {
     Result phi_hat = context.create_result(ResultType::Color);
     Result phi_hat_back = context.create_result(ResultType::Color);
-    phi_hat.set_reference_count(1);
-    phi_hat_back.set_reference_count(1);
     phi_hat.allocate_texture(domain, false);
     phi_hat_back.allocate_texture(domain, false);
 
@@ -5238,8 +5215,8 @@ bool adj_advect_field_gpu(Context &context,
     GPU_shader_unbind();
     mg_barrier();
 
-    phi_hat.release();
-    phi_hat_back.release();
+    phi_hat.reset();
+    phi_hat_back.reset();
   }
   else {
     run_sl(in_field, rgba_dst, dt, diss);
@@ -5261,7 +5238,7 @@ bool adj_advect_field_gpu(Context &context,
     tmp_rgba.unbind_as_texture();
     GPU_shader_unbind();
     mg_barrier();
-    tmp_rgba.release();
+    tmp_rgba.reset();
   }
 
   return true;
@@ -5294,11 +5271,9 @@ bool adj_project_velocity_gpu(Context &context,
   }
 
   Result zero_f = context.create_result(ResultType::Float);
-  zero_f.set_reference_count(1);
   zero_f.allocate_single_value();
   zero_f.set_single_value(0.0f);
   Result zero_v = context.create_result(ResultType::Float2);
-  zero_v.set_reference_count(1);
   zero_v.allocate_single_value();
   zero_v.set_single_value(float2(0.0f));
 
@@ -5318,9 +5293,6 @@ bool adj_project_velocity_gpu(Context &context,
   Result rhs = context.create_result(ResultType::Float);
   Result p_a = context.create_result(ResultType::Float);
   Result p_b = context.create_result(ResultType::Float);
-  rhs.set_reference_count(1);
-  p_a.set_reference_count(1);
-  p_b.set_reference_count(1);
   rhs.allocate_texture(domain, false);
   p_a.allocate_texture(domain, false);
   p_b.allocate_texture(domain, false);
@@ -5405,11 +5377,11 @@ bool adj_project_velocity_gpu(Context &context,
   GPU_shader_unbind();
   mg_barrier();
 
-  rhs.release();
-  p_a.release();
-  p_b.release();
-  zero_f.release();
-  zero_v.release();
+  rhs.reset();
+  p_a.reset();
+  p_b.reset();
+  zero_f.reset();
+  zero_v.reset();
   return true;
 }
 
@@ -5437,7 +5409,6 @@ bool adj_apply_vorticity_gpu(Context &context,
   }
 
   Result zero_f = context.create_result(ResultType::Float);
-  zero_f.set_reference_count(1);
   zero_f.allocate_single_value();
   zero_f.set_single_value(0.0f);
   const Result &obs_src = (obs_mask && (obs_mask->is_allocated() || obs_mask->is_single_value())) ?
@@ -5445,7 +5416,6 @@ bool adj_apply_vorticity_gpu(Context &context,
                               zero_f;
 
   Result curl_res = context.create_result(ResultType::Float);
-  curl_res.set_reference_count(1);
   curl_res.allocate_texture(domain, true);
 
   GPU_shader_bind(curl_sh);
@@ -5489,8 +5459,8 @@ bool adj_apply_vorticity_gpu(Context &context,
   GPU_shader_unbind();
   mg_barrier();
 
-  curl_res.release();
-  zero_f.release();
+  curl_res.reset();
+  zero_f.reset();
   return true;
 }
 
@@ -5520,11 +5490,9 @@ bool adj_apply_viscosity_gpu(Context &context,
   }
 
   Result zero_f = context.create_result(ResultType::Float);
-  zero_f.set_reference_count(1);
   zero_f.allocate_single_value();
   zero_f.set_single_value(0.0f);
   Result zero_v = context.create_result(ResultType::Float2);
-  zero_v.set_reference_count(1);
   zero_v.allocate_single_value();
   zero_v.set_single_value(float2(0.0f));
   const Result &obs_src = (obs_mask && (obs_mask->is_allocated() || obs_mask->is_single_value())) ?
@@ -5537,8 +5505,6 @@ bool adj_apply_viscosity_gpu(Context &context,
   const int jacobi_iters = 10;
   Result ping = context.create_result(ResultType::Float2);
   Result pong = context.create_result(ResultType::Float2);
-  ping.set_reference_count(1);
-  pong.set_reference_count(1);
   ping.allocate_texture(domain, false);
   pong.allocate_texture(domain, false);
 
@@ -5576,10 +5542,10 @@ bool adj_apply_viscosity_gpu(Context &context,
     next = (cur == &ping) ? &pong : &ping;
   }
 
-  ping.release();
-  pong.release();
-  zero_f.release();
-  zero_v.release();
+  ping.reset();
+  pong.reset();
+  zero_f.reset();
+  zero_v.reset();
   return true;
 }
 
@@ -5639,7 +5605,6 @@ bool adj_extrapolate_field_gpu(Context &context,
   }
 
   Result tmp_rgba = context.create_result(ResultType::Color);
-  tmp_rgba.set_reference_count(1);
   if (is_color) {
     out_field.allocate_texture(domain, false);
   }
@@ -5682,7 +5647,7 @@ bool adj_extrapolate_field_gpu(Context &context,
     tmp_rgba.unbind_as_texture();
     GPU_shader_unbind();
     mg_barrier();
-    tmp_rgba.release();
+    tmp_rgba.reset();
   }
 
   return true;

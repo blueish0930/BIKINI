@@ -70,7 +70,6 @@ static const EnumPropertyItem direction_items[] = {
      0,
      N_("Inverse"),
      N_("Frequency RG back to spatial RG")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)
@@ -570,12 +569,12 @@ static void share_cpu_to_output(Context &context, Result &output, Result &cpu)
   if (context.use_gpu()) {
     Result gpu = cpu.upload_to_gpu(true);
     output.share_data(gpu);
-    gpu.release();
+    gpu.reset();
   }
   else {
     output.share_data(cpu);
   }
-  cpu.release();
+  cpu.reset();
 }
 
 class FFTOperation : public NodeOperation {
@@ -584,7 +583,7 @@ class FFTOperation : public NodeOperation {
 
   Domain compute_domain() override
   {
-    const Result &input = this->get_input("Image");
+    const Result &input = this->get_input("Image"_ustr);
     if (!input.is_single_value() && input.is_allocated()) {
       return input.domain();
     }
@@ -593,16 +592,16 @@ class FFTOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &input = this->get_input("Image");
-    Result &output = this->get_result("Image");
-    if (!output.should_compute()) {
+    const Result &input = this->get_input("Image"_ustr);
+    Result &output = this->get_result("Image"_ustr);
+    if (!this->is_result_needed("Image"_ustr)) {
       return;
     }
 
     const bool inverse =
-        FFTDirection(this->get_input("Direction").get_single_value_default<MenuValue>().value) ==
+        FFTDirection(this->get_input("Direction"_ustr).get_single_value_default<MenuValue>().value) ==
         FFTDirection::Inverse;
-    const bool center = this->get_input("Center Spectrum").get_single_value_default<bool>();
+    const bool center = this->get_input("Center Spectrum"_ustr).get_single_value_default<bool>();
 
     const Domain domain = this->compute_domain();
     const int2 size = domain.data_size;
@@ -639,7 +638,7 @@ class FFTOperation : public NodeOperation {
 #endif
 
     if (input_cpu_storage.is_allocated()) {
-      input_cpu_storage.release();
+      input_cpu_storage.reset();
     }
   }
 
@@ -663,7 +662,7 @@ class FFTOperation : public NodeOperation {
     Result transposed = this->context().create_result(ResultType::Color, ResultPrecision::Full);
     Domain transposed_domain(int2(size.y, size.x));
     transposed.allocate_texture(transposed_domain);
-    Result &output = this->get_result("Image");
+    Result &output = this->get_result("Image"_ustr);
     output.allocate_texture(domain);
     CachedSpectrum *cached = nullptr;
     /* Small forward spectra are cheap to keep resident. Avoid adding fingerprint and copy
@@ -710,9 +709,9 @@ class FFTOperation : public NodeOperation {
         cached->debug_count=state[3];
       }
     }
-    transposed.release();
+    transposed.reset();
     if (upload.is_allocated()) {
-      upload.release();
+      upload.reset();
     }
     return true;
   }
@@ -723,7 +722,7 @@ class FFTOperation : public NodeOperation {
                     const bool inverse,
                     const bool center)
   {
-    Result &output = this->get_result("Image");
+    Result &output = this->get_result("Image"_ustr);
     const int2 size = domain.data_size;
     const int64_t pixel_count = int64_t(size.x) * int64_t(size.y);
     const int2 half = size / 2;
@@ -938,7 +937,6 @@ static const EnumPropertyItem resolution_mode_items[] = {
     {0, "RESIZE", 0, N_("Resize"), N_("Resample the image to the requested pixel dimensions")},
     {1, "PAD_CENTER", 0, N_("Pad Center"), N_("Keep pixel scale, center, and fill outside with zero")},
     {2, "PAD_ORIGIN", 0, N_("Pad Origin"), N_("Keep pixel scale and lower-left origin; fill outside with zero")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void resolution_declare(NodeDeclarationBuilder &b)
@@ -980,15 +978,15 @@ class SetResolutionOperation : public NodeOperation {
 
   Domain compute_domain() override
   {
-    const int width = this->get_input("Width").get_single_value_default<int>();
-    const int height = this->get_input("Height").get_single_value_default<int>();
+    const int width = this->get_input("Width"_ustr).get_single_value_default<int>();
+    const int height = this->get_input("Height"_ustr).get_single_value_default<int>();
     const int2 editor = this->context().get_compositing_domain().data_size;
     return Domain(int2(width > 0 ? width : editor.x, height > 0 ? height : editor.y));
   }
   void execute() override
   {
-    const Result &raw_input = this->get_input("Image");
-    Result &output = this->get_result("Image");
+    const Result &raw_input = this->get_input("Image"_ustr);
+    Result &output = this->get_result("Image"_ustr);
     const Domain domain = this->compute_domain();
 
     /* Bake any remaining lazy domain transformation before resampling/padding. */
@@ -1008,7 +1006,7 @@ class SetResolutionOperation : public NodeOperation {
     }
     auto cleanup_realized = [&]() {
       if (realize_op) {
-        realize_op->get_result().release();
+        realize_op->get_result().reset();
         delete realize_op;
       }
     };
@@ -1016,8 +1014,8 @@ class SetResolutionOperation : public NodeOperation {
     const Result &input = *active_input;
     const int2 source_size = input.is_single_value() ? int2(1) : input.domain().data_size;
     const bool tile = this->node().is_type("ImageNodeTextureTiling"_ustr);
-    const int mode = this->get_input("Mode").get_single_value_default<MenuValue>().value;
-    const bool nearest = !tile && this->get_input("Nearest").get_single_value_default<bool>();
+    const int mode = this->get_input("Mode"_ustr).get_single_value_default<MenuValue>().value;
+    const bool nearest = !tile && this->get_input("Nearest"_ustr).get_single_value_default<bool>();
     if (this->context().use_gpu()) {
       if (!dispatch_raster(input, output, domain, mode, nearest)) {
         this->add_warning(NodeWarningType::Error, TIP_("GPU raster shader failed"));
@@ -1065,7 +1063,6 @@ static const EnumPropertyItem tiling_mode_items[] = {
     {3, "REPEAT", 0, N_("Repeat"), N_("Repeat the source raster across the output")},
     {4, "MIRROR", 0, N_("Mirror"), N_("Flip alternate tiles")},
     {5, "EXTEND", 0, N_("Extend"), N_("Repeat the edge pixels outside the source")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void tiling_declare(NodeDeclarationBuilder &b)

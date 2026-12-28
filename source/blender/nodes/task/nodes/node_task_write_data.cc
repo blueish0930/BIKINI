@@ -12,7 +12,6 @@ static const EnumPropertyItem format_items[] = {
     {0, "JSON", 0, "JSON", "Serialize a Bundle or Rows list as UTF-8 JSON"},
     {1, "CSV", 0, "CSV", "Write a list of Bundles as a delimited CSV table"},
     {2, "TEXT", 0, "TEXT", "Write raw UTF-8 text to disk"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

@@ -92,7 +92,7 @@ class SampleAtPixelOperation : public NodeOperation {
 
   Domain compute_domain() override
   {
-    const Result &pixel = this->get_input("Pixel");
+    const Result &pixel = this->get_input("Pixel"_ustr);
     if (!pixel.is_single_value()) {
       return pixel.domain();
     }
@@ -101,9 +101,9 @@ class SampleAtPixelOperation : public NodeOperation {
 
   bool execute_gpu()
   {
-    Result &image_in = this->get_input("Image");
-    Result &pixel_in = this->get_input("Pixel");
-    Result &output = this->get_result("Value");
+    const Result &image_in = this->get_input("Image"_ustr);
+    const Result &pixel_in = this->get_input("Pixel"_ustr);
+    Result &output = this->get_result("Value"_ustr);
 
     if (pixel_in.is_single_value() && image_in.is_single_value()) {
       const int2 p = pixel_coord_from_result(pixel_in, int2(0));
@@ -258,7 +258,7 @@ class SampleAtPixelOperation : public NodeOperation {
     });
 
     if (!shader) {
-      output.release();
+      output.reset();
       return false;
     }
 
@@ -296,9 +296,9 @@ class SampleAtPixelOperation : public NodeOperation {
       return;
     }
 
-    Result &image_in = this->get_input("Image");
-    Result &pixel_in = this->get_input("Pixel");
-    Result &output = this->get_result("Value");
+    const Result &image_in = this->get_input("Image"_ustr);
+    const Result &pixel_in = this->get_input("Pixel"_ustr);
+    Result &output = this->get_result("Value"_ustr);
 
     /* GPU textures must be downloaded for CPU gather. */
     Result image_cpu_storage = this->context().create_result(ResultType::Color);
@@ -338,12 +338,12 @@ class SampleAtPixelOperation : public NodeOperation {
     if (this->context().use_gpu()) {
       Result output_gpu = output_cpu.upload_to_gpu(true);
       output.share_data(output_gpu);
-      output_gpu.release();
+      output_gpu.reset();
     }
     else {
       output.share_data(output_cpu);
     }
-    output_cpu.release();
+    output_cpu.reset();
     this->release_temp(image_cpu_storage, pixel_cpu_storage, image_in, pixel_in);
   }
 
@@ -355,10 +355,10 @@ class SampleAtPixelOperation : public NodeOperation {
   {
     if (this->context().use_gpu()) {
       if (!image_in.is_single_value()) {
-        image_cpu.release();
+        image_cpu.reset();
       }
       if (!pixel_in.is_single_value()) {
-        pixel_cpu.release();
+        pixel_cpu.reset();
       }
     }
   }

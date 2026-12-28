@@ -76,7 +76,7 @@ class HeightToShadowOperation : public NodeOperation {
 
   Domain compute_domain() override
   {
-    const Result &h = this->get_input("Height");
+    const Result &h = this->get_input("Height"_ustr);
     if (!h.is_single_value()) {
       return h.domain();
     }
@@ -85,12 +85,12 @@ class HeightToShadowOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &output = this->get_result("Shadow");
-    if (!output.should_compute()) {
+    Result &output = this->get_result("Shadow"_ustr);
+    if (!this->is_result_needed("Shadow"_ustr)) {
       return;
     }
 
-    const Result &h = this->get_input("Height");
+    const Result &h = this->get_input("Height"_ustr);
     if (h.is_single_value()) {
       output.allocate_single_value();
       output.set_single_value(1.0f);
@@ -114,18 +114,18 @@ class HeightToShadowOperation : public NodeOperation {
     const Domain domain = this->compute_domain();
     const int2 size = domain.data_size;
 
-    const Result &h_in = this->get_input("Height");
+    const Result &h_in = this->get_input("Height"_ustr);
     const float height_scale = math::max(
-        this->get_input("Height Scale").get_single_value_default<float>(), 0.0f);
-    const float az_deg = this->get_input("Azimuth").get_single_value_default<float>();
+        this->get_input("Height Scale"_ustr).get_single_value_default<float>(), 0.0f);
+    const float az_deg = this->get_input("Azimuth"_ustr).get_single_value_default<float>();
     const float el_deg = math::clamp(
-        this->get_input("Elevation").get_single_value_default<float>(), 1.0f, 89.0f);
+        this->get_input("Elevation"_ustr).get_single_value_default<float>(), 1.0f, 89.0f);
     const float max_dist = math::clamp(
-        this->get_input("Max Distance").get_single_value_default<float>(), 1.0f, 1024.0f);
+        this->get_input("Max Distance"_ustr).get_single_value_default<float>(), 1.0f, 1024.0f);
     const float softness = math::clamp(
-        this->get_input("Softness").get_single_value_default<float>(), 0.0f, 1.0f);
+        this->get_input("Softness"_ustr).get_single_value_default<float>(), 0.0f, 1.0f);
     const int steps = math::clamp(
-        this->get_input("Steps").get_single_value_default<int>(), 4, 256);
+        this->get_input("Steps"_ustr).get_single_value_default<int>(), 4, 256);
 
     constexpr float deg_to_rad = 3.14159265359f / 180.0f;
     const float az = az_deg * deg_to_rad;
@@ -133,7 +133,7 @@ class HeightToShadowOperation : public NodeOperation {
     const float2 ray_dir(std::cos(az), std::sin(az));
     const float tan_elev = std::tan(el);
 
-    Result &output = this->get_result("Shadow");
+    Result &output = this->get_result("Shadow"_ustr);
     output.allocate_texture(domain);
 
     GPU_shader_bind(shader);
@@ -159,18 +159,18 @@ class HeightToShadowOperation : public NodeOperation {
   {
     const Domain domain = this->compute_domain();
     const int2 size = domain.data_size;
-    const Result &h_in = this->get_input("Height");
+    const Result &h_in = this->get_input("Height"_ustr);
     const float height_scale = math::max(
-        this->get_input("Height Scale").get_single_value_default<float>(), 0.0f);
-    const float az_deg = this->get_input("Azimuth").get_single_value_default<float>();
+        this->get_input("Height Scale"_ustr).get_single_value_default<float>(), 0.0f);
+    const float az_deg = this->get_input("Azimuth"_ustr).get_single_value_default<float>();
     const float el_deg = math::clamp(
-        this->get_input("Elevation").get_single_value_default<float>(), 1.0f, 89.0f);
+        this->get_input("Elevation"_ustr).get_single_value_default<float>(), 1.0f, 89.0f);
     const float max_dist = math::clamp(
-        this->get_input("Max Distance").get_single_value_default<float>(), 1.0f, 1024.0f);
+        this->get_input("Max Distance"_ustr).get_single_value_default<float>(), 1.0f, 1024.0f);
     const float softness = math::clamp(
-        this->get_input("Softness").get_single_value_default<float>(), 0.0f, 1.0f);
+        this->get_input("Softness"_ustr).get_single_value_default<float>(), 0.0f, 1.0f);
     const int steps = math::clamp(
-        this->get_input("Steps").get_single_value_default<int>(), 4, 256);
+        this->get_input("Steps"_ustr).get_single_value_default<int>(), 4, 256);
 
     constexpr float deg_to_rad = 3.14159265359f / 180.0f;
     const float az = az_deg * deg_to_rad;
@@ -180,7 +180,7 @@ class HeightToShadowOperation : public NodeOperation {
     const float tan_elev = std::tan(el);
     const float step_len = max_dist / float(steps);
 
-    Result &output = this->get_result("Shadow");
+    Result &output = this->get_result("Shadow"_ustr);
     output.allocate_texture(domain);
 
     parallel_for(size, [&](const int2 p) {

@@ -14,6 +14,7 @@
 #include "BLI_math_matrix.hh"
 #include "BLI_math_vector_c.hh"
 #include "BLI_math_vector_types.hh"
+#include "BLI_string.hh"
 #include "BLI_string_ref.hh"
 #include "BLI_string_utf8.hh"
 #include "BLI_utildefines.hh"
@@ -46,6 +47,7 @@
 #include "NOD_node_extra_info.hh"
 
 #include "COM_context.hh"
+#include "COM_meta_data.hh"
 #include "COM_undefined_node_operation.hh"
 #include "COM_node_operation.hh"
 #include "COM_realize_on_domain_operation.hh"
@@ -91,10 +93,8 @@ static bke::cryptomatte::CryptomatteSessionPtr cryptomatte_init_from_node_image(
   }
 
   ImBuf *ibuf = BKE_image_acquire_ibuf(image, &image_user, nullptr);
-  RenderResult *render_result = image->rr;
-  if (render_result) {
-    session = bke::cryptomatte::CryptomatteSessionPtr(
-        BKE_cryptomatte_init_from_render_result(render_result));
+  if (ibuf && BKE_image_has_layers(image)) {
+    session = bke::cryptomatte::CryptomatteSessionPtr(BKE_cryptomatte_init_from_imbuf(ibuf));
   }
   BKE_image_release_ibuf(image, ibuf, nullptr);
   return session;
@@ -261,10 +261,9 @@ class BaseCryptoMatteOperation : public NodeOperation {
   using NodeOperation::NodeOperation;
 
   /* Should return the input image result. */
-  virtual Result &get_input_image() = 0;
+  virtual const Result &get_input_image() = 0;
 
-  /* Should return all the Cryptomatte layers in order. The caller should release the returned
-   * layers. */
+  /* Should return all the Cryptomatte layers in order. */
   virtual Vector<Result> get_layers() = 0;
 
   void execute() override
@@ -275,46 +274,36 @@ class BaseCryptoMatteOperation : public NodeOperation {
       return;
     }
 
-    BLI_SCOPED_DEFER([&]() {
-      for (Result &layer : layers) {
-        layer.release();
-      }
-    });
-
-    Result &output_pick = get_result("Pick");
-    if (output_pick.should_compute()) {
+    if (this->is_result_needed("Pick"_ustr)) {
       compute_pick(layers);
     }
 
-    Result &matte_output = get_result("Matte");
-    Result &image_output = get_result("Image");
-    if (!matte_output.should_compute() && !image_output.should_compute()) {
+    if (!this->is_result_needed("Matte"_ustr) && !this->is_result_needed("Image"_ustr)) {
       return;
     }
 
     Result matte = compute_matte(layers);
 
-    if (image_output.should_compute()) {
+    if (this->is_result_needed("Image"_ustr)) {
       compute_image(matte);
     }
 
-    if (matte_output.should_compute()) {
+    if (this->is_result_needed("Matte"_ustr)) {
+      Result &matte_output = get_result("Matte"_ustr);
       matte_output.share_data(matte);
     }
-
-    matte.release();
   }
 
   /* Computes the pick result, which is a special human-viewable image that the user can pick
    * entities from using the Cryptomatte picker operator. See the shader for more information. */
   void compute_pick(const Vector<Result> &layers)
   {
-    Result &output_pick = get_result("Pick");
+    Result &output_pick = get_result("Pick"_ustr);
     /* Promote to full precision since it stores the identifiers of the first Cryptomatte rank,
      * which is a 32-bit float. See the shader for more information. */
     output_pick.set_precision(ResultPrecision::Full);
     /* Inform viewers that the pick result should not be color managed. */
-    output_pick.meta_data.is_non_color_data = true;
+    output_pick.meta_data_for_write().is_non_color_data = true;
 
     if (this->context().use_gpu()) {
       this->compute_pick_gpu(layers);
@@ -335,7 +324,7 @@ class BaseCryptoMatteOperation : public NodeOperation {
     first_layer.bind_as_texture(shader, "first_layer_tx");
 
     const Domain domain = compute_domain();
-    Result &output_pick = get_result("Pick");
+    Result &output_pick = get_result("Pick"_ustr);
     output_pick.allocate_texture(domain);
     output_pick.bind_as_image(shader, "output_img");
 
@@ -351,7 +340,7 @@ class BaseCryptoMatteOperation : public NodeOperation {
     const Result &first_layer = layers[0];
 
     const Domain domain = this->compute_domain();
-    Result &output = this->get_result("Pick");
+    Result &output = this->get_result("Pick"_ustr);
     output.allocate_texture(domain);
 
     /* Blender provides a Cryptomatte picker operator (UI_OT_eyedropper_color) that can pick a
@@ -532,13 +521,13 @@ class BaseCryptoMatteOperation : public NodeOperation {
     gpu::Shader *shader = context().get_shader("compositor_cryptomatte_image");
     GPU_shader_bind(shader);
 
-    Result &input_image = get_input_image();
+    const Result &input_image = get_input_image();
     gpu::Texture *input_texture = input_image.bind_as_texture_or_single_value(shader, "input_tx");
 
     matte.bind_as_texture(shader, "matte_tx");
 
     const Domain domain = compute_domain();
-    Result &image_output = get_result("Image");
+    Result &image_output = get_result("Image"_ustr);
     image_output.allocate_texture(domain);
     image_output.bind_as_image(shader, "output_img");
 
@@ -552,10 +541,10 @@ class BaseCryptoMatteOperation : public NodeOperation {
 
   void compute_image_cpu(const Result &matte)
   {
-    Result &input = get_input_image();
+    const Result &input = get_input_image();
 
     const Domain domain = compute_domain();
-    Result &output = get_result("Image");
+    Result &output = get_result("Image"_ustr);
     output.allocate_texture(domain);
 
     parallel_for(domain.data_size, [&](const int2 texel) {
@@ -657,9 +646,9 @@ class CryptoMatteOperation : public BaseCryptoMatteOperation {
  public:
   using BaseCryptoMatteOperation::BaseCryptoMatteOperation;
 
-  Result &get_input_image() override
+  const Result &get_input_image() override
   {
-    return get_input("Image");
+    return this->get_input("Image"_ustr);
   }
 
   /* Returns all the relevant Cryptomatte layers from the selected source. The caller should
@@ -719,7 +708,6 @@ class CryptoMatteOperation : public BaseCryptoMatteOperation {
         /* If this Cryptomatte layer wasn't found, then all later Cryptomatte layers can't be used
          * even if they were found. */
         if (pass_result.is_single_value()) {
-          pass_result.release();
           return layers;
         }
         layers.append(this->realize_layer_transformation(pass_result));
@@ -749,29 +737,26 @@ class CryptoMatteOperation : public BaseCryptoMatteOperation {
     ImageUser image_user_for_layer = this->get_image_user();
     ImBuf *image_buffer = BKE_image_acquire_ibuf(image, &image_user_for_layer, nullptr);
     BKE_image_release_ibuf(image, image_buffer, nullptr);
-    if (!image_buffer || !image->rr) {
+    const ListBaseT<ImageLayer> &image_layers = BKE_image_layers(image);
+    if (!image_buffer || image_layers.is_empty()) {
       return layers;
     }
-
-    RenderResult *render_result = BKE_image_acquire_renderresult(nullptr, image);
 
     /* Gather all pass names first before retrieving the images because render layers might get
      * freed when retrieving the images. */
     Vector<std::string> pass_names;
 
-    int layer_index = 0;
     const std::string type_name = this->get_type_name();
-    for (RenderLayer &render_layer : render_result->layers) {
+    for (const ImageLayer &render_layer : image_layers) {
       /* If the Cryptomatte type name doesn't start with the layer name, then it is not a
        * Cryptomatte layer. Unless it is an unnamed layer, in which case, we need to check its
        * passes. */
       const bool is_unnamed_layer = render_layer.name[0] == '\0';
       if (!is_unnamed_layer && !StringRefNull(type_name).startswith(render_layer.name)) {
-        layer_index++;
         continue;
       }
 
-      for (RenderPass &render_pass : render_layer.passes) {
+      for (const ImagePass &render_pass : render_layer.passes) {
         /* If the combined pass name doesn't start with the Cryptomatte type name, then it is not a
          * Cryptomatte layer. Furthermore, if it is equal to the Cryptomatte type name with no
          * suffix, then it can be ignored, because it is a deprecated Cryptomatte preview layer
@@ -787,14 +772,12 @@ class CryptoMatteOperation : public BaseCryptoMatteOperation {
 
       /* If we already found Cryptomatte layers, no need to check other render layers. */
       if (!pass_names.is_empty()) {
+        STRNCPY(image_user_for_layer.layer_name, render_layer.name);
+        image_user_for_layer.layer = 0;
         break;
       }
-      layer_index++;
     }
 
-    BKE_image_release_renderresult(nullptr, image, render_result);
-
-    image_user_for_layer.layer = layer_index;
     for (const std::string &pass_name : pass_names) {
       const Result &pass_result = context().cache_manager().cached_images.get(
           context(), *image, image_user_for_layer, pass_name.c_str());
@@ -829,17 +812,16 @@ class CryptoMatteOperation : public BaseCryptoMatteOperation {
     realization_operation->map_input_to_result(&layer);
     realization_operation->evaluate();
 
-    Result &realized_result = realization_operation->get_result();
     Result realized_layer = this->context().create_result(layer.type(), layer.precision());
-    realized_layer.share_data(realized_result);
-    realized_result.release();
+    realized_layer.share_data(realization_operation->get_result());
 
     return realized_layer;
   }
 
   /* Returns the combined name of the render layer and pass using the EXR convention of a period
    * separator. */
-  std::string get_combined_layer_pass_name(RenderLayer *render_layer, RenderPass *render_pass)
+  std::string get_combined_layer_pass_name(const ImageLayer *render_layer,
+                                           const ImagePass *render_pass)
   {
     if (render_layer->name[0] == '\0') {
       return std::string(render_pass->name);
@@ -1029,9 +1011,9 @@ class LegacyCryptoMatteOperation : public BaseCryptoMatteOperation {
  public:
   using BaseCryptoMatteOperation::BaseCryptoMatteOperation;
 
-  Result &get_input_image() override
+  const Result &get_input_image() override
   {
-    return this->get_input("Image");
+    return this->get_input("Image"_ustr);
   }
 
   Vector<Result> get_layers() override
@@ -1043,7 +1025,7 @@ class LegacyCryptoMatteOperation : public BaseCryptoMatteOperation {
         continue;
       }
 
-      const Result &input = get_input(input_socket->identifier);
+      const Result &input = get_input(input_socket->identifier_ustr());
       if (input.is_single_value()) {
         /* If this Cryptomatte layer is not valid, because it is not an image, then all later
          * Cryptomatte layers can't be used even if they were valid. */

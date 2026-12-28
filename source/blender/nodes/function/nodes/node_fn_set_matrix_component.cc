@@ -46,7 +46,8 @@ static int node_gpu_material(GPUMaterial *mat,
   const bool index_as_float = in[1].type == GPU_FLOAT || in[2].type == GPU_FLOAT;
   const char *function_name = index_as_float ? "node_function_set_matrix_component_float" :
                                                "node_function_set_matrix_component";
-  return GPU_stack_link(mat, node, function_name, in, out);
+  return GPU_node_graph_stack_link(
+      GPU_material_node_graph(*mat), node, function_name, in, out);
 }
 
 static void node_register()

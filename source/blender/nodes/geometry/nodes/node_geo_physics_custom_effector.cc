@@ -24,7 +24,6 @@ static const EnumPropertyItem effector_type_items[] = {
      0,
      N_("World"),
      N_("Evaluate closure with (World, Time, Delta Time) -> (World)")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem effector_stage_items[] = {
@@ -38,7 +37,6 @@ static const EnumPropertyItem effector_stage_items[] = {
      0,
      N_("Post-Solve"),
      N_("Run closure immediately after the solver advances this simulation step")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem target_domain_items[] = {
@@ -73,7 +71,6 @@ static const EnumPropertyItem target_domain_items[] = {
      0,
      N_("MPM"),
      N_("Execute this custom effector only on MPM continuum/granular simulations")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static ClosureSignature build_effector_closure_signature(const bNode &node)

@@ -336,9 +336,9 @@ class WriteAtPixelOperation : public NodeOperation {
 
   bool execute_gpu(const AtomicOperator atomic)
   {
-    Result &pixel_in = this->get_input("Pixel");
-    Result &value_in = this->get_input("Value");
-    Result &output = this->get_result("Value");
+    const Result &pixel_in = this->get_input("Pixel"_ustr);
+    const Result &value_in = this->get_input("Value"_ustr);
+    Result &output = this->get_result("Value"_ustr);
 
     int pixel_mode = 0;
     float2 px_const(0.0f);
@@ -444,7 +444,7 @@ class WriteAtPixelOperation : public NodeOperation {
     gpu::Shader *scatter_shader = get_scatter_shader(pixel_mode, value_mode, atomic);
     gpu::Shader *resolve_shader = get_resolve_shader(out_fmt, atomic);
     if (!scatter_shader || !resolve_shader) {
-      output.release();
+      output.reset();
       return false;
     }
 
@@ -512,12 +512,12 @@ class WriteAtPixelOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &pixel_in = this->get_input("Pixel");
-    Result &value_in = this->get_input("Value");
-    Result &output = this->get_result("Value");
+    const Result &pixel_in = this->get_input("Pixel"_ustr);
+    const Result &value_in = this->get_input("Value"_ustr);
+    Result &output = this->get_result("Value"_ustr);
 
     const AtomicOperator atomic = AtomicOperator(
-        this->get_input("Atomic Operator").get_single_value_default<MenuValue>().value);
+        this->get_input("Atomic Operator"_ustr).get_single_value_default<MenuValue>().value);
 
     if (this->context().use_gpu() && this->execute_gpu(atomic)) {
       return;
@@ -634,19 +634,19 @@ class WriteAtPixelOperation : public NodeOperation {
     if (this->context().use_gpu()) {
       Result output_gpu = output_cpu.upload_to_gpu(true);
       output.share_data(output_gpu);
-      output_gpu.release();
+      output_gpu.reset();
     }
     else {
       output.share_data(output_cpu);
     }
-    output_cpu.release();
+    output_cpu.reset();
 
     if (this->context().use_gpu()) {
       if (!pixel_in.is_single_value()) {
-        pixel_cpu_storage.release();
+        pixel_cpu_storage.reset();
       }
       if (!value_in.is_single_value()) {
-        value_cpu_storage.release();
+        value_cpu_storage.reset();
       }
     }
   }

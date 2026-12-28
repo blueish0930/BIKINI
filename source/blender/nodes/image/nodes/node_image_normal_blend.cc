@@ -26,7 +26,6 @@ static const EnumPropertyItem method_items[] = {
     {int(BlendMethod::Reoriented), "REORIENTED", 0, N_("Reoriented"), N_("Rotate the detail normal onto the base normal")},
     {int(BlendMethod::Whiteout), "WHITEOUT", 0, N_("Whiteout"), N_("Add the lateral components and multiply the Z components")},
     {int(BlendMethod::UDN), "UDN", 0, N_("UDN"), N_("Add the lateral components and retain the base Z component")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b) {
@@ -92,8 +91,8 @@ static Color blend_normals(const Color &base_color, const Color &detail_color,
 
 static int node_gpu(GPUMaterial *material, bNode *node, bNodeExecData *,
                     GPUNodeStack *inputs, GPUNodeStack *outputs) {
-  return GPU_stack_link(material, node, "node_image_normal_blend", inputs,
-                        outputs);
+  return GPU_node_graph_stack_link(
+      GPU_material_node_graph(*material), node, "node_image_normal_blend", inputs, outputs);
 }
 
 static void node_build_multi_function(NodeMultiFunctionBuilder &builder) {

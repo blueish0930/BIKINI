@@ -76,7 +76,7 @@ struct WeightedNormalData {
   Span<int> corner_verts;
   Span<int> corner_edges;
   GroupedSpan<int> vert_to_face_map;
-  Span<int> loop_to_face;
+  RankedBitSpan loop_to_face;
   MutableSpan<short2> clnors;
 
   OffsetIndices<int> faces;
@@ -187,7 +187,7 @@ static void apply_weights_vertex_normal(WeightedNormalModifierData *wnmd,
   const Span<int> corner_edges = wn_data->corner_edges;
 
   MutableSpan<short2> clnors = wn_data->clnors;
-  const Span<int> loop_to_face = wn_data->loop_to_face;
+  const RankedBitSpan loop_to_face = wn_data->loop_to_face;
 
   const Span<float3> face_normals = wn_data->face_normals;
   const VArray<int> face_strength = wn_data->face_strength;
@@ -261,7 +261,7 @@ static void apply_weights_vertex_normal(WeightedNormalModifierData *wnmd,
         const float ml_val = mode_pair[i].val;
         const int space_index = lnors_spacearr.corner_space_indices[corner];
 
-        const int face_index = loop_to_face[corner];
+        const int face_index = loop_to_face.rank(corner);
         const int mv_index = corner_verts[corner];
         WeightedNormalDataAggregateItem *item_data = keep_sharp ? &items_data[space_index] :
                                                                   &items_data[mv_index];
@@ -488,7 +488,7 @@ static Mesh *modify_mesh(ModifierData *md, const ModifierEvalContext *ctx, Mesh 
   int defgrp_index;
   MOD_get_vgroup(ctx->object, mesh, wnmd->defgrp_name, &dvert, &defgrp_index);
 
-  const Span<int> loop_to_face_map = result->corner_to_face_map();
+  const RankedBitSpan loop_to_face_map = result->corner_to_face_map();
 
   bke::MutableAttributeAccessor attributes = result->attributes_for_write();
   bke::SpanAttributeWriter<bool> sharp_edges = attributes.ensure_for_write_span<bool>(
@@ -545,10 +545,9 @@ static Mesh *modify_mesh(ModifierData *md, const ModifierEvalContext *ctx, Mesh 
   return result;
 }
 
-static void init_data(ModifierData *md)
+static ModifierData *new_data()
 {
-  WeightedNormalModifierData *wnmd = reinterpret_cast<WeightedNormalModifierData *>(md);
-  INIT_DEFAULT_STRUCT_AFTER(wnmd, modifier);
+  return &MEM_new<WeightedNormalModifierData>(__func__)->modifier;
 }
 
 static void required_data_mask(ModifierData *md, CustomData_MeshMasks *r_cddata_masks)
@@ -603,7 +602,9 @@ ModifierTypeInfo modifierType_WeightedNormal = {
         eModifierTypeFlag_SupportsEditmode | eModifierTypeFlag_EnableInEditmode,
     /*icon*/ ICON_MOD_NORMALEDIT,
 
-    /*copy_data*/ BKE_modifier_copydata_generic,
+    /*new_data*/ new_data,
+    /*copy_data*/ BKE_modifier_copy_data_default<WeightedNormalModifierData>,
+    /*free_data*/ BKE_modifier_free_data_default<WeightedNormalModifierData>,
 
     /*deform_verts*/ nullptr,
     /*deform_matrices*/ nullptr,
@@ -612,9 +613,7 @@ ModifierTypeInfo modifierType_WeightedNormal = {
     /*modify_mesh*/ modify_mesh,
     /*modify_geometry_set*/ nullptr,
 
-    /*init_data*/ init_data,
     /*required_data_mask*/ required_data_mask,
-    /*free_data*/ nullptr,
     /*is_disabled*/ nullptr,
     /*update_depsgraph*/ nullptr,
     /*depends_on_time*/ nullptr,

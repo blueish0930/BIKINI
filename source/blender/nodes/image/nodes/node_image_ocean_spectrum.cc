@@ -38,7 +38,6 @@ static const EnumPropertyItem model_items[] = {
      0,
      N_("Phillips"),
      N_("Classic Phillips wind-driven ocean wave spectrum")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)
@@ -159,8 +158,8 @@ class OceanSpectrumOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &out = this->get_result("Spectrum");
-    if (!out.should_compute()) {
+    Result &out = this->get_result("Spectrum"_ustr);
+    if (!this->is_result_needed("Spectrum"_ustr)) {
       return;
     }
 
@@ -170,17 +169,17 @@ class OceanSpectrumOperation : public NodeOperation {
       return;
     }
 
-    const int model = this->get_input("Model").get_single_value_default<MenuValue>().value;
+    const int model = this->get_input("Model"_ustr).get_single_value_default<MenuValue>().value;
     const float patch_size = math::max(
-        this->get_input("Patch Size").get_single_value_default<float>(), 1.0f);
+        this->get_input("Patch Size"_ustr).get_single_value_default<float>(), 1.0f);
     const float wind_speed = math::max(
-        this->get_input("Wind Speed").get_single_value_default<float>(), 0.1f);
-    const float wind_dir_ang = this->get_input("Wind Direction").get_single_value_default<float>();
-    const float chop = math::max(this->get_input("Chop").get_single_value_default<float>(), 0.0f);
-    const float depth = math::max(this->get_input("Depth").get_single_value_default<float>(),
+        this->get_input("Wind Speed"_ustr).get_single_value_default<float>(), 0.1f);
+    const float wind_dir_ang = this->get_input("Wind Direction"_ustr).get_single_value_default<float>();
+    const float chop = math::max(this->get_input("Chop"_ustr).get_single_value_default<float>(), 0.0f);
+    const float depth = math::max(this->get_input("Depth"_ustr).get_single_value_default<float>(),
                                   0.5f);
-    const int seed = this->get_input("Seed").get_single_value_default<int>();
-    const float time_val = this->get_input("Time").get_single_value_default<float>();
+    const int seed = this->get_input("Seed"_ustr).get_single_value_default<int>();
+    const float time_val = this->get_input("Time"_ustr).get_single_value_default<float>();
 
     if (this->context().use_gpu() &&
         GPU_shader_create_info_get("compositor_ocean_spectrum") != nullptr)

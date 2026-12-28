@@ -316,7 +316,7 @@ void projectIntViewEx(TransInfo *t, const float vec[3], int adr[2], const eV3DPr
       v[0] = vec[0] / t->aspect[0];
       v[1] = vec[1] / t->aspect[1];
 
-      BKE_mask_coord_to_image(sima->image, &sima->iuser, v, v);
+      BKE_mask_coord_to_image(ED_space_image(sima), &sima->iuser, v, v);
 
       ED_image_point_pos__reverse(sima, t->region, v, v);
 
@@ -905,7 +905,6 @@ wmKeyMap *transform_modal_keymap(wmKeyConfig *keyconf)
       {TFM_MODAL_STRIP_OVERLAP_RIPPLE, "STRIP_OVERLAP_RIPPLE", 0, "Ripple", ""},
       {TFM_MODAL_STRIP_OVERLAP_OVERWRITE, "STRIP_OVERLAP_OVERWRITE", 0, "Overwrite", ""},
       {TFM_MODAL_STRIP_RIPPLE_INSERT, "STRIP_RIPPLE_INSERT", 0, "Ripple Insert", ""},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
   wmKeyMap *keymap = WM_modalkeymap_ensure(keyconf, "Transform Modal Map", modal_items);
@@ -1472,7 +1471,7 @@ wmOperatorStatus transformEvent(TransInfo *t, wmOperator *op, const wmEvent *eve
         }
         break;
       case TFM_MODAL_STRIP_CLAMP:
-        t->modifiers ^= MOD_STRIP_CLAMP_HOLDS;
+        t->modifiers ^= MOD_STRIP_SOFT_CLAMP;
         t->redraw |= TREDRAW_HARD;
         break;
       case TFM_MODAL_STRIP_OVERLAP_SHUFFLE:

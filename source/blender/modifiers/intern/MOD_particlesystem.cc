@@ -20,6 +20,7 @@
 #include "BKE_lib_id.hh"
 #include "BKE_mesh.hh"
 #include "BKE_mesh_legacy_convert.hh"
+#include "BKE_mesh_wrapper.hh"
 #include "BKE_modifier.hh"
 #include "BKE_particle.h"
 
@@ -37,10 +38,9 @@
 
 namespace blender {
 
-static void init_data(ModifierData *md)
+static ModifierData *new_data()
 {
-  ParticleSystemModifierData *psmd = reinterpret_cast<ParticleSystemModifierData *>(md);
-  INIT_DEFAULT_STRUCT_AFTER(psmd, modifier);
+  return &MEM_new<ParticleSystemModifierData>(__func__)->modifier;
 }
 static void free_data(ModifierData *md)
 {
@@ -61,16 +61,13 @@ static void free_data(ModifierData *md)
   if (psmd->psys) {
     psmd->psys->flag |= PSYS_DELETE;
   }
+  MEM_delete(psmd);
 }
 
-static void copy_data(const ModifierData *md, ModifierData *target, const int flag)
+static ModifierData *copy_data(const ModifierData *md, const int /*flag*/)
 {
-#if 0
-  const ParticleSystemModifierData *psmd = (const ParticleSystemModifierData *)md;
-#endif
-  ParticleSystemModifierData *tpsmd = reinterpret_cast<ParticleSystemModifierData *>(target);
-
-  BKE_modifier_copydata_generic(md, target, flag);
+  ParticleSystemModifierData *tpsmd = MEM_new<ParticleSystemModifierData>(
+      __func__, *reinterpret_cast<const ParticleSystemModifierData *>(md));
 
   /* NOTE: `psys` pointer here is just copied over from `md` to `target`. This is dangerous, as it
    * will generate invalid data in case we are copying between different objects. Extra external
@@ -80,6 +77,7 @@ static void copy_data(const ModifierData *md, ModifierData *target, const int fl
   tpsmd->mesh_final = nullptr;
   tpsmd->mesh_original = nullptr;
   tpsmd->totdmvert = tpsmd->totdmedge = tpsmd->totdmface = 0;
+  return &tpsmd->modifier;
 }
 
 static void required_data_mask(ModifierData *md, CustomData_MeshMasks *r_cddata_masks)
@@ -139,10 +137,13 @@ static void deform_verts(ModifierData *md,
     }
   }
 
-  /* make new mesh */
-  psmd->mesh_final = BKE_mesh_copy_for_eval(*mesh);
-  psmd->mesh_final->vert_positions_for_write().copy_from(positions);
-  psmd->mesh_final->tag_positions_changed();
+  /* Make a new mesh, with subdivision included. */
+  const Mesh *mesh_subdiv = BKE_mesh_wrapper_ensure_subdivision(mesh);
+  psmd->mesh_final = BKE_mesh_copy_for_eval(*mesh_subdiv);
+  if (mesh_subdiv == mesh) {
+    psmd->mesh_final->vert_positions_for_write().copy_from(positions);
+    psmd->mesh_final->tag_positions_changed();
+  }
 
   BKE_mesh_tessface_ensure(psmd->mesh_final);
 
@@ -266,7 +267,9 @@ ModifierTypeInfo modifierType_ParticleSystem = {
         eModifierTypeFlag_UsesPointCache,
     /*icon*/ ICON_MOD_PARTICLES,
 
+    /*new_data*/ new_data,
     /*copy_data*/ copy_data,
+    /*free_data*/ free_data,
 
     /*deform_verts*/ deform_verts,
     /*deform_matrices*/ nullptr,
@@ -275,9 +278,7 @@ ModifierTypeInfo modifierType_ParticleSystem = {
     /*modify_mesh*/ nullptr,
     /*modify_geometry_set*/ nullptr,
 
-    /*init_data*/ init_data,
     /*required_data_mask*/ required_data_mask,
-    /*free_data*/ free_data,
     /*is_disabled*/ nullptr,
     /*update_depsgraph*/ nullptr,
     /*depends_on_time*/ nullptr,

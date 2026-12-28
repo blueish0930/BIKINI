@@ -479,7 +479,6 @@ static const EnumPropertyItem disp_items[] = {
     {int(SurfaceDisplayMode::GaussianCurvature), "GAUSSIAN", 0, N_("Gaussian Curvature"), "False-color map of Gaussian curvature K"},
     {int(SurfaceDisplayMode::MeanCurvature), "MEAN", 0, N_("Mean Curvature"), "False-color map of Mean curvature H"},
     {int(SurfaceDisplayMode::DraftAngle), "DRAFT", 0, N_("Draft Angle"), "Red/green mold undercut diagnostic along Direction"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 static void dec_overlay(NodeDeclarationBuilder &b)
 {

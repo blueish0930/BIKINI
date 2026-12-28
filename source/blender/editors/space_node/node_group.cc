@@ -46,6 +46,7 @@
 #include "NOD_image_points.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 #include "RNA_prototypes.hh"
 
@@ -275,8 +276,8 @@ void NODE_OT_group_edit(wmOperatorType *ot)
   /* flags */
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  PropertyRNA *prop = RNA_def_boolean(ot->srna, "exit", false, "Exit", "");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("exit").label("Exit").skip_save();
 }
 
 /** \} */
@@ -526,7 +527,6 @@ enum eNodeGroupSeparateType {
 static const EnumPropertyItem node_group_separate_types[] = {
     {NODE_GS_COPY, "COPY", 0, "Copy", "Copy to parent node tree, keep group intact"},
     {NODE_GS_MOVE, "MOVE", 0, "Move", "Move to parent node tree, remove from group"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static wmOperatorStatus node_group_separate_exec(bContext *C, wmOperator *op)
@@ -605,7 +605,8 @@ void NODE_OT_group_separate(wmOperatorType *ot)
   /* flags */
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  RNA_def_enum(ot->srna, "type", node_group_separate_types, NODE_GS_COPY, "Type", "");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_enum("type").label("Type").items(node_group_separate_types).default_value(NODE_GS_COPY);
 }
 
 /** \} */

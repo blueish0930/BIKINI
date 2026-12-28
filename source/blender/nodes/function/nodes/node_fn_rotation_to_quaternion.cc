@@ -41,13 +41,23 @@ class SeparateQuaternionFunction : public mf::MultiFunction {
     MutableSpan<float> x = params.uninitialized_single_output<float>(2, "X");
     MutableSpan<float> y = params.uninitialized_single_output<float>(3, "Y");
     MutableSpan<float> z = params.uninitialized_single_output<float>(4, "Z");
-    mask.foreach_index([&](const int64_t i) {
-      const math::Quaternion quat = quats[i];
-      w[i] = quat.w;
-      x[i] = quat.x;
-      y[i] = quat.y;
-      z[i] = quat.z;
-    });
+    if (const std::optional<IndexRange> range = mask.to_range()) {
+      aos_to_soa(range->size(),
+                 quats.slice(*range).data(),
+                 w.slice(*range).data(),
+                 x.slice(*range).data(),
+                 y.slice(*range).data(),
+                 z.slice(*range).data());
+    }
+    else {
+      mask.foreach_index([&](const int64_t i) {
+        const math::Quaternion quat = quats[i];
+        w[i] = quat.w;
+        x[i] = quat.x;
+        y[i] = quat.y;
+        z[i] = quat.z;
+      });
+    }
   }
 };
 
@@ -63,7 +73,8 @@ static int node_gpu_material(GPUMaterial *mat,
                              GPUNodeStack *in,
                              GPUNodeStack *out)
 {
-  return GPU_stack_link(mat, node, "rotation_to_quaternion", in, out);
+  return GPU_node_graph_stack_link(
+      GPU_material_node_graph(*mat), node, "rotation_to_quaternion", in, out);
 }
 
 static void node_register()

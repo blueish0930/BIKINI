@@ -14,7 +14,6 @@ static const EnumPropertyItem operation_items[] = {
     {2, "LINK_OBJECTS", 0, "LINK_OBJECTS", "Link Objects into Collection"},
     {3, "UNLINK_OBJECTS", 0, "UNLINK_OBJECTS", "Unlink Objects from Collection"},
     {4, "SET_VISIBILITY", 0, "SET_VISIBILITY", "Set viewport and render visibility on Collection"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

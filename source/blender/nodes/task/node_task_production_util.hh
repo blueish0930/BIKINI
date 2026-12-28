@@ -2,6 +2,7 @@
 #pragma once
 
 #include "BKE_node_runtime.hh"
+#include "BLI_span.hh"
 #include "DNA_node_types.h"
 #include "ED_node.hh"
 #include "RNA_types.hh"
@@ -46,7 +47,7 @@ inline void searchable_string(NodeDeclarationBuilder &b, UString name,
 }
 
 inline void menu(NodeDeclarationBuilder &b, const char *name,
-                 const EnumPropertyItem *items, const char *description) {
+                 Span<EnumPropertyItem> items, const char *description) {
   b.add_input<decl::Menu>(UString(name))
       .static_items(items)
       .default_value(MenuValue(0))

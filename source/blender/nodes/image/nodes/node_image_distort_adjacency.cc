@@ -86,7 +86,7 @@ static std::optional<Result> lookup_bundle_result(Context &ctx,
   }
   Result r = BundleItem::get_result(ctx, *item);
   if (!r.is_allocated()) {
-    r.release();
+    r.reset();
     return std::nullopt;
   }
   return r;
@@ -96,7 +96,7 @@ class DistortAdjacencyOperation : public NodeOperation {
  public:
   DistortAdjacencyOperation(Context &context, const bNode &node) : NodeOperation(context, node)
   {
-    InputDescriptor &adj_desc = this->get_input_descriptor("Adjacency");
+    InputDescriptor &adj_desc = this->get_input_descriptor("Adjacency"_ustr);
     adj_desc.skip_type_conversion = true;
     adj_desc.expects_single_value = true;
     adj_desc.realization_mode = InputRealizationMode::None;
@@ -109,33 +109,33 @@ class DistortAdjacencyOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &image_in = this->get_input("Image");
-    Result &vector_in = this->get_input("Vector");
-    Result &output = this->get_result("Image");
-    if (!output.should_compute()) {
+    const Result &image_in = this->get_input("Image"_ustr);
+    const Result &vector_in = this->get_input("Vector"_ustr);
+    Result &output = this->get_result("Image"_ustr);
+    if (!this->is_result_needed("Image"_ustr)) {
       return;
     }
 
     std::optional<Result> adj_uv = lookup_bundle_result(
-        this->context(), this->get_input("Adjacency"), "AdjacencyUV");
+        this->context(), this->get_input("Adjacency"_ustr), "AdjacencyUV");
     std::optional<Result> mask_res = lookup_bundle_result(
-        this->context(), this->get_input("Adjacency"), "Mask");
+        this->context(), this->get_input("Adjacency"_ustr), "Mask");
     std::optional<Result> seam_res = lookup_bundle_result(
-        this->context(), this->get_input("Adjacency"), "SeamMask");
+        this->context(), this->get_input("Adjacency"_ustr), "SeamMask");
     std::optional<Result> angle_res = lookup_bundle_result(
-        this->context(), this->get_input("Adjacency"), "SeamAngle");
+        this->context(), this->get_input("Adjacency"_ustr), "SeamAngle");
     auto release_bundle_res = [&]() {
       if (adj_uv) {
-        adj_uv->release();
+        adj_uv->reset();
       }
       if (mask_res) {
-        mask_res->release();
+        mask_res->reset();
       }
       if (seam_res) {
-        seam_res->release();
+        seam_res->reset();
       }
       if (angle_res) {
-        angle_res->release();
+        angle_res->reset();
       }
     };
     if (!adj_uv || !mask_res || !seam_res || !angle_res || !this->context().use_gpu()) {
@@ -152,9 +152,9 @@ class DistortAdjacencyOperation : public NodeOperation {
     }
 
     const Domain domain = this->context().get_compositing_domain();
-    const float scale = this->get_input("Scale").get_single_value_default<float>();
+    const float scale = this->get_input("Scale"_ustr).get_single_value_default<float>();
     const int steps = math::clamp(
-        this->get_input("Steps").get_single_value_default<int>(), 1, 32);
+        this->get_input("Steps"_ustr).get_single_value_default<int>(), 1, 32);
 
     if (!image_in.is_allocated() || !vector_in.is_allocated()) {
       release_bundle_res();

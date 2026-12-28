@@ -114,7 +114,6 @@
 #include "eevee_surf_deferred.bsl.hh"                /* IWYU pragma: export */
 #include "eevee_surf_depth.bsl.hh"                   /* IWYU pragma: export */
 #include "eevee_surf_forward.bsl.hh"                 /* IWYU pragma: export */
-#include "eevee_surf_hybrid.bsl.hh"                  /* IWYU pragma: export */
 #include "eevee_surf_occupancy.bsl.hh"               /* IWYU pragma: export */
 #include "eevee_surf_shadow.bsl.hh"                  /* IWYU pragma: export */
 #include "eevee_surf_volume.bsl.hh"                  /* IWYU pragma: export */
@@ -125,7 +124,6 @@
 #include "eevee_surfel_list.bsl.hh"                  /* IWYU pragma: export */
 #include "eevee_surfel_ray.bsl.hh"                   /* IWYU pragma: export */
 #include "eevee_thickness_lib.bsl.hh"                /* IWYU pragma: export */
-#include "eevee_transparency.bsl.hh"                 /* IWYU pragma: export */
 #include "eevee_uniform.bsl.hh"                      /* IWYU pragma: export */
 #include "eevee_utility_tx.bsl.hh"                   /* IWYU pragma: export */
 #include "eevee_velocity.bsl.hh"                     /* IWYU pragma: export */

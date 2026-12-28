@@ -42,7 +42,6 @@ static const EnumPropertyItem method_items[] = {
      0,
      N_("Jacobi-SOR"),
      N_("Red-Black Successive Over-Relaxation iterative solver")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)
@@ -96,9 +95,9 @@ class SolvePoissonOperation : public NodeOperation {
 
   Domain compute_domain() override
   {
-    const Result &rhs = this->get_input("RHS");
-    const Result &bval = this->get_input("Boundary Value");
-    const Result &bmask = this->get_input("Boundary Mask");
+    const Result &rhs = this->get_input("RHS"_ustr);
+    const Result &bval = this->get_input("Boundary Value"_ustr);
+    const Result &bmask = this->get_input("Boundary Mask"_ustr);
     if (!rhs.is_single_value()) {
       return rhs.domain();
     }
@@ -192,14 +191,14 @@ class SolvePoissonOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &output = this->get_result("Result");
-    if (!output.should_compute()) {
+    Result &output = this->get_result("Result"_ustr);
+    if (!this->is_result_needed("Result"_ustr)) {
       return;
     }
 
-    const Result &rhs = this->get_input("RHS");
-    const Result &bval = this->get_input("Boundary Value");
-    const Result &bmask = this->get_input("Boundary Mask");
+    const Result &rhs = this->get_input("RHS"_ustr);
+    const Result &bval = this->get_input("Boundary Value"_ustr);
+    const Result &bmask = this->get_input("Boundary Mask"_ustr);
 
     if (rhs.is_single_value() && bval.is_single_value() && bmask.is_single_value()) {
       const float m = bmask.get_single_value_default<float>();
@@ -231,16 +230,16 @@ class SolvePoissonOperation : public NodeOperation {
     const Domain domain = this->compute_domain();
     const int2 size = domain.data_size;
 
-    const Result &rhs_in = this->get_input("RHS");
-    const Result &bval_in = this->get_input("Boundary Value");
-    const Result &bmask_in = this->get_input("Boundary Mask");
+    const Result &rhs_in = this->get_input("RHS"_ustr);
+    const Result &bval_in = this->get_input("Boundary Value"_ustr);
+    const Result &bmask_in = this->get_input("Boundary Mask"_ustr);
 
     const SolverMethod method = SolverMethod(
-        this->get_input("Method").get_single_value_default<MenuValue>().value);
+        this->get_input("Method"_ustr).get_single_value_default<MenuValue>().value);
     const int iterations = math::clamp(
-        this->get_input("Iterations").get_single_value_default<int>(), 1, 512);
+        this->get_input("Iterations"_ustr).get_single_value_default<int>(), 1, 512);
     const float step_size = math::max(
-        this->get_input("Step Size").get_single_value_default<float>(), 1e-3f);
+        this->get_input("Step Size"_ustr).get_single_value_default<float>(), 1e-3f);
     const float h2 = step_size * step_size;
 
     Result dummy_rhs = rhs_in.is_single_value() ?
@@ -308,10 +307,10 @@ class SolvePoissonOperation : public NodeOperation {
 
         void release()
         {
-          u_buf0.release();
-          u_buf1.release();
-          rhs.release();
-          mask.release();
+          u_buf0.reset();
+          u_buf1.reset();
+          rhs.reset();
+          mask.reset();
         }
       };
 
@@ -479,25 +478,25 @@ class SolvePoissonOperation : public NodeOperation {
             shader, u_a, u_b, *rhs_tex, *bval_tex, *bmask_tex, size, h2, post_smooth, 1.4f);
       }
 
-      fine_res.release();
+      fine_res.reset();
       for (std::unique_ptr<MGLevel> &lvl : levels) {
         lvl->release();
       }
     }
 
-    Result &output = this->get_result("Result");
+    Result &output = this->get_result("Result"_ustr);
     output.share_data(*u_a);
-    u_buf0.release();
-    u_buf1.release();
-    zero_color.release();
+    u_buf0.reset();
+    u_buf1.reset();
+    zero_color.reset();
     if (rhs_in.is_single_value()) {
-      dummy_rhs.release();
+      dummy_rhs.reset();
     }
     if (bval_in.is_single_value()) {
-      dummy_bval.release();
+      dummy_bval.reset();
     }
     if (bmask_in.is_single_value()) {
-      dummy_bmask.release();
+      dummy_bmask.reset();
     }
   }
 
@@ -507,13 +506,13 @@ class SolvePoissonOperation : public NodeOperation {
     const int2 size = domain.data_size;
     const int count = size.x * size.y;
 
-    const Result &rhs = this->get_input("RHS");
-    const Result &bval = this->get_input("Boundary Value");
-    const Result &bmask = this->get_input("Boundary Mask");
+    const Result &rhs = this->get_input("RHS"_ustr);
+    const Result &bval = this->get_input("Boundary Value"_ustr);
+    const Result &bmask = this->get_input("Boundary Mask"_ustr);
     const int iterations = math::clamp(
-        this->get_input("Iterations").get_single_value_default<int>(), 1, 512);
+        this->get_input("Iterations"_ustr).get_single_value_default<int>(), 1, 512);
     const float step_size = math::max(
-        this->get_input("Step Size").get_single_value_default<float>(), 1e-3f);
+        this->get_input("Step Size"_ustr).get_single_value_default<float>(), 1e-3f);
     const float h2 = step_size * step_size;
 
     std::vector<float4> u(count, float4(0.0f, 0.0f, 0.0f, 1.0f));
@@ -557,7 +556,7 @@ class SolvePoissonOperation : public NodeOperation {
       }
     }
 
-    Result &output = this->get_result("Result");
+    Result &output = this->get_result("Result"_ustr);
     output.allocate_texture(domain);
     parallel_for(size, [&](const int2 texel) {
       output.store_pixel(texel, Color(u[texel.y * size.x + texel.x]));

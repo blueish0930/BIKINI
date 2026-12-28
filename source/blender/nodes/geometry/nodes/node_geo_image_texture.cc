@@ -168,7 +168,7 @@ static void node_init(bNodeTree * /*tree*/, bNode *node)
   tex->extension = SHD_IMAGE_EXTENSION_REPEAT;
   tex->projection = SHD_PROJ_FLAT;
   tex->projection_blend = 0.0f;
-  BKE_imageuser_default(&tex->iuser);
+  BKE_image_user_default(&tex->iuser);
   node->storage = tex;
 }
 
@@ -548,7 +548,6 @@ static void node_geo_exec(GeoNodeExecParams params)
 
   /* Classic path: ImageUser only (no Frame socket). Scene frame + offset/duration. */
   ImageUser image_user = storage.iuser;
-  image_user.scene = nullptr;
   if (image_user.frames < 1) {
     image_user.frames = INT_MAX;
   }

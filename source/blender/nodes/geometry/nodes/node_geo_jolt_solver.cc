@@ -147,7 +147,6 @@ static const EnumPropertyItem rbd_engine_items[] = {
      0,
      N_("Box2D (2D XY)"),
      N_("Box2D high-speed 2D rigid body engine on the XY plane")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

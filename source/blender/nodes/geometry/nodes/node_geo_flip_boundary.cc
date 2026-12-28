@@ -36,7 +36,6 @@ static const EnumPropertyItem boundary_role_items[] = {
      0,
      N_("Drain (Sink)"),
      N_("Delete liquid particles inside the region")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem boundary_type_items[] = {
@@ -55,7 +54,6 @@ static const EnumPropertyItem boundary_type_items[] = {
      0,
      N_("Pressure"),
      N_("Apply Dirichlet uniform or hydrostatic pressure inside the region")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem pressure_mode_items[] = {
@@ -69,7 +67,6 @@ static const EnumPropertyItem pressure_mode_items[] = {
      0,
      N_("Hydrostatic"),
      N_("Apply hydrostatic pressure rho * g * depth below the waterline")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

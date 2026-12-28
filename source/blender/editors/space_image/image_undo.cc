@@ -56,6 +56,7 @@
 #include "BKE_image.hh"
 #include "BKE_image_paint_layers.hh"
 #include "BKE_image_gpu.hh"
+#include "BKE_image_tiles.hh"
 #include "BKE_paint.hh"
 #include "BKE_paint_types.hh"
 #include "BKE_undo_system.hh"
@@ -238,7 +239,6 @@ const ImBuf *ED_image_paint_tile_push(PaintTileMap *paint_tile_map,
           ptile->image = image;
           ptile->ibuf = ibuf;
           ptile->iuser = *iuser;
-          ptile->iuser.scene = nullptr;
           ptile->x_tile = x_tile;
           ptile->y_tile = y_tile;
           ptile->layer_index = key.layer_index;
@@ -797,7 +797,6 @@ static UndoImageHandle *uhandle_add(ListBaseT<UndoImageHandle> *undo_handles,
   UndoImageHandle *uh = MEM_new<UndoImageHandle>(__func__);
   uh->image_ref.ptr = image;
   uh->iuser = *iuser;
-  uh->iuser.scene = nullptr;
   uh->layer_index = layer_index;
   uh->mask_index = mask_index;
   BLI_addtail(undo_handles, uh);
@@ -1152,7 +1151,7 @@ void ED_image_undosys_type(UndoType *ut)
    * current code. */
   ut->flags = UNDOTYPE_FLAG_DECODE_ACTIVE_STEP;
 
-  ut->step_size = sizeof(ImageUndoStep);
+  ut->set_step_type<ImageUndoStep>();
 }
 
 /** \} */
@@ -1247,7 +1246,7 @@ void ED_image_undo_push_begin_with_image_all_udims(const char *name,
 
 void ED_image_undo_push(Image *image, ImBuf *ibuf, ImageUser *iuser, ImageUndoStep *us)
 {
-  BLI_assert(BKE_image_get_tile(image, iuser->tile));
+  BLI_assert(BKE_image_tile_get(image, iuser->tile));
   int layer_index = -1;
   int mask_index = -1;
   BKE_image_paint_layers_find_ibuf(*image, ibuf, &layer_index, &mask_index);

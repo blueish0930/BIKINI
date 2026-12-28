@@ -45,7 +45,6 @@ static const EnumPropertyItem rotation_range_items[] = {
      0,
      N_("Z Rotation"),
      N_("Use the pivot point in the positive rotation range around the Z axis")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

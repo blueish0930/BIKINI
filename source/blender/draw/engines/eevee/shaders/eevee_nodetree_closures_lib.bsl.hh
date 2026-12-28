@@ -4,11 +4,14 @@
 
 #pragma once
 
-#include "gpu_shader_codegen_lib.glsl"
+#include "gpu_shader_codegen_lib.bsl.hh"
 
 /* The Closure type is never used. Use float as dummy type. */
 #define Closure float
-#define CLOSURE_DEFAULT 0.0f
+Closure closure_default()
+{
+  return 0.0f;
+}
 
 template<typename T> struct Reservoir {
   T data;

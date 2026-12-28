@@ -11,7 +11,6 @@ static void declare_ModifyConstraints(NodeDeclarationBuilder &b) {
   static const EnumPropertyItem owner_items[] = {
       {0, "OBJECT", 0, "OBJECT", "Use object-level data."},
       {1, "POSE_BONE", 0, "POSE_BONE", "Operate on a named pose bone."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Owner", owner_items,
        "Apply the operation to the object or to a named pose bone.");
@@ -25,7 +24,6 @@ static void declare_ModifyConstraints(NodeDeclarationBuilder &b) {
       {3, "REMOVE", 0, "REMOVE", "Remove the named entry."},
       {4, "CLEAR_ALL", 0, "CLEAR_ALL",
        "Clear all entries of the kind handled by this node."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Operation", operation_items,
        "Choose what this node does. The available parameters depend on the "
@@ -74,7 +72,6 @@ static void declare_ArmaturePose(NodeDeclarationBuilder &b) {
        "Evaluate the armature in rest position."},
       {3, "APPLY_AS_REST_POSE", 0, "APPLY_AS_REST_POSE",
        "Use the current pose as the new rest pose."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Operation", operation_items,
        "Choose what this node does. The available parameters depend on the "
@@ -121,7 +118,6 @@ static void declare_BindWeight(NodeDeclarationBuilder &b) {
        "Remove weights below the threshold."},
       {4, "LIMIT_TOTAL", 0, "LIMIT_TOTAL",
        "Limit the number of influences per vertex."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Operation", operation_items,
        "Choose what this node does. The available parameters depend on the "
@@ -140,7 +136,6 @@ static void declare_BindWeight(NodeDeclarationBuilder &b) {
        "Create named vertex groups without filling weights."},
       {2, "ARMATURE_ENVELOPE", 0, "ARMATURE_ENVELOPE",
        "Initialize weights from bone envelopes."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Bind Mode", bind_mode_items,
        "Choose how binding initializes the mesh's vertex groups and weights.");
@@ -154,7 +149,6 @@ static void declare_BindWeight(NodeDeclarationBuilder &b) {
       {1, "POLYINTERP_NEAREST", 0, "POLYINTERP_NEAREST",
        "Interpolate source weights on the closest face."},
       {2, "TOPOLOGY", 0, "TOPOLOGY", "Match vertices by topology and order."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Mapping", mapping_items,
        "How target vertices are matched to the source mesh.");

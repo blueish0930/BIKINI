@@ -54,7 +54,7 @@ static int gpu_shader_hue_sat(GPUMaterial *mat,
                               GPUNodeStack *in,
                               GPUNodeStack *out)
 {
-  return GPU_stack_link(mat, node, "hue_sat", in, out);
+  return GPU_node_graph_stack_link(GPU_material_node_graph(*mat), node, "hue_sat", in, out);
 }
 
 NODE_SHADER_MATERIALX_BEGIN
@@ -97,6 +97,8 @@ void register_node_type_sh_hue_sat()
   ntype.default_width = bke::NodeWidth::_160;
   ntype.gpu_fn = file_ns::gpu_shader_hue_sat;
   ntype.materialx_fn = file_ns::node_shader_materialx;
+  ntype.deduplicate_equal = bke::node_equal_common;
+  ntype.deduplicate_hash = bke::node_hash_common;
 
   bke::node_register_type(ntype);
 }

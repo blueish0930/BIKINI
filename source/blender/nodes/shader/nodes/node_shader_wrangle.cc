@@ -1851,6 +1851,7 @@ static int node_shader_gpu_wrangle(GPUMaterial *mat,
 
   const char *stable_name = wrangle_intern_gpu_name(func_name);
 
+  GPUNodeGraph &graph = GPU_material_node_graph(*mat);
   if (!GPU_material_library_ensure_function(func_name,
                                               glsl.c_str(),
                                               param_types.data(),
@@ -1860,13 +1861,13 @@ static int node_shader_gpu_wrangle(GPUMaterial *mat,
     /* Keep a GPU link so EEVEE does not fall back to the magenta error shader. */
     for (int i = 0; out && !out[i].end; i++) {
       if (out[i].type == GPU_VEC3) {
-        GPU_link(mat, "set_rgb_zero", &out[i].link);
+        GPU_node_graph_link(graph, "set_rgb_zero", {}, {&out[i].link});
       }
       else if (out[i].type == GPU_FLOAT) {
-        GPU_link(mat, "set_value_zero", &out[i].link);
+        GPU_node_graph_link(graph, "set_value_zero", {}, {&out[i].link});
       }
       else if (out[i].type == GPU_VEC4) {
-        GPU_link(mat, "set_rgba_zero", &out[i].link);
+        GPU_node_graph_link(graph, "set_rgba_zero", {}, {&out[i].link});
       }
     }
     return 1;
@@ -1875,22 +1876,22 @@ static int node_shader_gpu_wrangle(GPUMaterial *mat,
   GPUNodeLink *wp = nullptr;
   GPUNodeLink *wn = nullptr;
   if (need_wp) {
-    GPU_link(mat, "world_position_get", GPU_shading_data(), &wp);
+    GPU_node_graph_link(graph, "world_position_get", {GPU_shading_data()}, {&wp});
   }
   if (need_wn) {
-    GPU_link(mat, "world_normals_get", GPU_shading_data(), &wn);
+    GPU_node_graph_link(graph, "world_normals_get", {GPU_shading_data()}, {&wn});
   }
   GPUNodeLink *kg = GPU_kernel_globals();
   if (need_wp && need_wn) {
-    return GPU_stack_link(mat, node, stable_name, in, out, wp, wn, kg) ? 1 : 0;
+    return GPU_node_graph_stack_link(graph, node, stable_name, in, out, {wp, wn, kg}) ? 1 : 0;
   }
   if (need_wp) {
-    return GPU_stack_link(mat, node, stable_name, in, out, wp, kg) ? 1 : 0;
+    return GPU_node_graph_stack_link(graph, node, stable_name, in, out, {wp, kg}) ? 1 : 0;
   }
   if (need_wn) {
-    return GPU_stack_link(mat, node, stable_name, in, out, wn, kg) ? 1 : 0;
+    return GPU_node_graph_stack_link(graph, node, stable_name, in, out, {wn, kg}) ? 1 : 0;
   }
-  return GPU_stack_link(mat, node, stable_name, in, out, kg) ? 1 : 0;
+  return GPU_node_graph_stack_link(graph, node, stable_name, in, out, {kg}) ? 1 : 0;
 }
 
 struct WrangleEditPopupArg {

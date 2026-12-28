@@ -118,10 +118,13 @@ TimelineValue VKDevice::render_graph_submit(render_graph::VKRenderGraph *render_
   return timeline;
 }
 
-void VKDevice::wait_for_timeline(TimelineValue timeline)
+bool VKDevice::wait_for_timeline(TimelineValue timeline)
 {
-  if (timeline == 0 || is_lost()) {
-    return;
+  if (timeline == 0) {
+    return true;
+  }
+  if (is_lost()) {
+    return false;
   }
   VkSemaphoreWaitInfo vk_semaphore_wait_info = {
       VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, nullptr, 0, 1, &vk_timeline_semaphore_, &timeline};
@@ -137,6 +140,7 @@ void VKDevice::wait_for_timeline(TimelineValue timeline)
                  to_string(wait_result));
     }
   }
+  return wait_result == VK_SUCCESS;
 }
 
 void VKDevice::wait_queue_idle()
@@ -289,7 +293,9 @@ void VKDevice::submission_runner(VKDevice *device)
           device->mark_lost("vkQueueSubmit");
         }
         else if (submit_result != VK_SUCCESS) {
-          CLOG_ERROR(&LOG, "Vulkan: vkQueueSubmit failed [%s]", to_string(submit_result));
+          /* No timeline signal will be submitted. Continuing would leave readers waiting for
+           * an unreachable timeline, with no valid result to publish. */
+          CLOG_FATAL(&LOG, "Vulkan: failed to submit GPU work [%s]", to_string(submit_result));
         }
       }
       command_buffers_in_use.append_timeline(submit_task->timeline, vk_command_buffer);

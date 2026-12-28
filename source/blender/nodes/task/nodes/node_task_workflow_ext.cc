@@ -69,7 +69,6 @@ static void declare_EventHook(NodeDeclarationBuilder &b) {
        "Run after a render frame is written to disk."},
       {4, "ON_LOAD_POST", 0, "ON_LOAD_POST",
        "Run after a new Blend file is loaded in this session."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Event", event_items,
        "Choose which Blender event starts this branch.");
@@ -119,7 +118,6 @@ static void declare_EditFCurves(NodeDeclarationBuilder &b) {
       {6, "SAMPLE_TO_KEYS", 0, "SAMPLE_TO_KEYS",
        "Sample the evaluated curve and replace the selected interval with "
        "keys."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Operation", operation_items,
        "Choose how to edit the matching animation curves.");
@@ -133,7 +131,6 @@ static void declare_EditFCurves(NodeDeclarationBuilder &b) {
       {2, "MIRROR", 0, "MIRROR",
        "Reverse the curve direction on alternating cycles."},
       {3, "NONE", 0, "NONE", "Disable cycling on this side."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Before Mode", before_mode_items,
        "Extrapolation before the first key.");
@@ -145,7 +142,6 @@ static void declare_EditFCurves(NodeDeclarationBuilder &b) {
       {2, "MIRROR", 0, "MIRROR",
        "Reverse the curve direction on alternating cycles."},
       {3, "NONE", 0, "NONE", "Disable cycling on this side."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "After Mode", after_mode_items, "Extrapolation after the last key.");
   b.add_input<decl::Float>("Noise Scale"_ustr)
@@ -170,7 +166,6 @@ static void declare_EditFCurves(NodeDeclarationBuilder &b) {
       {2, "SUBTRACT", 0, "SUBTRACT",
        "Subtract the noise contribution from the curve value."},
       {3, "MULTIPLY", 0, "MULTIPLY", "Multiply the curve value by noise."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Blend Type", blend_type_items,
        "Combine the noise with the underlying animation value.");
@@ -194,7 +189,6 @@ static void declare_EditFCurves(NodeDeclarationBuilder &b) {
       {1, "LINEAR", 0, "LINEAR",
        "Interpolate along a straight line between keys."},
       {2, "CONSTANT", 0, "CONSTANT", "Hold the value until the next key."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Interpolation", interpolation_items,
        "Choose interpolation between existing keys.");
@@ -244,7 +238,6 @@ static void declare_EditArmature(NodeDeclarationBuilder &b) {
        "Mirror selected bones across the armature X axis."},
       {4, "ALIGN_ROLL", 0, "ALIGN_ROLL",
        "Recalculate roll for the selected bones."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Operation", operation_items,
        "Choose the edit to apply to the armature.");
@@ -277,7 +270,6 @@ static void declare_EditArmature(NodeDeclarationBuilder &b) {
        "Mirror from negative X to positive X."},
       {1, "POSITIVE_X", 0, "POSITIVE_X",
        "Mirror from positive X to negative X."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Direction", direction_items,
        "Choose the direction to mirror bones across X.");
@@ -291,7 +283,6 @@ static void declare_EditArmature(NodeDeclarationBuilder &b) {
       {3, "GLOBAL_NEG_Y", 0, "GLOBAL_NEG_Y",
        "Align roll to negative global Y."},
       {4, "LOCAL_POS_Z", 0, "LOCAL_POS_Z", "Align roll to positive local Z."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Roll Type", roll_type_items,
        "Axis and space used to recalculate roll.");
@@ -332,7 +323,6 @@ static void declare_ViewportPlayblast(NodeDeclarationBuilder &b) {
        "Preview materials in a windowed viewport."},
       {3, "RENDERED", 0, "RENDERED",
        "Use rendered shading in a windowed viewport."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Shading Mode", shading_mode_items,
        "Choose the viewport shading mode used for the capture.");
@@ -402,7 +392,6 @@ static void declare_SetupText(NodeDeclarationBuilder &b) {
       {3, "JUSTIFY", 0, "JUSTIFY",
        "Expand word spaces to fill the line width."},
       {4, "FLUSH", 0, "FLUSH", "Distribute characters across the line width."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Align X", align_x_items, "Choose horizontal text alignment.");
   static const EnumPropertyItem align_y_items[] = {
@@ -413,7 +402,6 @@ static void declare_SetupText(NodeDeclarationBuilder &b) {
       {3, "BOTTOM", 0, "BOTTOM", "Align to the bottom of the text block."},
       {4, "BOTTOM_BASELINE", 0, "BOTTOM_BASELINE",
        "Align to the baseline of the last line."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Align Y", align_y_items, "Choose vertical text alignment.");
   add_exec_output(b).description("Continue after the action succeeds.");
@@ -444,7 +432,6 @@ static void declare_ViewportDisplay(NodeDeclarationBuilder &b) {
       {2, "SOLID", 0, "SOLID", "Use solid Workbench shading."},
       {3, "WIRE", 0, "WIRE", "Draw the object as edges."},
       {4, "BOUNDS", 0, "BOUNDS", "Draw only the object's bounds."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Display Type", display_type_items,
        "Choose how the objects are drawn in the viewport.");

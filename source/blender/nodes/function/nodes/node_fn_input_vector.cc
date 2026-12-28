@@ -94,13 +94,22 @@ static int gpu_shader_vector(GPUMaterial *mat,
 {
   NodeInputVector *node_storage = static_cast<NodeInputVector *>(node->storage);
   if (input_is_live_linked(*node) && in && in[0].link) {
-    return GPU_stack_link(
-        mat, node, node_storage->dimensions == 4 ? "set_rgba" : "set_rgb", in, out);
+    return GPU_node_graph_stack_link(GPU_material_node_graph(*mat),
+                                     node,
+                                     node_storage->dimensions == 4 ? "set_rgba" : "set_rgb",
+                                     in,
+                                     out);
   }
-  return GPU_link(mat,
-                  node_storage->dimensions == 4 ? "set_rgba" : "set_rgb",
-                  GPU_uniform(node_storage->vector),
-                  &out->link);
+  if (node_storage->dimensions == 4) {
+    return GPU_node_graph_link(GPU_material_node_graph(*mat),
+                               "set_rgba",
+                               {GPU_uniform(float4(node_storage->vector))},
+                               {&out->link});
+  }
+  return GPU_node_graph_link(GPU_material_node_graph(*mat),
+                             "set_rgb",
+                             {GPU_uniform(float3(node_storage->vector))},
+                             {&out->link});
 }
 
 NODE_SHADER_MATERIALX_BEGIN

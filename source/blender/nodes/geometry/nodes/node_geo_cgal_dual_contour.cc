@@ -31,7 +31,6 @@ static const EnumPropertyItem method_items[] = {
      0,
      N_("Marching Cubes"),
      N_("CGAL topologically-correct marching cubes (TCMC).")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

@@ -20,7 +20,6 @@ static const EnumPropertyItem main_axis_items[] = {
     {int(ac::ClampToAxis::X), "X", 0, N_("X"), N_("Map the bone's X position along the curve")},
     {int(ac::ClampToAxis::Y), "Y", 0, N_("Y"), N_("Map the bone's Y position along the curve")},
     {int(ac::ClampToAxis::Z), "Z", 0, N_("Z"), N_("Map the bone's Z position along the curve")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

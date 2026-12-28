@@ -654,12 +654,10 @@ static void node_rna(StructRNA *srna)
        "Solve with Decomposition",
        "Solve Ax=b by applying a stored matrix factorization (no direct/iterative choice)"},
       {int(Mode::Multiply), "MULTIPLY", 0, "Multiply", "y = A*x"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   static const EnumPropertyItem data_type_items[] = {
       {int(DataType::Float), "FLOAT", 0, "Float", "Scalar float lists for b/x"},
       {int(DataType::Vector), "VECTOR", 0, "Vector", "Vector lists; A applied per component"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   static const EnumPropertyItem solver_class_items[] = {
       {int(ls::SolverClass::Direct), "DIRECT", 0, "Direct", "Direct factorization solvers"},
@@ -668,14 +666,12 @@ static void node_rna(StructRNA *srna)
        0,
        "Iterative",
        "Krylov iterative solvers with preconditioner"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   static const EnumPropertyItem direct_items[] = {
       {int(ls::DirectMethod::LLT), "LLT", 0, "LLT", "Cholesky LLT (SPD)"},
       {int(ls::DirectMethod::LDLT), "LDLT", 0, "LDLT", "LDLT (symmetric)"},
       {int(ls::DirectMethod::LU), "LU", 0, "LU", "Partial pivoting LU"},
       {int(ls::DirectMethod::QR), "QR", 0, "QR", "Column-pivoted QR"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   static const EnumPropertyItem iterative_items[] = {
       {int(ls::IterativeMethod::GMRES), "GMRES", 0, "GMRES", "Generalized Minimal Residual"},
@@ -685,7 +681,6 @@ static void node_rna(StructRNA *srna)
       {int(ls::IterativeMethod::LSCG), "LSCG", 0, "LSCG", "Least-Squares Conjugate Gradient"},
       {int(ls::IterativeMethod::BiCGSTAB), "BICGSTAB", 0, "BiCGSTAB", "BiCGSTAB"},
       {int(ls::IterativeMethod::IDRS), "IDRS", 0, "IDRS", "Induced Dimension Reduction"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   static const EnumPropertyItem precond_items[] = {
       {int(ls::Preconditioner::Identity), "IDENTITY", 0, "Identity", "No preconditioning"},
@@ -700,7 +695,6 @@ static void node_rna(StructRNA *srna)
        0,
        "IncompleteCholesky",
        "Incomplete Cholesky (SPD)"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   static const EnumPropertyItem decompose_sub_items[] = {
       {int(DecomposeSubMode::MatrixFactor),
@@ -709,7 +703,6 @@ static void node_rna(StructRNA *srna)
        "Matrix Factor",
        "Direct factorization for later solve"},
       {int(DecomposeSubMode::Eigen), "EIGEN", 0, "Eigen", "Eigenvalues and eigenvectors"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   static const EnumPropertyItem eigen_solver_items[] = {
       {int(ls::EigenSolverKind::GenEigsSolver),
@@ -732,7 +725,6 @@ static void node_rna(StructRNA *srna)
        0,
        "SymEigsShiftSolver",
        "Symmetric eigenproblem with shift (shift-invert)"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
   RNA_def_node_enum(

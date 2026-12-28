@@ -1303,7 +1303,7 @@ void BKE_object_workob_clear(Object *workob)
 
 void BKE_object_free_particlesystems(Object *ob)
 {
-  while (ParticleSystem *psys = static_cast<ParticleSystem *>(BLI_pophead(&ob->particlesystem))) {
+  while (ParticleSystem *psys = BLI_pophead(&ob->particlesystem)) {
     psys_free(ob, psys);
   }
 }
@@ -1329,13 +1329,11 @@ void BKE_object_free_curve_cache(Object *ob)
 
 void BKE_object_free_modifiers(Object *ob, const int flag)
 {
-  while (ModifierData *md = static_cast<ModifierData *>(BLI_pophead(&ob->modifiers))) {
+  while (ModifierData *md = BLI_pophead(&ob->modifiers)) {
     BKE_modifier_free_ex(md, flag);
   }
 
-  while (GpencilModifierData *gp_md = static_cast<GpencilModifierData *>(
-             BLI_pophead(&ob->greasepencil_modifiers)))
-  {
+  while (GpencilModifierData *gp_md = BLI_pophead(&ob->greasepencil_modifiers)) {
     BKE_grease_pencil_modifier_free_ex(gp_md, flag);
   }
   /* Particle modifiers were freed, so free the particle-systems as well. */
@@ -1350,7 +1348,7 @@ void BKE_object_free_modifiers(Object *ob, const int flag)
 
 void BKE_object_free_shaderfx(Object *ob, const int flag)
 {
-  while (ShaderFxData *fx = static_cast<ShaderFxData *>(BLI_pophead(&ob->shader_fx))) {
+  while (ShaderFxData *fx = BLI_pophead(&ob->shader_fx)) {
     BKE_shaderfx_free_ex(fx, flag);
   }
 }
@@ -1595,18 +1593,17 @@ ModifierData *BKE_object_copy_modifier(Main *bmain,
         (reinterpret_cast<const ParticleSystemModifierData *>(md_src))->psys);
   }
   else {
-    md_dst = BKE_modifier_new(md_src->type);
-
-    STRNCPY_UTF8(md_dst->name, md_src->name);
-
     if (md_src->type == eModifierType_Multires) {
-      /* Has to be done after mod creation, but *before* we actually copy its settings! */
+      /* Bring the destination's displacement from the levels of a new modifier to the source
+       * modifier's levels before the settings are copied. */
+      ModifierData *md_new = BKE_modifier_new(eModifierType_Multires);
       multiresModifier_sync_levels_ex(ob_dst,
                                       reinterpret_cast<const MultiresModifierData *>(md_src),
-                                      reinterpret_cast<MultiresModifierData *>(md_dst));
+                                      reinterpret_cast<MultiresModifierData *>(md_new));
+      BKE_modifier_free(md_new);
     }
 
-    BKE_modifier_copydata(md_src, md_dst);
+    md_dst = BKE_modifier_copy_ex(md_src, 0);
 
     switch (md_dst->type) {
       case eModifierType_Fluid:
@@ -2389,10 +2386,8 @@ ParticleSystem *BKE_object_copy_particlesystem(ParticleSystem *psys, const int f
   psys_copy_particles(psysn, psys);
 
   if (psys->clmd) {
-    psysn->clmd = reinterpret_cast<ClothModifierData *>(BKE_modifier_new(eModifierType_Cloth));
-    BKE_modifier_copydata_ex(reinterpret_cast<ModifierData *>(psys->clmd),
-                             reinterpret_cast<ModifierData *>(psysn->clmd),
-                             flag);
+    psysn->clmd = reinterpret_cast<ClothModifierData *>(
+        BKE_modifier_copy_ex(&psys->clmd->modifier, flag));
     psys->hair_in_mesh = psys->hair_out_mesh = nullptr;
   }
 

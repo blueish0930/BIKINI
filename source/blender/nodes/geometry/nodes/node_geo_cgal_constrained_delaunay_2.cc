@@ -30,7 +30,6 @@ static const EnumPropertyItem fill_rule_items[] = {
      0,
      N_("Non-Zero"),
      N_("Like Fill Curve: nonzero winding of contours (or signed face overlap). Same-direction overlaps stay filled.")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

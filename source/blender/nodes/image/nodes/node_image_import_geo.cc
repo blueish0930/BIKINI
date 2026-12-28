@@ -91,7 +91,6 @@ static const EnumPropertyItem source_items[] = {
      0,
      N_("Collection"),
      N_("Import and join evaluated geometries from a scene Collection via Depsgraph")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static ImportGeoSource source_from_node(const bNode *node)
@@ -437,7 +436,7 @@ class ImportGeoOperation : public NodeOperation {
   {
     for (const bNodeSocket *sock : node.input_sockets()) {
       if (sock->type == SOCK_GEOMETRY && sock->is_available()) {
-        InputDescriptor &desc = this->get_input_descriptor(sock->identifier);
+        InputDescriptor &desc = this->get_input_descriptor(sock->identifier_ustr());
         desc.skip_type_conversion = true;
         desc.expects_single_value = true;
         desc.realization_mode = InputRealizationMode::None;
@@ -447,8 +446,8 @@ class ImportGeoOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &geo_out = this->get_result("Geometry");
-    if (!geo_out.should_compute()) {
+    Result &geo_out = this->get_result("Geometry"_ustr);
+    if (!this->is_result_needed("Geometry"_ustr)) {
       return;
     }
 
@@ -459,19 +458,19 @@ class ImportGeoOperation : public NodeOperation {
 
     ImportGeoSource source = ImportGeoSource::NodeGroup;
     if (this->has_input("Source")) {
-      source = ImportGeoSource(this->get_input("Source").get_single_value_default<MenuValue>().value);
+      source = ImportGeoSource(this->get_input("Source"_ustr).get_single_value_default<MenuValue>().value);
     }
 
     bke::GeometrySet geometry;
     if (source == ImportGeoSource::Object) {
       const Object *ob = this->has_input("Object") ?
-                             this->get_input("Object").get_single_value_default<Object *>() :
+                             this->get_input("Object"_ustr).get_single_value_default<Object *>() :
                              nullptr;
       const bool apply_tf = this->has_input("Apply Transform") ?
-                                this->get_input("Apply Transform").get_single_value_default<bool>() :
+                                this->get_input("Apply Transform"_ustr).get_single_value_default<bool>() :
                                 true;
       const bool realize = this->has_input("Realize Instances") ?
-                               this->get_input("Realize Instances").get_single_value_default<bool>() :
+                               this->get_input("Realize Instances"_ustr).get_single_value_default<bool>() :
                                true;
       if (ob) {
         geometry = extract_object_geometry_set(*ob, depsgraph, apply_tf, realize);
@@ -480,10 +479,10 @@ class ImportGeoOperation : public NodeOperation {
     else if (source == ImportGeoSource::Collection) {
       const Collection *col = collection_from_socket(this->node(), "Collection");
       const bool apply_tf = this->has_input("Apply Transform") ?
-                                this->get_input("Apply Transform").get_single_value_default<bool>() :
+                                this->get_input("Apply Transform"_ustr).get_single_value_default<bool>() :
                                 true;
       const bool realize = this->has_input("Realize Instances") ?
-                               this->get_input("Realize Instances").get_single_value_default<bool>() :
+                               this->get_input("Realize Instances"_ustr).get_single_value_default<bool>() :
                                true;
       if (col) {
         geometry = extract_collection_geometry_set(*col, depsgraph, apply_tf, realize);
@@ -515,7 +514,7 @@ class ImportGeoOperation : public NodeOperation {
         if (!this->has_input(id)) {
           continue;
         }
-        const Result &in_res = this->get_input(id);
+        const Result &in_res = this->get_input(UString(id));
         bke::SocketValueVariant var;
         switch (eNodeSocketDatatype(sock->socket_typeinfo().type)) {
           case SOCK_FLOAT: {

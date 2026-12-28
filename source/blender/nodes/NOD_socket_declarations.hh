@@ -17,6 +17,8 @@
 
 #include "RNA_types.hh"
 
+#include "BKE_colorband.hh"
+#include "BKE_colortools.hh"
 #include "BKE_node_enum.hh"
 
 #include "BLI_color_types.hh"
@@ -314,7 +316,7 @@ class MenuBuilder : public SocketDeclarationBuilder<Menu> {
 
   using StaticItemFilterFn = bool (*)(const EnumPropertyItem &item);
   /** Set the available items in the menu. The items array must have static lifetime. */
-  MenuBuilder &static_items(const EnumPropertyItem *items,
+  MenuBuilder &static_items(Span<EnumPropertyItem> items,
                             const StaticItemFilterFn filter_fn = nullptr);
 };
 
@@ -368,6 +370,12 @@ class Closure : public SocketDeclaration {
 
   static constexpr eNodeSocketDatatype static_socket_type = SOCK_CLOSURE;
 
+  ClosureSocketValueType closure_type = ClosureSocketValueType::None;
+  bool always_expanded = false;
+
+  std::unique_ptr<CurveMapping, CurveMappingDeleter> default_curve_mapping;
+  std::unique_ptr<ColorBand, ColorRampDeleter> default_color_ramp;
+
   friend ClosureBuilder;
 
   using Builder = ClosureBuilder;
@@ -380,7 +388,12 @@ class Closure : public SocketDeclaration {
 
 class ClosureBuilder : public SocketDeclarationBuilder<Closure> {
  public:
-  void create_signature(std::function<ClosureSignature(const bNode &)> create_signature);
+  ClosureBuilder &closure_type(ClosureSocketValueType type);
+  ClosureBuilder &always_expanded(bool value = true);
+  ClosureBuilder &default_curve_mapping(const CurveMapping *curve_mapping);
+  ClosureBuilder &default_color_ramp(const ColorBand *color_ramp);
+  ClosureBuilder &create_signature(
+      std::function<ClosureSignature(const bNode &)> create_signature);
   ClosureBuilder &pass_through_input_index(std::optional<int> index);
 };
 
@@ -874,6 +887,24 @@ inline MenuBuilder &MenuBuilder::expanded(const bool value)
 inline MenuBuilder &MenuBuilder::multi_selection(const bool value)
 {
   decl_->is_multi_selection = value;
+  return *this;
+}
+
+/** \} */
+
+/* -------------------------------------------------------------------- */
+/** \name #ClosureBuilder Inline Methods
+ * \{ */
+
+inline ClosureBuilder &ClosureBuilder::closure_type(ClosureSocketValueType type)
+{
+  decl_->closure_type = type;
+  return *this;
+}
+
+inline ClosureBuilder &ClosureBuilder::always_expanded(const bool value)
+{
+  decl_->always_expanded = value;
   return *this;
 }
 

@@ -48,7 +48,6 @@ static const EnumPropertyItem filter_mode_items[] = {
      0,
      N_("Notch"),
      N_("Reject frequencies between Cutoff Low and Cutoff High")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)
@@ -118,7 +117,7 @@ class FilterFrequenciesOperation : public NodeOperation {
 
   Domain compute_domain() override
   {
-    const Result &src = this->get_input("Image");
+    const Result &src = this->get_input("Image"_ustr);
     if (!src.is_single_value() && src.is_allocated()) {
       return src.domain();
     }
@@ -127,14 +126,14 @@ class FilterFrequenciesOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &output = this->get_result("Image");
-    if (!output.should_compute()) {
+    Result &output = this->get_result("Image"_ustr);
+    if (!this->is_result_needed("Image"_ustr)) {
       return;
     }
 
-    const Result &src = this->get_input("Image");
+    const Result &src = this->get_input("Image"_ustr);
     if (src.is_single_value()) {
-      const int mode = this->get_input("Mode").get_single_value_default<MenuValue>().value;
+      const int mode = this->get_input("Mode"_ustr).get_single_value_default<MenuValue>().value;
       const Color c = src.get_single_value<Color>();
       output.allocate_single_value();
       if (mode == int(FrequencyFilterMode::HighPass) ||
@@ -199,10 +198,10 @@ class FilterFrequenciesOperation : public NodeOperation {
     const int2 fft_size(next_pow2(src_size.x), next_pow2(src_size.y));
     const Domain fft_domain(fft_size);
 
-    const int filter_mode = this->get_input("Mode").get_single_value_default<MenuValue>().value;
-    const float cutoff_low = this->get_input("Cutoff Low").get_single_value_default<float>();
-    const float cutoff_high = this->get_input("Cutoff High").get_single_value_default<float>();
-    const float rolloff = this->get_input("Roll-off").get_single_value_default<float>();
+    const int filter_mode = this->get_input("Mode"_ustr).get_single_value_default<MenuValue>().value;
+    const float cutoff_low = this->get_input("Cutoff Low"_ustr).get_single_value_default<float>();
+    const float cutoff_high = this->get_input("Cutoff High"_ustr).get_single_value_default<float>();
+    const float rolloff = this->get_input("Roll-off"_ustr).get_single_value_default<float>();
 
     gpu::Shader *pack_shader = this->context().get_shader("compositor_filter_frequencies_pack");
     gpu::Shader *butterfly_shader = this->context().get_shader(
@@ -211,7 +210,7 @@ class FilterFrequenciesOperation : public NodeOperation {
     gpu::Shader *unpack_shader = this->context().get_shader(
         "compositor_filter_frequencies_unpack");
 
-    Result &src = this->get_input("Image");
+    const Result &src = this->get_input("Image"_ustr);
 
     Result ping = this->context().create_result(ResultType::Color, ResultPrecision::Full);
     Result pong = this->context().create_result(ResultType::Color, ResultPrecision::Full);
@@ -269,7 +268,7 @@ class FilterFrequenciesOperation : public NodeOperation {
     filter_channel_pair(1, ba_spatial);
 
     /* 5. Unpack and crop back to src_size. */
-    Result &output = this->get_result("Image");
+    Result &output = this->get_result("Image"_ustr);
     output.allocate_texture(domain);
 
     GPU_shader_bind(unpack_shader);
@@ -289,10 +288,10 @@ class FilterFrequenciesOperation : public NodeOperation {
     output.unbind_as_image();
     GPU_shader_unbind();
 
-    ping.release();
-    pong.release();
-    rg_spatial.release();
-    ba_spatial.release();
+    ping.reset();
+    pong.reset();
+    rg_spatial.reset();
+    ba_spatial.reset();
   }
 
   void execute_cpu()
@@ -300,8 +299,8 @@ class FilterFrequenciesOperation : public NodeOperation {
     /* CPU fallback: pass-through with a warning so CPU-only evaluation never crashes. */
     this->add_warning(NodeWarningType::Info,
                       TIP_("Filter Frequencies runs on GPU; passing input through on CPU"));
-    Result &src = this->get_input("Image");
-    Result &output = this->get_result("Image");
+    const Result &src = this->get_input("Image"_ustr);
+    Result &output = this->get_result("Image"_ustr);
     output.share_data(src);
   }
 };

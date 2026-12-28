@@ -13,7 +13,7 @@
 #include "BLI_utildefines.hh"
 
 #include "BLI_array_utils.hh"
-#include "BLI_bitmap.hh"
+#include "BLI_bit_vector.hh"
 #include "BLI_math_geom_c.hh"
 #include "BLI_math_matrix_c.hh"
 #include "BLI_math_rotation_c.hh"
@@ -52,10 +52,9 @@
 
 namespace blender {
 
-static void init_data(ModifierData *md)
+static ModifierData *new_data()
 {
-  ScrewModifierData *ltmd = reinterpret_cast<ScrewModifierData *>(md);
-  INIT_DEFAULT_STRUCT_AFTER(ltmd, modifier);
+  return &MEM_new<ScrewModifierData>(__func__)->modifier;
 }
 
 /** Used for gathering edge connectivity. */
@@ -129,7 +128,7 @@ static Mesh *mesh_remove_doubles_on_axis(Mesh *result,
                                          const float axis_offset[3],
                                          const float merge_threshold)
 {
-  BLI_bitmap *vert_tag = BLI_BITMAP_NEW(totvert, __func__);
+  BitVector<> vert_tag(totvert);
 
   const float merge_threshold_sq = square_f(merge_threshold);
   const bool use_offset = axis_offset != nullptr;
@@ -147,7 +146,7 @@ static Mesh *mesh_remove_doubles_on_axis(Mesh *result,
     }
     const float dist_sq = len_squared_v3v3(axis_co, vert_positions_new[i]);
     if (dist_sq <= merge_threshold_sq) {
-      BLI_BITMAP_ENABLE(vert_tag, i);
+      vert_tag[i].set();
       tot_doubles += 1;
       copy_v3_v3(vert_positions_new[i], axis_co);
     }
@@ -161,7 +160,7 @@ static Mesh *mesh_remove_doubles_on_axis(Mesh *result,
 
     uint tot_doubles_left = tot_doubles;
     for (uint i = 0; i < totvert; i += 1) {
-      if (BLI_BITMAP_TEST(vert_tag, i)) {
+      if (vert_tag[i]) {
         int *doubles_map = &full_doubles_map[totvert + i];
         for (uint step = 1; step < step_tot; step += 1) {
           *doubles_map = int(i);
@@ -186,8 +185,6 @@ static Mesh *mesh_remove_doubles_on_axis(Mesh *result,
     BKE_id_free(nullptr, tmp);
     MEM_delete(full_doubles_map);
   }
-
-  MEM_delete(vert_tag);
 
   return result;
 }
@@ -1132,7 +1129,9 @@ ModifierTypeInfo modifierType_Screw = {
         eModifierTypeFlag_SupportsEditmode | eModifierTypeFlag_EnableInEditmode,
     /*icon*/ ICON_MOD_SCREW,
 
-    /*copy_data*/ BKE_modifier_copydata_generic,
+    /*new_data*/ new_data,
+    /*copy_data*/ BKE_modifier_copy_data_default<ScrewModifierData>,
+    /*free_data*/ BKE_modifier_free_data_default<ScrewModifierData>,
 
     /*deform_verts*/ nullptr,
     /*deform_matrices*/ nullptr,
@@ -1141,9 +1140,7 @@ ModifierTypeInfo modifierType_Screw = {
     /*modify_mesh*/ modify_mesh,
     /*modify_geometry_set*/ nullptr,
 
-    /*init_data*/ init_data,
     /*required_data_mask*/ nullptr,
-    /*free_data*/ nullptr,
     /*is_disabled*/ nullptr,
     /*update_depsgraph*/ update_depsgraph,
     /*depends_on_time*/ nullptr,

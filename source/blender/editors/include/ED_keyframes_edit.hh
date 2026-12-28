@@ -13,6 +13,8 @@
 #include "BLI_math_vector_types.hh"
 
 #include "ED_anim_api.hh" /* for enum eAnimFilter_Flags */
+#include "ED_anim_filter.hh"
+#include "ED_anim_filter_iter.hh"
 
 #include "DNA_curve_types.h"
 #include "DNA_listBase.h"
@@ -227,6 +229,7 @@ struct KeyframeEditData {
   eKeyframeVertOk curflags = KEYFRAME_NONE;
   /** settings for iteration process */
   eKeyframeIterFlags iterflags = KEYFRAME_ITER_NONE;
+  TimeMapping fcurve_to_scene_time = {};
 };
 
 /** \} */
@@ -456,7 +459,20 @@ struct FCurveSegment {
  * The caller is responsible for freeing the memory.
  */
 ListBaseT<FCurveSegment> find_fcurve_segments(FCurve *fcu);
-void clean_fcurve(bAnimListElem *ale, float thresh, bool cleardefault, bool only_selected_keys);
+/**
+ * Removes any keys that have no impact on animation. If the FCurve is flat, this leaves it with
+ * one key.
+ * \see `delete_non_contributing_fcurves` to delete those FCurves
+ */
+void clean_fcurve(FCurve *fcurve, float thresh, bool cleardefault, bool only_selected_keys);
+/**
+ * If there is just one key in fcurve, check if it's
+ * the default value and if it is, remove the FCurve completely.
+ *
+ * \returns true if the FCurve was deleted. That means the memory was freed so subsequent code
+ * needs to deal with that.
+ */
+bool delete_non_contributing_fcurves(ID &animated_id, FCurve &fcu);
 void blend_to_neighbor_fcurve_segment(FCurve *fcu, FCurveSegment *segment, float factor);
 void breakdown_fcurve_segment(FCurve *fcu, FCurveSegment *segment, float factor);
 void scale_average_fcurve_segment(FCurve *fcu, FCurveSegment *segment, float factor);
@@ -555,6 +571,10 @@ void ANIM_fcurves_copybuf_free();
  *
  * \returns Whether anything was copied into the buffer.
  */
+bool copy_animedit_keys(ed::animfilter::ChannelArena &arena,
+                        float current_frame,
+                        ed::animfilter::ChannelVisitRule visit_rule);
+/* XXX-OLD-ANIMFILTER-XXX */
 bool copy_animedit_keys(bAnimContext *ac, ListBaseT<bAnimListElem> *anim_data);
 
 struct KeyframePasteContext {
@@ -567,6 +587,20 @@ struct KeyframePasteContext {
   int num_fcurves_selected; /* Number of selected F-Curves to paste into. */
 };
 
+/**
+ * Pastes keys into the given channels from the global keyframe copy buffer.
+ *
+ * \param channels: the fcurve channels to paste into.
+ * \param paste_context: settings etc. that determine how pasting is done.
+ * \param graph_editor_cursor_y: the y/value coordinate of the graph editor's
+ *        cursor. Set to null when not pasting in a graph editor context.
+ */
+eKeyPasteError paste_animedit_keys(Set<ed::animfilter::FCurveChannel *> &channels,
+                                   const KeyframePasteContext &paste_context,
+                                   float current_frame,
+                                   std::optional<float> graph_editor_cursor_y);
+
+/* XXX-OLD-ANIMFILTER-XXX */
 eKeyPasteError paste_animedit_keys(bAnimContext *ac,
                                    ListBaseT<bAnimListElem> *anim_data,
                                    const KeyframePasteContext &paste_context);

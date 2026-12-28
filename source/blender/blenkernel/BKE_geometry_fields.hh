@@ -129,9 +129,9 @@ class GreasePencilLayerFieldContext : public fn::FieldContext {
     return layer_index_;
   }
 
-  GVArray get_varray_for_input(const fn::FieldInput &field_input,
-                               const IndexMask &mask,
-                               ResourceScope &scope) const override;
+  fn::FieldInputValues get_values_for_input(const fn::FieldInput &field_input,
+                                            const IndexMask &mask,
+                                            ResourceScope &scope) const override;
 };
 
 class InstancesFieldContext : public fn::FieldContext {
@@ -291,11 +291,9 @@ struct NativeFieldDomain {
 class GeometryFieldInput : public fn::FieldInput {
  public:
   using fn::FieldInput::FieldInput;
-  GVArray get_varray_for_context(const fn::FieldContext &context,
-                                 const IndexMask &mask,
-                                 ResourceScope &scope) const override;
-  virtual GVArray get_varray_for_context(const GeometryFieldContext &context,
-                                         const IndexMask &mask) const = 0;
+  fn::FieldInputValues get_values_for_context(const GetValuesParams &params) const override;
+  virtual fn::FieldInputValues get_values_for_context(const GeometryFieldContext &context,
+                                                      const IndexMask &mask) const = 0;
   virtual std::optional<AttrDomain> preferred_domain(const GeometryComponent &component) const;
   virtual NativeFieldDomain native_domain_info(const GeometryComponent &component) const;
 };
@@ -303,12 +301,10 @@ class GeometryFieldInput : public fn::FieldInput {
 class MeshFieldInput : public fn::FieldInput {
  public:
   using fn::FieldInput::FieldInput;
-  GVArray get_varray_for_context(const fn::FieldContext &context,
-                                 const IndexMask &mask,
-                                 ResourceScope &scope) const override;
-  virtual GVArray get_varray_for_context(const Mesh &mesh,
-                                         AttrDomain domain,
-                                         const IndexMask &mask) const = 0;
+  fn::FieldInputValues get_values_for_context(const GetValuesParams &params) const override;
+  virtual fn::FieldInputValues get_values_for_context(const Mesh &mesh,
+                                                      AttrDomain domain,
+                                                      const IndexMask &mask) const = 0;
   virtual std::optional<AttrDomain> preferred_domain(const Mesh &mesh) const;
   virtual NativeFieldDomain native_domain_info(const Mesh &mesh) const;
 };
@@ -316,43 +312,35 @@ class MeshFieldInput : public fn::FieldInput {
 class CurvesFieldInput : public fn::FieldInput {
  public:
   using fn::FieldInput::FieldInput;
-  GVArray get_varray_for_context(const fn::FieldContext &context,
-                                 const IndexMask &mask,
-                                 ResourceScope &scope) const override;
-  virtual GVArray get_varray_for_context(const CurvesGeometry &curves,
-                                         AttrDomain domain,
-                                         const IndexMask &mask) const = 0;
+  fn::FieldInputValues get_values_for_context(const GetValuesParams &params) const override;
+  virtual fn::FieldInputValues get_values_for_context(const CurvesGeometry &curves,
+                                                      AttrDomain domain,
+                                                      const IndexMask &mask) const = 0;
   virtual std::optional<AttrDomain> preferred_domain(const CurvesGeometry &curves) const;
 };
 
 class PointCloudFieldInput : public fn::FieldInput {
  public:
   using fn::FieldInput::FieldInput;
-  GVArray get_varray_for_context(const fn::FieldContext &context,
-                                 const IndexMask &mask,
-                                 ResourceScope &scope) const override;
-  virtual GVArray get_varray_for_context(const PointCloud &pointcloud,
-                                         const IndexMask &mask) const = 0;
+  fn::FieldInputValues get_values_for_context(const GetValuesParams &params) const override;
+  virtual fn::FieldInputValues get_values_for_context(const PointCloud &pointcloud,
+                                                      const IndexMask &mask) const = 0;
 };
 
 class InstancesFieldInput : public fn::FieldInput {
  public:
   using fn::FieldInput::FieldInput;
-  GVArray get_varray_for_context(const fn::FieldContext &context,
-                                 const IndexMask &mask,
-                                 ResourceScope &scope) const override;
-  virtual GVArray get_varray_for_context(const Instances &instances,
-                                         const IndexMask &mask) const = 0;
+  fn::FieldInputValues get_values_for_context(const GetValuesParams &params) const override;
+  virtual fn::FieldInputValues get_values_for_context(const Instances &instances,
+                                                      const IndexMask &mask) const = 0;
 };
 
 class ArmatureFieldInput : public fn::FieldInput {
  public:
   using fn::FieldInput::FieldInput;
-  GVArray get_varray_for_context(const fn::FieldContext &context,
-                                 const IndexMask &mask,
-                                 ResourceScope &scope) const override;
-  virtual GVArray get_varray_for_context(const ArmatureGeometry &armature,
-                                         const IndexMask &mask) const = 0;
+  fn::FieldInputValues get_values_for_context(const GetValuesParams &params) const override;
+  virtual fn::FieldInputValues get_values_for_context(const ArmatureGeometry &armature,
+                                                      const IndexMask &mask) const = 0;
 };
 
 class AttributeFieldInput : public GeometryFieldInput {
@@ -390,8 +378,8 @@ class AttributeFieldInput : public GeometryFieldInput {
     return name_;
   }
 
-  GVArray get_varray_for_context(const GeometryFieldContext &context,
-                                 const IndexMask &mask) const override;
+  fn::FieldInputValues get_values_for_context(const GeometryFieldContext &context,
+                                              const IndexMask &mask) const override;
 
   std::string socket_inspection_name() const override;
 
@@ -425,8 +413,8 @@ class AttributeExistsFieldInput final : public bke::GeometryFieldInput {
     return fn::GField::from_input<AttributeExistsFieldInput>(std::move(name), type).typed<bool>();
   }
 
-  GVArray get_varray_for_context(const bke::GeometryFieldContext &context,
-                                 const IndexMask &mask) const final;
+  fn::FieldInputValues get_values_for_context(const bke::GeometryFieldContext &context,
+                                              const IndexMask &mask) const final;
   void hash_unique(UniqueHashBytes &hash, fn::FieldHashDeep &deep_hash_cache) const override;
   NativeFieldDomain native_domain_info(const GeometryComponent &component) const override;
 };
@@ -442,8 +430,8 @@ class NamedLayerSelectionFieldInput final : public bke::GeometryFieldInput {
   {
   }
 
-  GVArray get_varray_for_context(const bke::GeometryFieldContext &context,
-                                 const IndexMask &mask) const final;
+  fn::FieldInputValues get_values_for_context(const bke::GeometryFieldContext &context,
+                                              const IndexMask &mask) const final;
   void hash_unique(UniqueHashBytes &hash, fn::FieldHashDeep &deep_hash_cache) const override;
   std::optional<AttrDomain> preferred_domain(const GeometryComponent &component) const override;
 };
@@ -452,8 +440,8 @@ class IDAttributeFieldInput : public GeometryFieldInput {
  public:
   IDAttributeFieldInput() : GeometryFieldInput(CPPType::get<int>()) {}
 
-  GVArray get_varray_for_context(const GeometryFieldContext &context,
-                                 const IndexMask &mask) const override;
+  fn::FieldInputValues get_values_for_context(const GeometryFieldContext &context,
+                                              const IndexMask &mask) const override;
 
   std::string socket_inspection_name() const override;
 
@@ -483,8 +471,8 @@ class NormalFieldInput : public GeometryFieldInput {
   {
   }
 
-  GVArray get_varray_for_context(const GeometryFieldContext &context,
-                                 const IndexMask &mask) const override;
+  fn::FieldInputValues get_values_for_context(const GeometryFieldContext &context,
+                                              const IndexMask &mask) const override;
 
   std::string socket_inspection_name() const override;
 
@@ -499,9 +487,9 @@ class NormalFieldInput : public GeometryFieldInput {
 class CurveLengthFieldInput final : public CurvesFieldInput {
  public:
   CurveLengthFieldInput();
-  GVArray get_varray_for_context(const CurvesGeometry &curves,
-                                 AttrDomain domain,
-                                 const IndexMask &mask) const final;
+  fn::FieldInputValues get_values_for_context(const CurvesGeometry &curves,
+                                              AttrDomain domain,
+                                              const IndexMask &mask) const final;
   void hash_unique(UniqueHashBytes &hash, fn::FieldHashDeep &deep_hash_cache) const override;
   std::optional<AttrDomain> preferred_domain(const bke::CurvesGeometry &curves) const final;
 };
@@ -517,8 +505,8 @@ class EvaluateAtIndexInput final : public bke::GeometryFieldInput {
                        fn::GField value_field,
                        AttrDomain value_field_domain);
 
-  GVArray get_varray_for_context(const bke::GeometryFieldContext &context,
-                                 const IndexMask &mask) const final;
+  fn::FieldInputValues get_values_for_context(const bke::GeometryFieldContext &context,
+                                              const IndexMask &mask) const final;
   void hash_unique(UniqueHashBytes &hash, fn::FieldHashDeep &deep_hash_cache) const override;
   std::optional<AttrDomain> preferred_domain(const GeometryComponent & /*component*/) const final
   {
@@ -556,8 +544,8 @@ class EvaluateOnDomainInput final : public bke::GeometryFieldInput {
  public:
   EvaluateOnDomainInput(fn::GField field, AttrDomain domain);
 
-  GVArray get_varray_for_context(const bke::GeometryFieldContext &context,
-                                 const IndexMask & /*mask*/) const final;
+  fn::FieldInputValues get_values_for_context(const bke::GeometryFieldContext &context,
+                                              const IndexMask & /*mask*/) const final;
   void hash_unique(UniqueHashBytes &hash, fn::FieldHashDeep &deep_hash_cache) const override;
   void foreach_recursive_field(FunctionRef<void(const fn::GField &)> fn) const override;
 

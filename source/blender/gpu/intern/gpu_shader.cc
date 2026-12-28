@@ -308,8 +308,8 @@ gpu::Shader *GPU_shader_create_from_info_python(const GPUShaderCreateInfo *_info
   auto preprocess_source = [&](const std::string &input_src) {
     std::string processed_str;
     processed_str += "\n";
-    processed_str += "#ifdef CREATE_INFO_RES_PASS_pyGPU_Shader\n";
-    processed_str += "CREATE_INFO_RES_PASS_pyGPU_Shader\n";
+    processed_str += "#ifdef CREATE_INFO_RES_pyGPU_Shader\n";
+    processed_str += "CREATE_INFO_RES_pyGPU_Shader\n";
     processed_str += "#endif\n";
     /* ShaderToy GLSL is not Blender's dialect. SourceProcessor.convert() can
      * hang or throw on `//*` comments / large macros. `_out_sta` wrappers are
@@ -615,6 +615,13 @@ int GPU_shader_get_tlas_binding(gpu::Shader *shader, const char *name)
   return tlas ? tlas->location : -1;
 }
 
+int GPU_shader_get_buffer_binding_array_binding(gpu::Shader *shader, const char *name)
+{
+  const ShaderInterface *interface = shader->interface;
+  const ShaderInput *array = interface->buffer_binding_array_get(name);
+  return array ? array->binding : -1;
+}
+
 uint GPU_shader_get_attribute_len(const gpu::Shader *shader)
 {
   const ShaderInterface *interface = shader->interface;
@@ -863,7 +870,7 @@ Shader *ShaderCompiler::compile(const shader::ShaderCreateInfo &orig_info, bool 
 
   ShaderCreateInfo specialized_info = orig_info;
 
-  if (!specialized_info.compilation_constants_.is_empty()) {
+  {
     auto predicate = [&](const ShaderCreateInfo::Resource &res) {
       return !res.conditions.evaluate(specialized_info.compilation_constants_);
     };

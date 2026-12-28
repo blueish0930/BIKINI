@@ -87,6 +87,7 @@
 #include "NOD_socket_declarations_geometry.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 
 #include "UI_interface.hh"
@@ -126,13 +127,11 @@ static const EnumPropertyItem mode_items[] = {
      0,
      N_("Camera Space"),
      N_("Project using a Blender Camera object (perspective or orthographic)")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem up_axis_items[] = {
     {int(UpAxis::ZUp), "Z_UP", 0, N_("Z-Up"), N_("Blender standard Z-up orientation")},
     {int(UpAxis::YUp), "Y_UP", 0, N_("Y-Up"), N_("Y-up orientation (e.g. imported glTF/USD assets)")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem fit_mode_items[] = {
@@ -151,20 +150,17 @@ static const EnumPropertyItem fit_mode_items[] = {
      0,
      N_("Stretch"),
      N_("Auto-fit mesh bounds along Ray Direction stretching to fill canvas")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem face_cull_items[] = {
     {int(FaceCullMode::None), "NONE", 0, N_("None"), N_("Render both front and back faces")},
     {int(FaceCullMode::Back), "BACK", 0, N_("Back"), N_("Cull back-facing triangles")},
     {int(FaceCullMode::Front), "FRONT", 0, N_("Front"), N_("Cull front-facing triangles")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem depth_mode_items[] = {
     {int(DepthMode::Closest), "CLOSEST", 0, N_("Closest"), N_("Keep surfaces closest to the viewer")},
     {int(DepthMode::Farthest), "FARTHEST", 0, N_("Farthest"), N_("Keep surfaces farthest from the viewer")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 /* -------------------------------------------------------------------- */
@@ -1482,7 +1478,13 @@ static void NODE_OT_image_rasterize_quick_setup(wmOperatorType *ot)
   ot->description = "Apply a quick projection preset to the active Rasterize Geometry node";
   ot->exec = rasterize_quick_setup_exec;
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
-  RNA_def_int(ot->srna, "preset", 0, 0, 2, "Preset", "0=UV Bake, 1=Top-Down Fit, 2=Camera", 0, 2);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int("preset")
+      .default_value(0)
+      .range(0, 2)
+      .soft_range(0, 2)
+      .label("Preset")
+      .description("0=UV Bake, 1=Top-Down Fit, 2=Camera");
 }
 
 static void node_operators()
@@ -1653,7 +1655,7 @@ class RasterizeGeometryOperation : public NodeOperation {
 
     const bke::GeometrySet *imported = nullptr;
     if (this->has_input("Geometry")) {
-      const Result &geo_in = this->get_input("Geometry");
+      const Result &geo_in = this->get_input("Geometry"_ustr);
       if (geo_in.type() == ResultType::Geometry && geo_in.is_allocated()) {
         imported = geo_in.get_single_value<GeometryPtr>().get();
       }
@@ -1789,7 +1791,7 @@ class RasterizeGeometryOperation : public NodeOperation {
   void publish_attribute(const StringRef name, Result &value, BundlePtr &bundle)
   {
     if (this->should_compute_attr(name)) {
-      Result &output = this->get_result(name);
+      Result &output = this->get_result(UString(name));
       if (output.type() == value.type()) {
         output.share_data(value);
       }
@@ -1804,7 +1806,7 @@ class RasterizeGeometryOperation : public NodeOperation {
   void publish_bundle(BundlePtr bundle)
   {
     if (bundle) {
-      Result &output = this->get_result("Attributes");
+      Result &output = this->get_result("Attributes"_ustr);
       output.allocate_single_value();
       output.set_single_value(std::move(bundle));
     }
@@ -1843,17 +1845,17 @@ class RasterizeGeometryOperation : public NodeOperation {
     if (!mesh || mesh->verts_num == 0 || mesh->faces_num == 0) {
       /* Empty mesh: publish cleared GPU outputs. */
       if (need_pos) {
-        Result &out = get_result("Position");
+        Result &out = get_result("Position"_ustr);
         out.allocate_single_value();
         out.set_single_value(float3(0.0f));
       }
       if (need_nor) {
-        Result &out = get_result("Normal");
+        Result &out = get_result("Normal"_ustr);
         out.allocate_single_value();
         out.set_single_value(float3(0.0f));
       }
       if (need_alpha) {
-        Result &out = get_result("Alpha");
+        Result &out = get_result("Alpha"_ustr);
         out.allocate_single_value();
         out.set_single_value(0.0f);
       }
@@ -1881,17 +1883,17 @@ class RasterizeGeometryOperation : public NodeOperation {
       if (!uv_ssbo) {
         /* Mesh lacks requested UV map: clear outputs cleanly on GPU. */
         if (need_pos) {
-          Result &out = get_result("Position");
+          Result &out = get_result("Position"_ustr);
           out.allocate_single_value();
           out.set_single_value(float3(0.0f));
         }
         if (need_nor) {
-          Result &out = get_result("Normal");
+          Result &out = get_result("Normal"_ustr);
           out.allocate_single_value();
           out.set_single_value(float3(0.0f));
         }
         if (need_alpha) {
-          Result &out = get_result("Alpha");
+          Result &out = get_result("Alpha"_ustr);
           out.allocate_single_value();
           out.set_single_value(0.0f);
         }
@@ -2001,11 +2003,11 @@ class RasterizeGeometryOperation : public NodeOperation {
       if (!depth_tx || !pos_tex.gpu_texture() || !nor_tex.gpu_texture() ||
           !alpha_tex.gpu_texture())
       {
-        pos_tex.release();
-        nor_tex.release();
-        alpha_tex.release();
+        pos_tex.reset();
+        nor_tex.reset();
+        alpha_tex.reset();
         for (Result &r : attr_results) {
-          r.release();
+          r.reset();
         }
         return false;
       }
@@ -2252,13 +2254,13 @@ class RasterizeGeometryOperation : public NodeOperation {
 
     /* 4) Publish Position / Normal / R-channel Alpha / Attributes Bundle. */
     if (need_pos) {
-      get_result("Position").share_data(pos_tex);
+      get_result("Position"_ustr).share_data(pos_tex);
     }
     if (need_nor) {
-      get_result("Normal").share_data(nor_tex);
+      get_result("Normal"_ustr).share_data(nor_tex);
     }
     if (need_alpha) {
-      get_result("Alpha").share_data(alpha_tex);
+      get_result("Alpha"_ustr).share_data(alpha_tex);
     }
 
     BundlePtr bundle = need_bundle ? Bundle::create() : BundlePtr();
@@ -2278,16 +2280,16 @@ class RasterizeGeometryOperation : public NodeOperation {
           break;
       }
       this->publish_attribute(name, value, bundle);
-      value.release();
+      value.reset();
     }
     this->publish_bundle(std::move(bundle));
     this->allocate_default_remaining_outputs();
 
-    pos_tex.release();
-    nor_tex.release();
-    alpha_tex.release();
+    pos_tex.reset();
+    nor_tex.reset();
+    alpha_tex.reset();
     for (Result &r : attr_results) {
-      r.release();
+      r.reset();
     }
     return true;
   }
@@ -2298,7 +2300,7 @@ class RasterizeGeometryOperation : public NodeOperation {
     if (!sock || !sock->is_available() || !this->has_result(id)) {
       return false;
     }
-    return this->get_result(id).should_compute();
+    return this->is_result_needed(UString(id));
   }
 
   bool should_compute_attr(const StringRef name)
@@ -2310,7 +2312,7 @@ class RasterizeGeometryOperation : public NodeOperation {
     if (!sock || !sock->is_available()) {
       return false;
     }
-    return this->get_result(name).should_compute();
+    return this->is_result_needed(UString(name));
   }
 
   void color_to_float_gpu(const Result &color_in, Result &float_out)
@@ -2409,8 +2411,8 @@ class RasterizeGeometryOperation : public NodeOperation {
 
     if (const bNodeSocket *sock = find_out("Position")) {
       if (sock->is_available()) {
-        Result &out = get_result("Position");
-        if (out.should_compute()) {
+        Result &out = get_result("Position"_ustr);
+        if (this->is_result_needed("Position"_ustr)) {
           Result cpu = context().create_result(ResultType::Float3);
           cpu.allocate_texture(rdom, false, ResultStorageType::CPUImage);
           parallel_for(buf.size, [&](int2 t) {
@@ -2419,19 +2421,19 @@ class RasterizeGeometryOperation : public NodeOperation {
           if (context().use_gpu()) {
             Result g = cpu.upload_to_gpu(true);
             out.share_data(g);
-            g.release();
+            g.reset();
           }
           else {
             out.share_data(cpu);
           }
-          cpu.release();
+          cpu.reset();
         }
       }
     }
     if (const bNodeSocket *sock = find_out("Normal")) {
       if (sock->is_available()) {
-        Result &out = get_result("Normal");
-        if (out.should_compute()) {
+        Result &out = get_result("Normal"_ustr);
+        if (this->is_result_needed("Normal"_ustr)) {
           Result cpu = context().create_result(ResultType::Float3);
           cpu.allocate_texture(rdom, false, ResultStorageType::CPUImage);
           parallel_for(buf.size, [&](int2 t) {
@@ -2440,19 +2442,19 @@ class RasterizeGeometryOperation : public NodeOperation {
           if (context().use_gpu()) {
             Result g = cpu.upload_to_gpu(true);
             out.share_data(g);
-            g.release();
+            g.reset();
           }
           else {
             out.share_data(cpu);
           }
-          cpu.release();
+          cpu.reset();
         }
       }
     }
     if (const bNodeSocket *sock = find_out("Alpha")) {
       if (sock->is_available()) {
-        Result &out = get_result("Alpha");
-        if (out.should_compute()) {
+        Result &out = get_result("Alpha"_ustr);
+        if (this->is_result_needed("Alpha"_ustr)) {
           Result cpu = context().create_result(ResultType::Float);
           cpu.allocate_texture(rdom, false, ResultStorageType::CPUImage);
           parallel_for(buf.size, [&](int2 t) {
@@ -2461,12 +2463,12 @@ class RasterizeGeometryOperation : public NodeOperation {
           if (context().use_gpu()) {
             Result g = cpu.upload_to_gpu(true);
             out.share_data(g);
-            g.release();
+            g.reset();
           }
           else {
             out.share_data(cpu);
           }
-          cpu.release();
+          cpu.reset();
         }
       }
     }
@@ -2493,12 +2495,12 @@ class RasterizeGeometryOperation : public NodeOperation {
       if (context().use_gpu()) {
         Result gpu = cpu.upload_to_gpu(true);
         this->publish_attribute(name, gpu, bundle);
-        gpu.release();
+        gpu.reset();
       }
       else {
         this->publish_attribute(name, cpu, bundle);
       }
-      cpu.release();
+      cpu.reset();
     }
     this->publish_bundle(std::move(bundle));
     this->allocate_default_remaining_outputs();

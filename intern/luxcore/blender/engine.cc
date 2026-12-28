@@ -531,6 +531,7 @@ static RenderEngineType LUX_engine_type = {
     /*view_draw*/ &render::luxcore::luxcore_view_draw,
     /*view_pause*/ &render::luxcore::luxcore_view_pause,
     /*view_resume*/ &render::luxcore::luxcore_view_resume,
+    /*view_use_backface_culling*/ nullptr,
     /*update_script_node*/ nullptr,
     /*update_render_passes*/ &render::luxcore::luxcore_update_passes,
     /*update_custom_camera*/ nullptr,

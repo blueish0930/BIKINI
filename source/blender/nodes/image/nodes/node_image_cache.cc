@@ -1612,9 +1612,9 @@ static bool restore_result(Context &ctx, BakedSocketPayload &p, Result &dst)
               p.gpu_tex = copy_tex;
             }
           }
-          gpu_tmp.release();
+          gpu_tmp.reset();
         }
-        tmp_cpu.release();
+        tmp_cpu.reset();
       }
     }
     if (p.gpu_tex) {
@@ -1632,7 +1632,7 @@ static bool restore_result(Context &ctx, BakedSocketPayload &p, Result &dst)
         GPU_texture_copy(dst.gpu_texture(), p.gpu_tex);
         return true;
       }
-      dst.release();
+      dst.reset();
     }
     return false;
   }
@@ -1645,7 +1645,7 @@ static bool restore_result(Context &ctx, BakedSocketPayload &p, Result &dst)
       std::memcpy(dst.cpu_data_for_write().data(), p.cpu_bytes.data(), p.cpu_bytes.size());
       return true;
     }
-    dst.release();
+    dst.reset();
   }
   return false;
 }
@@ -1660,7 +1660,7 @@ class CacheOperation : public NodeOperation {
         const NodeGeometryBakeItem &item = storage.items[i];
         const std::string id = ImageCacheItemsAccessor::socket_identifier_for_item(item);
         if (bke::node_find_socket(const_cast<bNode &>(node), SOCK_IN, UString(id))) {
-          InputDescriptor &desc = this->get_input_descriptor(id);
+          InputDescriptor &desc = this->get_input_descriptor(UString(id));
           desc.realization_mode = InputRealizationMode::None;
           if (ELEM(item.socket_type, SOCK_GEOMETRY, SOCK_BUNDLE)) {
             desc.skip_type_conversion = true;
@@ -1706,13 +1706,13 @@ class CacheOperation : public NodeOperation {
         if (!this->has_input(id)) {
           continue;
         }
-        Result &in_r = this->get_input(id);
-        if (this->has_result(id) && this->get_result(id).should_compute()) {
+        const Result &in_r = this->get_input(UString(id));
+        if (this->has_result(id) && this->is_result_needed(UString(id))) {
           if (in_r.is_allocated()) {
-            this->get_result(id).share_data(in_r);
+            this->get_result(UString(id)).share_data(in_r);
           }
           else {
-            this->get_result(id).allocate_invalid();
+            this->get_result(UString(id)).allocate_invalid();
           }
         }
         if (in_r.is_allocated()) {
@@ -1735,10 +1735,10 @@ class CacheOperation : public NodeOperation {
       std::lock_guard<std::mutex> lock(store.mutex);
       for (const NodeGeometryBakeItem &item : items) {
         const std::string id = ImageCacheItemsAccessor::socket_identifier_for_item(item);
-        if (!this->has_result(id) || !this->get_result(id).should_compute()) {
+        if (!this->has_result(id) || !this->is_result_needed(UString(id))) {
           continue;
         }
-        Result &out_r = this->get_result(id);
+        Result &out_r = this->get_result(UString(id));
         const CacheKey exact_k{tree_uid, node_id, item.identifier, store_frame};
         BakedSocketPayload *hit = store.entries.lookup_ptr(exact_k);
         if (!hit) {
@@ -1765,7 +1765,7 @@ class CacheOperation : public NodeOperation {
           continue;
         }
         if (this->has_input(id)) {
-          Result &in_r = this->get_input(id);
+          const Result &in_r = this->get_input(UString(id));
           if (in_r.is_allocated()) {
             out_r.share_data(in_r);
             continue;
@@ -1779,12 +1779,12 @@ class CacheOperation : public NodeOperation {
     /* 3. Not baked: live pass-through (zero auto-caching). */
     for (const NodeGeometryBakeItem &item : items) {
       const std::string id = ImageCacheItemsAccessor::socket_identifier_for_item(item);
-      if (!this->has_result(id) || !this->get_result(id).should_compute()) {
+      if (!this->has_result(id) || !this->is_result_needed(UString(id))) {
         continue;
       }
-      Result &out_r = this->get_result(id);
+      Result &out_r = this->get_result(UString(id));
       if (this->has_input(id)) {
-        Result &in_r = this->get_input(id);
+        const Result &in_r = this->get_input(UString(id));
         if (in_r.is_allocated()) {
           out_r.share_data(in_r);
           continue;

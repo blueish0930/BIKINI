@@ -47,8 +47,10 @@ static int gpu_shader_clamp(GPUMaterial *mat,
                             GPUNodeStack *out)
 {
   return (node->custom1 == NODE_CLAMP_MINMAX) ?
-             GPU_stack_link(mat, node, "clamp_minmax", in, out) :
-             GPU_stack_link(mat, node, "clamp_range", in, out);
+             GPU_node_graph_stack_link(
+                 GPU_material_node_graph(*mat), node, "clamp_minmax", in, out) :
+             GPU_node_graph_stack_link(
+                 GPU_material_node_graph(*mat), node, "clamp_range", in, out);
 }
 
 static void sh_node_clamp_build_multi_function(NodeMultiFunctionBuilder &builder)
@@ -114,6 +116,8 @@ void register_node_type_sh_clamp()
   ntype.gpu_fn = file_ns::gpu_shader_clamp;
   ntype.build_multi_function = file_ns::sh_node_clamp_build_multi_function;
   ntype.materialx_fn = file_ns::node_shader_materialx;
+  ntype.deduplicate_equal = bke::node_equal_common;
+  ntype.deduplicate_hash = bke::node_hash_common;
 
   bke::node_register_type(ntype);
 }

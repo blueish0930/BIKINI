@@ -121,11 +121,17 @@ static void node_rna(StructRNA *srna)
       rna_enum_attribute_type_items,
       NOD_storage_enum_accessors(data_type),
       CD_PROP_FLOAT,
-      [](bContext * /*C*/, PointerRNA * /*ptr*/, PropertyRNA * /*prop*/, bool *r_free) {
-        *r_free = true;
-        return enum_items_filter(rna_enum_attribute_type_items, [](const EnumPropertyItem &item) {
-          return enums::generic_attribute_type_supported(item) || item.value == CD_PROP_STRING;
-        });
+      [](bContext * /*C*/,
+         PointerRNA * /*ptr*/,
+         PropertyRNA * /*prop*/,
+         Vector<EnumPropertyItem> &r_items) -> Span<EnumPropertyItem> {
+        return enum_items_filter(
+            rna_enum_attribute_type_items,
+            [](const EnumPropertyItem &item) {
+              return enums::generic_attribute_type_supported(item) ||
+                     item.value == CD_PROP_STRING;
+            },
+            r_items);
       });
 }
 

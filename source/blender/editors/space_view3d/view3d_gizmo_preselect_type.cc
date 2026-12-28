@@ -31,6 +31,7 @@
 #include "DEG_depsgraph_query.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 
 #include "WM_api.hh"
@@ -280,7 +281,6 @@ static void gizmo_preselect_elem_setup(wmGizmo *gz)
     gz_ele->psel = EDBM_preselect_elem_create();
   }
   gz_ele->base_index = -1;
-  new (&gz_ele->bases) Vector<Base *>();
 }
 
 static void gizmo_preselect_elem_free(wmGizmo *gz)
@@ -288,7 +288,6 @@ static void gizmo_preselect_elem_free(wmGizmo *gz)
   MeshElemGizmo3D *gz_ele = reinterpret_cast<MeshElemGizmo3D *>(gz);
   EDBM_preselect_elem_destroy(gz_ele->psel);
   gz_ele->psel = nullptr;
-  gz_ele->bases.~Vector();
 }
 
 static wmOperatorStatus gizmo_preselect_elem_invoke(bContext * /*C*/,
@@ -310,12 +309,13 @@ static void GIZMO_GT_mesh_preselect_elem_3d(wmGizmoType *gzt)
   gzt->setup = gizmo_preselect_elem_setup;
   gzt->free = gizmo_preselect_elem_free;
 
-  gzt->struct_size = sizeof(MeshElemGizmo3D);
+  gzt->set_struct_type<MeshElemGizmo3D>();
 
-  RNA_def_int(gzt->srna, "object_index", -1, -1, INT_MAX, "Object Index", "", -1, INT_MAX);
-  RNA_def_int(gzt->srna, "vert_index", -1, -1, INT_MAX, "Vert Index", "", -1, INT_MAX);
-  RNA_def_int(gzt->srna, "edge_index", -1, -1, INT_MAX, "Edge Index", "", -1, INT_MAX);
-  RNA_def_int(gzt->srna, "face_index", -1, -1, INT_MAX, "Face Index", "", -1, INT_MAX);
+  rna::StructBuilder srna = gzt->srna;
+  srna.add_int("object_index").label("Object Index").default_value(-1).range(-1, INT_MAX);
+  srna.add_int("vert_index").label("Vert Index").default_value(-1).range(-1, INT_MAX);
+  srna.add_int("edge_index").label("Edge Index").default_value(-1).range(-1, INT_MAX);
+  srna.add_int("face_index").label("Face Index").default_value(-1).range(-1, INT_MAX);
 }
 
 /** \} */
@@ -508,7 +508,6 @@ static void gizmo_preselect_edgering_setup(wmGizmo *gz)
     gz_ring->psel = EDBM_preselect_edgering_create();
   }
   gz_ring->base_index = -1;
-  new (&gz_ring->bases) Vector<Base *>();
 }
 
 static void gizmo_preselect_edgering_free(wmGizmo *gz)
@@ -516,7 +515,6 @@ static void gizmo_preselect_edgering_free(wmGizmo *gz)
   MeshEdgeRingGizmo3D *gz_ring = reinterpret_cast<MeshEdgeRingGizmo3D *>(gz);
   EDBM_preselect_edgering_destroy(gz_ring->psel);
   gz_ring->psel = nullptr;
-  gz_ring->bases.~Vector();
 }
 
 static wmOperatorStatus gizmo_preselect_edgering_invoke(bContext * /*C*/,
@@ -538,10 +536,11 @@ static void GIZMO_GT_mesh_preselect_edgering_3d(wmGizmoType *gzt)
   gzt->setup = gizmo_preselect_edgering_setup;
   gzt->free = gizmo_preselect_edgering_free;
 
-  gzt->struct_size = sizeof(MeshEdgeRingGizmo3D);
+  gzt->set_struct_type<MeshEdgeRingGizmo3D>();
 
-  RNA_def_int(gzt->srna, "object_index", -1, -1, INT_MAX, "Object Index", "", -1, INT_MAX);
-  RNA_def_int(gzt->srna, "edge_index", -1, -1, INT_MAX, "Edge Index", "", -1, INT_MAX);
+  rna::StructBuilder srna = gzt->srna;
+  srna.add_int("object_index").label("Object Index").default_value(-1).range(-1, INT_MAX);
+  srna.add_int("edge_index").label("Edge Index").default_value(-1).range(-1, INT_MAX);
 }
 
 /** \} */

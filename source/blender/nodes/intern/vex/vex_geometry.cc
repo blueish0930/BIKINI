@@ -38,6 +38,7 @@
 #include "BKE_geometry_set.hh"
 #include "BKE_instances.hh"
 #include "BKE_mesh.hh"
+#include "BKE_mesh_edges.hh"
 #include "BKE_mesh_mapping.hh"
 #include "BKE_pointcloud.hh"
 
@@ -51,6 +52,7 @@
 #include "BLI_implicit_sharing.hh"
 #include "BLI_implicit_sharing_ptr.hh"
 #include "BLI_kdtree_new.hh"
+#include "BLI_linear_allocator.hh"
 #include "BLI_map.hh"
 #include "BLI_math_base.hh"
 #include "BLI_math_vector.hh"
@@ -58,6 +60,7 @@
 #include "BLI_math_matrix_types.hh"
 #include "BLI_math_quaternion_types.hh"
 #include "BLI_offset_indices.hh"
+#include "BLI_ranked_bit_span.hh"
 #include "BLI_virtual_array.hh"
 #include "BLI_generic_virtual_array.hh"
 #include "BLI_resource_scope.hh"
@@ -2480,7 +2483,9 @@ struct TopoUser {
   GroupedSpan<int> e2c;
   bool v2e_ok = false;
   bool e2c_ok = false;
-  Array<int> point_to_curve;
+  LinearAllocator<> point_to_curve_allocator;
+  RankedBitSpan point_to_curve;
+  bool point_to_curve_ok = false;
   std::optional<Bounds<float3>> bounds;
   std::mutex mutex;
   /* Mesh topology maps belong to this evaluation, including maps built on worker threads. */
@@ -3088,10 +3093,17 @@ struct TopoUser {
   }
   void ensure_point_to_curve()
   {
-    if (!point_to_curve.is_empty() || !curves) {
+    if (point_to_curve_ok || !curves) {
       return;
     }
-    point_to_curve = curves->point_to_curve_map();
+    std::lock_guard lock(mutex);
+    if (point_to_curve_ok || !curves) {
+      return;
+    }
+    threading::isolate_task([&]() {
+      point_to_curve = curves->point_to_curve_map(point_to_curve_allocator);
+    });
+    point_to_curve_ok = true;
   }
 };
 
@@ -3561,7 +3573,7 @@ static int element_number(TopoUser *u, const int kind, const int index)
           case Edge:
             return mesh.corner_edges()[index];
           case Face:
-            return mesh.corner_to_face_map()[index];
+            return mesh.corner_to_face_map().rank(index);
           case Corner:
             return index;
           default:
@@ -3580,7 +3592,7 @@ static int element_number(TopoUser *u, const int kind, const int index)
       }
       if (kind == Curve) {
         u->ensure_point_to_curve();
-        return index < u->point_to_curve.size() ? u->point_to_curve[index] : -1;
+        return index < u->point_to_curve.bits().size() ? u->point_to_curve.rank(index) : -1;
       }
       return -1;
     }
@@ -4249,11 +4261,11 @@ void mark_delete_geometry(TopoUser &u,
       }
       if (target_domain == int(bke::AttrDomain::Face)) {
         u.ensure_e2c();
-        const Span<int> c2f = mesh->corner_to_face_map();
+        const RankedBitSpan c2f = mesh->corner_to_face_map();
         if (use_index < u.e2c.size()) {
           for (const int corner : u.e2c[use_index]) {
-            if (corner >= 0 && corner < c2f.size()) {
-              mark_del_index(u.del_face, c2f[corner]);
+            if (corner >= 0 && corner < c2f.bits().size()) {
+              mark_del_index(u.del_face, c2f.rank(corner));
             }
           }
         }
@@ -4292,9 +4304,9 @@ void mark_delete_geometry(TopoUser &u,
         return;
       }
       if (target_domain == int(bke::AttrDomain::Face)) {
-        const Span<int> c2f = mesh->corner_to_face_map();
-        if (use_index < c2f.size()) {
-          mark_del_index(u.del_face, c2f[use_index]);
+        const RankedBitSpan c2f = mesh->corner_to_face_map();
+        if (use_index < c2f.bits().size()) {
+          mark_del_index(u.del_face, c2f.rank(use_index));
         }
         u.delete_mode_face = mode;
         return;
@@ -4307,8 +4319,8 @@ void mark_delete_geometry(TopoUser &u,
         target_domain == int(bke::AttrDomain::Curve))
     {
       u.ensure_point_to_curve();
-      if (use_index >= 0 && use_index < u.point_to_curve.size()) {
-        mark_del_index(u.del_curve, u.point_to_curve[use_index]);
+      if (use_index >= 0 && use_index < u.point_to_curve.bits().size()) {
+        mark_del_index(u.del_curve, u.point_to_curve.rank(use_index));
       }
       return;
     }
@@ -5217,11 +5229,11 @@ Value geo_builtin_fn(void *user,
         return empty_int_arr();
       }
       const Span<int> corner_edges = mesh->corner_edges();
-      const Span<int> c2f = mesh->corner_to_face_map();
-      if (c >= c2f.size()) {
+      const RankedBitSpan c2f = mesh->corner_to_face_map();
+      if (c >= c2f.bits().size()) {
         return empty_int_arr();
       }
-      const IndexRange face = mesh->faces()[c2f[c]];
+      const IndexRange face = mesh->faces()[c2f.rank(c)];
       Vector<int> vals;
       /* [0] = prev (incoming), [1] = next (outgoing along face winding). */
       vals.append(corner_edges[bke::mesh::face_corner_prev(face, c)]);
@@ -5261,8 +5273,8 @@ Value geo_builtin_fn(void *user,
         return Value::from_int(-1);
       }
       const int c = arg_or_index(args, 0, env.index);
-      const Span<int> c2f = u->mesh->corner_to_face_map();
-      return Value::from_int((c >= 0 && c < c2f.size()) ? c2f[c] : -1);
+      const RankedBitSpan c2f = u->mesh->corner_to_face_map();
+      return Value::from_int((c >= 0 && c < c2f.bits().size()) ? c2f.rank(c) : -1);
     }
     case Builtin::VertexOfCorner: {
       int gi = 0;
@@ -5314,9 +5326,9 @@ Value geo_builtin_fn(void *user,
       }
       const Span<int> corner_verts = mesh->corner_verts();
       const Span<int> corner_edges = mesh->corner_edges();
-      const Span<int> corner_to_face = mesh->corner_to_face_map();
+      const RankedBitSpan corner_to_face = mesh->corner_to_face_map();
       const OffsetIndices faces = mesh->faces();
-      const int own_face = corner_to_face[corner];
+      const int own_face = corner_to_face.rank(corner);
       const IndexRange own = faces[own_face];
       /* Where the edge starts in the face of the corner, and how far the corner is from there. */
       int own_start = -1;
@@ -5379,7 +5391,7 @@ Value geo_builtin_fn(void *user,
       if (id == Builtin::NextEdge) {
         return Value::from_int(corner_edges[c]);
       }
-      const IndexRange face = mesh->faces()[mesh->corner_to_face_map()[c]];
+      const IndexRange face = mesh->faces()[mesh->corner_to_face_map().rank(c)];
       return Value::from_int(corner_edges[bke::mesh::face_corner_prev(face, c)]);
     }
     case Builtin::OffsetCornerInFace: {
@@ -5398,11 +5410,11 @@ Value geo_builtin_fn(void *user,
       if (!mesh) {
         return Value::from_int(-1);
       }
-      const Span<int> c2f = mesh->corner_to_face_map();
-      if (c < 0 || c >= c2f.size()) {
+      const RankedBitSpan c2f = mesh->corner_to_face_map();
+      if (c < 0 || c >= c2f.bits().size()) {
         return Value::from_int(-1);
       }
-      const IndexRange face = mesh->faces()[c2f[c]];
+      const IndexRange face = mesh->faces()[c2f.rank(c)];
       const int local = c - int(face.start());
       return Value::from_int(int(face.start()) + math::mod_periodic<int>(local + off, int(face.size())));
     }
@@ -5445,15 +5457,19 @@ Value geo_builtin_fn(void *user,
         if (cg == nullptr) {
           return empty_int_arr();
         }
+        LinearAllocator<> p2c_allocator;
+        RankedBitSpan p2c;
         if (cg == u->curves) {
           u->ensure_point_to_curve();
+          p2c = u->point_to_curve;
         }
-        const Array<int> p2c_tmp = (cg == u->curves) ? Array<int>() : cg->point_to_curve_map();
-        const Span<int> p2c = (cg == u->curves) ? u->point_to_curve.as_span() : p2c_tmp.as_span();
-        if (v < 0 || v >= p2c.size()) {
+        else {
+          p2c = cg->point_to_curve_map(p2c_allocator);
+        }
+        if (v < 0 || v >= p2c.bits().size()) {
           return empty_int_arr();
         }
-        const int ci = p2c[v];
+        const int ci = p2c.rank(v);
         const OffsetIndices<int> pts = cg->points_by_curve();
         if (ci < 0 || ci >= pts.size()) {
           return empty_int_arr();
@@ -5507,13 +5523,13 @@ Value geo_builtin_fn(void *user,
         const GroupedSpan<int> v2c = mesh->vert_to_corner_map();
         if (v >= 0 && v < v2c.size()) {
           const Span<int> cv = mesh->corner_verts();
-          const Span<int> c2f = mesh->corner_to_face_map();
+          const RankedBitSpan c2f = mesh->corner_to_face_map();
           const OffsetIndices<int> faces = mesh->faces();
           for (const int c : v2c[v]) {
-            if (c < 0 || c >= c2f.size()) {
+            if (c < 0 || c >= c2f.bits().size()) {
               continue;
             }
-            const int f = c2f[c];
+            const int f = c2f.rank(c);
             if (f < 0 || f >= mesh->faces_num) {
               continue;
             }
@@ -5683,7 +5699,7 @@ Value geo_builtin_fn(void *user,
       if (!mesh || c < 0 || c >= mesh->corners_num) {
         return Value::from_int(-1);
       }
-      const int face = mesh->corner_to_face_map()[c];
+      const int face = mesh->corner_to_face_map().rank(c);
       if (id == Builtin::CornerFace) {
         return Value::from_int(face);
       }
@@ -5711,12 +5727,16 @@ Value geo_builtin_fn(void *user,
       if (!cg) {
         return Value::from_int(-1);
       }
-      const Array<int> p2c_tmp = (cg == u->curves) ? Array<int>() : cg->point_to_curve_map();
+      LinearAllocator<> p2c_allocator;
+      RankedBitSpan p2c;
       if (cg == u->curves) {
         u->ensure_point_to_curve();
+        p2c = u->point_to_curve;
       }
-      const Span<int> p2c = (cg == u->curves) ? u->point_to_curve.as_span() : p2c_tmp.as_span();
-      return Value::from_int((p >= 0 && p < p2c.size()) ? p2c[p] : -1);
+      else {
+        p2c = cg->point_to_curve_map(p2c_allocator);
+      }
+      return Value::from_int((p >= 0 && p < p2c.bits().size()) ? p2c.rank(p) : -1);
     }
     case Builtin::PointCurve: {
       int gi = 0;
@@ -5730,13 +5750,17 @@ Value geo_builtin_fn(void *user,
         return value_from_int_array(std::move(vals));
       }
       const OffsetIndices pts = cg->points_by_curve();
-      const Array<int> p2c_tmp = (cg == u->curves) ? Array<int>() : cg->point_to_curve_map();
+      LinearAllocator<> p2c_allocator;
+      RankedBitSpan p2c;
       if (cg == u->curves) {
         u->ensure_point_to_curve();
+        p2c = u->point_to_curve;
       }
-      const Span<int> p2c = (cg == u->curves) ? u->point_to_curve.as_span() : p2c_tmp.as_span();
-      if (p >= 0 && p < p2c.size()) {
-        const int ci = p2c[p];
+      else {
+        p2c = cg->point_to_curve_map(p2c_allocator);
+      }
+      if (p >= 0 && p < p2c.bits().size()) {
+        const int ci = p2c.rank(p);
         vals[0] = ci;
         if (ci >= 0 && ci < pts.size()) {
           vals[1] = p - int(pts[ci].start());
@@ -6801,13 +6825,13 @@ void c_fill_topo_attr(TopoUser &u,
               const GroupedSpan<int> v2c = mesh.vert_to_corner_map();
               if (elem >= 0 && elem < v2c.size()) {
                 const Span<int> cv = mesh.corner_verts();
-                const Span<int> c2f = mesh.corner_to_face_map();
+                const RankedBitSpan c2f = mesh.corner_to_face_map();
                 const OffsetIndices<int> faces = mesh.faces();
                 for (const int c : v2c[elem]) {
-                  if (c < 0 || c >= c2f.size()) {
+                  if (c < 0 || c >= c2f.bits().size()) {
                     continue;
                   }
-                  const int f = c2f[c];
+                  const int f = c2f.rank(c);
                   if (f < 0 || f >= mesh.faces_num) {
                     continue;
                   }
@@ -6942,15 +6966,15 @@ void build_point_neighbor_table(TopoUser &u, const int n, Array<int> &r_off, Arr
   }
   if (u.curves) {
     u.ensure_point_to_curve();
-    const Span<int> p2c = u.point_to_curve.as_span();
+    const RankedBitSpan p2c = u.point_to_curve;
     const OffsetIndices<int> pts = u.curves->points_by_curve();
     const VArray<bool> cyclic = u.curves->cyclic();
     for (int v = 0; v < n; v++) {
       r_off[v] = int(idx.size());
-      if (v < 0 || v >= p2c.size()) {
+      if (v < 0 || v >= p2c.bits().size()) {
         continue;
       }
-      const int ci = p2c[v];
+      const int ci = p2c.rank(v);
       if (ci < 0 || ci >= pts.size()) {
         continue;
       }

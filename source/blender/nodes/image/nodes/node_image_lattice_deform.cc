@@ -47,7 +47,6 @@ static const EnumPropertyItem lattice_mode_items[] = {
      0,
      N_("3x3 Lattice"),
      N_("Smooth quadratic Bezier 3x3 lattice warp")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem extend_mode_items[] = {
@@ -55,7 +54,6 @@ static const EnumPropertyItem extend_mode_items[] = {
     {int(ExtendMode::Clamp), "CLAMP", 0, N_("Clamp"), N_("Extend border pixels")},
     {int(ExtendMode::Repeat), "REPEAT", 0, N_("Repeat"), N_("Tile seamlessly")},
     {int(ExtendMode::Mirror), "MIRROR", 0, N_("Mirror"), N_("Mirror-tile outside bounds")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static bool lattice_show_3x3(const bNode *node)
@@ -548,7 +546,7 @@ class LatticeDeformOperation : public NodeOperation {
 
   Domain compute_domain() override
   {
-    const Result &src = this->get_input("Image");
+    const Result &src = this->get_input("Image"_ustr);
     if (!src.is_single_value() && src.is_allocated()) {
       return src.domain();
     }
@@ -560,14 +558,14 @@ class LatticeDeformOperation : public NodeOperation {
     if (!this->has_input(name)) {
       return float2(0.0f);
     }
-    const float3 v = this->get_input(name).get_single_value_default<float3>();
+    const float3 v = this->get_input(UString(name)).get_single_value_default<float3>();
     return float2(v.x, v.y);
   }
 
   void execute() override
   {
-    Result &output = this->get_result("Result");
-    if (!output.should_compute()) {
+    Result &output = this->get_result("Result"_ustr);
+    if (!this->is_result_needed("Result"_ustr)) {
       return;
     }
 
@@ -585,8 +583,8 @@ class LatticeDeformOperation : public NodeOperation {
     GPU_shader_bind(shader);
 
     const Domain domain = this->compute_domain();
-    const int mode = this->get_input("Mode").get_single_value_default<MenuValue>().value;
-    const int extend_mode = this->get_input("Extend Mode").get_single_value_default<MenuValue>().value;
+    const int mode = this->get_input("Mode"_ustr).get_single_value_default<MenuValue>().value;
+    const int extend_mode = this->get_input("Extend Mode"_ustr).get_single_value_default<MenuValue>().value;
 
     const float2 off_bl = this->read_xy("Bottom Left");
     const float2 off_br = this->read_xy("Bottom Right");
@@ -598,7 +596,7 @@ class LatticeDeformOperation : public NodeOperation {
     const float2 off_r = this->read_xy("Right");
     const float2 off_c = this->read_xy("Center");
 
-    Result &src = this->get_input("Image");
+    const Result &src = this->get_input("Image"_ustr);
 
     GPU_shader_uniform_2iv(shader, "output_size", domain.data_size);
     GPU_shader_uniform_2fv(shader, "off_bl", off_bl);
@@ -616,7 +614,7 @@ class LatticeDeformOperation : public NodeOperation {
 
     gpu::Texture *single_tx = src.bind_as_texture_or_single_value(shader, "source_tx");
 
-    Result &output = this->get_result("Result");
+    Result &output = this->get_result("Result"_ustr);
     output.allocate_texture(domain);
     output.bind_as_image(shader, "result_img");
 
@@ -631,12 +629,12 @@ class LatticeDeformOperation : public NodeOperation {
   {
     const Domain domain = this->compute_domain();
     const int2 out_size = domain.data_size;
-    Result &src = this->get_input("Image");
+    const Result &src = this->get_input("Image"_ustr);
     const int2 src_size = src.is_single_value() ? int2(1) : src.domain().data_size;
 
-    const bool is_3x3 = this->get_input("Mode").get_single_value_default<MenuValue>().value ==
+    const bool is_3x3 = this->get_input("Mode"_ustr).get_single_value_default<MenuValue>().value ==
                         int(LatticeMode::Bezier3x3);
-    const int extend_mode = this->get_input("Extend Mode").get_single_value_default<MenuValue>().value;
+    const int extend_mode = this->get_input("Extend Mode"_ustr).get_single_value_default<MenuValue>().value;
 
     const float2 off_bl = this->read_xy("Bottom Left");
     const float2 off_br = this->read_xy("Bottom Right");
@@ -648,7 +646,7 @@ class LatticeDeformOperation : public NodeOperation {
     const float2 off_r = this->read_xy("Right");
     const float2 off_c = this->read_xy("Center");
 
-    Result &output = this->get_result("Result");
+    Result &output = this->get_result("Result"_ustr);
     output.allocate_texture(domain);
 
     parallel_for(out_size, [&](const int2 texel) {

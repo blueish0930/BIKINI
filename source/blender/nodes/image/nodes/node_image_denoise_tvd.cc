@@ -58,7 +58,7 @@ class DenoiseTVDOperation : public NodeOperation {
 
   Domain compute_domain() override
   {
-    const Result &src = this->get_input("Image");
+    const Result &src = this->get_input("Image"_ustr);
     if (!src.is_single_value() && src.is_allocated()) {
       return src.domain();
     }
@@ -67,13 +67,13 @@ class DenoiseTVDOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &output = this->get_result("Image");
-    if (!output.should_compute()) {
+    Result &output = this->get_result("Image"_ustr);
+    if (!this->is_result_needed("Image"_ustr)) {
       return;
     }
 
-    const Result &src = this->get_input("Image");
-    const float weight = math::max(this->get_input("Weight").get_single_value_default<float>(),
+    const Result &src = this->get_input("Image"_ustr);
+    const float weight = math::max(this->get_input("Weight"_ustr).get_single_value_default<float>(),
                                    0.0f);
     if (src.is_single_value() || weight <= 1e-6f) {
       output.share_data(src);
@@ -92,18 +92,18 @@ class DenoiseTVDOperation : public NodeOperation {
   {
     const Domain domain = this->compute_domain();
     const int2 size = domain.data_size;
-    const float lambda = math::max(this->get_input("Weight").get_single_value_default<float>(),
+    const float lambda = math::max(this->get_input("Weight"_ustr).get_single_value_default<float>(),
                                    1e-5f);
     const int iterations = math::clamp(
-        this->get_input("Iterations").get_single_value_default<int>(), 1, 256);
+        this->get_input("Iterations"_ustr).get_single_value_default<int>(), 1, 256);
     const float tau = 0.248f;
     const float step_ratio = tau / lambda;
 
     gpu::Shader *primal_shader = this->context().get_shader("compositor_denoise_tvd_primal");
     gpu::Shader *dual_shader = this->context().get_shader("compositor_denoise_tvd_dual");
 
-    Result &src = this->get_input("Image");
-    Result &output = this->get_result("Image");
+    const Result &src = this->get_input("Image"_ustr);
+    Result &output = this->get_result("Image"_ustr);
     output.allocate_texture(domain);
 
     Result dual_rg_a = this->context().create_result(ResultType::Color);
@@ -169,10 +169,10 @@ class DenoiseTVDOperation : public NodeOperation {
       }
     }
 
-    dual_rg_a.release();
-    dual_rg_b.release();
-    dual_b_a.release();
-    dual_b_b.release();
+    dual_rg_a.reset();
+    dual_rg_b.reset();
+    dual_b_a.reset();
+    dual_b_b.reset();
   }
 
   void execute_cpu()
@@ -180,14 +180,14 @@ class DenoiseTVDOperation : public NodeOperation {
     const Domain domain = this->compute_domain();
     const int2 size = domain.data_size;
     const int64_t count = int64_t(size.x) * int64_t(size.y);
-    const float lambda = math::max(this->get_input("Weight").get_single_value_default<float>(),
+    const float lambda = math::max(this->get_input("Weight"_ustr).get_single_value_default<float>(),
                                    1e-5f);
     const int iterations = math::clamp(
-        this->get_input("Iterations").get_single_value_default<int>(), 1, 256);
+        this->get_input("Iterations"_ustr).get_single_value_default<int>(), 1, 256);
     const float step_ratio = 0.248f / lambda;
 
-    Result &src = this->get_input("Image");
-    Result &output = this->get_result("Image");
+    const Result &src = this->get_input("Image"_ustr);
+    Result &output = this->get_result("Image"_ustr);
     output.allocate_texture(domain);
 
     Vector<float2> px_r(count, float2(0.0f));

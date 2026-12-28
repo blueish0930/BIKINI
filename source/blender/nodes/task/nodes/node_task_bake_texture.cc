@@ -15,7 +15,6 @@ static const EnumPropertyItem bake_type_items[] = {
     {3, "DIFFUSE", 0, "DIFFUSE", "Bake diffuse color and lighting pass"},
     {4, "ROUGHNESS", 0, "ROUGHNESS", "Bake surface roughness map"},
     {5, "EMIT", 0, "EMIT", "Bake emission pass"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

@@ -28,7 +28,6 @@ static const EnumPropertyItem ref_mode_items[] = {
      N_("To World Frame"),
      N_("Transform simulated geometry from the local reference frame back into animated world "
         "space")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static Span<float3> get_positions_span(const GeometrySet &geo)

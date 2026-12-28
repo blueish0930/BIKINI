@@ -269,7 +269,6 @@ static const EnumPropertyItem constraint_kind_items[] = {
      0,
      N_("Glue (Cluster)"),
      N_("Create breakable multi-neighbor rest-length welds between nearby bodies or islands")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const Array<int> bilateral_modes()

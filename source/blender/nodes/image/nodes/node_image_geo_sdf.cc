@@ -98,7 +98,6 @@ static const EnumPropertyItem geo_sdf_mode_items[] = {
      N_("3D Position"),
      N_("Evaluate exact 3D distance from per-pixel 3D query positions against 3D meshes, "
         "point clouds, and instances")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static GeoSDFMode geo_sdf_mode_from_node(const bNode *node, bool *r_linked = nullptr)
@@ -1481,7 +1480,7 @@ class GeoSDFOperation : public NodeOperation {
   GeoSDFMode get_mode()
   {
     if (this->has_input("Mode")) {
-      return GeoSDFMode(this->get_input("Mode").get_single_value_default<MenuValue>().value);
+      return GeoSDFMode(this->get_input("Mode"_ustr).get_single_value_default<MenuValue>().value);
     }
     return GeoSDFMode::Mode2DXY;
   }
@@ -1489,7 +1488,7 @@ class GeoSDFOperation : public NodeOperation {
   Domain compute_domain() override
   {
     if (this->get_mode() == GeoSDFMode::Mode3DPosition && this->has_input("Position")) {
-      const Result &pos_in = this->get_input("Position");
+      const Result &pos_in = this->get_input("Position"_ustr);
       if (pos_in.is_allocated() && !pos_in.is_single_value()) {
         return pos_in.domain();
       }
@@ -1499,16 +1498,16 @@ class GeoSDFOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &dist_out = this->get_result("Distance");
-    const bool need_dist = dist_out.should_compute();
-    const bool need_mask = this->has_result("Mask") && this->get_result("Mask").should_compute();
+    Result &dist_out = this->get_result("Distance"_ustr);
+    const bool need_dist = this->is_result_needed("Distance"_ustr);
+    const bool need_mask = this->has_result("Mask") && this->is_result_needed("Mask"_ustr);
     if (!need_dist && !need_mask) {
       return;
     }
 
     const bke::GeometrySet *imported = nullptr;
     if (this->has_input("Geometry")) {
-      const Result &geo_in = this->get_input("Geometry");
+      const Result &geo_in = this->get_input("Geometry"_ustr);
       if (geo_in.type() == ResultType::Geometry && geo_in.is_allocated()) {
         imported = geo_in.get_single_value<GeometryPtr>().get();
       }
@@ -1571,16 +1570,16 @@ class GeoSDFOperation : public NodeOperation {
   {
     const float radius = this->has_input("Radius") ?
                              math::max(0.0f,
-                                       this->get_input("Radius").get_single_value_default<float>()) :
+                                       this->get_input("Radius"_ustr).get_single_value_default<float>()) :
                              0.005f;
     const bool signed_mode = this->has_input("Signed") ?
-                                 this->get_input("Signed").get_single_value_default<bool>() :
+                                 this->get_input("Signed"_ustr).get_single_value_default<bool>() :
                                  true;
     const float empty_dist = (this->context().get_precision() == ResultPrecision::Full) ? 1.0e6f :
                                                                                           60000.0f;
 
     const bool has_pos_input = this->has_input("Position");
-    const Result *pos_in = has_pos_input ? &this->get_input("Position") : nullptr;
+    const Result *pos_in = has_pos_input ? &this->get_input("Position"_ustr) : nullptr;
 
     /* Single-value Position input: evaluate single 3D query directly on CPU. */
     if (!pos_in || !pos_in->is_allocated() || pos_in->is_single_value()) {
@@ -1591,12 +1590,12 @@ class GeoSDFOperation : public NodeOperation {
       float m = 0.0f;
       evaluate_3d_point_cpu(cache_entry, p, radius, signed_mode, empty_dist, d, m);
       if (need_dist) {
-        Result &dist_out = this->get_result("Distance");
+        Result &dist_out = this->get_result("Distance"_ustr);
         dist_out.allocate_single_value();
         dist_out.set_single_value(d);
       }
       if (need_mask) {
-        Result &mask_out = this->get_result("Mask");
+        Result &mask_out = this->get_result("Mask"_ustr);
         mask_out.allocate_single_value();
         mask_out.set_single_value(m);
       }
@@ -1647,13 +1646,13 @@ class GeoSDFOperation : public NodeOperation {
         Result cpu = this->context().create_result(ResultType::Float);
         cpu.allocate_texture(domain, false, ResultStorageType::CPUImage);
         parallel_for(res, [&](const int2 texel) { cpu.store_pixel(texel, empty_dist); });
-        this->publish_cpu_or_upload(cpu, this->get_result("Distance"));
+        this->publish_cpu_or_upload(cpu, this->get_result("Distance"_ustr));
       }
       if (need_mask) {
         Result cpu = this->context().create_result(ResultType::Float);
         cpu.allocate_texture(domain, false, ResultStorageType::CPUImage);
         parallel_for(res, [&](const int2 texel) { cpu.store_pixel(texel, 0.0f); });
-        this->publish_cpu_or_upload(cpu, this->get_result("Mask"));
+        this->publish_cpu_or_upload(cpu, this->get_result("Mask"_ustr));
       }
       return;
     }
@@ -1680,8 +1679,8 @@ class GeoSDFOperation : public NodeOperation {
     Result dummy_dist = this->context().create_result(ResultType::Float);
     Result dummy_mask = this->context().create_result(ResultType::Float);
 
-    Result &dist_target = need_dist ? this->get_result("Distance") : dummy_dist;
-    Result &mask_target = need_mask ? this->get_result("Mask") : dummy_mask;
+    Result &dist_target = need_dist ? this->get_result("Distance"_ustr) : dummy_dist;
+    Result &mask_target = need_mask ? this->get_result("Mask"_ustr) : dummy_mask;
 
     dist_target.allocate_texture(need_dist ? domain : Domain(int2(1, 1)));
     mask_target.allocate_texture(need_mask ? domain : Domain(int2(1, 1)));
@@ -1719,8 +1718,8 @@ class GeoSDFOperation : public NodeOperation {
     GPU_shader_unbind();
     GPU_memory_barrier(GPUBarrier(GPU_BARRIER_SHADER_IMAGE_ACCESS | GPU_BARRIER_TEXTURE_FETCH));
 
-    dummy_dist.release();
-    dummy_mask.release();
+    dummy_dist.reset();
+    dummy_mask.reset();
     return true;
   }
 
@@ -1785,10 +1784,10 @@ class GeoSDFOperation : public NodeOperation {
     });
 
     if (need_dist) {
-      this->publish_cpu_or_upload(dist_cpu, this->get_result("Distance"));
+      this->publish_cpu_or_upload(dist_cpu, this->get_result("Distance"_ustr));
     }
     if (need_mask) {
-      this->publish_cpu_or_upload(mask_cpu, this->get_result("Mask"));
+      this->publish_cpu_or_upload(mask_cpu, this->get_result("Mask"_ustr));
     }
   }
   bool execute_gpu(gpu::Shader *raster_shader,
@@ -1802,7 +1801,7 @@ class GeoSDFOperation : public NodeOperation {
     Result occupancy = this->context().create_result(ResultType::Float, ResultPrecision::Half);
     occupancy.allocate_texture(domain, true, ResultStorageType::GPUImage);
     if (!occupancy.gpu_texture()) {
-      occupancy.release();
+      occupancy.reset();
       return false;
     }
 
@@ -1864,24 +1863,24 @@ class GeoSDFOperation : public NodeOperation {
                                   GPU_BARRIER_SHADER_IMAGE_ACCESS));
 
     Result mask = this->float_to_bool(occupancy);
-    occupancy.release();
+    occupancy.reset();
     if (!mask.is_allocated() || mask.is_single_value()) {
-      mask.release();
+      mask.reset();
       return false;
     }
 
     if (need_mask) {
-      this->bool_to_float_gpu(mask, this->get_result("Mask"));
+      this->bool_to_float_gpu(mask, this->get_result("Mask"_ustr));
     }
 
     if (need_dist) {
       if (!this->compute_distance_from_mask_gpu(mask)) {
-        mask.release();
+        mask.reset();
         return false;
       }
     }
 
-    mask.release();
+    mask.reset();
     return true;
   }
 
@@ -1950,14 +1949,14 @@ class GeoSDFOperation : public NodeOperation {
 
     Result flooded = this->context().create_result(ResultType::Int2, ResultPrecision::Half);
     jump_flooding(this->context(), boundary, flooded);
-    boundary.release();
+    boundary.reset();
     if (!flooded.is_allocated() || flooded.is_single_value()) {
-      flooded.release();
+      flooded.reset();
       return false;
     }
     GPU_memory_barrier(GPUBarrier(GPU_BARRIER_SHADER_IMAGE_ACCESS | GPU_BARRIER_TEXTURE_FETCH));
 
-    Result &dist_out = this->get_result("Distance");
+    Result &dist_out = this->get_result("Distance"_ustr);
     GPU_shader_bind(distance_shader);
     mask.bind_as_texture(distance_shader, "mask_tx");
     flooded.bind_as_texture(distance_shader, "flooded_boundary_tx");
@@ -1969,7 +1968,7 @@ class GeoSDFOperation : public NodeOperation {
     dist_out.unbind_as_image();
     GPU_shader_unbind();
 
-    flooded.release();
+    flooded.reset();
     return true;
   }
 
@@ -1993,7 +1992,7 @@ class GeoSDFOperation : public NodeOperation {
     }
 
     if (need_mask) {
-      Result &out = this->get_result("Mask");
+      Result &out = this->get_result("Mask"_ustr);
       Result cpu = this->context().create_result(ResultType::Float);
       cpu.allocate_texture(domain, false, ResultStorageType::CPUImage);
       parallel_for(res, [&](const int2 texel) {
@@ -2007,16 +2006,16 @@ class GeoSDFOperation : public NodeOperation {
       Result flooded = this->context().create_result(ResultType::Int2, ResultPrecision::Half);
       flooded.allocate_texture(domain, false, ResultStorageType::CPUImage);
       this->jump_flooding_cpu(boundary, flooded);
-      boundary.release();
+      boundary.reset();
 
       Result cpu = this->context().create_result(ResultType::Float);
       cpu.allocate_texture(domain, false, ResultStorageType::CPUImage);
       this->store_distance_cpu(mask, flooded, cpu, pixel_size);
-      this->publish_cpu_or_upload(cpu, this->get_result("Distance"));
-      flooded.release();
+      this->publish_cpu_or_upload(cpu, this->get_result("Distance"_ustr));
+      flooded.reset();
     }
 
-    mask.release();
+    mask.reset();
   }
 
   void raster_tri_occupancy(
@@ -2108,8 +2107,8 @@ class GeoSDFOperation : public NodeOperation {
     parallel_for(input.domain().data_size, [&](const int2 texel) {
       output.store_pixel(texel, from->load_pixel<int2>(texel));
     });
-    a.release();
-    b.release();
+    a.reset();
+    b.reset();
   }
 
   Result compute_boundary_cpu(const Result &mask)
@@ -2148,12 +2147,12 @@ class GeoSDFOperation : public NodeOperation {
       GPU_memory_barrier(GPUBarrier(GPU_BARRIER_TEXTURE_UPDATE | GPU_BARRIER_TEXTURE_FETCH |
                                     GPU_BARRIER_SHADER_IMAGE_ACCESS));
       out.share_data(gpu);
-      gpu.release();
+      gpu.reset();
     }
     else {
       out.share_data(cpu);
     }
-    cpu.release();
+    cpu.reset();
   }
 };
 

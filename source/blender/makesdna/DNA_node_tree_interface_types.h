@@ -33,6 +33,7 @@ struct IDProperty;
 struct LibraryForeachIDData;
 struct BlendWriter;
 struct BlendDataReader;
+enum eNodeTree_Type : int;
 
 /** Type of interface item. */
 enum class NodeTreeInterfaceItemType : char {
@@ -75,18 +76,20 @@ enum NodeTreeInterfaceSocketFlag : int {
   NODE_INTERFACE_SOCKET_OPTIONAL_LABEL = 1 << 10,
   /* Whether the socket is selected in the node group interface tree view. */
   NODE_INTERFACE_SOCKET_SELECT = 1 << 11,
+  /* Built-in closure value widgets (e.g. curves) are always drawn expanded. */
+  NODE_INTERFACE_SOCKET_ALWAYS_EXPANDED = 1 << 12,
   /**
    * Draw this parameter on the same row as the next interface socket parameter.
    * Can chain across consecutive sockets. Ignored on the last socket, separators and messages.
    */
-  NODE_INTERFACE_SOCKET_JOIN_TO_NEXT = 1 << 12,
+  NODE_INTERFACE_SOCKET_JOIN_TO_NEXT = 1 << 13,
   /**
    * Menu socket allows selecting multiple items at once.
    * Value is stored as a bit-field of (1 << identifier) for each selected item.
    * Outside the group the UI is a checklist multi-select (or expanded toggles).
    * Inside, Menu Switch returns a list of selected inputs and matching booleans.
    */
-  NODE_INTERFACE_SOCKET_MENU_MULTI_SELECTION = 1 << 13,
+  NODE_INTERFACE_SOCKET_MENU_MULTI_SELECTION = 1 << 14,
 };
 ENUM_OPERATORS(NodeTreeInterfaceSocketFlag);
 
@@ -139,8 +142,17 @@ enum NodeDefaultInputType : short {
   NODE_DEFAULT_INPUT_SCENE_FRAME = 8,
   NODE_DEFAULT_INPUT_UNIFORM_IMAGE_COORDINATES = 9,
   NODE_DEFAULT_INPUT_SELF_OBJECT = 10,
+  /* For shader node group sockets, automatically use the default input type of
+   * the socket it is linked to inside the group. */
+  NODE_DEFAULT_INPUT_AUTO = 11,
+  /* Generated texture coordinates. */
+  NODE_DEFAULT_INPUT_GENERATED = 12,
+  /* UV texture coordinates. */
+  NODE_DEFAULT_INPUT_UV = 13,
+  /* Tangent along surface. */
+  NODE_DEFAULT_INPUT_TANGENT = 14,
   /** Image Process / compositor: pixel UV in [0,1]² (half-pixel centered). */
-  NODE_DEFAULT_INPUT_NORMALIZED_IMAGE_COORDINATES = 11,
+  NODE_DEFAULT_INPUT_NORMALIZED_IMAGE_COORDINATES = 15,
 };
 
 struct bNodeTreeInterfaceSocket {
@@ -354,7 +366,7 @@ struct bNodeTreeInterface {
 
   /** Read/write blend file data. */
   void write(BlendWriter *writer);
-  void read_data(BlendDataReader *reader);
+  void read_data(BlendDataReader *reader, eNodeTree_Type tree_type);
 
   bNodeTreeInterfaceItem *active_item();
   const bNodeTreeInterfaceItem *active_item() const;

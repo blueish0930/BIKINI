@@ -17,6 +17,7 @@
 
 #include "BLI_listbase.hh"
 #include "BLI_math_color_c.hh"
+#include "BLI_math_matrix.hh"
 #include "BLI_math_vector.hh"
 #include "BLI_rand.hh"
 #include "BLI_string.hh"
@@ -34,6 +35,7 @@
 #include "DNA_scene_types.h"
 
 #include "BKE_brush.hh"
+#include "BKE_bvh.hh"
 #include "BKE_colorband.hh"
 #include "BKE_context.hh"
 #include "BKE_global.hh"
@@ -46,6 +48,7 @@
 #include "BKE_mesh.hh"
 #include "BKE_node_runtime.hh"
 #include "BKE_object.hh"
+#include "BKE_object_types.hh"
 #include "BKE_paint.hh"
 #include "BKE_paint_types.hh"
 #include "BKE_scene.hh"
@@ -62,6 +65,7 @@
 #include "ED_object.hh"
 #include "ED_paint.hh"
 #include "ED_screen.hh"
+#include "ED_view3d.hh"
 
 #include "WM_api.hh"
 #include "WM_message.hh"
@@ -69,6 +73,7 @@
 #include "WM_types.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 
 #include "IMB_colormanagement.hh"
@@ -160,7 +165,7 @@ void imapaint_image_update(ImBuf *ibuf)
    * make sure that partial updating is working but uses more GPU memory as the gpu texture will
    * have 4 channels. When so the whole texture needs to be re-uploaded to the GPU using the new
    * texture format. */
-  if (ibuf->color_mode == ImColorMode::BW) {
+  if (ELEM(ibuf->color_mode, ImColorMode::BW, ImColorMode::BW_A)) {
     ibuf->color_mode = ImColorMode::RGBA;
     IMB_partial_update_mark_full(ibuf);
     return;
@@ -270,9 +275,8 @@ static bool image_paint_poll_ex(bContext *C, bool check_tool)
   }
 
   if (SpaceImage *sima = CTX_wm_space_image(C)) {
-    if (sima->image != nullptr &&
-        (!ID_IS_EDITABLE(sima->image) || ID_IS_OVERRIDE_LIBRARY(sima->image)))
-    {
+    const Image *image = ED_space_image(sima);
+    if (image != nullptr && (!ID_IS_EDITABLE(image) || ID_IS_OVERRIDE_LIBRARY(image))) {
       return false;
     }
     if (sima->mode == SI_MODE_PAINT) {
@@ -604,16 +608,130 @@ void PAINT_OT_grab_clone(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO | OPTYPE_BLOCKING;
 
   /* properties */
-  RNA_def_float_vector(ot->srna,
-                       "delta",
-                       2,
-                       nullptr,
-                       -FLT_MAX,
-                       FLT_MAX,
-                       "Delta",
-                       "Delta offset of clone image in 0.0 to 1.0 coordinates",
-                       -1.0f,
-                       1.0f);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_float_array("delta", 2, PROP_XYZ)
+      .label("Delta")
+      .description("Delta offset of clone image in 0.0 to 1.0 coordinates")
+      .range(-FLT_MAX, FLT_MAX)
+      .soft_range(-1.0f, 1.0f)
+      .step(1);
+}
+
+/** \} */
+
+/* -------------------------------------------------------------------- */
+/** \name Set Clone Source Operator
+ * \{ */
+
+static bool paint_clone_source_set_poll(bContext *C)
+{
+  if (!USER_EXPERIMENTAL_TEST(&U, use_3d_texture_paint)) {
+    return false;
+  }
+  const Object *ob = CTX_data_active_object(C);
+  if (!ob || !(ob->mode & OB_MODE_TEXTURE_PAINT) || !ob->runtime->sculpt_session) {
+    return false;
+  }
+  const Brush *brush = image_paint_brush(C);
+  return brush && brush->image_brush_type == IMAGE_PAINT_BRUSH_TYPE_CLONE;
+}
+
+static std::optional<float3> clone_source_raycast(const Depsgraph &depsgraph,
+                                                  const ARegion &region,
+                                                  const View3D &v3d,
+                                                  const Object &ob,
+                                                  const float2 &position)
+{
+  float3 start;
+  float3 end;
+  if (!ED_view3d_win_to_segment_clipped(&depsgraph, &region, &v3d, position, start, end, true)) {
+    return std::nullopt;
+  }
+  const Object &ob_eval = *DEG_get_evaluated(&depsgraph, &ob);
+  const Mesh *mesh_eval = BKE_object_get_evaluated_mesh(&ob_eval);
+  if (mesh_eval == nullptr || mesh_eval->faces_num == 0) {
+    return std::nullopt;
+  }
+  const float4x4 &world_to_object = ob_eval.world_to_object();
+  start = math::transform_point(world_to_object, start);
+  end = math::transform_point(world_to_object, end);
+
+  const bke::bvh::Ray ray(start, end - start, 1.0f);
+  const std::optional<bke::bvh::RayHit> hit = mesh_eval->bvh_tris().ray_intersect(ray);
+  if (!hit) {
+    return std::nullopt;
+  }
+  return hit->position(ray);
+}
+
+static void clone_source_location_update(
+    bContext *C, SculptSession &ss, ARegion &region, const View3D &v3d, const float2 &position)
+{
+  const Depsgraph &depsgraph = *CTX_data_ensure_evaluated_depsgraph(C);
+  const Object &ob = *CTX_data_active_object(C);
+  if (const std::optional<float3> hit = clone_source_raycast(depsgraph, region, v3d, ob, position))
+  {
+    ss.texture_paint.paint_clone_source_location = *hit;
+  }
+  else {
+    const RegionView3D &rv3d = *CTX_wm_region_view3d(C);
+    float3 location;
+    ED_view3d_win_to_3d(&v3d, &region, -float3(rv3d.ofs), position, location);
+    ss.texture_paint.paint_clone_source_location = math::transform_point(ob.world_to_object(),
+                                                                         location);
+  }
+  ss.texture_paint.paint_clone_source_offset.reset();
+  ED_region_tag_redraw(&region);
+}
+
+static wmOperatorStatus paint_clone_source_set_exec(bContext *C, wmOperator *op)
+{
+  ARegion *region = CTX_wm_region(C);
+  const View3D *v3d = CTX_wm_view3d(C);
+  if (region == nullptr || region->regiontype != RGN_TYPE_WINDOW || v3d == nullptr) {
+    return OPERATOR_CANCELLED;
+  }
+  const float2 position(RNA_float_get(op->ptr, "mouse_x"), RNA_float_get(op->ptr, "mouse_y"));
+  Object *ob = CTX_data_active_object(C);
+  SculptSession *ss = ob->runtime->sculpt_session;
+  clone_source_location_update(C, *ss, *region, *v3d, position);
+  return OPERATOR_FINISHED;
+}
+
+static wmOperatorStatus paint_clone_source_set_invoke(bContext *C,
+                                                      wmOperator *op,
+                                                      const wmEvent *event)
+{
+  RNA_float_set(op->ptr, "mouse_x", event->mval[0]);
+  RNA_float_set(op->ptr, "mouse_y", event->mval[1]);
+  return paint_clone_source_set_exec(C, op);
+}
+
+void PAINT_OT_clone_source_set(wmOperatorType *ot)
+{
+  ot->name = "Set Clone Source";
+  ot->idname = "PAINT_OT_clone_source_set";
+  ot->description = "Set the location on the mesh surface the clone brush samples from";
+
+  ot->invoke = paint_clone_source_set_invoke;
+  ot->exec = paint_clone_source_set_exec;
+  ot->poll = paint_clone_source_set_poll;
+
+  ot->flag = OPTYPE_REGISTER | OPTYPE_DEPENDS_ON_CURSOR;
+
+  rna::StructBuilder srna = ot->srna;
+  srna.add_float("mouse_x")
+      .default_value(0.0f)
+      .range(0.0f, FLT_MAX)
+      .label("Mouse X")
+      .description("Region space position of the clone source")
+      .soft_range(0.0f, 10000.0f);
+  srna.add_float("mouse_y")
+      .default_value(0.0f)
+      .range(0.0f, FLT_MAX)
+      .label("Mouse Y")
+      .description("Region space position of the clone source")
+      .soft_range(0.0f, 10000.0f);
 }
 
 /** \} */
@@ -670,6 +788,11 @@ void ED_object_texture_paint_mode_enter_ex(Main &bmain,
 
   if (USER_EXPERIMENTAL_TEST(&U, use_3d_texture_paint)) {
     ed::sculpt_paint::mode_enter_generic(bmain, depsgraph, scene, ob, OB_MODE_TEXTURE_PAINT);
+
+    /* Initialize the screen space clone source offset so that it's immediatly clear what the tool
+     * does. */
+    SculptSession *ss = ob.runtime->sculpt_session;
+    ss->texture_paint.paint_clone_source_offset = float2(-80.0f, 80.0f) * UI_SCALE_FAC;
   }
   else {
     ob.mode |= OB_MODE_TEXTURE_PAINT;
@@ -891,8 +1014,8 @@ void ED_imapaint_bucket_fill(bContext *C, float const color[3], wmOperator *op, 
 {
   SpaceImage *sima = CTX_wm_space_image(C);
 
-  if (sima && sima->image) {
-    Image *ima = sima->image;
+  Image *ima = (sima) ? ED_space_image(sima) : nullptr;
+  if (ima) {
 
     ED_image_undo_push_begin(op->type->name, PaintMode::Texture2D);
 

@@ -23,7 +23,6 @@ static const EnumPropertyItem operation_items[] = {
     {int(BooleanOp::Union), "UNION", 0, N_("Union"), N_("A union B")},
     {int(BooleanOp::Difference), "DIFFERENCE", 0, N_("Difference"), N_("A minus B")},
     {int(BooleanOp::Intersection), "INTERSECT", 0, N_("Intersect"), N_("A intersect B")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

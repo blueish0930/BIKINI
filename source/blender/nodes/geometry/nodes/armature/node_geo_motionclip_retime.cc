@@ -35,7 +35,6 @@ static const EnumPropertyItem cycle_mode_items[] = {
      0,
      N_("Loop Offset"),
      N_("Repeat while accumulating root locomotion across each cycle")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

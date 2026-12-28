@@ -28,6 +28,7 @@
 #include "BKE_bvhutils.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_mesh.hh"
+#include "BKE_mesh_edges.hh"
 #include "BKE_mesh_fair.hh"
 #include "BKE_mesh_mapping.hh"
 #include "BKE_mesh_remesh_voxel.hh"

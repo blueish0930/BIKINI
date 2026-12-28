@@ -44,4 +44,5 @@ namespace overlay {
 PipelineGraphic image_border(edit_uv::border::vert_main,
                              wire_frag_no_aa,
                              draw::SelectConstant{.selectable = false});
+
 }  // namespace overlay

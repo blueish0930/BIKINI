@@ -11,7 +11,6 @@ namespace blender::nodes::node_task_range_cc {
 static const EnumPropertyItem data_type_items[] = {
     {0, "INT", 0, "INT", "Generate integer sequence"},
     {1, "FLOAT", 0, "FLOAT", "Generate floating-point sequence"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

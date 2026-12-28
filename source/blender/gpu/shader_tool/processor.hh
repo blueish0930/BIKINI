@@ -61,6 +61,8 @@ class SourceProcessor {
   metadata::Source metadata_;
   /* List of file that can be used in include directives. */
   const std::vector<std::string> file_list_;
+  /* Reduce whitespace sequences to make the shader source smaller for runtime. */
+  const bool use_source_minification_;
 
   Language language_;
 
@@ -105,11 +107,13 @@ class SourceProcessor {
   SourceProcessor(const std::string &source,
                   const std::string &filepath,
                   Language language,
-                  const std::vector<std::string> &file_list)
+                  const std::vector<std::string> &file_list,
+                  bool use_source_minification = false)
       : source_(source),
         filepath_(filepath),
         filename(filepath_.substr(filepath_.find_last_of('/') + 1)),
         file_list_(file_list),
+        use_source_minification_(use_source_minification),
         language_(language)
   {
   }
@@ -129,9 +133,11 @@ class SourceProcessor {
 
   /* Lightweight parsing. Only Source::dependencies and Source::symbol_table are populated. */
   metadata::Source parse_include_and_symbols();
-  metadata::Source parse_include_and_symbols(SourceManager &sources,
-                                             bsl::SymbolTable &symbols,
-                                             std::vector<std::string> &visited_files);
+  metadata::Source parse_include_and_symbols(
+      SourceManager &sources,
+      bsl::SymbolTable &symbols,
+      std::vector<std::string> &visited_files,
+      std::unordered_map<std::string, std::string> *external_defines = nullptr);
 
   /* Return the input string with comments removed. */
   std::string remove_comments()
@@ -170,6 +176,9 @@ class SourceProcessor {
   void cleanup_line_directives(Parser &parser);
   /* Successive mutations can introduce a lot of unneeded blank lines. */
   void cleanup_empty_lines(Parser &parser);
+  /* Successive mutations can introduce a lot of unneeded trailing spaces.
+   * Reduce all space sequences after a token to a single space. */
+  void cleanup_trailing_spaces(Parser &parser);
 
   /* --- Parsing --- */
 
@@ -199,9 +208,11 @@ class SourceProcessor {
   std::string threadgroup_variables_parse_and_remove(const std::string &str);
   void threadgroup_variables_parse_and_remove(Parser &parser);
 
-  void scan_external_symbols(SourceManager &sources,
-                             bsl::SymbolTable &symbols,
-                             std::vector<std::string> &visited_files);
+  void scan_external_symbols(
+      SourceManager &sources,
+      bsl::SymbolTable &symbols,
+      std::vector<std::string> &visited_files,
+      std::unordered_map<std::string, std::string> *external_defines = nullptr);
 
   /* --- Linting --- */
 
@@ -269,8 +280,10 @@ class SourceProcessor {
   void lower_scope_resolution_operators(Parser &parser);
   /* Remove preprocessor directives unsupported by target shading languages.
    * Examples `#includes`, `#pragma once`. */
-  void lower_preprocessor(Parser &parser);
-  void lower_preprocessor_ast(Parser &parser);
+  void lower_preprocessor(
+      Parser &parser, std::unordered_map<std::string, std::string> *external_defines = nullptr);
+  void lower_preprocessor_ast(
+      Parser &parser, std::unordered_map<std::string, std::string> *external_defines = nullptr);
   /* Support for BLI swizzle syntax.
    * Examples `a.xy()` --> `a.xy`. */
   void lower_swizzle_methods(Parser &parser);

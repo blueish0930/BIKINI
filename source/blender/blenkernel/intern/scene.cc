@@ -20,6 +20,7 @@
 #include "DNA_brush_types.h"
 #include "DNA_collection_types.h"
 #include "DNA_curveprofile_types.h"
+#include "DNA_dynamic_override_types.h"
 #include "DNA_gpencil_legacy_types.h"
 #include "DNA_lightprobe_types.h"
 #include "DNA_linestyle_types.h"
@@ -71,6 +72,7 @@
 #include "BKE_idtype.hh"
 #include "BKE_image.hh"
 #include "BKE_image_format.hh"
+#include "BKE_image_render.hh"
 #include "BKE_layer.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_lib_query.hh"
@@ -83,6 +85,7 @@
 #include "BKE_paint_types.hh"
 #include "BKE_pointcache.h"
 #include "BKE_preview_image.hh"
+#include "BKE_render_slots.hh"
 #include "BKE_rigidbody.h"
 #include "BKE_scene.hh"
 #include "BKE_scene_runtime.hh"
@@ -101,6 +104,7 @@
 #include "NOD_eval_log.hh"
 
 #include "RE_engine.h"
+#include "RE_pipeline.h"
 
 #include "RNA_access.hh"
 
@@ -138,6 +142,16 @@ CompositorRuntime::~CompositorRuntime()
 SequencerRuntime::~SequencerRuntime()
 {
   DEG_graph_free(depsgraph);
+}
+
+SceneRuntime::~SceneRuntime()
+{
+  if (render_image) {
+    BKE_image_free_runtime(render_image);
+  }
+  if (viewer_image) {
+    BKE_image_free_runtime(viewer_image);
+  }
 }
 
 CurveMapping *BKE_sculpt_default_cavity_curve()
@@ -281,6 +295,8 @@ static void scene_init_data(ID *id)
   BKE_view_layer_add(nullptr, scene, DATA_("ViewLayer"), nullptr, VIEWLAYER_ADD_NEW);
 
   scene->runtime = MEM_new<SceneRuntime>(__func__);
+  BKE_image_scene_images_create(scene);
+  BKE_render_slots_ensure(scene);
 }
 
 static void scene_copy_data(Main *bmain,
@@ -298,7 +314,6 @@ static void scene_copy_data(Main *bmain,
 
   scene_dst->ed = nullptr;
   scene_dst->depsgraph_hash = nullptr;
-  scene_dst->fps_info = nullptr;
 
   /* Master Collection */
   if (scene_src->master_collection) {
@@ -309,6 +324,9 @@ static void scene_copy_data(Main *bmain,
                        reinterpret_cast<ID **>(&scene_dst->master_collection),
                        flag_embedded_id_data);
   }
+
+  /* Render slots are not copied, show the last render. */
+  scene_dst->flag &= ~SCE_RENDER_SLOT_SHOW_ANIMATION;
 
   /* View Layers */
   if (bmain) {
@@ -386,6 +404,12 @@ static void scene_copy_data(Main *bmain,
   bke::compositor::copy_effects(*scene_dst, *scene_src, flag_subdata);
 
   scene_dst->runtime = MEM_new<SceneRuntime>(__func__);
+
+  /* Scene images are shown and used through the original scene only. */
+  if ((flag & LIB_ID_COPY_SET_COPIED_ON_WRITE) == 0) {
+    BKE_image_scene_images_create(scene_dst);
+    BKE_render_slots_ensure(scene_dst);
+  }
 }
 
 static void scene_free_data(ID *id)
@@ -417,8 +441,6 @@ static void scene_free_data(ID *id)
   scene->toolsettings = nullptr;
 
   BKE_scene_free_depsgraph_hash(scene);
-
-  MEM_SAFE_DELETE_VOID(scene->fps_info);
 
   BKE_sound_destroy_scene(scene);
 
@@ -996,6 +1018,8 @@ static void scene_foreach_id(ID *id, LibraryForeachIDData *data)
             scene->rigidbody_world, scene_foreach_rigidbodyworldSceneLooper, data));
   }
 
+  BKE_LIB_FOREACHID_PROCESS_IDSUPER(data, scene->dynamic_override, IDWALK_CB_USER);
+
   if (flag & IDWALK_DO_DEPRECATED_POINTERS) {
     for (Base &base_legacy : scene->base.items_mutable()) {
       BKE_LIB_FOREACHID_PROCESS_IDSUPER(data, base_legacy.object, IDWALK_CB_NOP);
@@ -1395,7 +1419,6 @@ static void scene_blend_read_data(BlendDataReader *reader, ID *id)
   }
 
   sce->depsgraph_hash = nullptr;
-  sce->fps_info = nullptr;
 
   sce->customdata_mask = CustomData_MeshMasks{};
   sce->customdata_mask_modal = CustomData_MeshMasks{};
@@ -1406,6 +1429,14 @@ static void scene_blend_read_data(BlendDataReader *reader, ID *id)
   /* DNA may have filled a stale pointer; never free it. Always construct a real runtime. */
   sce->runtime = nullptr;
   sce->runtime = MEM_new<SceneRuntime>(__func__);
+  BKE_image_scene_images_create(sce);
+
+  /* Render slots are runtime data. On undo, they are kept from before the undo, see
+   * #scene_undo_preserve. */
+  BKE_render_slots_ensure(sce);
+  if (sce->flag & SCE_RENDER_SLOT_SHOW_ANIMATION) {
+    BKE_render_slot_set_active_animation(sce);
+  }
 
   BLO_read_struct_list(reader, Base, &(sce->base));
 
@@ -1650,6 +1681,21 @@ static void scene_blend_read_after_liblink(BlendLibReader *reader, ID *id)
   BKE_scene_runtime_ensure(sce);
 }
 
+void BKE_scene_render_images_swap(Scene &scene_a, Scene &scene_b)
+{
+  scene_a.runtime->render_slots.swap(scene_b.runtime->render_slots);
+  const bool show_animation_a = scene_a.flag & SCE_RENDER_SLOT_SHOW_ANIMATION;
+  const bool show_animation_b = scene_b.flag & SCE_RENDER_SLOT_SHOW_ANIMATION;
+  SET_FLAG_FROM_TEST(scene_a.flag, show_animation_b, SCE_RENDER_SLOT_SHOW_ANIMATION);
+  SET_FLAG_FROM_TEST(scene_b.flag, show_animation_a, SCE_RENDER_SLOT_SHOW_ANIMATION);
+  std::swap(scene_a.runtime->render_image, scene_b.runtime->render_image);
+  std::swap(scene_a.runtime->viewer_image, scene_b.runtime->viewer_image);
+  for (Scene *scene : {&scene_a, &scene_b}) {
+    scene->runtime->render_image->runtime->owner_scene = scene;
+    scene->runtime->viewer_image->runtime->owner_scene = scene;
+  }
+}
+
 static void scene_undo_preserve(BlendLibReader *reader, ID *id_new, ID *id_old)
 {
   Scene *scene_new = id_cast<Scene *>(id_new);
@@ -1664,6 +1710,11 @@ static void scene_undo_preserve(BlendLibReader *reader, ID *id_new, ID *id_old)
         nullptr, scene_new->toolsettings, true, reader, scene_old->toolsettings);
     dna::shallow_swap(*scene_old->toolsettings, *scene_new->toolsettings);
   }
+
+  /* Render results and the images showing them are runtime data that undo does not restore. Keep
+   * the render slots along with them, so the slot whose result the scene's render holds stays
+   * the same. */
+  BKE_scene_render_images_swap(*scene_old, *scene_new);
 }
 
 static void scene_lib_override_apply_post(ID *id_dst, ID * /*id_src*/)

@@ -155,8 +155,8 @@ class WriteAtIndexFieldInput final : public bke::GeometryFieldInput {
   {
   }
 
-  GVArray get_varray_for_context(const bke::GeometryFieldContext &context,
-                                 const IndexMask & /*mask*/) const final
+  fn::FieldInputValues get_values_for_context(const bke::GeometryFieldContext &context,
+                                              const IndexMask & /*mask*/) const final
   {
     const std::optional<AttributeAccessor> attributes = context.attributes();
     if (!attributes.has_value()) {
@@ -275,7 +275,6 @@ static void node_rna(StructRNA *srna)
       {CD_PROP_FLOAT, "FLOAT", ICON_NODE_SOCKET_FLOAT, "Float", "Floating-point values"},
       {CD_PROP_INT32, "INT", ICON_NODE_SOCKET_INT, "Integer", "Integer values"},
       {CD_PROP_FLOAT3, "FLOAT_VECTOR", ICON_NODE_SOCKET_VECTOR, "Vector", "3D vector values"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   static const EnumPropertyItem operator_items[] = {
       {int(AtomicOperator::Sum), "SUM", 0, "Sum", "Add all values targeting the same index"},
@@ -286,7 +285,6 @@ static void node_rna(StructRNA *srna)
        0,
        "Mean",
        "Average all values targeting the same index"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
   RNA_def_node_enum(srna,

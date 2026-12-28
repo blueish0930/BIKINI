@@ -211,7 +211,6 @@ static const EnumPropertyItem rna_enum_edit_armature_mode_items[] = {
      ICON_POSE_HLT,
      "Pose Mode",
      "Pose bones interactively while preserving rest transforms"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

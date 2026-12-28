@@ -721,7 +721,7 @@ class FaceJoiner {
  private:
   Span<int> corner_verts_;
   Span<int> corner_edges_;
-  Span<int> corner_to_face_;
+  RankedBitSpan corner_to_face_;
   GroupedSpan<int> vert_to_corner_map_;
   GroupedSpan<int> edge_to_corner_map_;
 
@@ -783,8 +783,8 @@ class FaceJoiner {
     }
     const int corner_a = edge_corners[0];
     const int corner_b = edge_corners[1];
-    const int face_a = face_sets_.find_root(corner_to_face_[corner_a]);
-    const int face_b = face_sets_.find_root(corner_to_face_[corner_b]);
+    const int face_a = face_sets_.find_root(corner_to_face_.rank(corner_a));
+    const int face_b = face_sets_.find_root(corner_to_face_.rank(corner_b));
     if (face_a == face_b) {
       return Result::Never;
     }
@@ -919,7 +919,7 @@ class FaceJoiner {
       return -1;
     }
     const int other_corner = edge_corners[0] == corner ? edge_corners[1] : edge_corners[0];
-    return face_sets_.find_root(corner_to_face_[other_corner]);
+    return face_sets_.find_root(corner_to_face_.rank(other_corner));
   }
 
   /**
@@ -952,7 +952,9 @@ class FaceJoiner {
   bool face_uses_vert(const int face_root, const int vert)
   {
     for (const int corner : vert_to_corner_map_[vert]) {
-      if (!corner_removed_[corner] && face_sets_.find_root(corner_to_face_[corner]) == face_root) {
+      if (!corner_removed_[corner] &&
+          face_sets_.find_root(corner_to_face_.rank(corner)) == face_root)
+      {
         return true;
       }
     }

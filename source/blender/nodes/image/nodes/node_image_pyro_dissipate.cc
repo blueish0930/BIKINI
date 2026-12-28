@@ -21,7 +21,6 @@ static const EnumPropertyItem target_field_items[] = {
     {1, "TEMPERATURE", 0, N_("Temperature"), N_("Cool 3D Temperature")},
     {2, "FUEL", 0, N_("Fuel"), N_("Decay 3D Fuel")},
     {3, "FLAME", 0, N_("Flame"), N_("Fade 3D Flame")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem control_field_items[] = {
@@ -29,7 +28,6 @@ static const EnumPropertyItem control_field_items[] = {
     {1, "DENSITY", 0, N_("Density"), N_("Modulate dissipation by 3D Density")},
     {2, "TEMPERATURE", 0, N_("Temperature"), N_("Modulate dissipation by 3D Temperature")},
     {3, "FUEL", 0, N_("Fuel"), N_("Modulate dissipation by 3D Fuel")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)
@@ -94,7 +92,7 @@ class PyroDissipateOperation : public NodeOperation {
  public:
   PyroDissipateOperation(Context &context, const bNode &node) : NodeOperation(context, node)
   {
-    InputDescriptor &desc = this->get_input_descriptor("Volume");
+    InputDescriptor &desc = this->get_input_descriptor("Volume"_ustr);
     desc.skip_type_conversion = true;
     desc.expects_single_value = true;
     desc.realization_mode = InputRealizationMode::None;
@@ -102,24 +100,24 @@ class PyroDissipateOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &out_res = this->get_result("Volume");
-    if (!out_res.should_compute()) {
+    Result &out_res = this->get_result("Volume"_ustr);
+    if (!this->is_result_needed("Volume"_ustr)) {
       return;
     }
 
-    pyro3d::PyroVolumeDataPtr in_vol = pyro3d::extract_volume(this->get_input("Volume"));
+    pyro3d::PyroVolumeDataPtr in_vol = pyro3d::extract_volume(this->get_input("Volume"_ustr));
     if (!in_vol) {
       in_vol = pyro3d::create_volume(int3(96, 96, 96));
     }
 
-    const int target = this->get_input("Target Field").get_single_value_default<MenuValue>().value;
-    const float rate = math::max(this->get_input("Rate").get_single_value_default<float>(), 0.0f);
-    const int ctrl = this->get_input("Control Field").get_single_value_default<MenuValue>().value;
-    const float cmin = this->get_input("Control Min").get_single_value_default<float>();
-    const float cmax = this->get_input("Control Max").get_single_value_default<float>();
-    const bool invert = this->get_input("Invert Control").get_single_value_default<bool>();
-    const float min_val = this->get_input("Min Value").get_single_value_default<float>();
-    const float dt = math::max(this->get_input("Time Step").get_single_value_default<float>(),
+    const int target = this->get_input("Target Field"_ustr).get_single_value_default<MenuValue>().value;
+    const float rate = math::max(this->get_input("Rate"_ustr).get_single_value_default<float>(), 0.0f);
+    const int ctrl = this->get_input("Control Field"_ustr).get_single_value_default<MenuValue>().value;
+    const float cmin = this->get_input("Control Min"_ustr).get_single_value_default<float>();
+    const float cmax = this->get_input("Control Max"_ustr).get_single_value_default<float>();
+    const bool invert = this->get_input("Invert Control"_ustr).get_single_value_default<bool>();
+    const float min_val = this->get_input("Min Value"_ustr).get_single_value_default<float>();
+    const float dt = math::max(this->get_input("Time Step"_ustr).get_single_value_default<float>(),
                                0.0f);
 
     pyro3d::PyroVolumeDataPtr out_vol = pyro3d::dissipate_3d(

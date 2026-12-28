@@ -4572,7 +4572,7 @@ static void widget_type_color_disabled(WidgetType *wt, const WidgetStateInfo *st
   wt->wcol_theme = &wcol_theme_s;
 }
 
-static void widget_active_color(uiWidgetColors *wcol)
+void widget_color_hover(uiWidgetColors *wcol)
 {
   const bool dark = (srgb_to_grayscale_byte(wcol->text) > srgb_to_grayscale_byte(wcol->inner));
   color_mul_hsl_v3(wcol->inner, 1.0f, 1.15f, dark ? 1.2f : 1.1f);
@@ -4591,6 +4591,9 @@ static const uchar *widget_color_blend_from_flags(const uiWidgetStateColors *wco
     return nullptr;
   }
 
+  if (state->but_flag & BUT_DYNAMIC_OVERRIDDEN) {
+    return wcol_state->inner_overridden_sel;
+  }
   if (state->but_drawflag & BUT_ANIMATED_CHANGED) {
     return wcol_state->inner_changed_sel;
   }
@@ -4660,7 +4663,7 @@ static void widget_state(WidgetType *wt, const WidgetStateInfo *state, EmbossTyp
      * as buttons can be created and updated without respect to mouse
      * position and so can draw without UI_HOVER set.  See D6503. */
     if (state->but_flag & UI_HOVER) {
-      widget_active_color(&wt->wcol);
+      widget_color_hover(&wt->wcol);
     }
   }
 
@@ -5607,7 +5610,7 @@ static void widget_numbut_draw(const Button *but,
       wcol_zone.item[3] = 180;
     }
     if (state->but_drawflag & BUT_HOVER_LEFT) {
-      widget_active_color(&wcol_zone);
+      widget_color_hover(&wcol_zone);
     }
 
     rect_zone = *rect;
@@ -5630,7 +5633,7 @@ static void widget_numbut_draw(const Button *but,
       wcol_zone.item[3] = 180;
     }
     if (state->but_drawflag & BUT_HOVER_RIGHT) {
-      widget_active_color(&wcol_zone);
+      widget_color_hover(&wcol_zone);
     }
 
     rect_zone = *rect;
@@ -5651,7 +5654,7 @@ static void widget_numbut_draw(const Button *but,
     if ((state->but_flag & UI_HOVER) &&
         !(state->but_drawflag & (BUT_HOVER_LEFT | BUT_HOVER_RIGHT)))
     {
-      widget_active_color(&wcol_zone);
+      widget_color_hover(&wcol_zone);
     }
 
     rect_zone = *rect;
@@ -6169,8 +6172,8 @@ static void widget_swatch(Button *but,
     col[0] = col[1] = col[2] = col[3] = 0.5f;
   }
 
-  if ((state->but_flag &
-       (BUT_ANIMATED | BUT_ANIMATED_KEY | BUT_DRIVEN | BUT_OVERRIDDEN | BUT_REDALERT)) ||
+  if ((state->but_flag & (BUT_ANIMATED | BUT_ANIMATED_KEY | BUT_DYNAMIC_OVERRIDDEN | BUT_DRIVEN |
+                          BUT_OVERRIDDEN | BUT_REDALERT)) ||
       (state->but_drawflag & BUT_ANIMATED_CHANGED))
   {
     /* draw based on state - color for keyed etc */
@@ -6246,8 +6249,8 @@ static void widget_icon_has_anim(Button *but,
                                  int roundboxalign,
                                  const float zoom)
 {
-  if (state->but_flag &
-          (BUT_ANIMATED | BUT_ANIMATED_KEY | BUT_DRIVEN | BUT_OVERRIDDEN | BUT_REDALERT) &&
+  if (state->but_flag & (BUT_ANIMATED | BUT_ANIMATED_KEY | BUT_DYNAMIC_OVERRIDDEN | BUT_DRIVEN |
+                         BUT_OVERRIDDEN | BUT_REDALERT) &&
       but->emboss != EmbossType::None)
   {
     WidgetBase wtb;
@@ -7320,10 +7323,13 @@ void draw_button(const bContext *C, ARegion *region, uiStyle *style, Button *but
         break;
 
       case ButtonType::ColorBand: {
-        /* Horizontal padding to make room for handles at edges. */
-        const int padding = BLI_rcti_size_y(rect) / 6;
-        rect->xmin += padding;
-        rect->xmax -= padding;
+        ButtonColorBand *but_coba = static_cast<ButtonColorBand *>(but);
+        if (!but_coba->is_preview) {
+          /* Horizontal padding to make room for handles at edges. */
+          const int padding = BLI_rcti_size_y(rect) / 6;
+          rect->xmin += padding;
+          rect->xmax -= padding;
+        }
         draw_but_COLORBAND(but, &tui->wcol_regular, rect);
         break;
       }
@@ -7430,7 +7436,7 @@ void draw_button(const bContext *C, ARegion *region, uiStyle *style, Button *but
   }
 #endif
   if (but->block->flag & BLOCK_NO_DRAW_OVERRIDDEN_STATE) {
-    state.but_flag &= ~BUT_OVERRIDDEN;
+    state.but_flag &= ~(BUT_DYNAMIC_OVERRIDDEN | BUT_OVERRIDDEN);
   }
 
   if (state.but_drawflag & BUT_INDETERMINATE) {

@@ -1069,7 +1069,7 @@ static void refine_subdiv(Depsgraph *depsgraph,
 static void restore_list(bContext *C, Depsgraph *depsgraph, StepData &step_data)
 {
   PRF_scope(ProfileCategory::Editor);
-  const Main *bmain = CTX_data_main(C);
+  Main *bmain = CTX_data_main(C);
   Scene *scene = CTX_data_scene(C);
   ViewLayer *view_layer = CTX_data_view_layer(C);
   RegionView3D *rv3d = CTX_wm_region_view3d(C);
@@ -1079,6 +1079,7 @@ static void restore_list(bContext *C, Depsgraph *depsgraph, StepData &step_data)
     return;
   }
   SculptSession &ss = *object.runtime->sculpt_session;
+  BKE_sculpt_mask_layers_ensure(depsgraph, bmain, &object, ss.multires_modifier);
   bke::pbvh::Tree &pbvh = bke::object::pbvh_ensure(*depsgraph, object);
 
   /* Restore pivot. */
@@ -1404,7 +1405,6 @@ static void free_step_data(StepData &step_data)
   if (step_data.bmesh.bm_entry) {
     BM_log_entry_drop(step_data.bmesh.bm_entry);
   }
-  step_data.~StepData();
 }
 
 /**
@@ -2186,12 +2186,9 @@ static void set_active_layer(bContext *C, const SculptAttrRef *attr_ref)
   }
 }
 
-static void step_encode_init(bContext * /*C*/, UndoStep *us_p)
+static void step_encode_init(bContext * /*C*/, UndoStep * /*us_p*/)
 {
-  SculptUndoStep *us = reinterpret_cast<SculptUndoStep *>(us_p);
-  new (&us->data) StepData();
-  new (&us->active_color_start) SculptAttrRef();
-  new (&us->active_color_end) SculptAttrRef();
+  /* Unused, but required to create the step at the start of the operation. */
 }
 
 static bool step_encode(bContext * /*C*/, Main *bmain, UndoStep *us_p)
@@ -2341,8 +2338,6 @@ static void step_free(UndoStep *us_p)
 {
   SculptUndoStep *us = reinterpret_cast<SculptUndoStep *>(us_p);
   free_step_data(us->data);
-  us->active_color_start.~SculptAttrRef();
-  us->active_color_end.~SculptAttrRef();
 }
 
 void geometry_begin(const Scene &scene, Object &ob, const wmOperator *op)
@@ -2430,7 +2425,7 @@ void register_type(UndoType *ut)
 
   ut->flags = UNDOTYPE_FLAG_DECODE_ACTIVE_STEP;
 
-  ut->step_size = sizeof(SculptUndoStep);
+  ut->set_step_type<SculptUndoStep>();
 }
 
 /** \} */

@@ -42,7 +42,6 @@ static const EnumPropertyItem style_items[] = {
      0,
      N_("Cinematic"),
      N_("Higher local contrast and structure")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)
@@ -164,13 +163,13 @@ class NeuralOperation : public NodeOperation {
 
   void execute() override
   {
-    Result *input_image = this->try_get_input("Image");
+    const Result *input_image = this->try_get_input("Image");
     if (input_image == nullptr || !this->has_result("Image")) {
       this->allocate_default_remaining_outputs();
       return;
     }
 
-    Result &output_image = this->get_result("Image");
+    Result &output_image = this->get_result("Image"_ustr);
 
 #ifdef WITH_DLSS
     /* Always write a valid output first so a failed NR pass still shows the input. */
@@ -231,14 +230,14 @@ class NeuralOperation : public NodeOperation {
     else if (this->context().use_gpu()) {
       Result output_gpu = output_cpu.upload_to_gpu(true);
       output_image.share_data(output_gpu);
-      output_gpu.release();
+      output_gpu.reset();
     }
     else {
       output_image.share_data(output_cpu);
     }
 
     if (output_cpu.is_allocated()) {
-      output_cpu.release();
+      output_cpu.reset();
     }
 #else
     output_image.share_data(*input_image);
@@ -247,7 +246,7 @@ class NeuralOperation : public NodeOperation {
 
   template<typename T> T get_single(const char *identifier, const T fallback)
   {
-    Result *input = this->try_get_input(identifier);
+    const Result *input = this->try_get_input(identifier);
     if (input == nullptr || !input->is_allocated() || !input->is_single_value()) {
       return fallback;
     }
@@ -256,7 +255,7 @@ class NeuralOperation : public NodeOperation {
 
   int get_style()
   {
-    Result *input = this->try_get_input("Style");
+    const Result *input = this->try_get_input("Style");
     if (input == nullptr || !input->is_allocated() || !input->is_single_value()) {
       return CMP_NODE_NEURAL_STYLE_CINEMATIC;
     }

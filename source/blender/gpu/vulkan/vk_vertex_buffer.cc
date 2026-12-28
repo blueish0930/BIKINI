@@ -79,31 +79,79 @@ void VKVertexBuffer::wrap_handle(uint64_t /*handle*/)
   NOT_YET_IMPLEMENTED
 }
 
-void VKVertexBuffer::update_sub(uint start_offset, uint data_size_in_bytes, const void *data)
+bool VKVertexBuffer::update_sub(Span<VertBufUpdateRange> ranges, const void *data)
 {
-  if (!buffer_.is_allocated()) {
-    /* Allocating huge buffers can fail, in that case we skip copying data. */
-    return;
+  if (G.debug & G_DEBUG_GPU) {
+    gpu_vertbuf_validate_non_overlapping_update_ranges(ranges);
   }
-  BLI_assert_msg(start_offset + data_size_in_bytes <= buffer_.size_in_bytes(),
-                 "Out of bound write to vertex buffer");
-  if (buffer_.is_mapped()) {
-    buffer_.update_sub_immediately(start_offset, data_size_in_bytes, data);
+  /* A device buffer of a different size is replaced by the next upload. */
+  if (!buffer_.is_allocated() || buffer_.size_in_bytes() != this->size_alloc_get()) {
+    return false;
   }
-  else {
-    VKContext &context = *VKContext::get();
-    VKStagingBuffer staging_buffer(
-        buffer_, VKStagingBuffer::Direction::HostToDevice, start_offset, data_size_in_bytes);
-    VKBuffer &host_buffer = staging_buffer.host_buffer_get();
-    if (!host_buffer.is_mapped()) {
-      CLOG_ERROR(&LOG,
-                 "Unable to update vertex buffer via a staging buffer as the staging buffer could "
-                 "not be allocated. The previous contents of the updated range are kept.");
-      return;
+  size_t total_size = 0;
+  for (const VertBufUpdateRange &range : ranges) {
+    BLI_assert_msg(range.dest_start <= buffer_.size_in_bytes() &&
+                       range.size <= buffer_.size_in_bytes() - range.dest_start,
+                   "Out of bound write to vertex buffer");
+    if (range.dest_start > buffer_.size_in_bytes() ||
+        range.size > buffer_.size_in_bytes() - range.dest_start)
+    {
+      return false;
     }
-    host_buffer.update_sub_immediately(0, data_size_in_bytes, data);
-    staging_buffer.copy_to_device(context);
+    total_size += range.size;
   }
+  if (total_size == 0) {
+    return true;
+  }
+  BLI_assert(data != nullptr);
+  if (data == nullptr) {
+    return false;
+  }
+
+  /* Update immediately. */
+  if (buffer_.is_mapped() && !data_uploaded_) {
+    for (const VertBufUpdateRange &range : ranges) {
+      buffer_.update_sub_immediately(
+          range.dest_start, range.size, static_cast<const uint8_t *>(data) + range.source_start);
+    }
+    if (!buffer_.flush()) {
+      return false;
+    }
+    buffer_.tag_host_written();
+    data_uploaded_ = true;
+    return true;
+  }
+
+  /* Staging buffer. */
+  VKContext &context = *VKContext::get();
+  VKStagingBuffer staging_buffer(buffer_, VKStagingBuffer::Direction::HostToDevice, 0, total_size);
+  VKBuffer &host_buffer = staging_buffer.host_buffer_get();
+  if (!host_buffer.is_allocated() || !host_buffer.is_mapped()) {
+    CLOG_ERROR(&LOG,
+               "Unable to update vertex buffer via a staging buffer as the staging buffer could "
+               "not be allocated. The previous contents of the updated range are kept.");
+    return false;
+  }
+  Vector<VkBufferCopy> regions;
+  regions.reserve(ranges.size());
+  size_t staging_offset = 0;
+  for (const VertBufUpdateRange &range : ranges) {
+    /* Zero-size copy regions are invalid in Vulkan. */
+    if (range.size == 0) {
+      continue;
+    }
+    host_buffer.update_sub_immediately(
+        staging_offset, range.size, static_cast<const uint8_t *>(data) + range.source_start);
+    regions.append(VkBufferCopy{
+        .srcOffset = staging_offset, .dstOffset = range.dest_start, .size = range.size});
+    staging_offset += range.size;
+  }
+  if (!host_buffer.flush()) {
+    return false;
+  }
+  staging_buffer.copy_to_device(context, regions);
+  data_uploaded_ = true;
+  return true;
 }
 
 void VKVertexBuffer::copy_sub(VertBuf &source_buf, Span<VertBufCopyRange> ranges)
@@ -155,29 +203,29 @@ void VKVertexBuffer::copy_sub(VertBuf &source_buf, Span<VertBufCopyRange> ranges
   node.finalize(render_graph, node.data);
 }
 
-void VKVertexBuffer::read(void *data) const
+bool VKVertexBuffer::read(void *data) const
 {
+  BLI_assert(data != nullptr);
+  if (data == nullptr || !buffer_.is_allocated() ||
+      buffer_.size_in_bytes() != this->size_alloc_get())
+  {
+    return false;
+  }
   VKContext &context = *VKContext::get();
   if (buffer_.is_mapped()) {
-    buffer_.read(context, data);
-    return;
+    return buffer_.read(context, data);
   }
 
-  /* Allocating huge buffers can fail, in that case we skip copying data. */
-  if (buffer_.is_allocated()) {
-    VKStagingBuffer staging_buffer(buffer_, VKStagingBuffer::Direction::DeviceToHost);
-    VKBuffer &buffer = staging_buffer.host_buffer_get();
-    if (buffer.is_mapped()) {
-      staging_buffer.copy_from_device(context);
-      staging_buffer.host_buffer_get().read(context, data);
-    }
-    else {
-      CLOG_ERROR(
-          &LOG,
-          "Unable to read data from vertex buffer via a staging buffer as the staging buffer "
-          "could not be allocated. ");
-    }
+  VKStagingBuffer staging_buffer(buffer_, VKStagingBuffer::Direction::DeviceToHost);
+  VKBuffer &host_buffer = staging_buffer.host_buffer_get();
+  if (!host_buffer.is_allocated() || !host_buffer.is_mapped()) {
+    CLOG_ERROR(&LOG,
+               "Unable to read data from vertex buffer as the staging buffer could not be "
+               "allocated or mapped.");
+    return false;
   }
+  staging_buffer.copy_from_device(context);
+  return host_buffer.read(context, data);
 }
 
 void VKVertexBuffer::acquire_data()
@@ -197,51 +245,70 @@ void VKVertexBuffer::release_data()
   MEM_SAFE_DELETE(data_);
 }
 
-void VKVertexBuffer::upload_data_direct(const VKBuffer &host_buffer)
+bool VKVertexBuffer::upload_data_direct(const VKBuffer &host_buffer)
 {
   host_buffer.update_immediately(data_);
+  return host_buffer.flush();
 }
 
-void VKVertexBuffer::upload_data_via_staging_buffer(VKContext &context)
+bool VKVertexBuffer::upload_data_via_staging_buffer(VKContext &context)
 {
   VKStagingBuffer staging_buffer(
       buffer_, VKStagingBuffer::Direction::HostToDevice, 0, this->size_used_get());
   VKBuffer &buffer = staging_buffer.host_buffer_get();
-  if (buffer.is_allocated()) {
-    upload_data_direct(buffer);
-    staging_buffer.copy_to_device(context);
-  }
-  else {
+  if (!buffer.is_allocated() || !buffer.is_mapped()) {
     CLOG_ERROR(&LOG,
                "Unable to upload data to vertex buffer via a staging buffer as the staging buffer "
-               "could not be allocated. Vertex buffer will be filled with on zeros to reduce "
-               "drawing artifacts due to read from uninitialized memory.");
+               "could not be allocated or mapped. Vertex buffer will be filled with zeros to "
+               "reduce drawing artifacts due to reads from uninitialized memory.");
     buffer_.clear(context, 0u);
+    return false;
   }
+  if (!upload_data_direct(buffer)) {
+    return false;
+  }
+  staging_buffer.copy_to_device(context);
+  return true;
 }
 
-void VKVertexBuffer::upload_data()
+bool VKVertexBuffer::upload_data()
 {
+  if (buffer_.is_allocated() && buffer_.size_in_bytes() != this->size_alloc_get()) {
+    /* The vertex buffer was reallocated with a different size. Release the device buffer, it
+     * (and its view) is destroyed once submitted work no longer uses it. */
+    buffer_.free();
+    vk_buffer_view_ = VK_NULL_HANDLE;
+    data_uploaded_ = false;
+  }
   if (!buffer_.is_allocated()) {
     allocate();
     /* If allocation fails, don't upload. */
     if (!buffer_.is_allocated()) {
       CLOG_ERROR(&LOG, "Unable to allocate vertex buffer. Most likely an out of memory issue.");
-      return;
+      return false;
     }
   }
 
   if (!ELEM(usage_, GPU_USAGE_STATIC, GPU_USAGE_STREAM, GPU_USAGE_DYNAMIC)) {
-    return;
+    return true;
   }
 
   if (flag & GPU_VERTBUF_DATA_DIRTY) {
+    BLI_assert(data_ != nullptr || this->size_used_get() == 0);
+    if (data_ == nullptr && this->size_used_get() != 0) {
+      return false;
+    }
     if (buffer_.is_mapped() && !data_uploaded_) {
-      upload_data_direct(buffer_);
+      if (!upload_data_direct(buffer_)) {
+        return false;
+      }
+      buffer_.tag_host_written();
     }
     else {
       VKContext &context = *VKContext::get();
-      upload_data_via_staging_buffer(context);
+      if (!upload_data_via_staging_buffer(context)) {
+        return false;
+      }
     }
     if (usage_ == GPU_USAGE_STATIC) {
       MEM_SAFE_DELETE(data_);
@@ -251,6 +318,7 @@ void VKVertexBuffer::upload_data()
     flag &= ~GPU_VERTBUF_DATA_DIRTY;
     flag |= GPU_VERTBUF_DATA_UPLOADED;
   }
+  return true;
 }
 
 void VKVertexBuffer::allocate()
@@ -268,7 +336,8 @@ void VKVertexBuffer::allocate()
   buffer_.create(size_alloc_get(),
                  vk_buffer_usage,
                  VMA_MEMORY_USAGE_AUTO,
-                 VmaAllocationCreateFlags(0),
+                 VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+                     VMA_ALLOCATION_CREATE_HOST_ACCESS_ALLOW_TRANSFER_INSTEAD_BIT,
                  0.8f,
                  false,
                  "VertexBuffer");

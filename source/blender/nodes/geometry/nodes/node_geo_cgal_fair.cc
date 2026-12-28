@@ -126,20 +126,19 @@ static void rna_fair_max_continuity_set(PointerRNA *ptr, PropertyRNA * /*prop*/,
 
 static void node_rna(StructRNA *srna)
 {
-  PropertyRNA *prop = RNA_def_property(srna, "max_continuity", PROP_INT, PROP_NONE);
-  RNA_def_property_int_funcs_runtime(
-      prop, rna_fair_max_continuity_get, rna_fair_max_continuity_set, nullptr, nullptr, nullptr);
-  RNA_def_property_range(prop, 0, FAIR_CONTINUITY_HARD_MAX);
-  RNA_def_property_ui_range(prop, 0, FAIR_CONTINUITY_HARD_MAX, 1, -1);
-  RNA_def_property_int_default(prop, FAIR_CONTINUITY_DEFAULT_MAX);
-  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
-  RNA_def_property_ui_text(
-      prop,
-      "Max Continuity",
-      "Highest Continuity order the node socket accepts. "
-      "k pins the original k-ring at the selection/port boundary");
-  RNA_def_property_update_runtime(prop, rna_Node_socket_update);
-  RNA_def_property_update_notifier(prop, NC_NODE | NA_EDITED);
+  rna::StructBuilder(srna)
+      .add_int("max_continuity")
+      .funcs(rna_fair_max_continuity_get, rna_fair_max_continuity_set)
+      .range(0, FAIR_CONTINUITY_HARD_MAX)
+      .soft_range(0, FAIR_CONTINUITY_HARD_MAX)
+      .step(1)
+      .default_value(FAIR_CONTINUITY_DEFAULT_MAX)
+      .animatable(false)
+      .label("Max Continuity")
+      .description(
+          "Highest Continuity order the node socket accepts. "
+          "k pins the original k-ring at the selection/port boundary")
+      .update(NC_NODE | NA_EDITED, rna_Node_socket_update);
 }
 
 static void node_register()

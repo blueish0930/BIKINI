@@ -15,6 +15,7 @@
 #include "BKE_context.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 #include "RNA_prototypes.hh"
 
@@ -47,13 +48,7 @@ static void wm_gizmo_register(wmGizmoGroup *gzgroup, wmGizmo *gz);
 static wmGizmo *wm_gizmo_create(const wmGizmoType *gzt, PointerRNA *properties)
 {
   BLI_assert(gzt != nullptr);
-  BLI_assert(gzt->struct_size >= sizeof(wmGizmo));
-
-  /* FIXME: Old C-style allocation is not trivial to port to C++ here, because actual allocation
-   * depends on the 'subtype' of gizmo. The whole gizmo type hierarchy should probably be moved to
-   * proper C++ virtual inheritance at some point. */
-  wmGizmo *gz = static_cast<wmGizmo *>(MEM_new_zeroed(gzt->struct_size, __func__));
-  new (gz) wmGizmo();
+  wmGizmo *gz = gzt->gizmo_new ? gzt->gizmo_new() : MEM_new<wmGizmo>(__func__);
   gz->type = gzt;
 
   /* Initialize properties, either copy or create. */
@@ -155,7 +150,12 @@ void WM_gizmo_free(wmGizmo *gz)
     }
   }
 
-  MEM_delete(gz);
+  if (gz->type->gizmo_delete) {
+    gz->type->gizmo_delete(gz);
+  }
+  else {
+    MEM_delete(gz);
+  }
 }
 
 void WM_gizmo_unlink(ListBaseT<wmGizmo> *gizmolist, wmGizmoMap *gzmap, wmGizmo *gz, bContext *C)
@@ -619,12 +619,7 @@ void WM_gizmo_properties_sanitize(PointerRNA *ptr, const bool no_context)
   RNA_STRUCT_BEGIN (ptr, prop) {
     switch (RNA_property_type(prop)) {
       case PROP_ENUM:
-        if (no_context) {
-          RNA_def_property_flag(prop, PROP_ENUM_NO_CONTEXT);
-        }
-        else {
-          RNA_def_property_clear_flag(prop, PROP_ENUM_NO_CONTEXT);
-        }
+        rna::EnumPropertyBuilder(prop).enum_no_context(no_context);
         break;
       case PROP_POINTER: {
         StructRNA *ptype = RNA_property_pointer_type(ptr, prop);

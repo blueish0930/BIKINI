@@ -17,7 +17,6 @@ static const EnumPropertyItem mode_items[] = {
     {int(Mode::CatmullClark), "CATMULL_CLARK", 0, N_("Catmull-Clark"), N_("Catmull-Clark subdivision")},
     {int(Mode::DooSabin), "DOO_SABIN", 0, N_("Doo-Sabin"), N_("Doo-Sabin subdivision")},
     {int(Mode::Sqrt3), "SQRT3", 0, N_("Sqrt3"), N_("Sqrt(3) subdivision")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

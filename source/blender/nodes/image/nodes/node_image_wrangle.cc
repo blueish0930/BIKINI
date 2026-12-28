@@ -1615,7 +1615,7 @@ class WrangleOperation : public NodeOperation {
         if (item && item->name &&
             compiled.program->gpu_pixel_inputs.contains(wrangle_canonical_name(item->name)))
         {
-          this->get_input_descriptor(socket.identifier).realization_mode = InputRealizationMode::None;
+          this->get_input_descriptor(socket.identifier_ustr()).realization_mode = InputRealizationMode::None;
         }
       }
     }
@@ -1630,7 +1630,7 @@ class WrangleOperation : public NodeOperation {
       if (!is_socket_available(&socket) || !this->has_input(socket.identifier)) {
         continue;
       }
-      const Result &input = this->get_input(socket.identifier);
+      const Result &input = this->get_input(socket.identifier_ustr());
       if (input.is_allocated() && !input.is_single_value()) {
         const int2 size = input.domain().data_size;
         const int64_t area = int64_t(size.x) * size.y;
@@ -1653,8 +1653,8 @@ class WrangleOperation : public NodeOperation {
       if (!is_socket_available(&socket)) {
         continue;
       }
-      Result &result = this->get_result(socket.identifier);
-      if (!result.should_compute()) {
+      Result &result = this->get_result(socket.identifier_ustr());
+      if (!this->is_result_needed(socket.identifier_ustr())) {
         continue;
       }
       const NodeShaderWrangleItem *item = find_item(storage.output_items, socket.identifier, true);
@@ -1761,7 +1761,7 @@ class WrangleOperation : public NodeOperation {
       if (!vex_type_is_pixel_value(binding.target_type)) {
         continue;
       }
-      const Result &result = this->get_input(socket.identifier);
+      const Result &result = this->get_input(socket.identifier_ustr());
       if (!result_type_is_pixel_value(result.type())) {
         fail(fmt::format(fmt::runtime(TIP_("Input \"{}\" has a type the code cannot read")),
                          item->name ? item->name : ""));
@@ -1771,7 +1771,7 @@ class WrangleOperation : public NodeOperation {
       binding.type = result.type();
       binding.is_int = ELEM(result.type(), ResultType::Int, ResultType::Bool);
       binding.is_texture = result.is_allocated() && !result.is_single_value();
-      binding.native = this->get_input_descriptor(socket.identifier).realization_mode ==
+      binding.native = this->get_input_descriptor(socket.identifier_ustr()).realization_mode ==
                        InputRealizationMode::None;
       if (binding.is_texture) {
         if (!result.is_stored_on_gpu()) {
@@ -1787,7 +1787,7 @@ class WrangleOperation : public NodeOperation {
     }
     auto release_uploaded = [&]() {
       for (Result &result : uploaded) {
-        result.release();
+        result.reset();
       }
     };
     if (textures_num > 16) {

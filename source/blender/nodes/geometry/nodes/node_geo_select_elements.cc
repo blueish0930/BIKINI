@@ -466,7 +466,6 @@ static void node_rna(StructRNA *srna)
       {int(bke::AttrDomain::Curve), "CURVE", 0, "Spline", "Select whole curves/splines"},
       {int(bke::AttrDomain::Bone), "BONE", 0, "Bone", "Select armature bones"},
       {int(bke::AttrDomain::Instance), "INSTANCE", 0, "Instance", "Select instances"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
   static const EnumPropertyItem mode_items[] = {
@@ -498,7 +497,6 @@ static void node_rna(StructRNA *srna)
        ICON_EMPTY_AXIS,
        "Instances",
        "Select instances. Every instance is a temporary object that is selected in Object Mode"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
   RNA_def_node_enum(srna,
@@ -527,13 +525,16 @@ static void node_rna(StructRNA *srna)
       rna_enum_geometry_component_type_items,
       NOD_storage_enum_accessors(component_type),
       int(GeometryComponent::Type::Mesh),
-      [](bContext * /*C*/, PointerRNA * /*ptr*/, PropertyRNA * /*prop*/, bool *r_free) {
-        *r_free = true;
-        return enum_items_filter(rna_enum_geometry_component_type_items,
-                                 [](const EnumPropertyItem &item) -> bool {
-                                   return elements_component_slot(
-                                              GeometryComponent::Type(item.value)) != -1;
-                                 });
+      [](bContext * /*C*/,
+         PointerRNA * /*ptr*/,
+         PropertyRNA * /*prop*/,
+         Vector<EnumPropertyItem> &r_items) -> Span<EnumPropertyItem> {
+        return enum_items_filter(
+            rna_enum_geometry_component_type_items,
+            [](const EnumPropertyItem &item) -> bool {
+              return elements_component_slot(GeometryComponent::Type(item.value)) != -1;
+            },
+            r_items);
       });
 
   /* The domains depend on the component, the stored one may be of another component. */
@@ -556,18 +557,24 @@ static void node_rna(StructRNA *srna)
             node_storage(node).domain = int8_t(value);
           }),
       int(bke::AttrDomain::Point),
-      [](bContext * /*C*/, PointerRNA *ptr, PropertyRNA * /*prop*/, bool *r_free) {
-        *r_free = true;
+      [](bContext * /*C*/,
+         PointerRNA *ptr,
+         PropertyRNA * /*prop*/,
+         Vector<EnumPropertyItem> &r_items) -> Span<EnumPropertyItem> {
         const bNode *node = static_cast<const bNode *>(ptr->data);
         if (node == nullptr || node->storage == nullptr) {
-          return enum_items_filter(domain_items,
-                                   [](const EnumPropertyItem & /*item*/) { return true; });
+          return enum_items_filter(
+              domain_items, [](const EnumPropertyItem & /*item*/) { return true; }, r_items);
         }
         const GeometryComponent::Type component_type = GeometryComponent::Type(
             node_storage(*node).component_type);
-        return enum_items_filter(domain_items, [&](const EnumPropertyItem &item) -> bool {
-          return elements_component_supports_domain(component_type, bke::AttrDomain(item.value));
-        });
+        return enum_items_filter(
+            domain_items,
+            [&](const EnumPropertyItem &item) -> bool {
+              return elements_component_supports_domain(component_type,
+                                                        bke::AttrDomain(item.value));
+            },
+            r_items);
       });
 }
 

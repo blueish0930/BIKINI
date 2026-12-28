@@ -197,7 +197,7 @@ class ObjectInfoOperation : public NodeOperation {
 
   void execute() override
   {
-    const Object *object = this->get_input("Object").get_single_value<Object *>();
+    const Object *object = this->get_input("Object"_ustr).get_single_value<Object *>();
     if (!object) {
       this->allocate_default_remaining_outputs();
       return;
@@ -209,32 +209,32 @@ class ObjectInfoOperation : public NodeOperation {
     math::Quaternion rotation;
     math::to_loc_rot_scale_safe<true>(transform, location, rotation, scale);
 
-    Result &transform_result = this->get_result("Transform");
-    if (transform_result.should_compute()) {
+    if (this->is_result_needed("Transform"_ustr)) {
+      Result &transform_result = this->get_result("Transform"_ustr);
       transform_result.allocate_single_value();
       transform_result.set_single_value(transform);
     }
 
-    Result &location_result = this->get_result("Location");
-    if (location_result.should_compute()) {
+    if (this->is_result_needed("Location"_ustr)) {
+      Result &location_result = this->get_result("Location"_ustr);
       location_result.allocate_single_value();
       location_result.set_single_value(location);
     }
 
-    Result &rotation_result = this->get_result("Rotation");
-    if (rotation_result.should_compute()) {
+    if (this->is_result_needed("Rotation"_ustr)) {
+      Result &rotation_result = this->get_result("Rotation"_ustr);
       rotation_result.allocate_single_value();
       rotation_result.set_single_value(rotation);
     }
 
-    Result &scale_result = this->get_result("Scale");
-    if (scale_result.should_compute()) {
+    if (this->is_result_needed("Scale"_ustr)) {
+      Result &scale_result = this->get_result("Scale"_ustr);
       scale_result.allocate_single_value();
       scale_result.set_single_value(scale);
     }
 
-    Result &seed_result = this->get_result("Seed");
-    if (seed_result.should_compute()) {
+    if (this->is_result_needed("Seed"_ustr)) {
+      Result &seed_result = this->get_result("Seed"_ustr);
       seed_result.allocate_single_value();
       seed_result.set_single_value(int(DEG_get_original(object)->id.session_uid));
     }
@@ -274,17 +274,16 @@ static void node_rna(StructRNA *srna)
        "Relative",
        "Bring the input object geometry, location, rotation and scale into the modified object, "
        "maintaining the relative position between the two objects in the scene"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
-  PropertyRNA *prop = RNA_def_node_enum(srna,
-                                        "transform_space",
-                                        "Transform Space",
-                                        "The transformation of the vector and geometry outputs",
-                                        rna_node_geometry_object_info_transform_space_items,
-                                        NOD_storage_enum_accessors(transform_space),
-                                        GEO_NODE_TRANSFORM_SPACE_ORIGINAL);
-  RNA_def_property_update_runtime(prop, rna_Node_update_relations);
+  RNA_def_node_enum(srna,
+                    "transform_space",
+                    "Transform Space",
+                    "The transformation of the vector and geometry outputs",
+                    rna_node_geometry_object_info_transform_space_items,
+                    NOD_storage_enum_accessors(transform_space),
+                    GEO_NODE_TRANSFORM_SPACE_ORIGINAL)
+      .update(rna_Node_update_relations);
 }
 
 static void node_gather_link_searches(nodes::GatherLinkSearchOpParams &params)

@@ -21,12 +21,10 @@ static void sh_node_tex_checker_declare(NodeDeclarationBuilder &b)
 {
   b.is_function_node();
 
-  const eNodeTree_Type tree_type = b.tree_or_null() ? eNodeTree_Type(b.tree_or_null()->type) :
-                                                      NTREE_UNDEFINED;
   const NodeDefaultInputType default_input_type =
-      tree_type == NTREE_IMAGE ? NODE_DEFAULT_INPUT_NORMALIZED_IMAGE_COORDINATES :
-      tree_type == NTREE_COMPOSIT ? NODE_DEFAULT_INPUT_UNIFORM_IMAGE_COORDINATES :
-                                    NODE_DEFAULT_INPUT_POSITION_FIELD;
+      (b.tree_or_null() && b.tree_or_null()->type == NTREE_IMAGE) ?
+          NODE_DEFAULT_INPUT_NORMALIZED_IMAGE_COORDINATES :
+          node_shader_texture_default_input(b);
   b.add_input<decl::Vector>("Vector"_ustr)
       .min(-10000.0f)
       .max(10000.0f)
@@ -68,7 +66,8 @@ static int node_shader_gpu_tex_checker(GPUMaterial *mat,
   node_shader_gpu_default_tex_coord(mat, node, &in[0].link);
   node_shader_gpu_tex_mapping(mat, node, in, out);
 
-  return GPU_stack_link(mat, node, "node_tex_checker", in, out);
+  return GPU_node_graph_stack_link(
+      GPU_material_node_graph(*mat), node, "node_tex_checker", in, out);
 }
 
 class NodeTexChecker : public mf::MultiFunction {

@@ -193,7 +193,7 @@ class GeoToAdjacencyOperation : public NodeOperation {
  public:
   GeoToAdjacencyOperation(Context &context, const bNode &node) : NodeOperation(context, node)
   {
-    InputDescriptor &geo_desc = this->get_input_descriptor("Geometry");
+    InputDescriptor &geo_desc = this->get_input_descriptor("Geometry"_ustr);
     geo_desc.skip_type_conversion = true;
     geo_desc.expects_single_value = true;
     geo_desc.realization_mode = InputRealizationMode::None;
@@ -209,11 +209,11 @@ class GeoToAdjacencyOperation : public NodeOperation {
     const Domain domain = this->context().get_compositing_domain();
     const int2 res = math::max(domain.data_size, int2(1));
     const int padding = math::clamp(
-        this->get_input("Padding").get_single_value_default<int>(), 1, 256);
-    std::string uv_name = this->get_input("UV Map").get_single_value_default<std::string>();
+        this->get_input("Padding"_ustr).get_single_value_default<int>(), 1, 256);
+    std::string uv_name = this->get_input("UV Map"_ustr).get_single_value_default<std::string>();
 
     const Mesh *mesh = nullptr;
-    const Result &geo_in = this->get_input("Geometry");
+    const Result &geo_in = this->get_input("Geometry"_ustr);
     if (geo_in.type() == ResultType::Geometry && geo_in.is_allocated()) {
       if (const bke::GeometrySet *gs = geo_in.get_single_value<GeometryPtr>().get()) {
         mesh = gs->get_mesh();
@@ -224,8 +224,8 @@ class GeoToAdjacencyOperation : public NodeOperation {
                                Result &mask_res,
                                Result &seam_mask_res,
                                Result &seam_angle_res) {
-      Result &bundle_out = this->get_result("Adjacency");
-      if (bundle_out.should_compute()) {
+      Result &bundle_out = this->get_result("Adjacency"_ustr);
+      if (this->is_result_needed("Adjacency"_ustr)) {
         BundlePtr bundle = Bundle::create();
         auto add_item = [&](const StringRef key_str, Result &val) {
           if (const std::optional<BundleKey> key = BundleKey::from_str(key_str)) {
@@ -241,13 +241,13 @@ class GeoToAdjacencyOperation : public NodeOperation {
         bundle_out.set_single_value(std::move(bundle));
       }
 
-      Result &mask_out = this->get_result("Mask");
-      if (mask_out.should_compute()) {
+      Result &mask_out = this->get_result("Mask"_ustr);
+      if (this->is_result_needed("Mask"_ustr)) {
         mask_out.share_data(mask_res);
       }
 
-      Result &seam_out = this->get_result("Seam Mask");
-      if (seam_out.should_compute()) {
+      Result &seam_out = this->get_result("Seam Mask"_ustr);
+      if (this->is_result_needed("Seam Mask"_ustr)) {
         seam_out.share_data(seam_mask_res);
       }
     };
@@ -274,10 +274,10 @@ class GeoToAdjacencyOperation : public NodeOperation {
         Result seam_angle_res = share_from_cache(ResultType::Float, centry.seam_angle_tex);
 
         publish_results(adj_res, mask_res, seam_mask_res, seam_angle_res);
-        adj_res.release();
-        mask_res.release();
-        seam_mask_res.release();
-        seam_angle_res.release();
+        adj_res.reset();
+        mask_res.reset();
+        seam_mask_res.reset();
+        seam_angle_res.reset();
         return;
       }
     }
@@ -585,10 +585,10 @@ class GeoToAdjacencyOperation : public NodeOperation {
 
     publish_results(adj_res, mask_res, seam_mask_res, seam_angle_res);
 
-    adj_res.release();
-    mask_res.release();
-    seam_mask_res.release();
-    seam_angle_res.release();
+    adj_res.reset();
+    mask_res.reset();
+    seam_mask_res.reset();
+    seam_angle_res.reset();
   }
 };
 

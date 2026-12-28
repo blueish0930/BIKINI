@@ -56,7 +56,6 @@ static const EnumPropertyItem space_items[] = {
      0,
      N_("Camera Space"),
      N_("Project using a Blender Camera object (perspective or orthographic)")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem fit_mode_items[] = {
@@ -75,14 +74,12 @@ static const EnumPropertyItem fit_mode_items[] = {
      0,
      N_("Stretch"),
      N_("Auto-fit geometry bounds along Ray Direction stretching to fill canvas")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem face_cull_items[] = {
     {int(RasterizeFaceCull::None), "NONE", 0, N_("None"), N_("Render both front and back faces")},
     {int(RasterizeFaceCull::Back), "BACK", 0, N_("Back"), N_("Cull back-facing triangles")},
     {int(RasterizeFaceCull::Front), "FRONT", 0, N_("Front"), N_("Cull front-facing triangles")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem depth_mode_items[] = {
@@ -96,7 +93,6 @@ static const EnumPropertyItem depth_mode_items[] = {
      0,
      N_("Farthest"),
      N_("Keep surfaces farthest from the viewer")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem blend_mode_items[] = {
@@ -111,7 +107,6 @@ static const EnumPropertyItem blend_mode_items[] = {
      N_("Additive"),
      N_("Disable depth testing and add overlapping fragments linearly (for optical caustics and "
         "lens flares)")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static RasterizeSpace space_from_node(const bNode *node)
@@ -261,7 +256,7 @@ class RasterizeSetupOperation : public NodeOperation {
  public:
   RasterizeSetupOperation(Context &context, const bNode &node) : NodeOperation(context, node)
   {
-    InputDescriptor &geo_desc = this->get_input_descriptor("Geometry");
+    InputDescriptor &geo_desc = this->get_input_descriptor("Geometry"_ustr);
     geo_desc.skip_type_conversion = true;
     geo_desc.expects_single_value = true;
     geo_desc.realization_mode = InputRealizationMode::None;
@@ -269,12 +264,12 @@ class RasterizeSetupOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &geo_out = this->get_result("Geometry");
-    if (!geo_out.should_compute()) {
+    Result &geo_out = this->get_result("Geometry"_ustr);
+    if (!this->is_result_needed("Geometry"_ustr)) {
       return;
     }
 
-    const Result &geo_in = this->get_input("Geometry");
+    const Result &geo_in = this->get_input("Geometry"_ustr);
     std::shared_ptr<bke::GeometrySet> out_geo;
     if (geo_in.type() == ResultType::Geometry && geo_in.is_allocated()) {
       if (const bke::GeometrySet *src = geo_in.get_single_value<GeometryPtr>().get()) {
@@ -288,41 +283,41 @@ class RasterizeSetupOperation : public NodeOperation {
     RasterizeSetupData setup;
     if (this->has_input("Space")) {
       setup.space = RasterizeSpace(
-          this->get_input("Space").get_single_value_default<MenuValue>().value);
+          this->get_input("Space"_ustr).get_single_value_default<MenuValue>().value);
     }
     if (this->has_input("Fit Mode")) {
       setup.fit_mode = RasterizeFitMode(
-          this->get_input("Fit Mode").get_single_value_default<MenuValue>().value);
+          this->get_input("Fit Mode"_ustr).get_single_value_default<MenuValue>().value);
     }
     if (this->has_input("Ray Origin")) {
-      setup.ray_origin = this->get_input("Ray Origin").get_single_value_default<float3>();
+      setup.ray_origin = this->get_input("Ray Origin"_ustr).get_single_value_default<float3>();
     }
     if (this->has_input("Ray Direction")) {
-      setup.ray_direction = this->get_input("Ray Direction").get_single_value_default<float3>();
+      setup.ray_direction = this->get_input("Ray Direction"_ustr).get_single_value_default<float3>();
     }
     if (this->has_input("Size")) {
-      setup.size = math::max(this->get_input("Size").get_single_value_default<float>(), 1e-4f);
+      setup.size = math::max(this->get_input("Size"_ustr).get_single_value_default<float>(), 1e-4f);
     }
     if (this->has_input("UV Map")) {
-      setup.uv_map = this->get_input("UV Map").get_single_value_default<std::string>();
+      setup.uv_map = this->get_input("UV Map"_ustr).get_single_value_default<std::string>();
     }
     if (this->has_input("Flatten UV Z")) {
-      setup.flatten_uv_z = this->get_input("Flatten UV Z").get_single_value_default<bool>();
+      setup.flatten_uv_z = this->get_input("Flatten UV Z"_ustr).get_single_value_default<bool>();
     }
     if (this->has_input("Camera")) {
-      setup.camera = this->get_input("Camera").get_single_value_default<Object *>();
+      setup.camera = this->get_input("Camera"_ustr).get_single_value_default<Object *>();
     }
     if (this->has_input("Face Culling")) {
       setup.face_cull = RasterizeFaceCull(
-          this->get_input("Face Culling").get_single_value_default<MenuValue>().value);
+          this->get_input("Face Culling"_ustr).get_single_value_default<MenuValue>().value);
     }
     if (this->has_input("Depth Mode")) {
       setup.depth_mode = RasterizeDepthMode(
-          this->get_input("Depth Mode").get_single_value_default<MenuValue>().value);
+          this->get_input("Depth Mode"_ustr).get_single_value_default<MenuValue>().value);
     }
     if (this->has_input("Blend Mode")) {
       setup.blend_mode = RasterizeBlendMode(
-          this->get_input("Blend Mode").get_single_value_default<MenuValue>().value);
+          this->get_input("Blend Mode"_ustr).get_single_value_default<MenuValue>().value);
     }
 
     std::shared_ptr<const bke::GeometrySet> const_geo = std::move(out_geo);

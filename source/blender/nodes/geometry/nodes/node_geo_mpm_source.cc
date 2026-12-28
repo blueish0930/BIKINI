@@ -25,7 +25,6 @@ static const EnumPropertyItem emit_mode_items[] = {
      0,
      N_("Drain (Sink)"),
      N_("Delete particles that enter the source geometry volume each step")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem fill_method_items[] = {
@@ -44,7 +43,6 @@ static const EnumPropertyItem fill_method_items[] = {
      0,
      N_("Points"),
      N_("Ingest existing vertices or point cloud points directly as MPM particles")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem packing_items[] = {
@@ -58,7 +56,6 @@ static const EnumPropertyItem packing_items[] = {
      0,
      N_("BCC Lattice"),
      N_("Body-centered cubic lattice packing for isotropic particle distribution")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

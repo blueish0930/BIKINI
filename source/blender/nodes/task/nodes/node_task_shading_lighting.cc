@@ -71,7 +71,6 @@ static void declare_BuildPBRMaterial(NodeDeclarationBuilder &b) {
       {0, "UV", 0, "UV", "Use the mesh UV coordinates."},
       {1, "BOX_PROJECTION", 0, "BOX_PROJECTION",
        "Project textures along the three object axes."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Mapping Mode", mapping_mode_items,
        "Choose UV mapping or box projection.");
@@ -105,7 +104,6 @@ static void declare_EditShaderNodes(NodeDeclarationBuilder &b) {
   static const EnumPropertyItem target_type_items[] = {
       {0, "MATERIAL", 0, "MATERIAL", "Use a material datablock."},
       {1, "WORLD", 0, "WORLD", "Use a world datablock."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Target Type", target_type_items,
        "Choose whether to edit a material or world.");
@@ -127,7 +125,6 @@ static void declare_EditShaderNodes(NodeDeclarationBuilder &b) {
        "Connect the selected shader output to the selected input."},
       {5, "UNLINK_SOCKETS", 0, "UNLINK_SOCKETS",
        "Remove the link between the selected shader sockets."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Operation", operation_items, "Choose the shader graph edit.");
   searchable_string(b, "Node Name"_ustr,
@@ -144,7 +141,6 @@ static void declare_EditShaderNodes(NodeDeclarationBuilder &b) {
       {3, "VECTOR", 0, "VECTOR", "Use a three-component vector."},
       {4, "COLOR", 0, "COLOR", "Use a color with alpha."},
       {5, "STRING", 0, "STRING", "Use a text string."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Value Type", value_type_items, "Choose the socket value type.");
   b.add_input<decl::Float>("Float"_ustr)
@@ -176,7 +172,6 @@ static void declare_EditShaderNodes(NodeDeclarationBuilder &b) {
       {0, "KEEP", 0, "KEEP", "Keep the current setting."},
       {1, "sRGB", 0, "sRGB", "Interpret RGB channels in the sRGB color space."},
       {2, "Non-Color", 0, "Non-Color", "Read the image channels as raw data."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Color Space", color_space_items,
        "Choose how the replacement image is interpreted.");
@@ -219,7 +214,6 @@ static void declare_SetupWorld(NodeDeclarationBuilder &b) {
        "Simulate atmospheric light scattering and the sun."},
       {2, "SOLID_COLOR", 0, "SOLID_COLOR",
        "Emit a uniform environment color in every direction."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Mode", mode_items, "Choose the environment light source.");
   b.add_input<decl::String>("HDRI Path"_ustr)
@@ -300,7 +294,6 @@ static void declare_SetupLight(NodeDeclarationBuilder &b) {
        "Set which objects can cast shadows from this light."},
       {3, "CLEAR_LINKING", 0, "CLEAR_LINKING",
        "Clear both receiver and shadow blocker collections."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Operation", operation_items, "Choose a light or linking operation.");
   static const EnumPropertyItem light_type_items[] = {
@@ -310,7 +303,6 @@ static void declare_SetupLight(NodeDeclarationBuilder &b) {
       {2, "SUN", 0, "SUN", "Use parallel rays from a directional light."},
       {3, "SPOT", 0, "SPOT", "Use a directional cone of light."},
       {4, "AREA", 0, "AREA", "Emit light from a surface."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Light Type", light_type_items,
        "Keep or change the Blender light type.");
@@ -340,7 +332,6 @@ static void declare_SetupLight(NodeDeclarationBuilder &b) {
       {1, "RECTANGLE", 0, "RECTANGLE", "Use a rectangular emitting surface."},
       {2, "DISK", 0, "DISK", "Use a circular emitting surface."},
       {3, "ELLIPSE", 0, "ELLIPSE", "Use an elliptical emitting surface."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Area Shape", area_shape_items, "Shape of an area light.");
   b.add_input<decl::Float>("Spot Angle"_ustr)
@@ -367,7 +358,6 @@ static void declare_SetupLight(NodeDeclarationBuilder &b) {
   static const EnumPropertyItem link_state_items[] = {
       {0, "INCLUDE", 0, "INCLUDE", "Include the target in the linking rule."},
       {1, "EXCLUDE", 0, "EXCLUDE", "Exclude the target from the linking rule."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Link State", link_state_items,
        "Choose whether the targets participate.");
@@ -398,7 +388,6 @@ static void declare_SetupCamera(NodeDeclarationBuilder &b) {
        "Adjust aperture and focus for depth of field."},
       {2, "FRAME_OBJECTS", 0, "FRAME_OBJECTS",
        "Position and aim the camera to fit the target bounds."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Operation", operation_items,
        "Choose camera setup, focus, or framing.");
@@ -406,7 +395,6 @@ static void declare_SetupCamera(NodeDeclarationBuilder &b) {
       {0, "PERSP", 0, "PERSP", "Use perspective with a finite focal length."},
       {1, "ORTHO", 0, "ORTHO",
        "Use parallel projection with a fixed visible scale."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Projection", projection_items,
        "Choose perspective or orthographic projection.");

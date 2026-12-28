@@ -42,14 +42,12 @@ static const EnumPropertyItem property_domain_items[] = {
      0,
      N_("MPM"),
      N_("Override MPM elastoplastic stiffness, cohesion, friction angle, and yield stress")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem rbd_body_type_items[] = {
     {0, "STATIC", 0, N_("Static"), N_("Immovable static rigid body collider")},
     {1, "KINEMATIC", 0, N_("Kinematic"), N_("Animated kinematic rigid body")},
     {2, "DYNAMIC", 0, N_("Dynamic"), N_("Free simulated dynamic rigid body")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

@@ -84,17 +84,19 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.use_custom_socket_order();
   b.allow_any_socket_order();
 
-  b.add_input<decl::Closure>("Closure"_ustr).create_signature([](const bNode &node) {
-    const auto &storage = node_storage(node);
-    return nodes::ClosureSignature::from_evaluate_closure_node(
-        node, storage.flag & NODE_EVALUATE_CLOSURE_FLAG_DEFINE_SIGNATURE);
-  });
+  auto &closure =
+      b.add_input<decl::Closure>("Closure"_ustr).create_signature([](const bNode &node) {
+        const auto &storage = node_storage(node);
+        return nodes::ClosureSignature::from_evaluate_closure_node(
+            node, storage.flag & NODE_EVALUATE_CLOSURE_FLAG_DEFINE_SIGNATURE);
+      });
 
   const bNode *node = b.node_or_null();
   const bNodeTree *tree = b.tree_or_null();
   auto &panel = b.add_panel("Interface"_ustr);
   if (node) {
     const auto &storage = node_storage(*node);
+    closure.closure_type(storage.closure_socket_type);
     for (const int i : IndexRange(storage.output_items.items_num)) {
       const NodeEvaluateClosureOutputItem &item = storage.output_items.items[i];
       const eNodeSocketDatatype socket_type = item.socket_type;
@@ -201,6 +203,7 @@ static void node_layout_ex(ui::Layout &layout, bContext *C, PointerRNA *ptr)
 
   layout.op("node.sockets_sync", IFACE_("Sync"), ICON_FILE_REFRESH);
   layout.prop(ptr, "define_signature", UI_ITEM_NONE, std::nullopt, ICON_NONE);
+  layout.prop(ptr, "closure_socket_type", UI_ITEM_NONE, IFACE_("Type"), ICON_NONE);
 
   if (ui::Layout *panel = layout.panel(C, "input_items", false, IFACE_("Input Items"))) {
     socket_items::ui::draw_items_list_with_operators<EvaluateClosureInputItemsAccessor>(
@@ -300,7 +303,7 @@ class EvaluateClosureOperation : public NodeOperation {
   void execute() override
   {
     const compositor::ClosurePtr closure =
-        this->get_input("Closure").get_single_value<compositor::ClosurePtr>();
+        this->get_input("Closure"_ustr).get_single_value<compositor::ClosurePtr>();
     if (!closure) {
       this->write_default_outputs();
       return;
@@ -324,10 +327,9 @@ class EvaluateClosureOperation : public NodeOperation {
                                                                      closure_source_location);
     ZoneTreeOperation zone_tree_operation = ZoneTreeOperation(
         this->context(), closure->zone, evaluate_closure_context);
-    this->set_reference_counts(zone_tree_operation, closure);
+    this->set_needed_outputs(zone_tree_operation, closure);
     Vector<std::unique_ptr<Result>> inputs = this->map_inputs(zone_tree_operation, closure);
-    Vector<std::unique_ptr<Result>> captured_values = this->map_captured_values(
-        zone_tree_operation, closure);
+    this->map_captured_values(zone_tree_operation, closure);
     zone_tree_operation.evaluate();
     this->write_outputs(zone_tree_operation, closure);
     this->add_missing_inputs_outputs_warnings(closure);
@@ -343,10 +345,11 @@ class EvaluateClosureOperation : public NodeOperation {
         continue;
       }
 
-      Result &result = this->get_result(output->identifier);
-      if (!result.should_compute()) {
+      if (!this->is_result_needed(output->identifier_ustr())) {
         continue;
       }
+
+      Result &result = this->get_result(output->identifier_ustr());
 
       const bNodeSocket *matching_input = bke::node_find_enabled_input_socket(
           const_cast<bNode &>(this->node()), output->name);
@@ -354,7 +357,7 @@ class EvaluateClosureOperation : public NodeOperation {
         continue;
       }
 
-      const Result &input = this->get_input(matching_input->identifier);
+      const Result &input = this->get_input(matching_input->identifier_ustr());
       if (input.type() == result.type()) {
         result.share_data(input);
         continue;
@@ -366,39 +369,36 @@ class EvaluateClosureOperation : public NodeOperation {
       }
 
       ConversionOperation conversion_operation(this->context(), input.type(), result.type());
-      Result conversion_input = this->context().create_result(input.type(), input.precision());
-      conversion_input.share_data(input);
-      conversion_operation.map_input_to_result(&conversion_input);
+      conversion_operation.map_input_to_result(&input);
       conversion_operation.evaluate();
       result.share_data(conversion_operation.get_result());
-      conversion_operation.get_result().release();
     }
 
     this->allocate_default_remaining_outputs();
   }
 
-  /* Setup the reference count of each of the outputs of the given zone tree operation of the given
-   * closure. This is either 0 or 1 depending on whether a corresponding output with the same name
+  /* Set the needed status of each of the outputs of the given zone tree operation of the given
+   * closure. The output is needed depending on whether a corresponding output with the same name
    * exists in the evaluate node and is needed. If no corresponding output exists, the zone output
    * will not be used. */
-  void set_reference_counts(ZoneTreeOperation &zone_tree_operation,
-                            const compositor::ClosurePtr &closure)
+  void set_needed_outputs(ZoneTreeOperation &zone_tree_operation,
+                          const compositor::ClosurePtr &closure)
   {
     for (const bNodeSocket *zone_output : closure->zone.output_node()->input_sockets()) {
       if (!is_socket_available(zone_output)) {
         continue;
       }
 
-      Result &zone_result = zone_tree_operation.get_result(zone_output->identifier);
       const bNodeSocket *evaluate_node_output = bke::node_find_enabled_output_socket(
           const_cast<bNode &>(this->node()), zone_output->name);
       if (!evaluate_node_output) {
-        zone_result.set_reference_count(0);
+        zone_tree_operation.set_is_result_needed(zone_output->identifier_ustr(), false);
         continue;
       }
 
-      Result &evaluate_node_result = this->get_result(evaluate_node_output->identifier);
-      zone_result.set_reference_count(evaluate_node_result.should_compute() ? 1 : 0);
+      zone_tree_operation.set_is_result_needed(
+          zone_output->identifier_ustr(),
+          this->is_result_needed(evaluate_node_output->identifier_ustr()));
     }
   }
 
@@ -422,42 +422,31 @@ class EvaluateClosureOperation : public NodeOperation {
             this->context().create_result(zone_input_type));
         temporary_input->allocate_invalid();
         temporary_inputs.append(std::move(temporary_input));
-        zone_tree_operation.map_input_to_result(zone_input->identifier,
+        zone_tree_operation.map_input_to_result(zone_input->identifier_ustr(),
                                                 temporary_inputs.last().get());
         continue;
       }
 
-      const Result &input_result = this->get_input(evaluate_node_input->identifier);
-      std::unique_ptr<Result> temporary_input = std::make_unique<Result>(
-          this->context().create_result(input_result.type(), input_result.precision()));
-      temporary_input->share_data(input_result);
-      temporary_inputs.append(std::move(temporary_input));
-      zone_tree_operation.map_input_to_result(zone_input->identifier,
-                                              temporary_inputs.last().get());
+      const Result &input_result = this->get_input(evaluate_node_input->identifier_ustr());
+      zone_tree_operation.map_input_to_result(zone_input->identifier_ustr(), &input_result);
     }
     return temporary_inputs;
   }
 
   /* Map each captured value from the closure to its corresponding input of the zone tree
-   * operation. The mapped captured inputs are returned. */
-  Vector<std::unique_ptr<Result>> map_captured_values(ZoneTreeOperation &zone_tree_operation,
-                                                      const compositor::ClosurePtr &closure)
+   * operation. */
+  void map_captured_values(ZoneTreeOperation &zone_tree_operation,
+                           const compositor::ClosurePtr &closure)
   {
-    Vector<std::unique_ptr<Result>> temporary_inputs;
     for (const auto &item : closure->captured_values.items()) {
-      const std::string &identifier = item.key;
+      const UString identifier = item.key;
       const Result *value = item.value;
-      std::unique_ptr<Result> temporary_input = std::make_unique<Result>(
-          this->context().create_result(value->type(), value->precision()));
-      temporary_input->share_data(*value);
-      temporary_inputs.append(std::move(temporary_input));
-      zone_tree_operation.map_input_to_result(identifier, temporary_inputs.last().get());
+      zone_tree_operation.map_input_to_result(identifier, value);
     }
-    return temporary_inputs;
   }
 
   /* Writes the output results of the zone tree operation to this evaluate node operation outputs
-   * by sharing its data and freeing the results. */
+   * by sharing its data. */
   void write_outputs(ZoneTreeOperation &zone_tree_operation, const compositor::ClosurePtr &closure)
   {
     for (const bNodeSocket *zone_output : closure->zone.output_node()->input_sockets()) {
@@ -471,18 +460,18 @@ class EvaluateClosureOperation : public NodeOperation {
         continue;
       }
 
-      Result &evaluate_node_result = this->get_result(evaluate_node_output->identifier);
-      if (!evaluate_node_result.should_compute()) {
+      if (!this->is_result_needed(evaluate_node_output->identifier_ustr())) {
         continue;
       }
 
-      Result &zone_tree_result = zone_tree_operation.get_result(zone_output->identifier);
+      Result &evaluate_node_result = this->get_result(evaluate_node_output->identifier_ustr());
+
+      Result &zone_tree_result = zone_tree_operation.get_result(zone_output->identifier_ustr());
       const bke::DataTypeConversions &conversions = bke::get_implicit_type_conversions();
       if (zone_tree_result.type() != evaluate_node_result.type()) {
         if (!conversions.is_convertible(zone_tree_result.get_cpp_type(),
                                         evaluate_node_result.get_cpp_type()))
         {
-          zone_tree_result.release();
           this->add_warning(
               NodeWarningType::Error,
               fmt::format("{}: {} \"{}\" ({} " BLI_STR_UTF8_BLACK_RIGHT_POINTING_SMALL_TRIANGLE
@@ -499,7 +488,6 @@ class EvaluateClosureOperation : public NodeOperation {
         conversion_operation.map_input_to_result(&zone_tree_result);
         conversion_operation.evaluate();
         evaluate_node_result.share_data(conversion_operation.get_result());
-        conversion_operation.get_result().release();
         this->add_warning(
             NodeWarningType::Info,
             fmt::format("{}: {} \"{}\" ({} " BLI_STR_UTF8_BLACK_RIGHT_POINTING_SMALL_TRIANGLE
@@ -513,7 +501,6 @@ class EvaluateClosureOperation : public NodeOperation {
       }
 
       evaluate_node_result.share_data(zone_tree_result);
-      zone_tree_result.release();
     }
 
     this->allocate_default_remaining_outputs();

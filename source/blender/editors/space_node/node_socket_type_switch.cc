@@ -46,7 +46,7 @@
 #include "ED_screen.hh"
 
 #include "RNA_access.hh"
-#include "RNA_define.hh"
+#include "RNA_builder.hh"
 #include "RNA_enum_types.hh"
 #include "RNA_prototypes.hh"
 
@@ -550,16 +550,13 @@ static bool allowed_types_has(const Span<int> allowed_types, const int value)
 static bool fill_allowed_types(const SocketTypeTarget &target, Vector<int> &r_types)
 {
   r_types.clear();
-  for (const EnumPropertyItem *item = rna_enum_node_socket_data_type_items;
-       item->identifier != nullptr;
-       item++)
-  {
-    if (item->identifier[0] == '\0') {
+  for (const EnumPropertyItem &item : rna_enum_node_socket_data_type_items) {
+    if (item.identifier == nullptr || item.identifier[0] == '\0') {
       continue;
     }
-    const eNodeSocketDatatype type = eNodeSocketDatatype(item->value);
+    const eNodeSocketDatatype type = eNodeSocketDatatype(item.value);
     if (type_allowed_for_target(target, type)) {
-      r_types.append(item->value);
+      r_types.append(item.value);
     }
   }
   return !r_types.is_empty();
@@ -577,7 +574,7 @@ struct SocketShapeMenuSpec {
   const char *op_idname = nullptr;
   const char *enum_prop = nullptr;
   const char *title = nullptr;
-  const EnumPropertyItem *enum_items = nullptr;
+  Span<EnumPropertyItem> enum_items = {};
 };
 
 struct StickyShapePanelArg {
@@ -621,14 +618,17 @@ static ui::Block *socket_shape_sticky_panel_block(bContext *C, ARegion *region, 
 
   layout.label(IFACE_(arg->spec.title), ICON_NONE);
 
-  for (const EnumPropertyItem *item = arg->spec.enum_items; item->identifier != nullptr; item++) {
-    if (!allowed_types_has(arg->allowed_values, item->value)) {
+  for (const EnumPropertyItem &item : arg->spec.enum_items) {
+    if (item.identifier == nullptr || item.identifier[0] == '\0') {
       continue;
     }
-    PointerRNA op_ptr = layout.op(arg->spec.op_idname, IFACE_(item->name), item->icon);
+    if (!allowed_types_has(arg->allowed_values, item.value)) {
+      continue;
+    }
+    PointerRNA op_ptr = layout.op(arg->spec.op_idname, IFACE_(item.name), item.icon);
     RNA_int_set(&op_ptr, "node_identifier", arg->node_identifier);
     RNA_string_set(&op_ptr, "socket_identifier", arg->socket_identifier);
-    RNA_enum_set(&op_ptr, arg->spec.enum_prop, item->value);
+    RNA_enum_set(&op_ptr, arg->spec.enum_prop, item.value);
   }
 
   const int bounds_offset[2] = {0, -UI_UNIT_Y};
@@ -668,14 +668,17 @@ static int open_hold_release_shape_menu(bContext *C,
   layout->operator_context_set(wm::OpCallContext::ExecDefault);
 
   int items_added = 0;
-  for (const EnumPropertyItem *item = spec.enum_items; item->identifier != nullptr; item++) {
-    if (!allowed_types_has(allowed_values, item->value)) {
+  for (const EnumPropertyItem &item : spec.enum_items) {
+    if (item.identifier == nullptr || item.identifier[0] == '\0') {
       continue;
     }
-    PointerRNA op_ptr = layout->op(spec.op_idname, IFACE_(item->name), item->icon);
+    if (!allowed_types_has(allowed_values, item.value)) {
+      continue;
+    }
+    PointerRNA op_ptr = layout->op(spec.op_idname, IFACE_(item.name), item.icon);
     RNA_int_set(&op_ptr, "node_identifier", node_identifier);
     RNA_string_set(&op_ptr, "socket_identifier", socket_identifier);
-    RNA_enum_set(&op_ptr, spec.enum_prop, item->value);
+    RNA_enum_set(&op_ptr, spec.enum_prop, item.value);
     items_added++;
   }
   ui::popup_menu_end(C, pup);
@@ -914,34 +917,24 @@ void NODE_OT_socket_type_menu(wmOperatorType *ot)
 
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO | OPTYPE_BLOCKING;
 
-  PropertyRNA *prop;
-
-  prop = RNA_def_int(ot->srna,
-                     "node_identifier",
-                     0,
-                     INT_MIN,
-                     INT_MAX,
-                     "Node",
-                     "Identifier of the node that owns the socket",
-                     INT_MIN,
-                     INT_MAX);
-  RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
-
-  prop = RNA_def_string(ot->srna,
-                        "socket_identifier",
-                        nullptr,
-                        MAX_NAME,
-                        "Socket",
-                        "Identifier of the socket under the cursor");
-  RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
-
-  prop = RNA_def_enum(ot->srna,
-                      "socket_type",
-                      rna_enum_node_socket_data_type_items,
-                      SOCK_FLOAT,
-                      "Socket Type",
-                      "New data type for the socket item");
-  ot->prop = prop;
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int("node_identifier")
+      .label("Node")
+      .description("Identifier of the node that owns the socket")
+      .range(INT_MIN, INT_MAX)
+      .hidden()
+      .skip_save();
+  srna.add_string("socket_identifier")
+      .label("Socket")
+      .description("Identifier of the socket under the cursor")
+      .maxlength(MAX_NAME)
+      .hidden()
+      .skip_save();
+  ot->prop = srna.add_enum("socket_type")
+                 .label("Socket Type")
+                 .description("New data type for the socket item")
+                 .items(rna_enum_node_socket_data_type_items)
+                 .default_value(SOCK_FLOAT);
 }
 
 /* -------------------------------------------------------------------- */
@@ -984,17 +977,14 @@ static bool fill_allowed_structures(const bNodeTree &ntree,
                                     Vector<int> &r_values)
 {
   r_values.clear();
-  for (const EnumPropertyItem *item = rna_enum_node_socket_structure_type_items;
-       item->identifier != nullptr;
-       item++)
-  {
-    if (item->identifier[0] == '\0') {
+  for (const EnumPropertyItem &item : rna_enum_node_socket_structure_type_items) {
+    if (item.identifier == nullptr || item.identifier[0] == '\0') {
       continue;
     }
     if (structure_value_supported(
-            ntree, socket_type, NodeSocketInterfaceStructureType(item->value)))
+            ntree, socket_type, NodeSocketInterfaceStructureType(item.value)))
     {
-      r_values.append(item->value);
+      r_values.append(item.value);
     }
   }
   return !r_values.is_empty();
@@ -1299,34 +1289,24 @@ void NODE_OT_socket_structure_menu(wmOperatorType *ot)
 
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO | OPTYPE_BLOCKING;
 
-  PropertyRNA *prop;
-
-  prop = RNA_def_int(ot->srna,
-                     "node_identifier",
-                     0,
-                     INT_MIN,
-                     INT_MAX,
-                     "Node",
-                     "Identifier of the node that owns the socket",
-                     INT_MIN,
-                     INT_MAX);
-  RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
-
-  prop = RNA_def_string(ot->srna,
-                        "socket_identifier",
-                        nullptr,
-                        MAX_NAME,
-                        "Socket",
-                        "Identifier of the socket under the cursor");
-  RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
-
-  prop = RNA_def_enum(ot->srna,
-                      "structure_type",
-                      rna_enum_node_socket_structure_type_items,
-                      int(NodeSocketInterfaceStructureType::Auto),
-                      "Structure Type",
-                      "Auto / Single / Field / Grid / List / Dynamic");
-  ot->prop = prop;
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int("node_identifier")
+      .label("Node")
+      .description("Identifier of the node that owns the socket")
+      .range(INT_MIN, INT_MAX)
+      .hidden()
+      .skip_save();
+  srna.add_string("socket_identifier")
+      .label("Socket")
+      .description("Identifier of the socket under the cursor")
+      .maxlength(MAX_NAME)
+      .hidden()
+      .skip_save();
+  ot->prop = srna.add_enum("structure_type")
+                 .label("Structure Type")
+                 .description("Auto / Single / Field / Grid / List / Dynamic")
+                 .items(rna_enum_node_socket_structure_type_items)
+                 .default_value(int(NodeSocketInterfaceStructureType::Auto));
 }
 
 /** \} */

@@ -25,7 +25,6 @@ static const EnumPropertyItem flip_emit_mode_items[] = {
     {1, "CONTINUOUS", 0, "Continuous Emitter", "Emit particles and/or apply velocity/pressure inflow every frame"},
     {2, "DRAIN", 0, "Drain (Sink)", "Remove fluid particles entering the sink geometry every frame"},
     {3, "WATER_TANK", 0, "Water Tank", "Fill domain bounds below Water Level once on frame 1"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem flip_boundary_type_items[] = {
@@ -33,19 +32,16 @@ static const EnumPropertyItem flip_boundary_type_items[] = {
     {1, "VELOCITY", 0, "Velocity", "Enforce inflow/boundary velocity inside the source volume"},
     {2, "PRESSURE", 0, "Pressure", "Dirichlet pressure boundary condition inside the source volume"},
     {3, "WATERLINE", 0, "Waterline", "Hydrostatic pressure boundary condition anchored at Water Level"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem flip_fill_method_items[] = {
     {0, "VOLUME", 0, "Volume", "Fill the interior volume uniformly with particles"},
     {1, "SURFACE", 0, "Surface", "Seed a thin shell of particles along the surface"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem flip_packing_items[] = {
     {int(geometry::FlipPackingMode::JitteredGrid), "JITTERED_GRID", 0, "Jittered Grid", "BCC/jittered grid packing"},
     {int(geometry::FlipPackingMode::Tetrahedral), "TETRAHEDRAL", 0, "Tetrahedral", "Dense tetrahedral lattice packing"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

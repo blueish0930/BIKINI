@@ -15,7 +15,6 @@
 #include "BLI_math_euler.hh"
 #include "BLI_math_rotation_types.hh"
 #include "BLI_math_vector_types.hh"
-#include "BLI_string_ref.hh"
 #include "BLI_vector.hh"
 #include "BLI_vector_set.hh"
 
@@ -72,7 +71,7 @@ void MultiFunctionProcedureOperation::execute()
    * allocating the outputs when needed. */
   for (int i = 0; i < procedure_.params().size(); i++) {
     if (procedure_.params()[i].type == mf::ParamType::InterfaceType::Input) {
-      const Result &input = get_input(parameter_identifiers_[i]);
+      const Result &input = this->get_input(parameter_identifiers_[i]);
       if (input.is_single_value()) {
         parameter_builder.add_readonly_single_input(input.single_value());
       }
@@ -89,7 +88,7 @@ void MultiFunctionProcedureOperation::execute()
       }
     }
     else {
-      const std::string output_identifier = parameter_identifiers_[i];
+      const UString output_identifier = parameter_identifiers_[i];
       Result &output = this->get_result(output_identifier);
       if (is_single_value_) {
         output.allocate_single_value();
@@ -381,27 +380,19 @@ mf::Variable *MultiFunctionProcedureOperation::get_implicit_input_variable(
   /* An input was already declared for that implicit input, so no need to declare it again and we
    * just return its variable. */
   if (implicit_input_to_variable_map_.contains(implicit_input)) {
-    /* But first we update the domain priority of the input descriptor to be the higher priority of
-     * the existing descriptor and the descriptor of the new input socket. That's because the same
-     * implicit input might be used in inputs inside the multi-function procedure operation which
-     * have different priorities. */
-    InputDescriptor &existing_input_descriptor = this->get_input_descriptor(
-        implicit_inputs_to_input_identifiers_map_.lookup(implicit_input));
-    existing_input_descriptor.domain_priority = math::min(
-        existing_input_descriptor.domain_priority, input_descriptor.domain_priority);
-
     return implicit_input_to_variable_map_.lookup(implicit_input);
   }
 
   const int implicit_input_index = implicit_inputs_to_input_identifiers_map_.size();
-  const std::string input_identifier = "implicit_input" + std::to_string(implicit_input_index);
+  const UString input_identifier = UString("implicit_input" +
+                                           std::to_string(implicit_input_index));
   declare_input_descriptor(input_identifier, input_descriptor);
 
   /* Map the implicit input to the identifier of the operation input that was declared for it. */
   implicit_inputs_to_input_identifiers_map_.add_new(implicit_input, input_identifier);
 
   mf::Variable &variable = procedure_builder_.add_input_parameter(
-      mf::DataType::ForSingle(Result::cpp_type(input_descriptor.type)), input_identifier);
+      mf::DataType::ForSingle(Result::cpp_type(input_descriptor.type)), input_identifier.string());
   parameter_identifiers_.append(input_identifier);
 
   /* Map the implicit input to the variable that was created for it. */
@@ -414,40 +405,30 @@ mf::Variable *MultiFunctionProcedureOperation::get_multi_function_input_variable
     const bNodeSocket &input_socket, const bNodeSocket &output_socket)
 {
   /* The output is a single value, so create a constant variable instead of declaring an input for
-   * it, it follows that the result needs to be released since it will no longer be referenced by
-   * the operation.*/
-  Result &result = node_tree_evaluator_.get_result_from_output_socket(output_socket);
+   * it.*/
+  const Result &result = node_tree_evaluator_.get_result_from_output_socket(output_socket);
   if (result.is_single_value()) {
+    single_value_source_outputs_.append(&output_socket);
     const mf::MultiFunction &constant_function =
         procedure_.construct_function<mf::CustomMF_GenericConstant>(
             *result.single_value().type(), result.single_value().get(), true);
     mf::Variable *constant_variable = procedure_builder_.add_call<1>(constant_function)[0];
     implicit_variables_.append(constant_variable);
-    result.release();
     return constant_variable;
   }
 
   /* An input was already declared for that same output socket, so no need to declare it again and
    * we just return its variable. */
   if (output_to_variable_map_.contains(&output_socket)) {
-    /* But first we update the domain priority of the input descriptor to be the higher priority of
-     * the existing descriptor and the descriptor of the new input socket. That's because the same
-     * output might be connected to multiple inputs inside the multi-function procedure operation
-     * which have different priorities. */
-    const std::string input_identifier = outputs_to_declared_inputs_map_.lookup(&output_socket);
-    InputDescriptor &input_descriptor = this->get_input_descriptor(input_identifier);
-    input_descriptor.domain_priority = math::min(
-        input_descriptor.domain_priority,
-        input_descriptor_from_input_socket(&input_socket).domain_priority);
-
-    /* Increment the input's reference count. */
+    /* But first we increment the input's reference count. */
+    const UString input_identifier = outputs_to_declared_inputs_map_.lookup(&output_socket);
     inputs_to_reference_counts_map_.lookup(input_identifier)++;
 
     return output_to_variable_map_.lookup(&output_socket);
   }
 
   const int input_index = inputs_to_linked_outputs_map_.size();
-  const std::string input_identifier = "input" + std::to_string(input_index);
+  const UString input_identifier = UString("input" + std::to_string(input_index));
 
   /* Declare the input descriptor for this input and prefer to declare its type to be the same as
    * the type of the output because doing type conversion in the multi-function procedure is
@@ -457,7 +438,7 @@ mf::Variable *MultiFunctionProcedureOperation::get_multi_function_input_variable
   declare_input_descriptor(input_identifier, input_descriptor);
 
   mf::Variable &variable = procedure_builder_.add_input_parameter(
-      mf::DataType::ForSingle(Result::cpp_type(input_descriptor.type)), input_identifier);
+      mf::DataType::ForSingle(Result::cpp_type(input_descriptor.type)), input_identifier.string());
   parameter_identifiers_.append(input_identifier);
 
   /* Map the output socket to the variable that was created for it. */
@@ -529,7 +510,7 @@ void MultiFunctionProcedureOperation::populate_operation_result(const bNodeSocke
                                                                 mf::Variable *variable)
 {
   const uint output_id = output_sockets_to_output_identifiers_map_.size();
-  const std::string output_identifier = "output" + std::to_string(output_id);
+  const UString output_identifier = UString("output" + std::to_string(output_id));
 
   const ResultType result_type = get_node_socket_result_type(&output_socket);
   populate_result(output_identifier, result_type);

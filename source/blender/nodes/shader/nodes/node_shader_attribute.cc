@@ -25,6 +25,8 @@ namespace blender {
 
 namespace nodes::node_shader_attribute_cc {
 
+NODE_STORAGE_FUNCS(NodeShaderAttribute)
+
 static const char *attribute_name_from_node(const bNode &node)
 {
   if (const bNodeSocket *sock = bke::node_find_socket(node, SOCK_IN, "Name"_ustr)) {
@@ -178,7 +180,8 @@ static int node_shader_gpu_attribute(GPUMaterial *mat,
         out[5].link = GPU_attribute_matrix(mat, attr_name);
       }
       else {
-        GPU_link(mat, "node_attribute_matrix_zero", &out[5].link);
+        GPU_node_graph_link(
+            GPU_material_node_graph(*mat), "node_attribute_matrix_zero", {}, {&out[5].link});
       }
       return 1;
     }
@@ -187,7 +190,8 @@ static int node_shader_gpu_attribute(GPUMaterial *mat,
         out[4].link = GPU_attribute_matrix(mat, attr_name);
       }
       else {
-        GPU_link(mat, "node_attribute_matrix_zero", &out[4].link);
+        GPU_node_graph_link(
+            GPU_material_node_graph(*mat), "node_attribute_matrix_zero", {}, {&out[4].link});
       }
     }
     return 1;
@@ -203,23 +207,34 @@ static int node_shader_gpu_attribute(GPUMaterial *mat,
         return false;
       }
       else if (STREQ(attr_name, "is_sun")) {
-        GPU_link(mat, "node_attribute_light_is_sun", in[0].link, GPU_kernel_globals(), &cd_attr);
+        GPU_node_graph_link(GPU_material_node_graph(*mat),
+                            "node_attribute_light_is_sun",
+                            {in[0].link, GPU_kernel_globals()},
+                            {&cd_attr});
       }
       else if (STREQ(attr_name, "is_point")) {
-        GPU_link(mat, "node_attribute_light_is_point", in[0].link, GPU_kernel_globals(), &cd_attr);
+        GPU_node_graph_link(GPU_material_node_graph(*mat),
+                            "node_attribute_light_is_point",
+                            {in[0].link, GPU_kernel_globals()},
+                            {&cd_attr});
       }
       else if (STREQ(attr_name, "is_spot")) {
-        GPU_link(mat, "node_attribute_light_is_spot", in[0].link, GPU_kernel_globals(), &cd_attr);
+        GPU_node_graph_link(GPU_material_node_graph(*mat),
+                            "node_attribute_light_is_spot",
+                            {in[0].link, GPU_kernel_globals()},
+                            {&cd_attr});
       }
       else if (STREQ(attr_name, "is_area")) {
-        GPU_link(mat, "node_attribute_light_is_area", in[0].link, GPU_kernel_globals(), &cd_attr);
+        GPU_node_graph_link(GPU_material_node_graph(*mat),
+                            "node_attribute_light_is_area",
+                            {in[0].link, GPU_kernel_globals()},
+                            {&cd_attr});
       }
       else if (STREQ(attr_name, "cutoff_distance")) {
-        GPU_link(mat,
-                 "node_attribute_light_cutoff_distance",
-                 in[0].link,
-                 GPU_kernel_globals(),
-                 &cd_attr);
+        GPU_node_graph_link(GPU_material_node_graph(*mat),
+                            "node_attribute_light_cutoff_distance",
+                            {in[0].link, GPU_kernel_globals()},
+                            {&cd_attr});
       }
       else {
         GPU_material_flag_set(mat, GPU_MATFLAG_LIGHT_ATTRIBUTE);
@@ -228,12 +243,10 @@ static int node_shader_gpu_attribute(GPUMaterial *mat,
         uint hash_code = BLI_ghashutil_strhash_p(attr_name) << 1 | (use_dupli ? 0 : 1);
 
         attr_hash = *reinterpret_cast<float *>(&hash_code);
-        GPU_link(mat,
-                 "node_attribute_light",
-                 in[0].link,
-                 GPU_uniform(&attr_hash),
-                 GPU_kernel_globals(),
-                 &cd_attr);
+        GPU_node_graph_link(GPU_material_node_graph(*mat),
+                            "node_attribute_light",
+                            {in[0].link, GPU_uniform(attr_hash), GPU_kernel_globals()},
+                            {&cd_attr});
       }
       break;
     }
@@ -243,13 +256,22 @@ static int node_shader_gpu_attribute(GPUMaterial *mat,
       cd_attr = GPU_attribute(mat, CD_AUTO_FROM_NAME, request.c_str());
 
       if (STREQ(attr_name, "color")) {
-        GPU_link(mat, "node_attribute_color", GPU_kernel_globals(), cd_attr, &cd_attr);
+        GPU_node_graph_link(GPU_material_node_graph(*mat),
+                            "node_attribute_color",
+                            {GPU_kernel_globals(), cd_attr},
+                            {&cd_attr});
       }
       else if (STREQ(attr_name, "temperature")) {
-        GPU_link(mat, "node_attribute_temperature", GPU_kernel_globals(), cd_attr, &cd_attr);
+        GPU_node_graph_link(GPU_material_node_graph(*mat),
+                            "node_attribute_temperature",
+                            {GPU_kernel_globals(), cd_attr},
+                            {&cd_attr});
       }
       else if (STREQ(attr_name, "radiance")) {
-        GPU_link(mat, "node_attribute_radiance", GPU_kernel_globals(), cd_attr, &cd_attr);
+        GPU_node_graph_link(GPU_material_node_graph(*mat),
+                            "node_attribute_radiance",
+                            {GPU_kernel_globals(), cd_attr},
+                            {&cd_attr});
       }
       break;
     }
@@ -264,13 +286,11 @@ static int node_shader_gpu_attribute(GPUMaterial *mat,
                                       attr->type == SHD_ATTRIBUTE_INSTANCER,
                                       reinterpret_cast<uint32_t *>(&attr_hash));
 
-      GPU_link(mat,
-               "node_attribute_uniform",
-               cd_attr,
-               GPU_constant(&attr_hash),
-               GPU_kernel_globals(),
-               GPU_shading_data(),
-               &cd_attr);
+      GPU_node_graph_link(
+          GPU_material_node_graph(*mat),
+          "node_attribute_uniform",
+          {cd_attr, GPU_constant(attr_hash), GPU_kernel_globals(), GPU_shading_data()},
+          {&cd_attr});
       break;
     }
   }
@@ -294,7 +314,7 @@ static int node_shader_gpu_attribute(GPUMaterial *mat,
         function = "node_attribute_as_boolean";
         break;
     }
-    GPU_link(mat, function, cd_attr, &out[5].link);
+    GPU_node_graph_link(GPU_material_node_graph(*mat), function, {cd_attr}, {&out[5].link});
     if (attr->type == SHD_ATTRIBUTE_GEOMETRY &&
         attr->data_type != SHD_ATTRIBUTE_DATA_ROTATION)
     {
@@ -302,14 +322,18 @@ static int node_shader_gpu_attribute(GPUMaterial *mat,
     }
     return 1;
   }
-  GPU_link(mat, "node_attribute", cd_attr, &out[0].link, &out[1].link, &out[2].link, &out[3].link);
+  GPU_node_graph_link(GPU_material_node_graph(*mat),
+                      "node_attribute",
+                      {cd_attr},
+                      {&out[0].link, &out[1].link, &out[2].link, &out[3].link});
 
   if (need_matrix) {
     if (attr->type == SHD_ATTRIBUTE_GEOMETRY) {
       out[4].link = GPU_attribute_matrix(mat, attr_name);
     }
     else {
-      GPU_link(mat, "node_attribute_matrix_zero", &out[4].link);
+      GPU_node_graph_link(
+          GPU_material_node_graph(*mat), "node_attribute_matrix_zero", {}, {&out[4].link});
     }
   }
 
@@ -320,6 +344,22 @@ static int node_shader_gpu_attribute(GPUMaterial *mat,
   }
 
   return 1;
+}
+
+static bool node_deduplicate_equal(const bNode &node_a, const bNode &node_b)
+{
+  if (!bke::node_equal_no_storage(node_a, node_b)) {
+    return false;
+  }
+  const NodeShaderAttribute &storage_a = node_storage(node_a);
+  const NodeShaderAttribute &storage_b = node_storage(node_b);
+  return storage_a.type == storage_b.type && STREQ(storage_a.name, storage_b.name);
+}
+
+static uint64_t node_deduplicate_hash(const bNode &node)
+{
+  const NodeShaderAttribute &storage = node_storage(node);
+  return get_default_hash(bke::node_hash_no_storage(node), storage.type, StringRef(storage.name));
 }
 
 NODE_SHADER_MATERIALX_BEGIN
@@ -357,6 +397,8 @@ void register_node_type_sh_attribute()
   ntype.gather_link_search_ops = file_ns::node_gather_link_searches;
   ntype.gpu_fn = file_ns::node_shader_gpu_attribute;
   ntype.materialx_fn = file_ns::node_shader_materialx;
+  ntype.deduplicate_equal = file_ns::node_deduplicate_equal;
+  ntype.deduplicate_hash = file_ns::node_deduplicate_hash;
 
   bke::node_register_type(ntype);
 }

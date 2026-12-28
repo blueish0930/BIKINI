@@ -109,7 +109,6 @@ static const EnumPropertyItem kernel_type_items[] = {
      0,
      N_("Wendland C2"),
      N_("Compact C2 Wendland. Weighted sum, falloff is kept")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 /** Only Mean divides by neighbor count. All other kernels keep φ(r) in the output. */

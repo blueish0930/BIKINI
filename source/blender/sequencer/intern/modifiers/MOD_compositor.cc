@@ -116,7 +116,7 @@ class CompositorModifierContext : public CompositorContext {
     this->mask_buffer_ = nullptr;
 
     if (this->owns_mask_) {
-      this->mask_.release();
+      this->mask_.reset();
       this->owns_mask_ = false;
     }
   }
@@ -131,7 +131,7 @@ class CompositorModifierContext : public CompositorContext {
     return compositor::Domain(int2(image_buffer_->x, image_buffer_->y));
   }
 
-  void write_viewer(compositor::Result &viewer_result) override
+  void write_viewer(const compositor::Result &viewer_result) override
   {
     write_viewer_impl(viewer_result, *image_buffer_);
   }
@@ -149,7 +149,7 @@ class CompositorModifierContext : public CompositorContext {
     const bke::DataBlockComputeContext &compute_context =
         this->compute_context_cache().for_data_block(nullptr, this->get_scene().id);
     NodeGroupOperation node_group_operation(*this, node_group, compute_context);
-    set_output_refcount(node_group, node_group_operation);
+    set_needed_outputs(node_group, node_group_operation);
 
     node_group.ensure_topology_cache();
     PointerRNA inputs_ptr = RNA_pointer_get(&properties_ptr_, "inputs");
@@ -198,14 +198,15 @@ class CompositorModifierContext : public CompositorContext {
       }
       else if (valid_socket_type) {
         /* Remaining inputs read their value from the exposed RNA property. */
-        set_input_result_from_rna(inputs_ptr, *input_socket, socket_type, *input_result);
+        set_input_result_from_rna(
+            inputs_ptr, *input_socket, socket_type, compute_context, *input_result);
       }
       else {
         /* Unsupported sockets. */
         input_result->allocate_invalid();
       }
 
-      node_group_operation.map_input_to_result(input_socket->identifier, input_result);
+      node_group_operation.map_input_to_result(UString(input_socket->identifier), input_result);
       inputs.append(std::unique_ptr<Result>(input_result));
     }
 
@@ -268,13 +269,6 @@ class CompositorModifierContext : public CompositorContext {
   }
 };
 
-static void compositor_modifier_init_data(StripModifierData *strip_modifier_data)
-{
-  SequencerCompositorModifierData *modifier_data =
-      reinterpret_cast<SequencerCompositorModifierData *>(strip_modifier_data);
-  modifier_data->node_group = nullptr;
-}
-
 static void compositor_modifier_apply(ModifierApplyContext &context,
                                       StripModifierData *strip_modifier_data)
 {
@@ -333,9 +327,9 @@ StripModifierTypeInfo seqModifierType_Compositor = {
     /*name*/ CTX_N_(BLT_I18NCONTEXT_ID_SEQUENCE, "Compositor"),
     /*struct_name*/ "SequencerCompositorModifierData",
     /*struct_size*/ sizeof(SequencerCompositorModifierData),
-    /*init_data*/ compositor_modifier_init_data,
+    /*new_data*/ modifier_new_data_default<SequencerCompositorModifierData>,
     /*free_data*/ nullptr,
-    /*copy_data*/ nullptr,
+    /*copy_data*/ modifier_copy_data_default<SequencerCompositorModifierData>,
     /*apply*/ compositor_modifier_apply,
     /*panel_register*/ compositor_modifier_register,
     /*blend_write*/ nullptr,

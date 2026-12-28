@@ -20,8 +20,8 @@ static void node_declare(NodeDeclarationBuilder &b)
   const bool is_gpu_internal = ntree && (ntree->flag & NTREE_IS_GPU_SHADER_INTERNAL);
 
   b.add_input<decl::Color>("Color"_ustr).default_value({1.0f, 1.0f, 1.0f, 1.0f});
-  b.add_input<decl::Vector>("Position"_ustr).hide_value();
-  b.add_input<decl::Vector>("Direction"_ustr).hide_value();
+  b.add_input<decl::Vector>("Position"_ustr).default_input_type(NODE_DEFAULT_INPUT_POSITION_FIELD);
+  b.add_input<decl::Vector>("Direction"_ustr).default_input_type(NODE_DEFAULT_INPUT_AUTO);
   b.add_input<decl::Float>("Weight"_ustr).available(is_gpu_internal);
   b.add_output<decl::Shader>("BSDF"_ustr);
 }
@@ -35,8 +35,12 @@ static int node_shader_gpu_bsdf_ray_portal(GPUMaterial *mat,
   if (in[0].link || !is_zero_v3(std::get<float4>(in[0].value))) {
     GPU_material_flag_set(mat, GPU_MATFLAG_TRANSPARENT);
   }
-  return GPU_stack_link(
-      mat, node, "node_bsdf_ray_portal", in, out, GPU_kernel_globals(), GPU_shading_data());
+  return GPU_node_graph_stack_link(GPU_material_node_graph(*mat),
+                                   node,
+                                   "node_bsdf_ray_portal",
+                                   in,
+                                   out,
+                                   {GPU_kernel_globals(), GPU_shading_data()});
 }
 
 NODE_SHADER_MATERIALX_BEGIN

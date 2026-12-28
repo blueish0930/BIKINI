@@ -67,6 +67,16 @@ bool denoise_with_dlss(Context & /*context*/,
 #    include <cuda.h>
 #  endif
 
+#  ifdef _WIN32
+#    ifndef WIN32_LEAN_AND_MEAN
+#      define WIN32_LEAN_AND_MEAN
+#    endif
+#    ifndef NOMINMAX
+#      define NOMINMAX
+#    endif
+#    include <Windows.h>
+#  endif
+
 /* Do not define NVSDK_NGX_HEADER_ONLY here. Cycles already instantiates the
  * NGX CUDA wrappers in intern/cycles/integrator/denoiser_dlss.cpp; including
  * the header-only implementation again produces LNK2005 duplicates. */
@@ -123,9 +133,27 @@ static const char *ngx_result_name(const NVSDK_NGX_Result result)
 
 static std::wstring utf8_to_wstring(const char *src)
 {
-  wchar_t dst[1024];
-  BLI_strncpy_wchar_from_utf8(dst, src ? src : "", 1024);
-  return std::wstring(dst);
+  if (src == nullptr || src[0] == '\0') {
+    return {};
+  }
+#  ifdef _WIN32
+  const int len = MultiByteToWideChar(CP_UTF8, 0, src, -1, nullptr, 0);
+  if (len <= 1) {
+    return {};
+  }
+  std::wstring dst(size_t(len - 1), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, src, -1, dst.data(), len);
+  return dst;
+#  else
+  std::wstring dst;
+  size_t index = 0;
+  const size_t src_len = strlen(src);
+  while (index < src_len) {
+    const unsigned int cp = BLI_str_utf8_as_unicode_step_safe(src, src_len, &index);
+    dst.push_back(wchar_t(cp));
+  }
+  return dst;
+#  endif
 }
 
 static bool cuda_check(const CUresult result, const char *what)

@@ -29,7 +29,7 @@
 #include "DNA_windowmanager_types.h"
 
 #include "RNA_access.hh"
-#include "RNA_define.hh"
+#include "RNA_builder.hh"
 
 #include "UI_view2d.hh"
 
@@ -275,16 +275,32 @@ static void DATABLOCK_GRAPH_OT_add_seed(wmOperatorType *ot)
   ot->poll = ED_operator_datablock_graph_active;
   /* Undo pushed in exec after DNA update. */
   ot->flag = OPTYPE_REGISTER | OPTYPE_INTERNAL;
-  RNA_def_int(ot->srna, "session_uid", 0, INT_MIN, INT_MAX, "Session UID", "", INT_MIN, INT_MAX);
-  PropertyRNA *prop;
-  prop = RNA_def_float(ot->srna, "view_x", 0.0f, -1e6f, 1e6f, "View X", "", -1e6f, 1e6f);
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE | PROP_HIDDEN);
-  prop = RNA_def_float(ot->srna, "view_y", 0.0f, -1e6f, 1e6f, "View Y", "", -1e6f, 1e6f);
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE | PROP_HIDDEN);
-  prop = RNA_def_int(ot->srna, "cursor_x", 0, INT_MIN, INT_MAX, "Cursor X", "", INT_MIN, INT_MAX);
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE | PROP_HIDDEN);
-  prop = RNA_def_int(ot->srna, "cursor_y", 0, INT_MIN, INT_MAX, "Cursor Y", "", INT_MIN, INT_MAX);
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE | PROP_HIDDEN);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int("session_uid").label("Session UID").range(INT_MIN, INT_MAX).default_value(0);
+  srna.add_float("view_x")
+      .label("View X")
+      .range(-1e6f, 1e6f)
+      .default_value(0.0f)
+      .skip_save()
+      .hidden();
+  srna.add_float("view_y")
+      .label("View Y")
+      .range(-1e6f, 1e6f)
+      .default_value(0.0f)
+      .skip_save()
+      .hidden();
+  srna.add_int("cursor_x")
+      .label("Cursor X")
+      .range(INT_MIN, INT_MAX)
+      .default_value(0)
+      .skip_save()
+      .hidden();
+  srna.add_int("cursor_y")
+      .label("Cursor Y")
+      .range(INT_MIN, INT_MAX)
+      .default_value(0)
+      .skip_save()
+      .hidden();
 }
 
 /** \} */
@@ -364,16 +380,19 @@ static void DATABLOCK_GRAPH_OT_select(wmOperatorType *ot)
   /* Selection is runtime-only — do not push Global Undo (would flood stack / hide real undos). */
   ot->flag = OPTYPE_REGISTER;
 
-  PropertyRNA *prop;
-  prop = RNA_def_boolean(ot->srna, "extend", false, "Extend", "Extend selection");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
-  prop = RNA_def_boolean(ot->srna, "deselect", false, "Deselect", "Remove from selection");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
-  prop = RNA_def_boolean(ot->srna, "toggle", false, "Toggle", "Toggle selection");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
-  prop = RNA_def_boolean(
-      ot->srna, "deselect_all", true, "Deselect On Nothing", "Deselect when clicking empty space");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("extend").label("Extend").description("Extend selection").default_value(false).skip_save();
+  srna.add_bool("deselect")
+      .label("Deselect")
+      .description("Remove from selection")
+      .default_value(false)
+      .skip_save();
+  srna.add_bool("toggle").label("Toggle").description("Toggle selection").default_value(false).skip_save();
+  srna.add_bool("deselect_all")
+      .label("Deselect On Nothing")
+      .description("Deselect when clicking empty space")
+      .default_value(true)
+      .skip_save();
 }
 
 /** \} */
@@ -531,9 +550,12 @@ static void DATABLOCK_GRAPH_OT_select_box(wmOperatorType *ot)
   ot->poll = region_window_poll;
   ot->flag = OPTYPE_REGISTER;
 
-  PropertyRNA *prop = RNA_def_boolean(
-      ot->srna, "tweak", false, "Tweak", "Only activate when mouse is not over a node");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("tweak")
+      .label("Tweak")
+      .description("Only activate when mouse is not over a node")
+      .default_value(false)
+      .skip_save();
   WM_operator_properties_gesture_box(ot);
   WM_operator_properties_select_operation_simple(ot);
 }
@@ -708,9 +730,12 @@ static void DATABLOCK_GRAPH_OT_select_lasso(wmOperatorType *ot)
   ot->poll = region_window_poll;
   ot->flag = OPTYPE_DEPENDS_ON_CURSOR;
 
-  PropertyRNA *prop = RNA_def_boolean(
-      ot->srna, "tweak", false, "Tweak", "Only activate when mouse is not over a node");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("tweak")
+      .label("Tweak")
+      .description("Only activate when mouse is not over a node")
+      .default_value(false)
+      .skip_save();
   WM_operator_properties_gesture_lasso(ot);
   WM_operator_properties_select_operation_simple(ot);
 }

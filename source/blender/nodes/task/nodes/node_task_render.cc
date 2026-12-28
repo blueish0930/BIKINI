@@ -14,7 +14,6 @@ static const EnumPropertyItem mode_items[] = {
     {2, "OPENGL", 0, "OPENGL", "Render viewport OpenGL"},
     {3, "SCENE_STILL", 0, "SCENE_STILL", "Render the current frame using the scene camera and output settings"},
     {4, "SCENE_ANIMATION", 0, "SCENE_ANIMATION", "Render the scene frame range using the scene cameras and output settings"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem engine_items[] = {
@@ -22,7 +21,6 @@ static const EnumPropertyItem engine_items[] = {
     {1, "BLENDER_EEVEE", 0, "BLENDER_EEVEE", "EEVEE"},
     {2, "CYCLES", 0, "CYCLES", "Cycles"},
     {3, "BLENDER_WORKBENCH", 0, "BLENDER_WORKBENCH", "Workbench"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

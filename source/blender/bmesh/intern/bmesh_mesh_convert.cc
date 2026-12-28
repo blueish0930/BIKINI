@@ -988,7 +988,7 @@ static void bm_to_mesh_shape(BMesh *bm,
 
   for (const auto [currkey_i, currkey] : key->block.enumerate()) {
     int keyi;
-    float (*currkey_data)[3];
+    float3 *currkey_data;
 
     const int currkey_uuid = bm_to_mesh_shape_layer_index_from_kb(bm, &currkey);
     const int cd_shape_offset = (currkey_uuid == -1) ?
@@ -1010,7 +1010,7 @@ static void bm_to_mesh_shape(BMesh *bm,
         currkey.data = MEM_new_array_uninitialized<float3>(bm->totvert, __func__);
         currkey.totelem = bm->totvert;
       }
-      currkey_data = static_cast<float (*)[3]>(currkey.data);
+      currkey_data = static_cast<float3 *>(currkey.data);
 
       int i;
       BM_ITER_MESH_INDEX (eve, &iter, bm, BM_VERTS_OF_MESH, i) {
@@ -1058,8 +1058,7 @@ static void bm_to_mesh_shape(BMesh *bm,
                   "using basis shape-key data");
       }
 
-      currkey_data = static_cast<float (*)[3]>(
-          MEM_new_uninitialized(key->elemsize * bm->totvert, "currkey->data"));
+      currkey_data = MEM_new_array_uninitialized<float3>(bm->totvert, __func__);
 
       int i;
       BM_ITER_MESH_INDEX (eve, &iter, bm, BM_VERTS_OF_MESH, i) {
@@ -1382,7 +1381,8 @@ class AttrSingleValueChecker {
   }
 };
 
-static void bm_to_mesh_verts(Mesh &mesh,
+/** \return True if any vertex isn't used by an edge. */
+static bool bm_to_mesh_verts(Mesh &mesh,
                              const Span<const BMVert *> bm_verts,
                              const Span<BMeshToMeshLayerInfo> copy_info,
                              AttrSingleValueChecker &single_checker,
@@ -1422,12 +1422,11 @@ static void bm_to_mesh_verts(Mesh &mesh,
     single_checker.check_range(range);
   });
 
-  if (!any_loose_vert) {
-    mesh.tag_loose_verts_none();
-  }
+  return any_loose_vert;
 }
 
-static void bm_to_mesh_edges(Mesh &mesh,
+/** \return True if any edge isn't used by a face. */
+static bool bm_to_mesh_edges(Mesh &mesh,
                              const Span<const BMEdge *> bm_edges,
                              const Span<BMeshToMeshLayerInfo> copy_info,
                              AttrSingleValueChecker &single_checker,
@@ -1479,9 +1478,7 @@ static void bm_to_mesh_edges(Mesh &mesh,
     single_checker.check_range(range);
   });
 
-  if (!any_loose_edge) {
-    mesh.tag_loose_edges_none();
-  }
+  return any_loose_edge;
 }
 
 static void bm_to_mesh_faces(Mesh &mesh,
@@ -1778,29 +1775,31 @@ void BM_mesh_bm_to_me(Main *bmain, BMesh *bm, Mesh *mesh, const BMeshToMeshParam
       mesh->attribute_storage.wrap(), bke::AttrDomain::Corner, {".corner_vert", ".corner_edge"});
 
   /* Loop over all elements in parallel, copying attributes and building the Mesh topology. */
+  bool any_loose_vert = false;
+  bool any_loose_edge = false;
   threading::parallel_invoke(
       (mesh->faces_num + mesh->edges_num) > 1024,
       [&]() {
-        bm_to_mesh_verts(*mesh,
-                         vert_table,
-                         vert_copy_info,
-                         vert_single_checker,
-                         select_vert.span,
-                         hide_vert.span);
+        any_loose_vert = bm_to_mesh_verts(*mesh,
+                                          vert_table,
+                                          vert_copy_info,
+                                          vert_single_checker,
+                                          select_vert.span,
+                                          hide_vert.span);
         if (mesh->key) {
           bm_to_mesh_shape(
               bm, mesh->key, mesh->vert_positions_for_write(), params->active_shapekey_to_mvert);
         }
       },
       [&]() {
-        bm_to_mesh_edges(*mesh,
-                         edge_table,
-                         edge_copy_info,
-                         edge_single_checker,
-                         select_edge.span,
-                         hide_edge.span,
-                         sharp_edge.span,
-                         uv_seams.span);
+        any_loose_edge = bm_to_mesh_edges(*mesh,
+                                          edge_table,
+                                          edge_copy_info,
+                                          edge_single_checker,
+                                          select_edge.span,
+                                          hide_edge.span,
+                                          sharp_edge.span,
+                                          uv_seams.span);
       },
       [&]() {
         bm_to_mesh_faces(*mesh,
@@ -1895,6 +1894,14 @@ void BM_mesh_bm_to_me(Main *bmain, BMesh *bm, Mesh *mesh, const BMeshToMeshParam
   edge_single_checker.optimize_storage();
   face_single_checker.optimize_storage();
   corner_single_checker.optimize_storage();
+
+  /* Tag after all topology arrays are written, because the loose element caches depend on them. */
+  if (!any_loose_vert) {
+    mesh->tag_loose_verts_none();
+  }
+  if (!any_loose_edge) {
+    mesh->tag_loose_edges_none();
+  }
 
   /* Conversion to edit-mesh may have modified the attribute layers.
    * Re-resolve the active attribute by name to keep it stable. */
@@ -2093,25 +2100,27 @@ static void mesh_bm_to_me_compact(BMesh &bm,
       mesh.attribute_storage.wrap(), bke::AttrDomain::Corner, {".corner_vert", ".corner_edge"});
 
   /* Loop over all elements in parallel, copying attributes and building the Mesh topology. */
+  bool any_loose_vert = false;
+  bool any_loose_edge = false;
   threading::parallel_invoke(
       use_threading,
       [&]() {
-        bm_to_mesh_verts(mesh,
-                         vert_table,
-                         vert_copy_info,
-                         vert_single_checker,
-                         select_vert.span,
-                         hide_vert.span);
+        any_loose_vert = bm_to_mesh_verts(mesh,
+                                          vert_table,
+                                          vert_copy_info,
+                                          vert_single_checker,
+                                          select_vert.span,
+                                          hide_vert.span);
       },
       [&]() {
-        bm_to_mesh_edges(mesh,
-                         edge_table,
-                         edge_copy_info,
-                         edge_single_checker,
-                         select_edge.span,
-                         hide_edge.span,
-                         sharp_edge.span,
-                         uv_seams.span);
+        any_loose_edge = bm_to_mesh_edges(mesh,
+                                          edge_table,
+                                          edge_copy_info,
+                                          edge_single_checker,
+                                          select_edge.span,
+                                          hide_edge.span,
+                                          sharp_edge.span,
+                                          uv_seams.span);
       },
       [&]() {
         bm_to_mesh_faces(mesh,
@@ -2157,6 +2166,14 @@ static void mesh_bm_to_me_compact(BMesh &bm,
   edge_single_checker.optimize_storage();
   face_single_checker.optimize_storage();
   corner_single_checker.optimize_storage();
+
+  /* Tag after all topology arrays are written, because the loose element caches depend on them. */
+  if (!any_loose_vert) {
+    mesh.tag_loose_verts_none();
+  }
+  if (!any_loose_edge) {
+    mesh.tag_loose_edges_none();
+  }
 }
 
 void BM_mesh_bm_to_me_for_eval(BMesh &bm, Mesh &mesh, const CustomData_MeshMasks *cd_mask_extra)

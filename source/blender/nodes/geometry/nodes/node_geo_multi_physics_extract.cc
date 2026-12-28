@@ -72,7 +72,6 @@ static const EnumPropertyItem extract_domain_items[] = {
      0,
      N_("MPM"),
      N_("Extract only MPM simulated particle point cloud (materialized to real CPU points)")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static bool has_active_modifier_bake(const GeoNodeExecParams &params)

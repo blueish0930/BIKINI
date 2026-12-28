@@ -618,7 +618,7 @@ static PyObject *pygpu_texture_mipmap_mode(BPyGPUTexture *self, PyObject *args, 
 
   bool use_mipmap = true;
   bool use_filter = true;
-  static const char *_keywords[] = {"use_mipmap", "use_filter"};
+  static const char *_keywords[] = {"use_mipmap", "use_filter", nullptr};
   static _PyArg_Parser _parser = {
       "|$" /* Optional, keyword only arguments. */
       "b"  /* `use_mipmap` */
@@ -1083,7 +1083,7 @@ static PyObject *pygpu_texture_from_image(PyObject * /*self*/, PyObject *arg)
   }
 
   ImageUser iuser;
-  BKE_imageuser_default(&iuser);
+  BKE_image_user_default(&iuser);
 
   /* Use the last loaded frame for API backwards compatibility, ideally it would
    * also possible to specify all the image user parameters explicitly. */

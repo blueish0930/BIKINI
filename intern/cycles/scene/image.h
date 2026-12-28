@@ -39,7 +39,8 @@ class ImageParams {
  public:
   bool animated = false;
   InterpolationType interpolation = INTERPOLATION_LINEAR;
-  ExtensionType extension = EXTENSION_CLIP;
+  ExtensionType extension_s = EXTENSION_CLIP;
+  ExtensionType extension_t = EXTENSION_CLIP;
   ImageAlphaType alpha_type = IMAGE_ALPHA_AUTO;
   ustring colorspace;
   float frame = 0.0f;
@@ -49,8 +50,9 @@ class ImageParams {
   bool operator==(const ImageParams &other) const
   {
     return (animated == other.animated && interpolation == other.interpolation &&
-            extension == other.extension && alpha_type == other.alpha_type &&
-            colorspace == other.colorspace && frame == other.frame);
+            extension_s == other.extension_s && extension_t == other.extension_t &&
+            alpha_type == other.alpha_type && colorspace == other.colorspace &&
+            frame == other.frame);
   }
 };
 
@@ -151,10 +153,13 @@ class ImageManager {
   explicit ImageManager(const DeviceInfo &info, const SceneParams &params);
   ~ImageManager();
 
-  ImageHandle add_image(const string &filename, const ImageParams &params);
   ImageHandle add_image(const string &filename,
                         const ImageParams &params,
-                        const array<int> &tiles);
+                        const string &subimage_name = "");
+  ImageHandle add_image(const string &filename,
+                        const ImageParams &params,
+                        const array<int> &tiles,
+                        const string &subimage_name = "");
   ImageHandle add_image(unique_ptr<ImageLoader> &&loader,
                         const ImageParams &params,
                         const bool builtin = true);

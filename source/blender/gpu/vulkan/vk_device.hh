@@ -252,8 +252,6 @@ class VKDevice : public NonCopyable {
  public:
   render_graph::VKResourceStateTracker resources;
   VKDiscardPool orphaned_data;
-  /** Discard pool for resources that could still be used during rendering. */
-  VKDiscardPool orphaned_data_render;
   VKDescriptorPools descriptor_pools;
   VKPipelinePool pipelines;
   VKVertexInputDescriptionPool vertex_input_descriptions;
@@ -414,7 +412,7 @@ class VKDevice : public NonCopyable {
                                     VkSemaphore signal_semaphore,
                                     VkFence signal_fence,
                                     uint64_t external_timeline = 0);
-  void wait_for_timeline(TimelineValue timeline);
+  bool wait_for_timeline(TimelineValue timeline);
   void wait_queue_idle();
 
   /**

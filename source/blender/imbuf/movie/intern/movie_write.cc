@@ -17,6 +17,7 @@
 
 #include "MOV_write.hh"
 
+#include "BKE_image_metadata.hh"
 #include "BKE_report.hh"
 #include "BKE_scene.hh"
 
@@ -65,7 +66,7 @@ static void ffmpeg_dict_set_int(AVDictionary **dict, const char *key, int value)
   av_dict_set_int(dict, key, value, 0);
 }
 
-static void ffmpeg_movie_close(MovieWriter *context);
+static bool ffmpeg_movie_close(MovieWriter *context);
 static bool ffmpeg_filepath_get(MovieWriter *context,
                                 char filepath[FILE_MAX],
                                 const Scene *scene,
@@ -1057,7 +1058,7 @@ static void set_hardware_quality_rate_options(const MovieWriter *context,
     av_dict_set(opts, "rc", "cqp", 0);
     ffmpeg_dict_set_int(opts, "qp_i", qp);
     ffmpeg_dict_set_int(opts, "qp_p", qp);
-    if (codec_id == AV_CODEC_ID_H264 || codec_id == AV_CODEC_ID_AV1) {
+    if (ELEM(codec_id, AV_CODEC_ID_H264, AV_CODEC_ID_AV1)) {
       ffmpeg_dict_set_int(opts, "qp_b", qp);
     }
   }
@@ -1740,6 +1741,10 @@ static bool start_ffmpeg_impl(MovieWriter *context,
   {
     return false;
   }
+  if (!BLI_file_ensure_parent_dir_exists(filepath)) {
+    CLOG_ERROR(&LOG, "Couldn't create directory for file %s: %s", filepath, std::strerror(errno));
+    return false;
+  }
   CLOG_INFO(&LOG,
             "ffmpeg: starting output to %s:\n"
             "  type=%d, codec=%d, audio_codec=%d,\n"
@@ -1942,10 +1947,11 @@ fail:
  * to predict inter-frames (H.264 B-frames, for example); it can output
  * the frames in a different order from the one it was given. The delayed
  * frames must be flushed before we close the stream. */
-static void flush_delayed_frames(AVCodecContext *c, AVStream *stream, AVFormatContext *outfile)
+static bool flush_delayed_frames(AVCodecContext *c, AVStream *stream, AVFormatContext *outfile)
 {
   char error_str[AV_ERROR_MAX_STRING_SIZE];
   AVPacket *packet = av_packet_alloc();
+  bool success = true;
 
   avcodec_send_frame(c, nullptr);
 
@@ -1961,6 +1967,7 @@ static void flush_delayed_frames(AVCodecContext *c, AVStream *stream, AVFormatCo
     if (ret < 0) {
       av_make_error_string(error_str, AV_ERROR_MAX_STRING_SIZE, ret);
       CLOG_ERROR(&LOG, "Error encoding delayed frame: %s", error_str);
+      success = false;
       break;
     }
 
@@ -1969,13 +1976,15 @@ static void flush_delayed_frames(AVCodecContext *c, AVStream *stream, AVFormatCo
 
     int write_ret = av_interleaved_write_frame(outfile, packet);
     if (write_ret != 0) {
-      av_make_error_string(error_str, AV_ERROR_MAX_STRING_SIZE, ret);
+      av_make_error_string(error_str, AV_ERROR_MAX_STRING_SIZE, write_ret);
       CLOG_ERROR(&LOG, "Error writing delayed frame: %s", error_str);
+      success = false;
       break;
     }
   }
 
   av_packet_free(&packet);
+  return success;
 }
 
 /**
@@ -2028,11 +2037,6 @@ static bool ffmpeg_filepath_get(MovieWriter *context,
 
   BLI_path_abs(filepath, BKE_main_blendfile_path_from_global());
 
-  if (!BLI_file_ensure_parent_dir_exists(filepath)) {
-    CLOG_ERROR(&LOG, "Couldn't create directory for file %s: %s", filepath, std::strerror(errno));
-    return false;
-  }
-
   autosplit[0] = '\0';
 
   if ((rd->ffcodecdata.flags & FFMPEG_AUTOSPLIT_OUTPUT) != 0) {
@@ -2082,7 +2086,9 @@ static void ffmpeg_get_filepath(char filepath[/*FILE_MAX*/ 1024],
                                 const char *suffix,
                                 ReportList *reports)
 {
-  ffmpeg_filepath_get(nullptr, filepath, scene, project, rd, preview, suffix, reports);
+  if (!ffmpeg_filepath_get(nullptr, filepath, scene, project, rd, preview, suffix, reports)) {
+    filepath[0] = '\0';
+  }
 }
 
 static MovieWriter *ffmpeg_movie_open(const Scene *scene,
@@ -2129,7 +2135,7 @@ static MovieWriter *ffmpeg_movie_open(const Scene *scene,
   return context;
 }
 
-static void end_ffmpeg_impl(MovieWriter *context, bool is_autosplit);
+static bool end_ffmpeg_impl(MovieWriter *context, bool is_autosplit);
 
 /**
  * Write the audio of the written video frames as far as it only depends on animation up to
@@ -2139,12 +2145,16 @@ static void end_ffmpeg_impl(MovieWriter *context, bool is_autosplit);
 static bool ffmpeg_write_audio(MovieWriter *context, const int frame_final)
 {
   if (MovieWriter *previous = context->autosplit_previous) {
-    if (!ffmpeg_write_audio(previous, frame_final)) {
+    const bool previous_complete = ffmpeg_write_audio(previous, frame_final);
+    context->write_failed |= previous->write_failed;
+    if (!previous_complete) {
       return false;
     }
     context->audio_mixdown_sample = previous->audio_mixdown_sample;
     context->audio_time_total = previous->audio_time_total;
-    end_ffmpeg_impl(previous, true);
+    if (!end_ffmpeg_impl(previous, true)) {
+      context->write_failed = true;
+    }
     MEM_delete(previous);
     context->autosplit_previous = nullptr;
   }
@@ -2209,8 +2219,12 @@ static bool ffmpeg_movie_append(MovieWriter *context,
 
   /* Only write audio whose animation is known, the rest is written when the movie ends. */
   ffmpeg_write_audio(context, frame);
+  if (context->write_failed) {
+    BKE_report(reports, RPT_ERROR, "Could not write audio or finish movie file");
+    return false;
+  }
 
-  if (context->ffmpeg_autosplit) {
+  if (success && context->ffmpeg_autosplit) {
     if (avio_tell(context->outfile->pb) > ffmpeg_autosplit_size) {
 #  ifdef WITH_AUDASPACE
       if (context->audio_stream) {
@@ -2219,7 +2233,10 @@ static bool ffmpeg_movie_append(MovieWriter *context,
       else
 #  endif
       {
-        end_ffmpeg_impl(context, true);
+        if (!end_ffmpeg_impl(context, true)) {
+          BKE_report(reports, RPT_ERROR, "Could not finish movie file");
+          success = false;
+        }
       }
       context->ffmpeg_autosplit_count++;
 
@@ -2231,26 +2248,31 @@ static bool ffmpeg_movie_append(MovieWriter *context,
   return success;
 }
 
-static void end_ffmpeg_impl(MovieWriter *context, bool is_autosplit)
+/** Finish and close the movie file, returns false if writing failed. */
+static bool end_ffmpeg_impl(MovieWriter *context, bool is_autosplit)
 {
   CLOG_STR_INFO(&LOG, "ffmpeg: closing");
 
   /* Write the remaining audio of the written video frames. */
   ffmpeg_write_audio(context, INT_MAX);
   movie_audio_close(context, is_autosplit);
+  bool success = !context->write_failed;
 
   if (context->video_stream) {
     CLOG_STR_INFO(&LOG, "ffmpeg: flush delayed video frames");
-    flush_delayed_frames(context->video_codec, context->video_stream, context->outfile);
+    success &= flush_delayed_frames(context->video_codec, context->video_stream, context->outfile);
   }
 
   if (context->audio_stream) {
     CLOG_STR_INFO(&LOG, "ffmpeg: flush delayed audio frames");
-    flush_delayed_frames(context->audio_codec, context->audio_stream, context->outfile);
+    success &= flush_delayed_frames(context->audio_codec, context->audio_stream, context->outfile);
   }
 
   if (context->outfile) {
-    av_write_trailer(context->outfile);
+    if (av_write_trailer(context->outfile) < 0) {
+      CLOG_ERROR(&LOG, "Error writing movie trailer");
+      success = false;
+    }
   }
 
   /* Close the video codec */
@@ -2266,7 +2288,10 @@ static void end_ffmpeg_impl(MovieWriter *context, bool is_autosplit)
 
   if (context->outfile != nullptr && context->outfile->oformat) {
     if (!(context->outfile->oformat->flags & AVFMT_NOFILE)) {
-      avio_close(context->outfile->pb);
+      if (avio_close(context->outfile->pb) < 0) {
+        CLOG_ERROR(&LOG, "Error closing movie file");
+        success = false;
+      }
     }
   }
 
@@ -2297,18 +2322,21 @@ static void end_ffmpeg_impl(MovieWriter *context, bool is_autosplit)
     ffmpeg_sws_release_context(context->sws_ctx);
     context->sws_ctx = nullptr;
   }
+
+  return success;
 }
 
-static void ffmpeg_movie_close(MovieWriter *context)
+static bool ffmpeg_movie_close(MovieWriter *context)
 {
   if (context == nullptr) {
-    return;
+    return true;
   }
-  end_ffmpeg_impl(context, false);
+  const bool success = end_ffmpeg_impl(context, false);
   if (context->stamp_data) {
     BKE_stamp_data_free(context->stamp_data);
   }
   MEM_delete(context);
+  return success;
 }
 
 #endif /* WITH_FFMPEG */
@@ -2362,15 +2390,17 @@ bool MOV_write_append(MovieWriter *writer,
 #endif
 }
 
-void MOV_write_end(MovieWriter *writer)
+bool MOV_write_end(MovieWriter *writer, ReportList *reports)
 {
 #ifdef WITH_FFMPEG
-  if (writer) {
-    ffmpeg_movie_close(writer);
+  if (writer && !ffmpeg_movie_close(writer)) {
+    BKE_report(reports, RPT_ERROR, "Could not finish writing movie file");
+    return false;
   }
 #else
-  UNUSED_VARS(writer);
+  UNUSED_VARS(writer, reports);
 #endif
+  return true;
 }
 
 void MOV_filepath_from_settings(char filepath[/*FILE_MAX*/ 1024],

@@ -44,7 +44,8 @@ static int node_gpu_material(GPUMaterial *mat,
   /* EEVEE represents integer sockets as floats, while the compositor uses native integers. */
   const char *function_name = in[1].type == GPU_FLOAT ? "node_set_vector_component_float" :
                                                         "node_set_vector_component";
-  return GPU_stack_link(mat, node, function_name, in, out);
+  return GPU_node_graph_stack_link(
+      GPU_material_node_graph(*mat), node, function_name, in, out);
 }
 
 static void node_register()

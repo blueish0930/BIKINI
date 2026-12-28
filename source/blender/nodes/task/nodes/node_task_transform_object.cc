@@ -14,7 +14,6 @@ static const EnumPropertyItem mode_items[] = {
     {0, "SET", 0, "SET", "Assign absolute Location, Rotation, and Scale"},
     {1, "DELTA", 0, "DELTA", "Add Location/Rotation offsets and multiply Scale"},
     {2, "APPLY", 0, "APPLY", "Apply object transforms into object data"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

@@ -135,19 +135,19 @@ static void node_register()
   static const EnumPropertyItem spaces[] = {
       {0, "SCREEN", 0, "Screen", "Anchor in normalized viewport coordinates"},
       {1, "WORLD", 0, "3D", "Follow the geometry transform"},
-      {0, nullptr, 0, nullptr, nullptr}};
+};
   static const EnumPropertyItem slider_types[] = {
       {SOCK_FLOAT, "FLOAT", 0, "Float", "Control a floating-point value"},
       {SOCK_INT, "INT", 0, "Integer", "Control an integer value"},
-      {0, nullptr, 0, nullptr, nullptr}};
+};
   static const EnumPropertyItem display_modes[] = {
       {0, "SLIDER", 0, "Slider", "Drag within a fixed minimum and maximum"},
       {1, "NUMBER", 0, "Number", "Drag to adjust, click to type, or use the step arrows"},
-      {0, nullptr, 0, nullptr, nullptr}};
+};
   static const EnumPropertyItem toggle_types[] = {
       {SOCK_BOOLEAN, "BOOLEAN", 0, "Boolean", "Toggle a boolean value on or off"},
       {SOCK_MENU, "MENU", 0, "Menu", "Select or cycle through menu items"},
-      {0, nullptr, 0, nullptr, nullptr}};
+};
   static bke::bNodeType types[3];
   auto add = [](bke::bNodeType &ntype, UString id, int number, const char *name, const char *legacy,
                 const char *description) {

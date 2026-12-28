@@ -58,7 +58,6 @@ static const EnumPropertyItem mode_items[] = {
      0,
      N_("Layout"),
      N_("Edge-only separatrix from patch IDs (.patch); seam + boundary attributes")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

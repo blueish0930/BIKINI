@@ -31,7 +31,6 @@ static const EnumPropertyItem side_items[] = {
     {1, "U_MAX", 0, N_("U Max"), "U = 1 edge"},
     {2, "V_MIN", 0, N_("V Min"), "V = 0 edge"},
     {3, "V_MAX", 0, N_("V Max"), "V = 1 edge"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void reg_node(const char *idname,

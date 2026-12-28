@@ -80,7 +80,6 @@ static const EnumPropertyItem body_type_items[] = {
      N_("Kinematic"),
      N_("Follows the animation / node graph; pushes dynamics. Same as Animated")},
     {int(BodyType::Dynamic), "DYNAMIC", 0, N_("Dynamic"), N_("Simulated under gravity / forces")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem shape_type_items[] = {
@@ -120,7 +119,6 @@ static const EnumPropertyItem shape_type_items[] = {
      0,
      N_("Triangle Mesh"),
      N_("Static collider from mesh triangles. Dynamic uses a convex hull instead")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem dof_items[] = {
@@ -130,7 +128,6 @@ static const EnumPropertyItem dof_items[] = {
     {int(DOFType::PlaneYZ), "PLANE_YZ", 0, N_("Plane YZ"), N_("Y/Z + rot X")},
     {int(DOFType::Translation), "TRANSLATION", 0, N_("Translation"), N_("No rotation")},
     {int(DOFType::Rotation), "ROTATION", 0, N_("Rotation"), N_("No translation")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 namespace attr {

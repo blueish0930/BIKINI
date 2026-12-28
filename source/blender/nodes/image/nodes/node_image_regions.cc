@@ -136,7 +136,7 @@ static PixelRegions threshold_regions(Context &context, const Result &mask,
     keys[int64_t(pixel.y) * size.x + pixel.x] = active ? 0 : -1;
   });
   if (cpu.is_allocated()) {
-    cpu.release();
+    cpu.reset();
   }
 
   return gather_regions<int8_t>(size, keys, diagonal,
@@ -148,28 +148,28 @@ static void share_raster(Context &context, Result &destination, Result &cpu) {
     Result gpu = cpu.upload_to_gpu(true);
     destination.set_precision(gpu.precision());
     destination.share_data(gpu);
-    gpu.release();
+    gpu.reset();
   } else {
     destination.set_precision(cpu.precision());
     destination.share_data(cpu);
   }
-  cpu.release();
+  cpu.reset();
 }
 
 class MaskRegionsOperation : public NodeOperation {
 protected:
   using NodeOperation::NodeOperation;
   Domain source_domain() {
-    const Result &mask = get_input("Mask");
+    const Result &mask = get_input("Mask"_ustr);
     return mask.is_single_value() ? context().get_compositing_domain()
                                   : mask.domain();
   }
   PixelRegions regions(const Domain &domain) {
     return threshold_regions(
-        context(), get_input("Mask"), domain,
-        get_input("Threshold").get_single_value_default<float>(),
-        get_input("Invert").get_single_value_default<bool>(),
-        get_input("Diagonal").get_single_value_default<bool>());
+        context(), get_input("Mask"_ustr), domain,
+        get_input("Threshold"_ustr).get_single_value_default<float>(),
+        get_input("Invert"_ustr).get_single_value_default<bool>(),
+        get_input("Diagonal"_ustr).get_single_value_default<bool>());
   }
 };
 
@@ -254,11 +254,11 @@ public:
     }
     uint32_t num_regions = 0;
     gpu::StorageBuf *labels_ssbo = gpu_mask_to_labels(
-        get_input("Mask"),
+        get_input("Mask"_ustr),
         size,
-        get_input("Threshold").get_single_value_default<float>(),
-        get_input("Invert").get_single_value_default<bool>(),
-        get_input("Diagonal").get_single_value_default<bool>(),
+        get_input("Threshold"_ustr).get_single_value_default<float>(),
+        get_input("Invert"_ustr).get_single_value_default<bool>(),
+        get_input("Diagonal"_ustr).get_single_value_default<bool>(),
         num_regions);
     if (!labels_ssbo) {
       return false;
@@ -348,7 +348,7 @@ void main()
     }
     GPU_storagebuf_free(labels_ssbo);
 
-    Result &output = get_result("Points");
+    Result &output = get_result("Points"_ustr);
     output.allocate_single_value();
     output.set_single_value(std::make_shared<const bke::GeometrySet>(std::move(geometry)));
     return true;
@@ -387,7 +387,7 @@ void main()
       areas.finish();
       bounds.finish();
     }
-    Result &output = get_result("Points");
+    Result &output = get_result("Points"_ustr);
     output.allocate_single_value();
     output.set_single_value(
         std::make_shared<const bke::GeometrySet>(std::move(geometry)));
@@ -407,17 +407,17 @@ public:
     }
     uint32_t num_regions = 0;
     gpu::StorageBuf *labels_ssbo = gpu_mask_to_labels(
-        get_input("Mask"),
+        get_input("Mask"_ustr),
         size,
-        get_input("Threshold").get_single_value_default<float>(),
-        get_input("Invert").get_single_value_default<bool>(),
-        get_input("Diagonal").get_single_value_default<bool>(),
+        get_input("Threshold"_ustr).get_single_value_default<float>(),
+        get_input("Invert"_ustr).get_single_value_default<bool>(),
+        get_input("Diagonal"_ustr).get_single_value_default<bool>(),
         num_regions);
     if (!labels_ssbo) {
       return false;
     }
 
-    Result &out = get_result("ID");
+    Result &out = get_result("ID"_ustr);
     out.set_precision(ResultPrecision::Full);
     out.allocate_texture(domain);
     const gpu::TextureFormat fmt = Result::gpu_texture_format(out.type(), out.precision());
@@ -444,7 +444,7 @@ void main()
     });
     if (!sh) {
       GPU_storagebuf_free(labels_ssbo);
-      out.release();
+      out.reset();
       return false;
     }
 
@@ -471,7 +471,7 @@ void main()
         context().create_result(ResultType::Int, ResultPrecision::Full);
     cpu.allocate_texture(domain, false, ResultStorageType::CPUImage);
     cpu.cpu_data_for_write().typed<int>().copy_from(found.labels.as_span());
-    share_raster(context(), get_result("ID"), cpu);
+    share_raster(context(), get_result("ID"_ustr), cpu);
   }
 };
 
@@ -481,8 +481,8 @@ public:
 
   bool execute_gpu()
   {
-    const Result &ids = get_input("ID");
-    const Result &source = get_input("Value");
+    const Result &ids = get_input("ID"_ustr);
+    const Result &source = get_input("Value"_ustr);
     const Domain domain = ids.is_single_value() ? compute_domain() : ids.domain();
     const int2 size = domain.data_size;
     if (size.x <= 0 || size.y <= 0) {
@@ -541,7 +541,7 @@ public:
     GPU_memory_barrier(GPU_BARRIER_SHADER_STORAGE);
 
     const uint32_t num_regions = gte_gpu_ccl_compact(
-        keys_ssbo, labels_ssbo, size, get_input("Diagonal").get_single_value_default<bool>());
+        keys_ssbo, labels_ssbo, size, get_input("Diagonal"_ustr).get_single_value_default<bool>());
     GPU_storagebuf_free(keys_ssbo);
 
     gpu::StorageBuf *stats_ssbo = nullptr;
@@ -613,8 +613,8 @@ void main()
     }
 
     auto write_gpu_out = [&](const StringRef name, const int mode) {
-      Result &output = get_result(name);
-      if (!output.should_compute()) {
+      Result &output = get_result(UString(name));
+      if (!this->is_result_needed(UString(name))) {
         return;
       }
       output.set_precision(ResultPrecision::Full);
@@ -695,8 +695,8 @@ void main()
     if (context().use_gpu() && this->execute_gpu()) {
       return;
     }
-    const Result &ids = get_input("ID");
-    const Result &source = get_input("Value");
+    const Result &ids = get_input("ID"_ustr);
+    const Result &source = get_input("Value"_ustr);
     const Domain domain =
         ids.is_single_value() ? compute_domain() : ids.domain();
     const int2 size = domain.data_size;
@@ -720,7 +720,7 @@ void main()
           ids_read->load_pixel<int, true>(pixel);
     });
     const PixelRegions found = gather_regions<int>(
-        size, keys, get_input("Diagonal").get_single_value_default<bool>(),
+        size, keys, get_input("Diagonal"_ustr).get_single_value_default<bool>(),
         [&](PixelRegion &region, const int2 &pixel) {
           const float value = values_read->load_pixel<float, true>(pixel);
           region.low = region.count == 1 ? value : math::min(region.low, value);
@@ -729,10 +729,10 @@ void main()
         });
 
     if (cpu_ids.is_allocated()) {
-      cpu_ids.release();
+      cpu_ids.reset();
     }
     if (cpu_values.is_allocated()) {
-      cpu_values.release();
+      cpu_values.reset();
     }
 
     write("Area", &PixelRegion::count, domain, found);
@@ -744,8 +744,8 @@ private:
   template <typename T>
   void write(const StringRef name, const T PixelRegion::*member,
              const Domain &domain, const PixelRegions &found) {
-    Result &output = get_result(name);
-    if (!output.should_compute()) {
+    Result &output = get_result(UString(name));
+    if (!this->is_result_needed(UString(name))) {
       return;
     }
     Result cpu =

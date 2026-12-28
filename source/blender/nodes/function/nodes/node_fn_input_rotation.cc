@@ -116,7 +116,10 @@ static int node_gpu_material(GPUMaterial *mat,
     return 1;
   }
   const NodeInputRotation &storage = *static_cast<const NodeInputRotation *>(node->storage);
-  return GPU_link(mat, "euler_to_rotation", GPU_uniform(storage.rotation_euler), &out[0].link);
+  return GPU_node_graph_link(GPU_material_node_graph(*mat),
+                             "euler_to_rotation",
+                             {GPU_uniform(float3(storage.rotation_euler))},
+                             {&out[0].link});
 }
 
 static void node_init(bNodeTree * /*tree*/, bNode *node)

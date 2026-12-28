@@ -45,7 +45,6 @@ static const EnumPropertyItem align_items[] = {
     {int(TextAlign::Left), "LEFT", 0, N_("Left"), N_("Align text lines to the left")},
     {int(TextAlign::Center), "CENTER", 0, N_("Center"), N_("Center text lines horizontally")},
     {int(TextAlign::Right), "RIGHT", 0, N_("Right"), N_("Align text lines to the right")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)
@@ -130,25 +129,25 @@ class FontOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &color_out = this->get_result("Color");
-    Result &alpha_out = this->get_result("Alpha");
-    if (!color_out.should_compute() && !alpha_out.should_compute()) {
+    Result &color_out = this->get_result("Color"_ustr);
+    Result &alpha_out = this->get_result("Alpha"_ustr);
+    if (!this->is_result_needed("Color"_ustr) && !this->is_result_needed("Alpha"_ustr)) {
       return;
     }
 
     const Domain domain = this->context().get_compositing_domain();
     const int2 res = math::max(domain.data_size, int2(1));
 
-    const std::string text = this->get_input("Text").get_single_value_default<std::string>();
+    const std::string text = this->get_input("Text"_ustr).get_single_value_default<std::string>();
     const float font_size = math::clamp(
-        this->get_input("Font Size").get_single_value_default<float>(), 4.0f, 1024.0f);
-    const float2 pos = this->get_input("Position").get_single_value_default<float2>();
+        this->get_input("Font Size"_ustr).get_single_value_default<float>(), 4.0f, 1024.0f);
+    const float2 pos = this->get_input("Position"_ustr).get_single_value_default<float2>();
     const TextAlign align = TextAlign(
-        this->get_input("Alignment").get_single_value_default<MenuValue>().value);
+        this->get_input("Alignment"_ustr).get_single_value_default<MenuValue>().value);
     const float line_spacing = math::clamp(
-        this->get_input("Line Spacing").get_single_value_default<float>(), 0.2f, 5.0f);
-    const Color fg = this->get_input("Color").get_single_value_default<Color>();
-    const Color bg = this->get_input("Background").get_single_value_default<Color>();
+        this->get_input("Line Spacing"_ustr).get_single_value_default<float>(), 0.2f, 5.0f);
+    const Color fg = this->get_input("Color"_ustr).get_single_value_default<Color>();
+    const Color bg = this->get_input("Background"_ustr).get_single_value_default<Color>();
 
     const int n_px = res.x * res.y;
     Array<float4> rgba_buf(n_px, float4(0.0f, 0.0f, 0.0f, 0.0f));
@@ -217,7 +216,7 @@ class FontOperation : public NodeOperation {
                            mask + bg_f.w * inv);
     }
 
-    if (color_out.should_compute()) {
+    if (this->is_result_needed("Color"_ustr)) {
       if (this->context().use_gpu()) {
         color_out.allocate_texture(domain, true, ResultStorageType::GPUImage);
         if (color_out.gpu_texture()) {
@@ -232,7 +231,7 @@ class FontOperation : public NodeOperation {
       }
     }
 
-    if (alpha_out.should_compute()) {
+    if (this->is_result_needed("Alpha"_ustr)) {
       if (this->context().use_gpu()) {
         alpha_out.allocate_texture(domain, true, ResultStorageType::GPUImage);
         if (alpha_out.gpu_texture()) {

@@ -5,6 +5,8 @@
 /** \file
  * \ingroup gpu
  */
+#include "gpu_capabilities_private.hh"
+
 #include "vk_shader.hh"
 #include "vk_shader_interface.hh"
 #include "vk_staging_buffer.hh"
@@ -50,6 +52,16 @@ void VKStorageBuffer::update(const void *data)
     VKStreamingBuffer &streaming_buffer = *context.get_or_create_streaming_buffer(
         buffer_, device.physical_device_properties_get().limits.minStorageBufferOffsetAlignment);
     offset_ = streaming_buffer.update(context, data, usage_size_in_bytes_);
+    data_uploaded_ = true;
+    return;
+  }
+
+  /* Unused buffers can be updated immediately. */
+  if (buffer_.is_mapped() && !data_uploaded_) {
+    buffer_.update_immediately(data);
+    buffer_.flush();
+    buffer_.tag_host_written();
+    data_uploaded_ = true;
     return;
   }
 
@@ -59,6 +71,7 @@ void VKStorageBuffer::update(const void *data)
   if (buffer.is_allocated()) {
     buffer.update_immediately(data);
     staging_buffer.copy_to_device(context);
+    data_uploaded_ = true;
   }
   else {
     CLOG_ERROR(
@@ -79,17 +92,23 @@ void VKStorageBuffer::ensure_allocated()
 
 void VKStorageBuffer::allocate()
 {
-  const VkBufferUsageFlags buffer_usage_flags = VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
-                                                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-                                                VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
-                                                VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  VkBufferUsageFlags buffer_usage_flags = VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+                                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                                          VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                                          VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  if (GCaps.ray_query_support) {
+    buffer_usage_flags |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+  }
+
   buffer_.create(size_in_bytes_,
                  buffer_usage_flags,
                  VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
-                 VmaAllocationCreateFlags(0),
+                 VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+                     VMA_ALLOCATION_CREATE_HOST_ACCESS_ALLOW_TRANSFER_INSTEAD_BIT,
                  0.8f,
                  false,
                  name_);
+  data_uploaded_ = false;
 }
 
 void VKStorageBuffer::bind(int slot)
@@ -116,6 +135,7 @@ void VKStorageBuffer::clear(uint32_t clear_value)
   }
   VKContext &context = *VKContext::get();
   buffer_.clear(context, clear_value);
+  data_uploaded_ = true;
 }
 
 void VKStorageBuffer::copy_sub(VertBuf *src, uint dst_offset, uint src_offset, uint copy_size)
@@ -139,13 +159,11 @@ void VKStorageBuffer::copy_sub(VertBuf *src, uint dst_offset, uint src_offset, u
   node.data.regions.append(
       VkBufferCopy{.srcOffset = src_offset, .dstOffset = dst_offset, .size = copy_size});
   node.finalize(render_graph, node.data);
+  data_uploaded_ = true;
 }
 
 void VKStorageBuffer::async_flush_to_host()
 {
-  if (async_read_buffer_ != nullptr) {
-    return;
-  }
   ensure_allocated();
 
   /* Allocating huge buffers can fail, in that case we skip copying data. */
@@ -155,16 +173,18 @@ void VKStorageBuffer::async_flush_to_host()
 
   VKContext &context = *VKContext::get();
 
-  async_read_buffer_ = MEM_new<VKStagingBuffer>(
-      __func__, buffer_, VKStagingBuffer::Direction::DeviceToHost);
-  if (!async_read_buffer_->host_buffer_get().is_mapped()) {
-    CLOG_ERROR(
-        &LOG,
-        "Unable to read data from storage buffer via a staging buffer as the staging buffer "
-        "could not be allocated.");
-    MEM_delete(async_read_buffer_);
-    async_read_buffer_ = nullptr;
-    return;
+  if (async_read_buffer_ == nullptr) {
+    async_read_buffer_ = MEM_new<VKStagingBuffer>(
+        __func__, buffer_, VKStagingBuffer::Direction::DeviceToHost);
+    if (!async_read_buffer_->host_buffer_get().is_mapped()) {
+      CLOG_ERROR(
+          &LOG,
+          "Unable to read data from storage buffer via a staging buffer as the staging buffer "
+          "could not be allocated.");
+      MEM_delete(async_read_buffer_);
+      async_read_buffer_ = nullptr;
+      return;
+    }
   }
 
   async_read_buffer_->copy_from_device(context);
@@ -173,7 +193,9 @@ void VKStorageBuffer::async_flush_to_host()
 
 void VKStorageBuffer::read(void *data)
 {
-  if (async_read_buffer_ == nullptr) {
+  if (async_read_buffer_ == nullptr ||
+      !async_read_buffer_->host_buffer_get().is_async_readback_pending())
+  {
     async_flush_to_host();
   }
 
@@ -184,8 +206,6 @@ void VKStorageBuffer::read(void *data)
 
   VKContext &context = *VKContext::get();
   async_read_buffer_->host_buffer_get().read_async(context, data);
-  MEM_delete(async_read_buffer_);
-  async_read_buffer_ = nullptr;
 }
 
 }  // namespace gpu

@@ -177,7 +177,7 @@ uint node_tree_session_uid(const bNode &node);
 
 /** Capture a compositor Result (GPU texture, CPU buffer, or single value) into a durable payload. */
 bool capture_result(compositor::Context &context,
-                    compositor::Result &input,
+                    const compositor::Result &input,
                     SimFieldPayload &payload);
 
 /** Load a durable payload into a freshly allocated Result in the current context. */
@@ -220,7 +220,7 @@ void store_feedback_field(compositor::Context &context,
                           int32_t output_node_id,
                           int frame,
                           const char *socket_id,
-                          compositor::Result &value);
+                          const compositor::Result &value);
 
 /** Clear within-cook input snapshots after Output finishes storing feedback. */
 void finish_output_frame(uint session_uid, int32_t output_node_id);
@@ -508,7 +508,7 @@ struct CPUResultView {
   ~CPUResultView()
   {
     if (downloaded.is_allocated()) {
-      downloaded.release();
+      downloaded.reset();
     }
   }
   const compositor::Result &get() const
@@ -530,25 +530,21 @@ struct AdjacencyMaps {
         seam_mask(context, compositor::ResultType::Float, compositor::ResultPrecision::Full),
         seam_angle(context, compositor::ResultType::Float, compositor::ResultPrecision::Full)
   {
-    adj_uv.set_reference_count(1);
-    mask.set_reference_count(1);
-    seam_mask.set_reference_count(1);
-    seam_angle.set_reference_count(1);
   }
 
   void release()
   {
     if (adj_uv.is_allocated()) {
-      adj_uv.release();
+      adj_uv.reset();
     }
     if (mask.is_allocated()) {
-      mask.release();
+      mask.reset();
     }
     if (seam_mask.is_allocated()) {
-      seam_mask.release();
+      seam_mask.reset();
     }
     if (seam_angle.is_allocated()) {
-      seam_angle.release();
+      seam_angle.reset();
     }
     valid = false;
   }

@@ -51,7 +51,6 @@ static const EnumPropertyItem boundary_items[] = {
      N_("Channel (Open X)"),
      N_("Wind-tunnel channel: open left/right inflow-outflow (Dirichlet p=0) and closed "
         "top/bottom walls (Neumann)")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)
@@ -115,7 +114,7 @@ class NonDivergentOperation : public NodeOperation {
     const char *candidates[] = {"Velocity", "Target Divergence", "Obstacle Mask"};
     for (const char *name : candidates) {
       if (this->has_input(name)) {
-        const Result &r = this->get_input(name);
+        const Result &r = this->get_input(UString(name));
         if (r.is_allocated() && !r.is_single_value()) {
           return r.domain();
         }
@@ -126,50 +125,49 @@ class NonDivergentOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &out_vel = this->get_result("Velocity");
-    Result &out_div = this->get_result("Divergence");
-    Result &out_p = this->get_result("Pressure");
-    if (!out_vel.should_compute() && !out_div.should_compute() && !out_p.should_compute()) {
+    Result &out_vel = this->get_result("Velocity"_ustr);
+    Result &out_div = this->get_result("Divergence"_ustr);
+    Result &out_p = this->get_result("Pressure"_ustr);
+    if (!this->is_result_needed("Velocity"_ustr) && !this->is_result_needed("Divergence"_ustr) && !this->is_result_needed("Pressure"_ustr)) {
       return;
     }
 
     const Domain domain = this->compute_domain();
     if (domain.data_size.x < 1 || domain.data_size.y < 1) {
-      if (out_vel.should_compute()) {
+      if (this->is_result_needed("Velocity"_ustr)) {
         out_vel.allocate_invalid();
       }
-      if (out_div.should_compute()) {
+      if (this->is_result_needed("Divergence"_ustr)) {
         out_div.allocate_invalid();
       }
-      if (out_p.should_compute()) {
+      if (this->is_result_needed("Pressure"_ustr)) {
         out_p.allocate_invalid();
       }
       return;
     }
 
-    const Result &in_vel = this->get_input("Velocity");
+    const Result &in_vel = this->get_input("Velocity"_ustr);
     const Result *in_target_div = this->has_input("Target Divergence") ?
-                                      &this->get_input("Target Divergence") :
+                                      &this->get_input("Target Divergence"_ustr) :
                                       nullptr;
     const bool has_target_div = in_target_div &&
                                 (!in_target_div->is_single_value() ||
                                  in_target_div->get_single_value_default<float>() != 0.0f);
-    const Result &in_obs = this->get_input("Obstacle Mask");
+    const Result &in_obs = this->get_input("Obstacle Mask"_ustr);
     const Result *in_ovel = this->has_input("Obstacle Velocity") ?
-                                &this->get_input("Obstacle Velocity") :
+                                &this->get_input("Obstacle Velocity"_ustr) :
                                 nullptr;
     const int vcycles = math::clamp(
-        this->get_input("Iterations").get_single_value_default<int>(), 1, 64);
+        this->get_input("Iterations"_ustr).get_single_value_default<int>(), 1, 64);
     const int boundary_mode =
         this->has_input("Boundary") ?
-            this->get_input("Boundary").get_single_value_default<MenuValue>().value :
+            this->get_input("Boundary"_ustr).get_single_value_default<MenuValue>().value :
             int(NonDivergentBoundary::Open);
 
     if (this->context().use_gpu()) {
       Result proj_vel = this->context().create_result(ResultType::Float2);
-      proj_vel.set_reference_count(1);
-      Result *div_ptr = out_div.should_compute() ? &out_div : nullptr;
-      Result *p_ptr = out_p.should_compute() ? &out_p : nullptr;
+      Result *div_ptr = this->is_result_needed("Divergence"_ustr) ? &out_div : nullptr;
+      Result *p_ptr = this->is_result_needed("Pressure"_ustr) ? &out_p : nullptr;
       if (sim_zone::project_velocity_multigrid_gpu(this->context(),
                                                    domain,
                                                    in_vel,
@@ -182,14 +180,14 @@ class NonDivergentOperation : public NodeOperation {
                                                    p_ptr,
                                                    div_ptr))
       {
-        if (out_vel.should_compute()) {
+        if (this->is_result_needed("Velocity"_ustr)) {
           out_vel.share_data(proj_vel);
         }
-        proj_vel.release();
+        proj_vel.reset();
         return;
       }
       if (proj_vel.is_allocated()) {
-        proj_vel.release();
+        proj_vel.reset();
       }
     }
 
@@ -201,19 +199,18 @@ class NonDivergentOperation : public NodeOperation {
                    const int boundary_mode,
                    const Result *in_target_div)
   {
-    const Result &in_vel = this->get_input("Velocity");
-    const Result &in_obs = this->get_input("Obstacle Mask");
+    const Result &in_vel = this->get_input("Velocity"_ustr);
+    const Result &in_obs = this->get_input("Obstacle Mask"_ustr);
     const Result *in_ovel = this->has_input("Obstacle Velocity") ?
-                                &this->get_input("Obstacle Velocity") :
+                                &this->get_input("Obstacle Velocity"_ustr) :
                                 nullptr;
 
     Result proj_vel = this->context().create_result(ResultType::Float2);
-    proj_vel.set_reference_count(1);
-    Result &out_vel = this->get_result("Velocity");
-    Result &out_div = this->get_result("Divergence");
-    Result &out_p = this->get_result("Pressure");
-    Result *div_ptr = out_div.should_compute() ? &out_div : nullptr;
-    Result *p_ptr = out_p.should_compute() ? &out_p : nullptr;
+    Result &out_vel = this->get_result("Velocity"_ustr);
+    Result &out_div = this->get_result("Divergence"_ustr);
+    Result &out_p = this->get_result("Pressure"_ustr);
+    Result *div_ptr = this->is_result_needed("Divergence"_ustr) ? &out_div : nullptr;
+    Result *p_ptr = this->is_result_needed("Pressure"_ustr) ? &out_p : nullptr;
 
     sim_zone::project_velocity_multigrid_cpu(this->context(),
                                              domain,
@@ -232,7 +229,7 @@ class NonDivergentOperation : public NodeOperation {
       {
         Result up = src.upload_to_gpu(false);
         dst.share_data(up);
-        up.release();
+        up.reset();
       }
       else {
         dst.share_data(src);
@@ -243,17 +240,17 @@ class NonDivergentOperation : public NodeOperation {
           this->context().use_gpu())
       {
         Result up = r->upload_to_gpu(false);
-        r->release();
+        r->reset();
         r->share_data(up);
-        up.release();
+        up.reset();
       }
     };
-    if (out_vel.should_compute()) {
+    if (this->is_result_needed("Velocity"_ustr)) {
       share_or_upload(out_vel, proj_vel);
     }
     upload_in_place(div_ptr);
     upload_in_place(p_ptr);
-    proj_vel.release();
+    proj_vel.reset();
   }
 };
 

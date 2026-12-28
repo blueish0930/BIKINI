@@ -18,7 +18,6 @@ static void declare_ManageDrivers(NodeDeclarationBuilder &b) {
        "Remove the driver on the specified RNA property and channel."},
       {2, "CLEAR_ALL", 0, "CLEAR_ALL",
        "Remove all drivers from each target object."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Operation", operation_items, "Choose the driver operation.");
   searchable_string(b, "Data Path"_ustr,
@@ -45,7 +44,6 @@ static void declare_ManageDrivers(NodeDeclarationBuilder &b) {
        "Measure the difference in orientation between the two targets."},
       {3, "LOC_DIFF", 0, "LOC_DIFF",
        "Measure the distance between the two targets."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Variable Type", variable_type_items,
        "Choose the source of the driver variable.");
@@ -70,7 +68,6 @@ static void declare_ManageDrivers(NodeDeclarationBuilder &b) {
       {6, "SCALE_X", 0, "SCALE_X", "Read the X scale component."},
       {7, "SCALE_Y", 0, "SCALE_Y", "Read the Y scale component."},
       {8, "SCALE_Z", 0, "SCALE_Z", "Read the Z scale component."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Transform Type", transform_type_items,
        "Transform component used by the variable.");
@@ -81,7 +78,6 @@ static void declare_ManageDrivers(NodeDeclarationBuilder &b) {
        "Read the transform channels before parenting and constraints."},
       {2, "LOCAL_SPACE", 0, "LOCAL_SPACE",
        "Read the evaluated transform in local coordinates."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Transform Space", transform_space_items,
        "Coordinate space for the transform variable.");
@@ -112,7 +108,6 @@ static void declare_CustomProperties(NodeDeclarationBuilder &b) {
        "Use the selected collection as the source or owner."},
       {3, "MATERIAL", 0, "MATERIAL", "Use a material datablock."},
       {4, "SCENE", 0, "SCENE", "Use the scene as the source or owner."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Target Type", target_type_items,
        "Choose the owner of the custom property.");
@@ -134,7 +129,6 @@ static void declare_CustomProperties(NodeDeclarationBuilder &b) {
       {0, "SET", 0, "SET", "Write the value to the named custom property."},
       {1, "REMOVE", 0, "REMOVE",
        "Delete the named custom property from its owner."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Operation", operation_items, "Write or remove the property.");
   searchable_string(b, "Property Name"_ustr, "Name of the custom property.");
@@ -145,7 +139,6 @@ static void declare_CustomProperties(NodeDeclarationBuilder &b) {
       {3, "STRING", 0, "STRING", "Use a text string."},
       {4, "VECTOR", 0, "VECTOR", "Use a three-component vector."},
       {5, "COLOR", 0, "COLOR", "Use a color with alpha."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Value Type", value_type_items, "Choose the type of the value.");
   b.add_input<decl::Float>("Float"_ustr)
@@ -185,7 +178,6 @@ static void declare_CustomProperties(NodeDeclarationBuilder &b) {
       {2, "PERCENTAGE", 0, "PERCENTAGE", "Show the number as a percentage."},
       {3, "ANGLE", 0, "ANGLE", "Display the value as an angle."},
       {4, "COLOR", 0, "COLOR", "Use a color with alpha."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Subtype", subtype_items, "Display subtype for the property.");
   add_exec_output(b).description("Continue after the action succeeds.");
@@ -218,7 +210,6 @@ static void declare_MeshDataLayers(NodeDeclarationBuilder &b) {
       {2, "ATTRIBUTE", 0, "ATTRIBUTE", "Use a generic named mesh attribute."},
       {3, "VERTEX_GROUP", 0, "VERTEX_GROUP",
        "Use a named set of per-vertex weights."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Layer Type", layer_type_items,
        "Choose which kind of layer to edit.");
@@ -235,7 +226,6 @@ static void declare_MeshDataLayers(NodeDeclarationBuilder &b) {
        "Use this UV map or color layer as the render default."},
       {5, "FILL", 0, "FILL",
        "Write the selected color or weight across the entire layer."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Operation", operation_items, "Choose the layer edit.");
   searchable_string(b, "Layer Name"_ustr, "Name of the layer or vertex group.");
@@ -249,7 +239,6 @@ static void declare_MeshDataLayers(NodeDeclarationBuilder &b) {
       {2, "FACE", 0, "FACE", "Store one attribute value on each mesh face."},
       {3, "CORNER", 0, "CORNER",
        "Store an independent value for each corner of a face."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Domain", domain_items, "Mesh domain for new attributes.");
   static const EnumPropertyItem data_type_items[] = {
@@ -263,7 +252,6 @@ static void declare_MeshDataLayers(NodeDeclarationBuilder &b) {
        "Store each color channel with floating-point precision."},
       {5, "BYTE_COLOR", 0, "BYTE_COLOR",
        "Store each color channel in one byte."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Data Type", data_type_items,
        "Storage type for new generic attributes.");

@@ -22,7 +22,6 @@ static const EnumPropertyItem control_field_items[] = {
     {2, "TEMPERATURE", 0, N_("Temperature"), N_("Weight disturbance by 3D Temperature")},
     {3, "DENSITY_EDGE", 0, N_("Density Edge"),
      N_("GPU curl detail concentrated on smoke boundaries and internal rolling folds")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)
@@ -75,7 +74,7 @@ class PyroDisturbanceOperation : public NodeOperation {
  public:
   PyroDisturbanceOperation(Context &context, const bNode &node) : NodeOperation(context, node)
   {
-    InputDescriptor &desc = this->get_input_descriptor("Volume");
+    InputDescriptor &desc = this->get_input_descriptor("Volume"_ustr);
     desc.skip_type_conversion = true;
     desc.expects_single_value = true;
     desc.realization_mode = InputRealizationMode::None;
@@ -83,25 +82,25 @@ class PyroDisturbanceOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &out_res = this->get_result("Volume");
-    if (!out_res.should_compute()) {
+    Result &out_res = this->get_result("Volume"_ustr);
+    if (!this->is_result_needed("Volume"_ustr)) {
       return;
     }
 
-    pyro3d::PyroVolumeDataPtr in_vol = pyro3d::extract_volume(this->get_input("Volume"));
+    pyro3d::PyroVolumeDataPtr in_vol = pyro3d::extract_volume(this->get_input("Volume"_ustr));
     if (!in_vol) {
       in_vol = pyro3d::create_volume(int3(96, 96, 96));
     }
 
     const float strength = math::max(
-        this->get_input("Strength").get_single_value_default<float>(), 0.0f);
-    const float scale = math::max(this->get_input("Scale").get_single_value_default<float>(),
+        this->get_input("Strength"_ustr).get_single_value_default<float>(), 0.0f);
+    const float scale = math::max(this->get_input("Scale"_ustr).get_single_value_default<float>(),
                                   0.1f);
-    const bool rotate_only = this->get_input("Rotate Only").get_single_value_default<bool>();
-    const float seed = this->get_input("Seed").get_single_value_default<float>() +
+    const bool rotate_only = this->get_input("Rotate Only"_ustr).get_single_value_default<bool>();
+    const float seed = this->get_input("Seed"_ustr).get_single_value_default<float>() +
                        float(this->context().get_frame_number()) * 0.075f;
-    const int ctrl = this->get_input("Control Field").get_single_value_default<MenuValue>().value;
-    const float dt = math::max(this->get_input("Time Step").get_single_value_default<float>(),
+    const int ctrl = this->get_input("Control Field"_ustr).get_single_value_default<MenuValue>().value;
+    const float dt = math::max(this->get_input("Time Step"_ustr).get_single_value_default<float>(),
                                0.0f);
 
     pyro3d::PyroVolumeDataPtr out_vol = pyro3d::disturbance_3d(

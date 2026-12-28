@@ -33,6 +33,7 @@
 #include "BKE_geometry_set.hh"
 #include "BKE_instances.hh"
 #include "BKE_mesh.hh"
+#include "BKE_mesh_edges.hh"
 #include "BKE_node_runtime.hh"
 #include "BKE_node_socket_value.hh"
 #include "BKE_pointcloud.hh"
@@ -246,7 +247,7 @@ inline void bundle_set_type(Bundle &bundle, const StringRefNull type_name)
   const bke::bNodeSocketType *type = bke::node_socket_type_find_static(SOCK_STRING);
   BLI_assert(type);
   bundle.add_override(
-      Bundle::type_item_name,
+      Bundle::type_item_name(),
       BundleItemSocketValue{type, bke::SocketValueVariant::from(std::string(type_name))});
 }
 

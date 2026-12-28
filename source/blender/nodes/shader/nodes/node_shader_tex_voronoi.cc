@@ -79,12 +79,10 @@ static void sh_node_tex_voronoi_declare(NodeDeclarationBuilder &b)
   b.add_default_layout();
 
   const int dimensions = b.node_or_null() ? node_storage(*b.node_or_null()).dimensions : 3;
-  const eNodeTree_Type tree_type = b.tree_or_null() ? eNodeTree_Type(b.tree_or_null()->type) :
-                                                      NTREE_UNDEFINED;
   const NodeDefaultInputType default_input_type =
-      tree_type == NTREE_IMAGE ? NODE_DEFAULT_INPUT_NORMALIZED_IMAGE_COORDINATES :
-      tree_type == NTREE_COMPOSIT ? NODE_DEFAULT_INPUT_UNIFORM_IMAGE_COORDINATES :
-                                    NODE_DEFAULT_INPUT_POSITION_FIELD;
+      (b.tree_or_null() && b.tree_or_null()->type == NTREE_IMAGE) ?
+          NODE_DEFAULT_INPUT_NORMALIZED_IMAGE_COORDINATES :
+          node_shader_texture_default_input(b);
   b.add_input<decl::Vector>("Vector"_ustr)
       .default_input_type(default_input_type)
       .available(dimensions != 1);
@@ -293,13 +291,16 @@ static int node_shader_gpu_tex_voronoi(GPUMaterial *mat,
   node_shader_gpu_tex_mapping(mat, node, in, out);
 
   NodeTexVoronoi *tex = static_cast<NodeTexVoronoi *>(node->storage);
-  float metric = tex->distance;
-  float normalize = tex->normalize;
-
   const char *name = gpu_shader_get_name(tex->feature, tex->dimensions);
+  GPUNodeGraph &graph = GPU_material_node_graph(*mat);
 
-  return GPU_stack_link(
-      mat, node, name, in, out, GPU_constant(&metric), GPU_constant(&normalize));
+  return GPU_node_graph_stack_link(
+      graph,
+      node,
+      name,
+      in,
+      out,
+      {GPU_constant(float(tex->distance)), GPU_constant(float(tex->normalize))});
 }
 
 static mf::MultiFunction::ExecutionHints voronoi_execution_hints{50, false};

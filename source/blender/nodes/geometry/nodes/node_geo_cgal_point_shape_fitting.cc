@@ -86,7 +86,6 @@ static void node_declare(NodeDeclarationBuilder &b)
       {int(Shape::Cylinder), "CYLINDER", 0, N_("Cylinder"), N_("Least-squares cylinders")},
       {int(Shape::Circle), "CIRCLE", 0, N_("Circle"), N_("Circles in the PCA plane")},
       {int(Shape::Line), "LINE", 0, N_("Line"), N_("3D PCA lines")},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
   b.add_input<decl::Menu>("Shape"_ustr)

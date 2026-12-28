@@ -109,7 +109,7 @@ inline void bundle_set_type(Bundle &bundle, const StringRefNull type_name)
   const bke::bNodeSocketType *type = bke::node_socket_type_find_static(SOCK_STRING);
   BLI_assert(type);
   bundle.add_override(
-      Bundle::type_item_name,
+      Bundle::type_item_name(),
       BundleItemSocketValue{type, bke::SocketValueVariant::from(std::string(type_name))});
 }
 

@@ -82,10 +82,6 @@ MINLINE double sqrt3d(double d);
 
 MINLINE float sqrtf_signed(float f);
 
-/* Compute linear interpolation (lerp) between origin and target. */
-MINLINE float interpf(float target, float origin, float t);
-MINLINE double interpd(double target, double origin, double t);
-
 MINLINE float ratiof(float min, float max, float pos);
 MINLINE double ratiod(double min, double max, double pos);
 
@@ -104,7 +100,6 @@ MINLINE float cube_f(float a);
 MINLINE float min_ff(float a, float b);
 MINLINE float max_ff(float a, float b);
 
-MINLINE double min_dd(double a, double b);
 MINLINE double max_dd(double a, double b);
 
 MINLINE int min_ii(int a, int b);

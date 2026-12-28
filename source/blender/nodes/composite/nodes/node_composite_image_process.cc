@@ -59,7 +59,7 @@ class ImageProcessGroupOperation : public NodeOperation {
       if (!is_socket_available(input)) {
         continue;
       }
-      InputDescriptor &descriptor = this->get_input_descriptor(input->identifier);
+      InputDescriptor &descriptor = this->get_input_descriptor(input->identifier_ustr());
       descriptor.expects_single_value = false;
       descriptor.realization_mode = InputRealizationMode::None;
     }
@@ -145,13 +145,12 @@ class ImageProcessGroupOperation : public NodeOperation {
       if (!nested.has_result(output_socket->identifier)) {
         continue;
       }
-      Result &nested_out = nested.get_result(output_socket->identifier);
+      const UString id = UString(output_socket->identifier);
       if (!this->has_result(output_socket->identifier)) {
-        nested_out.set_reference_count(0);
+        nested.set_is_result_needed(id, false);
         continue;
       }
-      Result &node_out = this->get_result(output_socket->identifier);
-      nested_out.set_reference_count(node_out.should_compute() ? 1 : 0);
+      nested.set_is_result_needed(id, this->is_result_needed(id));
     }
   }
 
@@ -168,7 +167,7 @@ class ImageProcessGroupOperation : public NodeOperation {
       const ResultType iface_type = get_node_interface_socket_result_type(*input_socket);
 
       if (this->has_input(input_socket->identifier)) {
-        const Result &input_result = this->get_input(input_socket->identifier);
+        const Result &input_result = this->get_input(UString(input_socket->identifier));
         /* Prefer the actual parent result type so share_data is always valid. */
         if ((input_result.is_allocated() || input_result.is_single_value()) &&
             input_result.type() == iface_type)
@@ -176,7 +175,7 @@ class ImageProcessGroupOperation : public NodeOperation {
           std::unique_ptr<Result> temporary = std::make_unique<Result>(
               this->context().create_result(input_result.type(), input_result.precision()));
           temporary->share_data(input_result);
-          nested.map_input_to_result(input_socket->identifier, temporary.get());
+          nested.map_input_to_result(UString(input_socket->identifier), temporary.get());
           temporary_inputs.append(std::move(temporary));
           continue;
         }
@@ -186,7 +185,7 @@ class ImageProcessGroupOperation : public NodeOperation {
       std::unique_ptr<Result> temporary = std::make_unique<Result>(
           this->context().create_result(iface_type));
       temporary->allocate_single_value();
-      nested.map_input_to_result(input_socket->identifier, temporary.get());
+      nested.map_input_to_result(UString(input_socket->identifier), temporary.get());
       temporary_inputs.append(std::move(temporary));
     }
     return temporary_inputs;
@@ -200,17 +199,17 @@ class ImageProcessGroupOperation : public NodeOperation {
       if (!nested.has_result(output_socket->identifier)) {
         continue;
       }
-      Result &nested_out = nested.get_result(output_socket->identifier);
+      Result &nested_out = nested.get_result(UString(output_socket->identifier));
       if (!this->has_result(output_socket->identifier)) {
         if (nested_out.is_allocated() || nested_out.is_single_value()) {
-          nested_out.release();
+          nested_out.reset();
         }
         continue;
       }
-      Result &node_out = this->get_result(output_socket->identifier);
-      if (!node_out.should_compute()) {
+      Result &node_out = this->get_result(UString(output_socket->identifier));
+      if (!this->is_result_needed(UString(output_socket->identifier))) {
         if (nested_out.is_allocated() || nested_out.is_single_value()) {
-          nested_out.release();
+          nested_out.reset();
         }
         continue;
       }
@@ -223,18 +222,18 @@ class ImageProcessGroupOperation : public NodeOperation {
             nested_out.is_allocated() && !nested_out.is_stored_on_gpu())
         {
           Result gpu = nested_out.upload_to_gpu(true);
-          nested_out.release();
+          nested_out.reset();
           node_out.share_data(gpu);
-          gpu.release();
+          gpu.reset();
         }
         else {
           node_out.share_data(nested_out);
-          nested_out.release();
+          nested_out.reset();
         }
         wrote_any = true;
       }
       else if (nested_out.is_allocated() || nested_out.is_single_value()) {
-        nested_out.release();
+        nested_out.reset();
       }
     }
     if (!wrote_any) {

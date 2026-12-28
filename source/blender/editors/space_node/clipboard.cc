@@ -53,6 +53,7 @@
 #include "WM_types.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 
 #include "DEG_depsgraph_build.hh"
@@ -1456,19 +1457,14 @@ void NODE_OT_clipboard_paste(wmOperatorType *ot)
 
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  PropertyRNA *prop = RNA_def_float_array(
-      ot->srna,
-      "offset",
-      2,
-      nullptr,
-      -FLT_MAX,
-      FLT_MAX,
-      "Location",
-      "The 2D view location for the center of the new nodes, or unchanged if not set",
-      -FLT_MAX,
-      FLT_MAX);
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
-  RNA_def_property_flag(prop, PROP_HIDDEN);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_float_array("offset", 2)
+      .label("Location")
+      .description("The 2D view location for the center of the new nodes, or unchanged if not set")
+      .range(-FLT_MAX, FLT_MAX)
+      .step(1)
+      .skip_save()
+      .hidden();
 }
 
 /** \} */

@@ -27,6 +27,7 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_input<decl::Color>("Color"_ustr)
       .default_value({1.0f, 1.0f, 1.0f, 1.0f})
       .hide_value()
+      .default_input_type(NODE_DEFAULT_INPUT_AUTO)
       .description("Color input on which correction will be applied");
   b.add_output<decl::Color>("Color"_ustr).align_with_previous();
 
@@ -47,7 +48,7 @@ static int node_shader_gpu_gamma(GPUMaterial *mat,
                                  GPUNodeStack *in,
                                  GPUNodeStack *out)
 {
-  return GPU_stack_link(mat, node, "node_gamma", in, out);
+  return GPU_node_graph_stack_link(GPU_material_node_graph(*mat), node, "node_gamma", in, out);
 }
 
 using namespace blender::math;
@@ -92,6 +93,8 @@ void register_node_type_sh_gamma()
   ntype.gpu_fn = file_ns::node_shader_gpu_gamma;
   ntype.build_multi_function = file_ns::node_build_multi_function;
   ntype.materialx_fn = file_ns::node_shader_materialx;
+  ntype.deduplicate_equal = bke::node_equal_common;
+  ntype.deduplicate_hash = bke::node_hash_common;
 
   bke::node_register_type(ntype);
 }

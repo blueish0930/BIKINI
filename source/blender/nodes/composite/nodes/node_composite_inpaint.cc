@@ -42,9 +42,9 @@ class InpaintOperation : public NodeOperation {
 
   void execute() override
   {
-    const Result &input = this->get_input("Image");
+    const Result &input = this->get_input("Image"_ustr);
     if (input.is_single_value() || this->get_max_distance() == 0) {
-      Result &output = this->get_result("Image");
+      Result &output = this->get_result("Image"_ustr);
       output.share_data(input);
       return;
     }
@@ -54,24 +54,22 @@ class InpaintOperation : public NodeOperation {
     /* Compute a jump flooding table to get the closest boundary pixel to each pixel. */
     Result flooded_boundary = context().create_result(ResultType::Int2, ResultPrecision::Half);
     jump_flooding(context(), inpainting_boundary, flooded_boundary);
-    inpainting_boundary.release();
+    inpainting_boundary.reset();
 
     Result filled_region = context().create_result(ResultType::Color);
     Result distance_to_boundary = context().create_result(ResultType::Float);
     Result smoothing_radius = context().create_result(ResultType::Float);
     fill_inpainting_region(
         flooded_boundary, filled_region, distance_to_boundary, smoothing_radius);
-    flooded_boundary.release();
+    flooded_boundary.reset();
 
     Result smoothed_region = context().create_result(ResultType::Color);
     symmetric_separable_blur_variable_size(
         context(), filled_region, smoothing_radius, smoothed_region, get_max_distance());
-    filled_region.release();
-    smoothing_radius.release();
+    filled_region.reset();
+    smoothing_radius.reset();
 
     compute_inpainting_region(smoothed_region, distance_to_boundary);
-    distance_to_boundary.release();
-    smoothed_region.release();
   }
 
   /* Compute an image that marks the boundary pixels of the inpainting region as seed pixels for
@@ -92,7 +90,7 @@ class InpaintOperation : public NodeOperation {
                                                ResultPrecision::Half);
     GPU_shader_bind(shader);
 
-    const Result &input = get_input("Image");
+    const Result &input = get_input("Image"_ustr);
     input.bind_as_texture(shader, "input_tx");
 
     Result inpainting_boundary = context().create_result(ResultType::Int2, ResultPrecision::Half);
@@ -111,7 +109,7 @@ class InpaintOperation : public NodeOperation {
 
   Result compute_inpainting_boundary_cpu()
   {
-    const Result &input = this->get_input("Image");
+    const Result &input = this->get_input("Image"_ustr);
 
     Result boundary = this->context().create_result(ResultType::Int2, ResultPrecision::Half);
     const Domain domain = this->compute_domain();
@@ -183,7 +181,7 @@ class InpaintOperation : public NodeOperation {
 
     GPU_shader_uniform_1i(shader, "max_distance", get_max_distance());
 
-    const Result &input = get_input("Image");
+    const Result &input = get_input("Image"_ustr);
     input.bind_as_texture(shader, "input_tx");
 
     flooded_boundary.bind_as_texture(shader, "flooded_boundary_tx");
@@ -215,7 +213,7 @@ class InpaintOperation : public NodeOperation {
   {
     const int max_distance = this->get_max_distance();
 
-    const Result &input = this->get_input("Image");
+    const Result &input = this->get_input("Image"_ustr);
 
     const Domain domain = this->compute_domain();
     filled_region.allocate_texture(domain);
@@ -283,14 +281,14 @@ class InpaintOperation : public NodeOperation {
 
     GPU_shader_uniform_1i(shader, "max_distance", get_max_distance());
 
-    const Result &input = get_input("Image");
+    const Result &input = get_input("Image"_ustr);
     input.bind_as_texture(shader, "input_tx");
 
     inpainted_region.bind_as_texture(shader, "inpainted_region_tx");
     distance_to_boundary.bind_as_texture(shader, "distance_to_boundary_tx");
 
     const Domain domain = compute_domain();
-    Result &output = get_result("Image");
+    Result &output = get_result("Image"_ustr);
     output.allocate_texture(domain);
     output.bind_as_image(shader, "output_img");
 
@@ -308,10 +306,10 @@ class InpaintOperation : public NodeOperation {
   {
     const int max_distance = this->get_max_distance();
 
-    const Result &input = this->get_input("Image");
+    const Result &input = this->get_input("Image"_ustr);
 
     const Domain domain = this->compute_domain();
-    Result &output = this->get_result("Image");
+    Result &output = this->get_result("Image"_ustr);
     output.allocate_texture(domain);
 
     parallel_for(domain.data_size, [&](const int2 texel) {
@@ -344,8 +342,8 @@ class InpaintOperation : public NodeOperation {
 
   int get_max_distance()
   {
-    const float pixel_size = math::average(this->get_input("Image").domain().pixel_size);
-    const int size = this->get_input("Size").get_single_value_default<int>();
+    const float pixel_size = math::average(this->get_input("Image"_ustr).domain().pixel_size);
+    const int size = this->get_input("Size"_ustr).get_single_value_default<int>();
     return math::max(0, int(size * pixel_size));
   }
 };

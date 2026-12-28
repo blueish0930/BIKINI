@@ -72,11 +72,14 @@ void node_shader_gpu_bump_tex_coord(GPUMaterial *mat, bNode *node, GPUNodeLink *
 /** Unconnected Vector: Generated / ORCO (same as Noise / Wave / etc.). */
 void node_shader_gpu_default_tex_coord(GPUMaterial *mat, bNode *node, GPUNodeLink **link);
 /**
- * Unconnected Vector: Object space position (Texture Coordinate → Object).
- * Used by SDF Shape / Fractal Primitive — origin-centered, independent of mesh bounds.
+ * Unconnected Vector: Object space position (Texture Coordinate -> Object).
+ * Used by SDF Shape / Fractal Primitive -- origin-centered, independent of mesh bounds.
  * Do NOT use #node_shader_gpu_default_tex_coord (that injects Generated/ORCO).
  */
 void node_shader_gpu_object_tex_coord(GPUMaterial *mat, bNode *node, GPUNodeLink **link);
+NodeDefaultInputType node_shader_texture_default_input(
+    const nodes::NodeDeclarationBuilder &b,
+    NodeDefaultInputType shader_type = NODE_DEFAULT_INPUT_GENERATED);
 void node_shader_gpu_tex_mapping(GPUMaterial *mat,
                                  bNode *node,
                                  GPUNodeStack *in,
@@ -101,9 +104,8 @@ void get_XYZ_to_RGB_for_gpu(XYZ_to_RGB *data);
  * These sockets are never available and must be ignored to avoid invalid link operations. */
 void search_link_ops_for_shader_bsdf_node(nodes::GatherLinkSearchOpParams &params);
 
-/* Link search callback that ignores the "LightIndex", "ShaderZoneIO", and "Weight" socket in
- * shader nodes. These sockets are never available and must be ignored to avoid invalid link
- * operations. */
+/* Link search callback that ignores internal sockets in material lighting shader nodes.
+ * These sockets are never available and must be ignored to avoid invalid link operations. */
 void search_link_ops_for_shader_material_lighting_node(nodes::GatherLinkSearchOpParams &params);
 
 }  // namespace blender

@@ -26,6 +26,7 @@ namespace blender::seq {
 void set_input_result_from_rna(PointerRNA &inputs_ptr,
                                const bNodeTreeInterfaceSocket &socket,
                                eNodeSocketDatatype socket_type,
+                               const ComputeContext &compute_context,
                                compositor::Result &result);
 
 class CompositorContext : public compositor::Context {
@@ -95,8 +96,8 @@ class CompositorContext : public compositor::Context {
   void write_outputs(const bNodeTree &node_group,
                      compositor::NodeGroupOperation &node_group_operation,
                      ImBuf &output_image);
-  void set_output_refcount(const bNodeTree &node_group,
-                           compositor::NodeGroupOperation &node_group_operation);
+  void set_needed_outputs(const bNodeTree &node_group,
+                          compositor::NodeGroupOperation &node_group_operation);
 };
 
 }  // namespace blender::seq

@@ -79,7 +79,6 @@ static const EnumPropertyItem kernel_type_items[] = {
      0,
      N_("Wendland C2"),
      N_("Compact C2 Wendland kernel with support radius = size")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 /** Radial basis φ(r). At r = 0 these kernels evaluate to 1 (except after regularization). */

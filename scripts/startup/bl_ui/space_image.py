@@ -211,13 +211,10 @@ class IMAGE_MT_image(Menu):
 
         layout.operator("image.read_viewlayers")
 
-        if ima:
+        if ima and not show_render:
             layout.separator()
-
-            if not show_render:
-                layout.operator("image.replace", text="Replace...")
-                layout.operator("image.reload", text="Reload", icon='FILE_REFRESH')
-
+            layout.operator("image.replace", text="Replace...")
+            layout.operator("image.reload", text="Reload", icon='FILE_REFRESH')
             layout.operator("image.external_edit", text="Edit Externally")
 
         layout.separator()
@@ -239,16 +236,17 @@ class IMAGE_MT_image(Menu):
         if ima:
             layout.operator("image.save", text="Save", icon='FILE_TICK')
             layout.operator("image.save_as", text="Save As...")
-            layout.operator("image.save_as", text="Save a Copy...").copy = True
+            # Render results are always saved as a copy.
+            if not show_render:
+                layout.operator("image.save_as", text="Save a Copy...").copy = True
 
         if ima and ima.source == 'SEQUENCE':
             layout.operator("image.save_sequence")
 
         layout.operator("image.save_all_modified", text="Save All Images")
 
-        if ima:
+        if ima and not show_render:
             layout.separator()
-
             layout.menu("IMAGE_MT_image_invert")
             layout.operator("image.resize", text="Resize...")
             layout.menu("IMAGE_MT_image_transform")
@@ -904,28 +902,40 @@ class IMAGE_HT_header(Header):
 
         IMAGE_HT_header.draw_xform_template(layout, context)
 
-        layout.template_ID(sima, "image", new="image.new", open="image.open")
+        if not sima.is_render_viewer:
+            layout.template_ID(sima, "image", new="image.new", open="image.open")
+            if not show_render:
+                layout.prop(sima, "use_image_pin", text="", emboss=False)
 
-        if show_maskedit:
-            layout.template_ID(sima, "mask", new="mask.new")
-            layout.prop(sima, "pivot_point", icon_only=True)
+        if show_maskedit and not sima.is_render_viewer:
+            IMAGE_HT_header.draw_mask(layout, sima, tool_settings)
 
-            row = layout.row(align=True)
-            row.prop(tool_settings, "use_proportional_edit_mask", text="", icon_only=True)
-            sub = row.row(align=True)
-            sub.active = tool_settings.use_proportional_edit_mask
-            sub.prop_with_popover(
-                tool_settings,
-                "proportional_edit_falloff",
-                text="",
-                icon_only=True,
-                panel="IMAGE_PT_proportional_edit",
-            )
+        # In the Render Viewer, the image layers are centered instead.
+        if not sima.is_render_viewer:
+            layout.separator_spacer()
 
-        if not show_render:
-            layout.prop(sima, "use_image_pin", text="", emboss=False)
+        if show_uvedit:
+            mesh = context.edit_object.data
+            layout.prop_search(mesh.uv_layers, "active", mesh, "uv_layers", text="", icon='GROUP_UVS')
 
-        layout.separator_spacer()
+        if sima.is_render_viewer:
+            IMAGE_HT_header.draw_render_viewer_select(layout, sima, ima, iuser)
+            if show_maskedit:
+                layout.separator(factor=2.0)
+                IMAGE_HT_header.draw_mask(layout, sima, tool_settings)
+            layout.separator_spacer()
+        elif ima:
+            # layers.
+            layout.template_image_layers(ima, iuser)
+
+        if ima:
+            # Outside of the layers, as those hide views when showing stereo.
+            if ima.is_stereo_3d:
+                layout.prop(sima, "show_stereo_3d", text="")
+
+            # draw options.
+            row = layout.row()
+            row.prop(sima, "display_channels", icon_only=True)
 
         if show_uvedit:
             ob = context.edit_object
@@ -951,28 +961,54 @@ class IMAGE_HT_header(Header):
         sub.active = overlay.show_overlays
         sub.popover(panel="IMAGE_PT_overlay", text="")
 
-        if show_uvedit:
-            mesh = context.edit_object.data
-            layout.prop_search(mesh.uv_layers, "active", mesh, "uv_layers", text="", icon='GROUP_UVS')
+    @staticmethod
+    def draw_mask(layout, sima, tool_settings):
+        layout.template_ID(sima, "mask", new="mask.new")
+        layout.prop(sima, "pivot_point", icon_only=True)
+
+        row = layout.row(align=True)
+        row.prop(tool_settings, "use_proportional_edit_mask", text="", icon_only=True)
+        sub = row.row(align=True)
+        sub.active = tool_settings.use_proportional_edit_mask
+        sub.prop_with_popover(
+            tool_settings,
+            "proportional_edit_falloff",
+            text="",
+            icon_only=True,
+            panel="IMAGE_PT_proportional_edit",
+        )
+
+    @staticmethod
+    def draw_render_viewer_select(layout, sima, ima, iuser):
+        render_scene = sima.render_scene
+        stage = sima.render_stage
+        slot = ima.render_slots.active if ima else None
+
+        # Fixed width to keep centered buttons from moving.
+        row = layout.row(align=True)
+        if sima.has_render_stages:
+            sub = row.row(align=True)
+            sub.ui_units_x = 5.5
+            sub.prop(sima, "render_stage", text="")
+
+        # Snapshot and animation slots show their render result, not viewers.
+        if stage == 'COMPOSITOR' and not (sima.show_render_snapshot or (slot and slot.is_animation)):
+            sub = row.row(align=True)
+            sub.ui_units_x = 6.5
+            sub.prop(sima, "render_display_compositor", text="")
 
         if ima:
-            seq_scene = context.sequencer_scene
-            scene = context.scene
+            row.template_image_layers(ima, iuser)
 
-            if show_render and seq_scene and (seq_scene != scene):
-                row = layout.row()
-                row.prop(sima, "show_sequencer_scene", text="")
-
-            if ima.is_stereo_3d:
-                row = layout.row()
-                row.prop(sima, "show_stereo_3d", text="")
-
-            # layers.
-            layout.template_image_layers(ima, iuser)
-
-            # draw options.
-            row = layout.row()
-            row.prop(sima, "display_channels", icon_only=True)
+        if render_scene:
+            # Status of the displayed render, with render slots.
+            # As wide as the pass menu, including the gap before it.
+            sub = row.row()
+            sub.ui_units_x = 6.5
+            sub.alignment = 'RIGHT'
+            sub = sub.row()
+            sub.ui_units_x = 6
+            sub.template_render_status()
 
 
 class IMAGE_MT_editor_menus(Menu):
@@ -1176,43 +1212,19 @@ class IMAGE_PT_view_display(Panel):
 
 
 class IMAGE_UL_render_slots(UIList):
-    def draw_item(self, _context, layout, _data, item, _icon, _active_data, _active_propname, _index):
+    def draw_item(self, _context, layout, _data, item, _icon, _active_data, _active_propname, index):
         slot = item
-        layout.prop(slot, "name", text="", emboss=False)
+        # Gray out empty slots, like the animation slot when render output is not saved.
+        layout.active = slot.has_result
+        if slot.is_snapshot:
+            layout.prop(slot, "name", text="", emboss=False, icon='RENDER_SNAPSHOT')
+        else:
+            icon = 'RENDER_ANIMATION' if slot.is_animation else 'RENDER_STILL'
+            layout.label(text=slot.name, icon=icon)
 
-
-class IMAGE_PT_render_slots(Panel):
-    bl_space_type = 'IMAGE_EDITOR'
-    bl_region_type = 'UI'
-    bl_category = "Image"
-    bl_label = "Render Slots"
-
-    @classmethod
-    def poll(cls, context):
-        sima = context.space_data
-        return (sima and sima.image and sima.show_render)
-
-    def draw(self, context):
-        layout = self.layout
-
-        sima = context.space_data
-        ima = sima.image
-
-        row = layout.row()
-
-        col = row.column()
-        col.template_list(
-            "IMAGE_UL_render_slots", "render_slots", ima,
-            "render_slots", ima.render_slots, "active_index", rows=3,
-        )
-
-        col = row.column(align=True)
-        col.operator("image.add_render_slot", icon='ADD', text="")
-        col.operator("image.remove_render_slot", icon='REMOVE', text="")
-
-        col.separator()
-
-        col.operator("image.clear_render_slot", icon='X', text="")
+        # Last Render is always first, and can't be removed like the animation slot.
+        if index != 0 and not slot.is_animation:
+            layout.operator("image.remove_render_slot", text="", icon='X', emboss=False).index = index
 
 
 class IMAGE_UL_udim_tiles(UIList):
@@ -1712,6 +1724,40 @@ class IMAGE_PT_gizmo_display(Panel):
             colsub.prop(view, "show_gizmo_active_node")
 
 
+class IMAGE_PT_render_status(Panel):
+    bl_space_type = 'IMAGE_EDITOR'
+    bl_region_type = 'HEADER'
+    bl_label = "Render Status"
+    bl_ui_units_x = 13
+
+    def draw(self, context):
+        layout = self.layout
+
+        sima = context.space_data
+        scene = sima.render_scene or context.scene
+        ima = scene.render_image
+        if not ima:
+            return
+
+        # Show all slots without scrolling.
+        slots = ima.render_slots
+        layout.template_list(
+            "IMAGE_UL_render_slots", "render_slots", ima,
+            "render_slots", slots, "active_index", rows=len(slots), maxrows=len(slots),
+        )
+
+        col = layout.column()
+        col.use_property_split = True
+        col.use_property_decorate = False
+
+        col.prop(scene, "render_keep_previous", text="Keep Previous")
+
+        # Aligned with the property value above.
+        split = col.split(factor=0.4)
+        split.label()
+        split.operator("image.snapshot_render_slot")
+
+
 class IMAGE_PT_overlay(Panel):
     bl_space_type = 'IMAGE_EDITOR'
     bl_region_type = 'HEADER'
@@ -1970,7 +2016,6 @@ classes = (
     IMAGE_PT_proportional_edit,
     IMAGE_PT_image_properties,
     IMAGE_UL_render_slots,
-    IMAGE_PT_render_slots,
     IMAGE_UL_udim_tiles,
     IMAGE_PT_udim_tiles,
     IMAGE_UL_paint_layers,
@@ -2000,6 +2045,7 @@ classes = (
     IMAGE_PT_uv_cursor,
     IMAGE_PT_annotation,
     IMAGE_PT_gizmo_display,
+    IMAGE_PT_render_status,
     IMAGE_PT_overlay,
     IMAGE_PT_overlay_guides,
     IMAGE_PT_overlay_uv_stretch,

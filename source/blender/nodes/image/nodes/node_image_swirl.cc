@@ -82,7 +82,7 @@ class SwirlOperation : public NodeOperation {
 
   Domain compute_domain() override
   {
-    const Result &src = this->get_input("Image");
+    const Result &src = this->get_input("Image"_ustr);
     if (!src.is_single_value() && src.is_allocated()) {
       return src.domain();
     }
@@ -91,11 +91,11 @@ class SwirlOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &output = this->get_result("Image");
-    if (!output.should_compute()) {
+    Result &output = this->get_result("Image"_ustr);
+    if (!this->is_result_needed("Image"_ustr)) {
       return;
     }
-    const Result &src = this->get_input("Image");
+    const Result &src = this->get_input("Image"_ustr);
     if (src.is_single_value()) {
       output.share_data(src);
       return;
@@ -114,14 +114,14 @@ class SwirlOperation : public NodeOperation {
     GPU_shader_bind(shader);
 
     const Domain domain = this->compute_domain();
-    const float3 center3 = this->get_input("Center").get_single_value_default<float3>();
-    const float radius = math::max(this->get_input("Radius").get_single_value_default<float>(),
+    const float3 center3 = this->get_input("Center"_ustr).get_single_value_default<float3>();
+    const float radius = math::max(this->get_input("Radius"_ustr).get_single_value_default<float>(),
                                    1e-5f);
-    const float angle = this->get_input("Angle").get_single_value_default<float>();
-    const float falloff = math::max(this->get_input("Falloff").get_single_value_default<float>(),
+    const float angle = this->get_input("Angle"_ustr).get_single_value_default<float>();
+    const float falloff = math::max(this->get_input("Falloff"_ustr).get_single_value_default<float>(),
                                     0.01f);
 
-    Result &src = this->get_input("Image");
+    const Result &src = this->get_input("Image"_ustr);
     const float2 center_uv(center3.x, center3.y);
 
     GPU_shader_uniform_2iv(shader, "output_size", domain.data_size);
@@ -133,7 +133,7 @@ class SwirlOperation : public NodeOperation {
 
     gpu::Texture *single_tx = src.bind_as_texture_or_single_value(shader, "source_tx");
 
-    Result &output = this->get_result("Image");
+    Result &output = this->get_result("Image"_ustr);
     output.allocate_texture(domain);
     output.bind_as_image(shader, "result_img");
 
@@ -148,18 +148,18 @@ class SwirlOperation : public NodeOperation {
   {
     const Domain domain = this->compute_domain();
     const int2 out_size = domain.data_size;
-    Result &src = this->get_input("Image");
+    const Result &src = this->get_input("Image"_ustr);
     const int2 src_size = src.is_single_value() ? int2(1) : src.domain().data_size;
 
-    const float3 center3 = this->get_input("Center").get_single_value_default<float3>();
+    const float3 center3 = this->get_input("Center"_ustr).get_single_value_default<float3>();
     const float2 center_uv(center3.x, center3.y);
-    const float radius = math::max(this->get_input("Radius").get_single_value_default<float>(),
+    const float radius = math::max(this->get_input("Radius"_ustr).get_single_value_default<float>(),
                                    1e-5f);
-    const float angle = this->get_input("Angle").get_single_value_default<float>();
-    const float falloff = math::max(this->get_input("Falloff").get_single_value_default<float>(),
+    const float angle = this->get_input("Angle"_ustr).get_single_value_default<float>();
+    const float falloff = math::max(this->get_input("Falloff"_ustr).get_single_value_default<float>(),
                                     0.01f);
 
-    Result &output = this->get_result("Image");
+    Result &output = this->get_result("Image"_ustr);
     output.allocate_texture(domain);
 
     parallel_for(out_size, [&](const int2 texel) {

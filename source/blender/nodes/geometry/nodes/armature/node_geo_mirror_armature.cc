@@ -29,14 +29,12 @@ static const EnumPropertyItem mirror_mode_items[] = {
      0,
      N_("Pose"),
      N_("Mirror current world pose transforms across matching L/R bones")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem mirror_axis_items[] = {
     {int(at::MirrorAxis::X), "X", 0, N_("X"), N_("Mirror across the YZ plane (flip X)")},
     {int(at::MirrorAxis::Y), "Y", 0, N_("Y"), N_("Mirror across the XZ plane (flip Y)")},
     {int(at::MirrorAxis::Z), "Z", 0, N_("Z"), N_("Mirror across the XY plane (flip Z)")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

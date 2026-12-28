@@ -50,7 +50,6 @@ static const EnumPropertyItem mode_items[] = {
      0,
      N_("Adaptive"),
      N_("Size edges by curvature between min and max length")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

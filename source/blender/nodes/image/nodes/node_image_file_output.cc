@@ -108,8 +108,8 @@ class FileOutputOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &image_result = this->get_input("Image");
-    const Result &name_result = this->get_input("Name");
+    const Result &image_result = this->get_input("Image"_ustr);
+    const Result &name_result = this->get_input("Name"_ustr);
     const std::string name = (name_result.type() == ResultType::String) ?
                                  name_result.get_single_value_default<std::string>() :
                                  std::string();
@@ -119,7 +119,7 @@ class FileOutputOperation : public NodeOperation {
 
     /* Realize lazy transforms within the input raster dimensions. The editor canvas is
      * solely a preview concern and must not change image output dimensions. */
-    Result *result_to_write = &image_result;
+    const Result *result_to_write = &image_result;
     SimpleOperation *realization_operation = nullptr;
     Result realize_input = this->context().create_result(image_result.type(),
                                                          image_result.precision());
@@ -145,7 +145,7 @@ class FileOutputOperation : public NodeOperation {
                                                           result_to_write->domain().data_size;
     if (size.x < 1 || size.y < 1) {
       if (realization_operation) {
-        realization_operation->get_result().release();
+        realization_operation->get_result().reset();
         delete realization_operation;
       }
       return;
@@ -183,7 +183,7 @@ class FileOutputOperation : public NodeOperation {
     }
     if (!image) {
       if (realization_operation) {
-        realization_operation->get_result().release();
+        realization_operation->get_result().reset();
         delete realization_operation;
       }
       return;
@@ -245,7 +245,7 @@ class FileOutputOperation : public NodeOperation {
       });
     }
     if (realization_operation) {
-      realization_operation->get_result().release();
+      realization_operation->get_result().reset();
       delete realization_operation;
     }
   }
@@ -257,7 +257,7 @@ class FileOutputOperation : public NodeOperation {
                       FunctionRef<void(float *)> fill,
                       gpu::Texture *source = nullptr)
   {
-    ImageUser image_user = {nullptr};
+    ImageUser image_user = {};
     BLI_thread_lock(LOCK_DRAW_IMAGE);
 
     void *lock = nullptr;

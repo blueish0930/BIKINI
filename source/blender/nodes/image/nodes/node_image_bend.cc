@@ -31,7 +31,6 @@ static const EnumPropertyItem extend_mode_items[] = {
     {int(ExtendMode::Clamp), "CLAMP", 0, N_("Clamp"), N_("Extend border pixels")},
     {int(ExtendMode::Repeat), "REPEAT", 0, N_("Repeat"), N_("Tile the image seamlessly")},
     {int(ExtendMode::Mirror), "MIRROR", 0, N_("Mirror"), N_("Mirror-tile outside bounds")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)
@@ -122,7 +121,7 @@ class BendOperation : public NodeOperation {
 
   Domain compute_domain() override
   {
-    const Result &src = this->get_input("Image");
+    const Result &src = this->get_input("Image"_ustr);
     if (!src.is_single_value() && src.is_allocated()) {
       return src.domain();
     }
@@ -131,13 +130,13 @@ class BendOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &output = this->get_result("Result");
-    if (!output.should_compute()) {
+    Result &output = this->get_result("Result"_ustr);
+    if (!this->is_result_needed("Result"_ustr)) {
       return;
     }
 
-    const Result &src = this->get_input("Image");
-    const float angle = this->get_input("Angle").get_single_value_default<float>();
+    const Result &src = this->get_input("Image"_ustr);
+    const float angle = this->get_input("Angle"_ustr).get_single_value_default<float>();
     if (src.is_single_value() && std::abs(angle) < 1e-5f) {
       output.share_data(src);
       return;
@@ -157,14 +156,14 @@ class BendOperation : public NodeOperation {
     GPU_shader_bind(shader);
 
     const Domain domain = this->compute_domain();
-    const float angle = this->get_input("Angle").get_single_value_default<float>();
-    const float3 center3 = this->get_input("Center").get_single_value_default<float3>();
-    const float3 dir3 = this->get_input("Direction").get_single_value_default<float3>();
-    const float length = math::max(this->get_input("Length").get_single_value_default<float>(),
+    const float angle = this->get_input("Angle"_ustr).get_single_value_default<float>();
+    const float3 center3 = this->get_input("Center"_ustr).get_single_value_default<float3>();
+    const float3 dir3 = this->get_input("Direction"_ustr).get_single_value_default<float3>();
+    const float length = math::max(this->get_input("Length"_ustr).get_single_value_default<float>(),
                                    0.001f);
-    const int extend_mode = this->get_input("Extend Mode").get_single_value_default<MenuValue>().value;
+    const int extend_mode = this->get_input("Extend Mode"_ustr).get_single_value_default<MenuValue>().value;
 
-    Result &src = this->get_input("Image");
+    const Result &src = this->get_input("Image"_ustr);
     GPU_shader_uniform_2iv(shader, "output_size", domain.data_size);
     GPU_shader_uniform_1f(shader, "angle_rad", angle);
     const float2 center_uv(center3.x, center3.y);
@@ -177,7 +176,7 @@ class BendOperation : public NodeOperation {
 
     gpu::Texture *single_tx = src.bind_as_texture_or_single_value(shader, "source_tx");
 
-    Result &output = this->get_result("Result");
+    Result &output = this->get_result("Result"_ustr);
     output.allocate_texture(domain);
     output.bind_as_image(shader, "result_img");
 
@@ -192,15 +191,15 @@ class BendOperation : public NodeOperation {
   {
     const Domain domain = this->compute_domain();
     const int2 out_size = domain.data_size;
-    Result &src = this->get_input("Image");
+    const Result &src = this->get_input("Image"_ustr);
     const int2 src_size = src.is_single_value() ? int2(1) : src.domain().data_size;
 
-    const float angle = this->get_input("Angle").get_single_value_default<float>();
-    const float3 center3 = this->get_input("Center").get_single_value_default<float3>();
-    const float3 dir3 = this->get_input("Direction").get_single_value_default<float3>();
-    const float length = math::max(this->get_input("Length").get_single_value_default<float>(),
+    const float angle = this->get_input("Angle"_ustr).get_single_value_default<float>();
+    const float3 center3 = this->get_input("Center"_ustr).get_single_value_default<float3>();
+    const float3 dir3 = this->get_input("Direction"_ustr).get_single_value_default<float3>();
+    const float length = math::max(this->get_input("Length"_ustr).get_single_value_default<float>(),
                                    0.001f);
-    const int extend_mode = this->get_input("Extend Mode").get_single_value_default<MenuValue>().value;
+    const int extend_mode = this->get_input("Extend Mode"_ustr).get_single_value_default<MenuValue>().value;
 
     const float2 center_uv(center3.x, center3.y);
     const float2 d(dir3.x, dir3.y);
@@ -208,7 +207,7 @@ class BendOperation : public NodeOperation {
     const float2 axis = (d_len > 1e-6f) ? (d / d_len) : float2(0.0f, 1.0f);
     const float2 perp(-axis.y, axis.x);
 
-    Result &output = this->get_result("Result");
+    Result &output = this->get_result("Result"_ustr);
     output.allocate_texture(domain);
 
     parallel_for(out_size, [&](const int2 texel) {

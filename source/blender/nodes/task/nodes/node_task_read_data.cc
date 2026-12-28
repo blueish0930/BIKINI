@@ -11,14 +11,12 @@ namespace blender::nodes::node_task_read_data_cc {
 static const EnumPropertyItem source_items[] = {
     {0, "FILE", 0, "FILE", "Read JSON or CSV content from a file on disk"},
     {1, "INLINE", 0, "INLINE", "Parse JSON or CSV directly from Inline Text"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem format_items[] = {
     {0, "AUTO", 0, "AUTO", "Detect JSON or CSV from extension or content"},
     {1, "JSON", 0, "JSON", "Parse as JSON"},
     {2, "CSV", 0, "CSV", "Parse as CSV table"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

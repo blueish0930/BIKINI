@@ -56,7 +56,6 @@ inline const EnumPropertyItem constraint_space_items[] = {
      0,
      N_("Custom"),
      N_("Relative to a custom space matrix")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 inline const EnumPropertyItem constraint_axis_items[] = {
@@ -66,14 +65,12 @@ inline const EnumPropertyItem constraint_axis_items[] = {
     {int(ac::ConstraintAxis::NegX), "NEG_X", 0, N_("-X"), N_("Negative X axis")},
     {int(ac::ConstraintAxis::NegY), "NEG_Y", 0, N_("-Y"), N_("Negative Y axis")},
     {int(ac::ConstraintAxis::NegZ), "NEG_Z", 0, N_("-Z"), N_("Negative Z axis")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 inline const EnumPropertyItem constraint_axis3_items[] = {
     {int(ac::ConstraintAxis3::X), "X", 0, N_("X"), N_("X axis")},
     {int(ac::ConstraintAxis3::Y), "Y", 0, N_("Y"), N_("Y axis")},
     {int(ac::ConstraintAxis3::Z), "Z", 0, N_("Z"), N_("Z axis")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 inline const EnumPropertyItem constraint_euler_order_items[] = {
@@ -83,7 +80,6 @@ inline const EnumPropertyItem constraint_euler_order_items[] = {
     {int(ac::ConstraintEulerOrder::YZX), "YZX", 0, N_("YZX"), N_("YZX Euler rotation order")},
     {int(ac::ConstraintEulerOrder::ZXY), "ZXY", 0, N_("ZXY"), N_("ZXY Euler rotation order")},
     {int(ac::ConstraintEulerOrder::ZYX), "ZYX", 0, N_("ZYX"), N_("ZYX Euler rotation order")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 /** \} */

@@ -1907,7 +1907,6 @@ static void view3d_draw_offscreen_set_overlay_defaults(View3D &v3d)
   v3d.overlay.gpencil_vertex_paint_opacity = 1.0f;
   /* Initialize wire-frame properties to the default so it renders properly. */
   v3d.overlay.wireframe_opacity = 1.0f;
-  v3d.overlay.wireframe_threshold = 0.5f;
 }
 
 void ED_view3d_draw_offscreen_simple(Depsgraph *depsgraph,
@@ -2275,10 +2274,7 @@ static bool view3d_draw_offscreen_camera(Depsgraph *depsgraph,
   v3d.spacetype = SPACE_VIEW3D;
 
   v3d.flag2 = V3D_HIDE_OVERLAYS;
-  /* Wireframe overlay discards edges by face angle using wireframe_threshold (see
-   * #wire_discard_threshold_get). Use 1.0 so all edges are drawn (viewport "full" wire look). */
   v3d.overlay.wireframe_opacity = 1.0f;
-  v3d.overlay.wireframe_threshold = 1.0f;
 
   if (drawtype == OB_WIRE) {
     /* Match 3D Viewport Wireframe: transparent faces (workbench forces xray_alpha=0 for

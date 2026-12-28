@@ -1572,7 +1572,7 @@ static ControlGizmo &control(wmGizmo *gz)
 static void control_type(wmGizmoType *gzt)
 {
   gzt->idname = "VIEW3D_GT_geometry_control";
-  gzt->struct_size = sizeof(ControlWidget);
+  gzt->set_struct_type<ControlWidget>();
   gzt->draw = [](const bContext *C, wmGizmo *gz) { control(gz).draw(C); };
   gzt->test_select = [](bContext *C, wmGizmo *gz, const int mval[2]) {
     return control(gz).hit(CTX_wm_region(C), float2(mval[0], mval[1])) ? 0 : -1;

@@ -71,7 +71,6 @@ static const EnumPropertyItem param_mode_items[] = {
     {int(CurveParamMode::Uniform), "UNIFORM", 0, N_("Uniform"), "Equal parameter spacing between points"},
     {int(CurveParamMode::Chord), "CHORD", 0, N_("Chord"), "Parameter spacing proportional to chord length"},
     {int(CurveParamMode::Centripetal), "CENTRIPETAL", 0, N_("Centripetal"), "Square-root chord spacing that prevents loops and overshoots"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 static void dec_interp(NodeDeclarationBuilder &b)
 {
@@ -110,7 +109,6 @@ static const EnumPropertyItem conic_items[] = {
     {int(ConicType::Ellipse), "ELLIPSE", 0, N_("Ellipse"), "Exact rational NURBS ellipse or elliptical arc"},
     {int(ConicType::Parabola), "PARABOLA", 0, N_("Parabola"), "Exact quadratic parabola passing through Start and End"},
     {int(ConicType::Hyperbola), "HYPERBOLA", 0, N_("Hyperbola"), "Exact rational hyperbola arc controlled by Rho"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 static void dec_conic(NodeDeclarationBuilder &b)
 {
@@ -306,7 +304,6 @@ static void exec_deg(GeoNodeExecParams params)
 static const EnumPropertyItem knot_edit_mode_items[] = {
     {0, "INSERT", 0, N_("Insert"), "Insert a knot at Parameter without changing curve shape (Boehm)"},
     {1, "REMOVE", 0, N_("Remove"), "Remove redundant knots within Tolerance (Tiller)"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 static void dec_knot(NodeDeclarationBuilder &b)
 {
@@ -423,7 +420,6 @@ static void exec_fair(GeoNodeExecParams params)
 static const EnumPropertyItem offset_mode_items[] = {
     {0, "PLANE", 0, N_("Plane"), "Offset curve in 3D perpendicular to Normal"},
     {1, "ON_SURFACE", 0, N_("On Surface"), "Geodesic offset hugging a target NURBS surface"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 static void dec_offset(NodeDeclarationBuilder &b)
 {
@@ -474,7 +470,6 @@ static const EnumPropertyItem extend_items[] = {
     {int(ExtendMode::Linear), "LINEAR", 0, N_("Linear"), "Extend straight along endpoint tangent"},
     {int(ExtendMode::Smooth), "SMOOTH", 0, N_("Smooth"), "Extend with G2 curvature-continuous bend"},
     {int(ExtendMode::Arc), "ARC", 0, N_("Arc"), "Extend along the endpoint osculating circle arc"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 static void dec_extend(NodeDeclarationBuilder &b)
 {

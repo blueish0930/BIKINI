@@ -8,7 +8,7 @@
 
 #include "BLI_utildefines.hh"
 
-#include "BLI_bitmap.hh"
+#include "BLI_bit_vector.hh"
 #include "BLI_math_matrix_c.hh"
 #include "BLI_math_vector_c.hh"
 
@@ -45,24 +45,23 @@
 
 namespace blender {
 
-static void init_data(ModifierData *md)
+static ModifierData *new_data()
 {
-  HookModifierData *hmd = reinterpret_cast<HookModifierData *>(md);
-  INIT_DEFAULT_STRUCT_AFTER(hmd, modifier);
+  HookModifierData *hmd = MEM_new<HookModifierData>(__func__);
 
   hmd->curfalloff = BKE_curvemapping_add(1, 0.0f, 0.0f, 1.0f, 1.0f);
+  return &hmd->modifier;
 }
 
-static void copy_data(const ModifierData *md, ModifierData *target, const int flag)
+static ModifierData *copy_data(const ModifierData *md, const int /*flag*/)
 {
   const HookModifierData *hmd = reinterpret_cast<const HookModifierData *>(md);
-  HookModifierData *thmd = reinterpret_cast<HookModifierData *>(target);
-
-  BKE_modifier_copydata_generic(md, target, flag);
+  HookModifierData *thmd = MEM_new<HookModifierData>(__func__, *hmd);
 
   thmd->curfalloff = BKE_curvemapping_copy(hmd->curfalloff);
 
   thmd->indexar = MEM_dupalloc(hmd->indexar);
+  return &thmd->modifier;
 }
 
 static void required_data_mask(ModifierData *md, CustomData_MeshMasks *r_cddata_masks)
@@ -88,6 +87,7 @@ static void free_data(ModifierData *md)
   BKE_curvemapping_free(hmd->curfalloff);
 
   MEM_SAFE_DELETE(hmd->indexar);
+  MEM_delete(hmd);
 }
 
 static bool is_disabled(const Scene * /*scene*/, ModifierData *md, bool /*use_render_params*/)
@@ -145,15 +145,15 @@ struct HookData_cb {
   bool invert_vgroup;
 };
 
-static BLI_bitmap *hook_index_array_to_bitmap(HookModifierData *hmd, const int verts_num)
+static BitVector<> hook_index_array_to_bitmap(HookModifierData *hmd, const int verts_num)
 {
-  BLI_bitmap *indexar_used = BLI_BITMAP_NEW(verts_num, __func__);
+  BitVector<> indexar_used(verts_num);
   int i;
   int *index_pt;
   for (i = 0, index_pt = hmd->indexar; i < hmd->indexar_num; i++, index_pt++) {
     const int j = *index_pt;
     if (j < verts_num) {
-      BLI_BITMAP_ENABLE(indexar_used, i);
+      indexar_used[i].set();
     }
   }
   return indexar_used;
@@ -364,30 +364,28 @@ static void deformVerts_do(HookModifierData *hmd,
         const Mesh *me_orig = id_cast<const Mesh *>(ob->data);
         verts_orig_num = me_orig->verts_num;
       }
-      BLI_bitmap *indexar_used = hook_index_array_to_bitmap(hmd, verts_orig_num);
+      const BitVector<> indexar_used = hook_index_array_to_bitmap(hmd, verts_orig_num);
       for (i = 0; i < positions.size(); i++) {
         int i_orig = origindex_ar[i];
         BLI_assert(i_orig < verts_orig_num);
-        if (BLI_BITMAP_TEST(indexar_used, i_orig)) {
+        if (indexar_used[i_orig]) {
           hook_co_apply(&hd, i, dvert ? &dvert[i] : nullptr);
         }
       }
-      MEM_delete(indexar_used);
     }
     else { /* missing mesh or ORIGINDEX */
       if ((bm != nullptr) && (hd.defgrp_index != -1)) {
         BLI_assert(bm->totvert == positions.size());
-        BLI_bitmap *indexar_used = hook_index_array_to_bitmap(hmd, positions.size());
+        const BitVector<> indexar_used = hook_index_array_to_bitmap(hmd, positions.size());
         BMIter iter;
         BMVert *v;
         BM_ITER_MESH_INDEX (v, &iter, const_cast<BMesh *>(bm), BM_VERTS_OF_MESH, i) {
-          if (BLI_BITMAP_TEST(indexar_used, i)) {
+          if (indexar_used[i]) {
             const MDeformVert *dv = static_cast<const MDeformVert *>(
                 BM_ELEM_CD_GET_VOID_P(v, cd_dvert_offset));
             hook_co_apply(&hd, i, dv);
           }
         }
-        MEM_delete(indexar_used);
       }
       else {
         for (i = 0, index_pt = hmd->indexar; i < hmd->indexar_num; i++, index_pt++) {
@@ -544,7 +542,9 @@ ModifierTypeInfo modifierType_Hook = {
     /*flags*/ eModifierTypeFlag_AcceptsCVs | eModifierTypeFlag_AcceptsVertexCosOnly |
         eModifierTypeFlag_SupportsEditmode,
     /*icon*/ ICON_HOOK,
+    /*new_data*/ new_data,
     /*copy_data*/ copy_data,
+    /*free_data*/ free_data,
 
     /*deform_verts*/ deform_verts,
     /*deform_matrices*/ nullptr,
@@ -553,9 +553,7 @@ ModifierTypeInfo modifierType_Hook = {
     /*modify_mesh*/ nullptr,
     /*modify_geometry_set*/ nullptr,
 
-    /*init_data*/ init_data,
     /*required_data_mask*/ required_data_mask,
-    /*free_data*/ free_data,
     /*is_disabled*/ is_disabled,
     /*update_depsgraph*/ update_depsgraph,
     /*depends_on_time*/ nullptr,

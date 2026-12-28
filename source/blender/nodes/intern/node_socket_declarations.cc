@@ -785,7 +785,7 @@ bNodeSocket &Menu::update_or_build(bNodeTree &ntree, bNode &node, bNodeSocket &s
   return socket;
 }
 
-MenuBuilder &MenuBuilder::static_items(const EnumPropertyItem *items,
+MenuBuilder &MenuBuilder::static_items(const Span<EnumPropertyItem> items,
                                        const StaticItemFilterFn filter_fn)
 {
   /* Using a global map ensures that the same runtime data is used for the same static items.
@@ -797,22 +797,22 @@ MenuBuilder &MenuBuilder::static_items(const EnumPropertyItem *items,
       items_by_enum_ptr;
 
   std::lock_guard lock{mutex};
-  decl_->items = items_by_enum_ptr.lookup_or_add_cb({items, filter_fn}, [&]() {
+  decl_->items = items_by_enum_ptr.lookup_or_add_cb({items.data(), filter_fn}, [&]() {
     bke::RuntimeNodeEnumItems *runtime_items = new bke::RuntimeNodeEnumItems();
-    for (const EnumPropertyItem *item = items; item->identifier; item++) {
-      /* RNA separators use identifier="" and a null name. Skip them — strlen(name)
+    for (const EnumPropertyItem &item : items) {
+      /* RNA separators use identifier="" and a null name. Skip them -- strlen(name)
        * would crash, and a menu socket has no use for a divider entry. */
-      if (item->identifier[0] == '\0') {
+      if (item.identifier == nullptr || item.identifier[0] == '\0') {
         continue;
       }
-      if (filter_fn && !filter_fn(*item)) {
+      if (filter_fn && !filter_fn(item)) {
         continue;
       }
       bke::RuntimeNodeEnumItem runtime_item;
-      runtime_item.name = item->name;
-      runtime_item.description = item->description;
-      runtime_item.identifier = item->value;
-      runtime_item.icon = item->icon;
+      runtime_item.name = item.name;
+      runtime_item.description = item.description;
+      runtime_item.identifier = item.value;
+      runtime_item.icon = item.icon;
       runtime_items->items.append(std::move(runtime_item));
     }
     return ImplicitSharingPtr<bke::RuntimeNodeEnumItems>(runtime_items);
@@ -903,6 +903,14 @@ bNodeSocket &Closure::build(bNodeTree &ntree, bNode &node) const
                                                      this->identifier.ref(),
                                                      this->name.ref());
   this->set_common_flags(socket);
+  bNodeSocketValueClosure &value = *socket.default_value_typed<bNodeSocketValueClosure>();
+  value.type = this->closure_type;
+  if (this->default_curve_mapping) {
+    value.curve_mapping = BKE_curvemapping_copy(this->default_curve_mapping.get());
+  }
+  if (this->default_color_ramp) {
+    value.color_ramp = BKE_colorband_copy_or_null(this->default_color_ramp.get());
+  }
   return socket;
 }
 
@@ -912,6 +920,10 @@ bool Closure::matches(const bNodeSocket &socket) const
     return false;
   }
   if (socket.type != SOCK_CLOSURE) {
+    return false;
+  }
+  bNodeSocketValueClosure &value = *(bNodeSocketValueClosure *)socket.default_value;
+  if (value.type != this->closure_type) {
     return false;
   }
   return true;
@@ -932,10 +944,31 @@ bNodeSocket &Closure::update_or_build(bNodeTree &ntree, bNode &node, bNodeSocket
     return this->build(ntree, node);
   }
   this->set_common_flags(socket);
+  auto &value = *static_cast<bNodeSocketValueClosure *>(socket.default_value);
+  value.type = this->closure_type;
   return socket;
 }
 
-void ClosureBuilder::create_signature(
+ClosureBuilder &ClosureBuilder::default_curve_mapping(const CurveMapping *curve_mapping)
+{
+  decl_->default_curve_mapping = std::unique_ptr<CurveMapping, CurveMappingDeleter>(
+      BKE_curvemapping_copy(curve_mapping));
+  return *this;
+}
+
+ClosureBuilder &ClosureBuilder::default_color_ramp(const ColorBand *color_ramp)
+{
+  if (color_ramp) {
+    decl_->default_color_ramp = std::unique_ptr<ColorBand, ColorRampDeleter>(
+        BKE_colorband_copy_or_null(color_ramp));
+  }
+  else {
+    decl_->default_color_ramp.reset();
+  }
+  return *this;
+}
+
+ClosureBuilder &ClosureBuilder::create_signature(
     std::function<ClosureSignature(const bNode &)> create_signature)
 {
   if (create_signature) {
@@ -945,6 +978,7 @@ void ClosureBuilder::create_signature(
   else {
     decl_->create_signature.reset();
   }
+  return *this;
 }
 
 ClosureBuilder &ClosureBuilder::pass_through_input_index(const std::optional<int> index)

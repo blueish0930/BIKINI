@@ -59,7 +59,7 @@
 #include "NOD_geometry_nodes_lazy_function.hh"
 
 #include "RNA_access.hh"
-#include "RNA_define.hh"
+#include "RNA_builder.hh"
 #include "RNA_prototypes.hh"
 
 #include <climits>
@@ -419,16 +419,13 @@ void NODE_OT_edit_elements_reset(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
   /* Written by node body UI so the button always targets its own node. */
-  PropertyRNA *prop = RNA_def_int(ot->srna,
-                                  "node_id",
-                                  0,
-                                  INT_MIN,
-                                  INT_MAX,
-                                  "Node",
-                                  "Edit Elements node identifier (0 = use selection)",
-                                  INT_MIN,
-                                  INT_MAX);
-  RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int("node_id")
+      .label("Node")
+      .description("Edit Elements node identifier (0 = use selection)")
+      .range(INT_MIN, INT_MAX)
+      .hidden()
+      .skip_save();
 }
 
 }  // namespace blender::ed::space_node

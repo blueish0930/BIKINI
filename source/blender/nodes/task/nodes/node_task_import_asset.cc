@@ -18,7 +18,6 @@ static const EnumPropertyItem format_items[] = {
     {6, "STL", 0, "STL", "STL mesh"},
     {7, "PLY", 0, "PLY", "Stanford PLY"},
     {8, "BLEND_OBJECTS", 0, "BLEND_OBJECTS", "Append objects from another .blend file"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

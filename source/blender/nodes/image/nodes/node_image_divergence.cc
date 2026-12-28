@@ -67,8 +67,8 @@ class DivergenceOperation : public NodeOperation {
 
   bool execute_gpu()
   {
-    Result &input = this->get_input("Vector");
-    Result &output = this->get_result("Divergence");
+    const Result &input = this->get_input("Vector"_ustr);
+    Result &output = this->get_result("Divergence"_ustr);
     const Domain domain = this->compute_domain();
     const int2 size = domain.data_size;
     output.allocate_texture(domain);
@@ -110,7 +110,7 @@ class DivergenceOperation : public NodeOperation {
           reinterpret_cast<const GPUShaderCreateInfo *>(&info));
     });
     if (!shader) {
-      output.release();
+      output.reset();
       return false;
     }
 
@@ -128,8 +128,8 @@ class DivergenceOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &input = this->get_input("Vector");
-    Result &output = this->get_result("Divergence");
+    const Result &input = this->get_input("Vector"_ustr);
+    Result &output = this->get_result("Divergence"_ustr);
 
     if (input.is_single_value()) {
       /* Constant field → zero divergence. */
@@ -180,15 +180,15 @@ class DivergenceOperation : public NodeOperation {
     if (this->context().use_gpu()) {
       Result output_gpu = output_cpu.upload_to_gpu(true);
       output.share_data(output_gpu);
-      output_gpu.release();
+      output_gpu.reset();
     }
     else {
       output.share_data(output_cpu);
     }
 
-    output_cpu.release();
+    output_cpu.reset();
     if (this->context().use_gpu()) {
-      input_cpu_storage.release();
+      input_cpu_storage.reset();
     }
   }
 };

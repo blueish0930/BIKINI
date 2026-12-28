@@ -38,7 +38,7 @@
 #include "NOD_geo_edit_armature.hh"
 
 #include "RNA_access.hh"
-#include "RNA_define.hh"
+#include "RNA_builder.hh"
 
 #include <climits>
 
@@ -309,16 +309,13 @@ void NODE_OT_edit_armature_edit(wmOperatorType *ot)
 
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  PropertyRNA *prop = RNA_def_int(ot->srna,
-                                  "node_id",
-                                  0,
-                                  INT_MIN,
-                                  INT_MAX,
-                                  "Node Identifier",
-                                  "Identifier of the Edit Armature node to edit",
-                                  INT_MIN,
-                                  INT_MAX);
-  RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int("node_id")
+      .label("Node Identifier")
+      .description("Identifier of the Edit Armature node to edit")
+      .range(INT_MIN, INT_MAX)
+      .hidden()
+      .skip_save();
 }
 
 static bNode *find_edit_armature_node_for_op(bNodeTree &ntree, const wmOperator *op)
@@ -379,16 +376,13 @@ void NODE_OT_edit_armature_reset(wmOperatorType *ot)
   ot->poll = nullptr;
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  PropertyRNA *prop = RNA_def_int(ot->srna,
-                                  "node_id",
-                                  0,
-                                  INT_MIN,
-                                  INT_MAX,
-                                  "Node",
-                                  "Edit Armature node identifier (0 = use selection)",
-                                  INT_MIN,
-                                  INT_MAX);
-  RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int("node_id")
+      .label("Node")
+      .description("Edit Armature node identifier (0 = use selection)")
+      .range(INT_MIN, INT_MAX)
+      .hidden()
+      .skip_save();
 }
 
 }  // namespace blender::ed::space_node

@@ -99,7 +99,6 @@ static void armature_io(NodeDeclarationBuilder &b) {
 static const EnumPropertyItem input_source_items[] = {
     {0, "ITEMS", 0, N_("Items"), N_("Manually add and configure items on the node")},
     {1, "LISTS", 0, N_("Lists"), N_("Provide inputs procedurally via lists")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static bool is_list_source_mode(const bNode *node) {
@@ -760,7 +759,7 @@ static const EnumPropertyItem modes[] = {
     {1, "TARGET", 0, N_("From Target Matrix"),
      N_("Use the target transform's rotation and tangent")},
     {2, "MANUAL", 0, N_("Manual Angle"), N_("Twist by the supplied angle")},
-    {0, nullptr, 0, nullptr, nullptr}};
+};
 static void declare(NodeDeclarationBuilder &b) {
   armature_io(b);
   field_selection(b);
@@ -936,7 +935,7 @@ static const EnumPropertyItem modes[] = {
      N_("Compare names after removing the chosen prefixes")},
     {2, "MAP", 0, N_("Custom Mapping"),
      N_("Use the supplied name mapping before automatic name matching")},
-    {0, nullptr, 0, nullptr, nullptr}};
+};
 static void declare(NodeDeclarationBuilder &b) {
   b.use_custom_socket_order();
   b.allow_any_socket_order();
@@ -1705,7 +1704,7 @@ static const EnumPropertyItem kernels[] = {
      N_("Smooth global interpolation")},
     {2, "THIN_PLATE", 0, N_("Thin Plate"), N_("Thin plate radial kernel")},
     {3, "LINEAR", 0, N_("Linear"), N_("Linear angular distance kernel")},
-    {0, nullptr, 0, nullptr, nullptr}};
+};
 static void declare(NodeDeclarationBuilder &b) {
   b.add_input<decl::Rotation>("Driver Rotation"_ustr)
       .description(

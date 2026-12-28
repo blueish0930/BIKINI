@@ -119,7 +119,6 @@ static const EnumPropertyItem bool_items[] = {
     {int(BooleanOp::Difference), "DIFFERENCE", 0, N_("Difference"), "Subtract B-Rep B from B-Rep A"},
     {int(BooleanOp::Intersection), "INTERSECTION", 0, N_("Intersection"), "Keep only the overlapping volume"},
     {int(BooleanOp::Split), "SPLIT", 0, N_("Split"), "Split B-Rep A along B-Rep B without discarding parts"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 static void dec_bool(NodeDeclarationBuilder &b)
 {
@@ -146,7 +145,6 @@ static const EnumPropertyItem fillet_items[] = {
     {int(FilletSectionType::CircularG1), "CIRCULAR", 0, N_("Circular (G1)"), "Exact rational circular arc cross-section"},
     {int(FilletSectionType::BlendG2), "G2_BLEND", 0, N_("Blend (G2)"), "Curvature-continuous G2 fillet cross-section"},
     {int(FilletSectionType::Chordal), "CHORDAL", 0, N_("Chordal"), "Constant chord-width fillet section"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 static void dec_fillet(NodeDeclarationBuilder &b)
 {

@@ -195,7 +195,8 @@ static int node_gpu(GPUMaterial *mat,
     }
   }
   float shape = float(node->custom1);
-  return GPU_stack_link(mat, node, "node_sdf_shape", in, out, GPU_constant(&shape));
+  return GPU_node_graph_stack_link(
+      GPU_material_node_graph(*mat), node, "node_sdf_shape", in, out, {GPU_constant(shape)});
 }
 
 class SDFShapeFn : public mf::MultiFunction {

@@ -548,14 +548,14 @@ class PointStampOperation : public NodeOperation {
  public:
   PointStampOperation(Context &context, const bNode &node) : NodeOperation(context, node)
   {
-    InputDescriptor &points_desc = this->get_input_descriptor("Points");
+    InputDescriptor &points_desc = this->get_input_descriptor("Points"_ustr);
     points_desc.skip_type_conversion = true;
     points_desc.expects_single_value = true;
     points_desc.realization_mode = InputRealizationMode::None;
 
     for (const int i : IndexRange(32)) {
       const std::string id = (i == 0) ? std::string("Stamp") : ("Stamp__" + std::to_string(i));
-      InputDescriptor &desc = this->get_input_descriptor(id);
+      InputDescriptor &desc = this->get_input_descriptor(UString(id));
       desc.realization_mode = InputRealizationMode::None;
       desc.skip_type_conversion = true;
     }
@@ -568,17 +568,17 @@ class PointStampOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &color_out = this->get_result("Color");
-    Result &bundle_out = this->get_result("Bundle");
-    const bool need_bundle = bundle_out.should_compute();
-    const bool need_color = color_out.should_compute() || need_bundle;
+    Result &color_out = this->get_result("Color"_ustr);
+    Result &bundle_out = this->get_result("Bundle"_ustr);
+    const bool need_bundle = this->is_result_needed("Bundle"_ustr);
+    const bool need_color = this->is_result_needed("Color"_ustr) || need_bundle;
 
     const bke::GeometrySet *geometry = nullptr;
     const bke::GeometrySet empty;
     const bool points_input_ok = this->has_input("Points");
     bool points_type_error = false;
     if (points_input_ok) {
-      const Result &points = this->get_input("Points");
+      const Result &points = this->get_input("Points"_ustr);
       if (points.type() == ResultType::Geometry && points.is_allocated()) {
         geometry = points.get_single_value<GeometryPtr>().get();
       }
@@ -592,7 +592,7 @@ class PointStampOperation : public NodeOperation {
     }
 
     /* Gather connected multi-input Stamp textures (max 32, matching logical link order). */
-    Vector<Result *> stamps;
+    Vector<const Result *> stamps;
     {
       const bNodeSocket *stamp_sock = nullptr;
       for (const bNodeSocket *input : this->node().input_sockets()) {
@@ -608,7 +608,7 @@ class PointStampOperation : public NodeOperation {
           if (!this->has_input(id)) {
             break;
           }
-          Result &stamp = this->get_input(id);
+          const Result &stamp = this->get_input(UString(id));
           if (!stamp.is_allocated()) {
             continue;
           }
@@ -640,7 +640,7 @@ class PointStampOperation : public NodeOperation {
     for (const std::string &name : attr_names) {
       bool needed = need_bundle;
       if (!needed && this->has_result(name)) {
-        needed = this->get_result(name).should_compute();
+        needed = this->is_result_needed(UString(name));
       }
       if (needed) {
         attr_outputs_needed.append(name);
@@ -730,7 +730,7 @@ class PointStampOperation : public NodeOperation {
     stamp_gpu_textures.reserve(stamps.size());
     stamp_is_float.reserve(stamps.size());
 
-    for (Result *stamp : stamps) {
+    for (const Result *stamp : stamps) {
       const bool is_flt = (stamp->type() == ResultType::Float);
       stamp_is_float.append(is_flt);
       if (stamp->is_single_value()) {
@@ -962,12 +962,12 @@ class PointStampOperation : public NodeOperation {
     };
 
     if (need_color) {
-      if (color_out.should_compute()) {
+      if (this->is_result_needed("Color"_ustr)) {
         color_out.share_data(color_mrt);
       }
       add_item("Color", color_mrt);
     }
-    color_mrt.release();
+    color_mrt.reset();
 
     for (const int i : attr_outputs_needed.index_range()) {
       const std::string &name = attr_outputs_needed[i];
@@ -978,16 +978,16 @@ class PointStampOperation : public NodeOperation {
                                                                   context().get_precision();
       Result extracted = context().create_result(type, precision);
       this->extract_attr_gpu(attr_mrts[i], extracted, false);
-      attr_mrts[i].release();
+      attr_mrts[i].reset();
 
       if (this->has_result(name)) {
-        Result &out = this->get_result(name);
-        if (out.should_compute() && out.type() == type) {
+        Result &out = this->get_result(UString(name));
+        if (this->is_result_needed(UString(name)) && out.type() == type) {
           out.share_data(extracted);
         }
       }
       add_item(name, extracted);
-      extracted.release();
+      extracted.reset();
     }
 
     if (need_bundle) {
@@ -1094,12 +1094,12 @@ class PointStampOperation : public NodeOperation {
         }
       }
       if (this->has_result(name)) {
-        Result &out = this->get_result(name);
-        if (out.should_compute() && out.type() == type) {
+        Result &out = this->get_result(UString(name));
+        if (this->is_result_needed(UString(name)) && out.type() == type) {
           out.share_data(r);
         }
       }
-      r.release();
+      r.reset();
     };
 
     UNUSED_VARS(domain);
@@ -1113,7 +1113,7 @@ class PointStampOperation : public NodeOperation {
       add_zero_item(name, type);
     }
     if (need_bundle) {
-      Result &bundle_out = this->get_result("Bundle");
+      Result &bundle_out = this->get_result("Bundle"_ustr);
       bundle_out.allocate_single_value();
       bundle_out.set_single_value(std::move(bundle));
     }

@@ -9,13 +9,16 @@
 #pragma once
 
 #include "BLI_linklist.hh"
+#include "BLI_map.hh"
+#include "BLI_math_base.hh"
+#include "BLI_math_matrix_types.hh"
 #include "BLI_set.hh"
 #include "BLI_threads.hh"
 
 #include "DNA_lineart_types.h"
 #include "DNA_listBase.h"
 
-#include <math.h>
+#include <cmath>
 #include <string.h>
 
 namespace blender {
@@ -28,14 +31,22 @@ struct LineartStaticMemPoolNode;
 struct LineartElementLinkNode;
 struct GreasePencilLineartModifierData;
 
+inline bool lineart_is_contour(const double dot_a, const double dot_b)
+{
+  return math::sign(dot_a) != math::sign(dot_b);
+}
+
+/* Divide XYZ by W, keeping the original W for perspective-correct interpolation. */
+inline double4 lineart_perspective_divide(const double4 &co)
+{
+  return double4(co.xyz() * (1.0 / co.w), co.w);
+}
+
 void *lineart_list_append_pointer_pool(ListBase *h, struct LineartStaticMemPool *smp, void *data);
 void *lineart_list_append_pointer_pool_sized(ListBase *h,
                                              struct LineartStaticMemPool *smp,
                                              void *data,
                                              int size);
-void *lineart_list_append_pointer_pool_thread(ListBase *h,
-                                              struct LineartStaticMemPool *smp,
-                                              void *data);
 void *lineart_list_append_pointer_pool_sized_thread(ListBase *h,
                                                     LineartStaticMemPool *smp,
                                                     void *data,
@@ -46,7 +57,6 @@ void *list_push_pointer_static_sized(ListBase *h,
                                      void *p,
                                      int size);
 
-void *lineart_list_pop_pointer_no_free(ListBase *h);
 void lineart_list_remove_pointer_item_no_free(ListBase *h, LinkData *lip);
 
 struct LineartStaticMemPoolNode *lineart_mem_new_static_pool(struct LineartStaticMemPool *smp,
@@ -57,7 +67,7 @@ void lineart_mem_destroy(struct LineartStaticMemPool *smp);
 
 void lineart_prepend_pool(LinkNode **first, struct LineartStaticMemPool *smp, void *link);
 
-void lineart_matrix_ortho_44d(double (*mProjection)[4],
+void lineart_matrix_ortho_44d(double4x4 &mProjection,
                               double xMin,
                               double xMax,
                               double yMin,
@@ -65,7 +75,7 @@ void lineart_matrix_ortho_44d(double (*mProjection)[4],
                               double zMin,
                               double zMax);
 void lineart_matrix_perspective_44d(
-    double (*mProjection)[4], double fFov_rad, double fAspect, double zMin, double zMax);
+    double4x4 &mProjection, double fFov_rad, double fAspect, double zMin, double zMax);
 
 int lineart_count_intersection_segment_count(struct LineartData *ld);
 
@@ -83,9 +93,6 @@ void lineart_count_and_print_render_buffer_memory(struct LineartData *ld);
   LRT_ITER_ALL_LINES_NEXT \
   } \
   }
-
-#define LRT_BOUND_AREA_CROSSES(b1, b2) \
-  ((b1)[0] < (b2)[1] && (b1)[1] > (b2)[0] && (b1)[3] < (b2)[2] && (b1)[2] > (b2)[3])
 
 /* Initial bounding area row/column count, setting 10 is tested to be relatively optimal for the
  * performance under current algorithm. */
@@ -140,16 +147,10 @@ void lineart_main_load_geometries(struct Depsgraph *depsgraph,
 void lineart_main_get_view_vector(struct LineartData *ld);
 void lineart_main_bounding_area_make_initial(struct LineartData *ld);
 void lineart_main_bounding_areas_connect_post(struct LineartData *ld);
-void lineart_main_clear_linked_edges(struct LineartData *ld);
-/**
- * Link lines to their respective bounding areas.
- */
-void lineart_main_link_lines(struct LineartData *ld);
-/**
- * Sequentially add triangles into render buffer, intersection lines between those triangles will
- * also be computed at the same time.
- */
+
+/* Build the tile hierarchy and compute intersection lines in its leaves. */
 void lineart_main_add_triangles(struct LineartData *ld);
+
 /**
  * This call would internally duplicate #original_ld, override necessary configurations for shadow
  * computations. It will return:
@@ -192,19 +193,25 @@ void lineart_main_transform_and_add_shadow(struct LineartData *ld,
                                            struct LineartElementLinkNode *veln,
                                            struct LineartElementLinkNode *eeln);
 
-LineartElementLinkNode *lineart_find_matching_eln(ListBaseT<LineartElementLinkNode> *shadow_elns,
-                                                  int obindex);
-LineartElementLinkNode *lineart_find_matching_eln_obj(ListBaseT<LineartElementLinkNode> *elns,
-                                                      struct Object *ob);
-LineartEdge *lineart_find_matching_edge(struct LineartElementLinkNode *shadow_eln,
-                                        uint64_t edge_identifier);
+/**
+ * Map from `obindex` to the first matching element node in the list, for repeated lookups.
+ */
+Map<uint32_t, LineartElementLinkNode *> lineart_eln_map_by_obindex(
+    ListBaseT<LineartElementLinkNode> *elns);
+/**
+ * Map from #LineartEdge::edge_identifier to the first edge with that identifier in the element
+ * node, for matching edges between the shadow and the regular view stage.
+ */
+Map<uint64_t, LineartEdge *> lineart_edge_map_by_identifier(
+    const struct LineartElementLinkNode *eln);
 /**
  * Cuts the original edge based on the occlusion results under light-camera, if segment
  * is occluded in light-camera, then that segment on the original edge must be shaded.
  */
 void lineart_register_shadow_cuts(struct LineartData *ld,
                                   struct LineartEdge *e,
-                                  struct LineartEdge *shadow_edge);
+                                  struct LineartEdge *shadow_edge,
+                                  ListBaseT<LineartEdgeSegment> *free_segments);
 void lineart_register_intersection_shadow_cuts(struct LineartData *ld,
                                                ListBaseT<LineartElementLinkNode> *shadow_elns);
 
@@ -216,15 +223,15 @@ bool lineart_edge_from_triangle(const struct LineartTriangle *tri,
  * to get next along the way.
  */
 LineartBoundingArea *lineart_edge_first_bounding_area(struct LineartData *ld,
-                                                      double *fbcoord1,
-                                                      double *fbcoord2);
+                                                      const double4 &fbcoord1,
+                                                      const double4 &fbcoord2);
 /**
  * This march along one render line in image space and
  * get the next bounding area the line is crossing.
  */
 LineartBoundingArea *lineart_bounding_area_next(struct LineartBoundingArea *self,
-                                                double *fbcoord1,
-                                                double *fbcoord2,
+                                                const double4 &fbcoord1,
+                                                const double4 &fbcoord2,
                                                 double x,
                                                 double y,
                                                 double k,
@@ -241,9 +248,10 @@ void lineart_edge_cut(struct LineartData *ld,
                       double end,
                       uchar material_mask_bits,
                       uchar mat_occlusion,
-                      uint32_t shadow_bits);
+                      uint32_t shadow_bits,
+                      ListBaseT<LineartEdgeSegment> *free_segments);
 void lineart_add_edge_to_array(struct LineartPendingEdges *pe, struct LineartEdge *e);
-void lineart_finalize_object_edge_array_reserve(struct LineartPendingEdges *pe, int count);
+void lineart_pending_edges_reserve(struct LineartPendingEdges *pe, int count);
 void lineart_destroy_render_data_keep_init(struct LineartData *ld);
 
 }  // namespace blender

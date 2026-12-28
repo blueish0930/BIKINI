@@ -36,7 +36,6 @@ static const EnumPropertyItem seeding_items[] = {
      0,
      N_("Random"),
      N_("Random seeding")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

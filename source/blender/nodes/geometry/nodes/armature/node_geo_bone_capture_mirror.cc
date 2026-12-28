@@ -26,7 +26,7 @@ static const EnumPropertyItem axis_items[] = {
     {0, "X", 0, N_("X"), N_("Mirror across the YZ symmetry plane (X axis)")},
     {1, "Y", 0, N_("Y"), N_("Mirror across the XZ symmetry plane (Y axis)")},
     {2, "Z", 0, N_("Z"), N_("Mirror across the XY symmetry plane (Z axis)")},
-    {0, nullptr, 0, nullptr, nullptr}};
+};
 
 static const EnumPropertyItem direction_items[] = {
     {0,
@@ -39,7 +39,7 @@ static const EnumPropertyItem direction_items[] = {
      0,
      N_("Negative to Positive"),
      N_("Copy and mirror weights from the -Axis side onto the +Axis side")},
-    {0, nullptr, 0, nullptr, nullptr}};
+};
 
 static void node_declare(NodeDeclarationBuilder &b)
 {

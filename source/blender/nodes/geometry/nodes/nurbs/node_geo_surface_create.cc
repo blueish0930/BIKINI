@@ -50,7 +50,6 @@ static void reg_node(const char *idname,
 static const EnumPropertyItem extrude_mode_items[] = {
     {0, "DIRECTION", 0, N_("Direction"), "Extrude along a direction vector with optional draft angle"},
     {1, "TO_POINT", 0, N_("To Point"), "Extrude curve into a tapered cone converging to Apex"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 static void dec_extrude(NodeDeclarationBuilder &b)
 {
@@ -162,7 +161,6 @@ static const EnumPropertyItem loft_items[] = {
     {int(LoftType::Tight), "TIGHT", 0, N_("Tight"), "High-tension interpolation closely hugging profiles"},
     {int(LoftType::Straight), "STRAIGHT", 0, N_("Straight Sections"), "Linear ruled sections between profiles"},
     {int(LoftType::Developable), "DEVELOPABLE", 0, N_("Developable"), "Zero-Gaussian-curvature developable loft"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 static void dec_loft(NodeDeclarationBuilder &b)
 {
@@ -209,7 +207,6 @@ static const EnumPropertyItem frame_items[] = {
     {int(SweepFrameMode::Freeform), "FREEFORM", 0, N_("Freeform (Bishop)"), "Twist-minimizing parallel transport frame"},
     {int(SweepFrameMode::RoadlikeZ), "ROADLIKE_Z", 0, N_("Roadlike Z"), "Keep profile upright relative to world Z"},
     {int(SweepFrameMode::Frenet), "FRENET", 0, N_("Frenet"), "Follow curve Frenet-Serret curvature frame"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 static void dec_sweep1(NodeDeclarationBuilder &b)
 {
@@ -372,7 +369,6 @@ static const EnumPropertyItem pipe_cap_items[] = {
     {0, "NONE", 0, N_("None"), "Open pipe ends"},
     {1, "FLAT", 0, N_("Flat"), "Planar disk caps"},
     {2, "ROUND", 0, N_("Round"), "Exact rational hemispherical dome caps"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 static void dec_pipe(NodeDeclarationBuilder &b)
 {
@@ -474,7 +470,6 @@ static void exec_multipipe(GeoNodeExecParams params)
 static const EnumPropertyItem tween_mode_items[] = {
     {0, "TWEEN", 0, N_("Blend Surfaces"), "Morph smoothly between Surface A and Surface B"},
     {1, "RIBBON", 0, N_("Curve Ribbon"), "Extrude a constant-width ribbon surface from a curve"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 static void dec_tween(NodeDeclarationBuilder &b)
 {

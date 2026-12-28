@@ -55,7 +55,6 @@ static const EnumPropertyItem advection_method_items[] = {
      0,
      N_("Semi-Lagrangian"),
      N_("Unconditionally stable RK2 Semi-Lagrangian advection")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

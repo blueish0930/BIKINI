@@ -14,7 +14,6 @@
 
 #include "BLI_map.hh"
 #include "BLI_string_ref.hh"
-#include "BLI_vector.hh"
 
 #include "COM_context.hh"
 #include "COM_conversion_operation.hh"
@@ -39,22 +38,29 @@ void Operation::evaluate()
   this->evaluate_input_processors();
   this->execute();
   this->log_data();
-  this->release_inputs();
+  input_processors_.clear();
 }
 
-Result &Operation::get_input(StringRef identifier) const
+const Result &Operation::get_input(const UString identifier) const
 {
-  return *results_mapped_to_inputs_.lookup_as(identifier);
+  return *results_mapped_to_inputs_.lookup(identifier);
 }
 
 bool Operation::has_input(StringRef identifier) const
 {
-  return results_mapped_to_inputs_.contains_as(identifier);
+  if (const std::optional<UString> key = UString::find(identifier)) {
+    return results_mapped_to_inputs_.contains(*key);
+  }
+  return false;
 }
 
-Result *Operation::try_get_input(StringRef identifier) const
+const Result *Operation::try_get_input(StringRef identifier) const
 {
-  Result *const *mapped = results_mapped_to_inputs_.lookup_ptr_as(identifier);
+  const std::optional<UString> key = UString::find(identifier);
+  if (!key.has_value()) {
+    return nullptr;
+  }
+  const Result *const *mapped = results_mapped_to_inputs_.lookup_ptr(*key);
   if (mapped == nullptr || *mapped == nullptr) {
     return nullptr;
   }
@@ -64,52 +70,44 @@ Result *Operation::try_get_input(StringRef identifier) const
   return *mapped;
 }
 
-Result &Operation::get_result(StringRef identifier)
+Result &Operation::get_result(const UString identifier)
 {
   return results_.lookup(identifier);
 }
 
 bool Operation::has_result(StringRef identifier) const
 {
-  return results_.contains_as(identifier);
+  if (const std::optional<UString> key = UString::find(identifier)) {
+    return results_.contains(*key);
+  }
+  return false;
 }
 
-const Result &Operation::get_result(StringRef identifier) const
+const Result &Operation::get_result(const UString identifier) const
 {
   return results_.lookup(identifier);
 }
 
-void Operation::map_input_to_result(StringRef identifier, Result *result)
+bool Operation::is_result_needed(const UString identifier) const
 {
-  /* Own the key: callers may pass temporary multi-input identifiers (e.g. "Stamp__1").
-   * Use add_overwrite so reconnect does not assert. Never store a null Result* — mute/bypass
+  return are_results_needed_.lookup(identifier);
+}
+
+void Operation::set_is_result_needed(const UString identifier, const bool is_needed)
+{
+  are_results_needed_.lookup(identifier) = is_needed;
+}
+
+void Operation::map_input_to_result(const UString identifier, const Result *result)
+{
+  /* Use add_overwrite so reconnect does not assert. Never store a null Result* — mute/bypass
    * can otherwise crash in get_input / is_allocated (read at offset 0xA). */
   if (result == nullptr || intptr_t(result) < 4096) {
-    results_mapped_to_inputs_.remove_as(identifier);
+    results_mapped_to_inputs_.remove(identifier);
     return;
   }
-  results_mapped_to_inputs_.add_overwrite(std::string(identifier), result);
+  results_mapped_to_inputs_.add_overwrite(identifier, result);
 }
-
-void Operation::free_results()
-{
-  for (Result &result : results_.values()) {
-    result.free();
-  }
-}
-
-void Operation::pin_results()
-{
-  /* Large enough that multipass body re-releases cannot free exterior textures, small enough
-   * to avoid signed overflow if many consumers still decrement. */
-  constexpr int pin_count = 1 << 20;
-  for (Result &result : results_.values()) {
-    if (result.is_allocated()) {
-      result.set_reference_count(pin_count);
-    }
-  }
-}
-
 Context &Operation::context() const
 {
   return context_;
@@ -128,11 +126,11 @@ Domain Operation::compute_domain()
     if (!item.value) {
       continue;
     }
-    if (!input_descriptors_.contains_as(item.key)) {
+    if (!input_descriptors_.contains(item.key)) {
       continue;
     }
     const Result &result = *item.value;
-    const InputDescriptor &descriptor = input_descriptors_.lookup_as(item.key);
+    const InputDescriptor &descriptor = input_descriptors_.lookup(item.key);
 
     /* A single value input can't be a domain input. */
     if (result.is_single_value() || descriptor.expects_single_value) {
@@ -163,17 +161,9 @@ void Operation::evaluate_input_processors()
    * value of all inputs, so previous input processors for all inputs needs to be added and
    * evaluated first. */
 
-  /* Snapshot keys first: processors rewrite results_mapped_to_inputs_ values; multi-input
-   * reconnect must not iterate a mutating map of dangling temporary identifiers. */
-  Vector<std::string> mapped_identifiers;
-  mapped_identifiers.reserve(results_mapped_to_inputs_.size());
-  for (const std::string &identifier : results_mapped_to_inputs_.keys()) {
-    mapped_identifiers.append(identifier);
-  }
-
-  for (const std::string &identifier : mapped_identifiers) {
-    Result *const *mapped = results_mapped_to_inputs_.lookup_ptr_as(identifier);
-    if (mapped == nullptr || *mapped == nullptr || !input_descriptors_.contains_as(identifier)) {
+  for (const UString identifier : results_mapped_to_inputs_.keys()) {
+    const Result *const *mapped = results_mapped_to_inputs_.lookup_ptr(identifier);
+    if (mapped == nullptr || *mapped == nullptr || !input_descriptors_.contains(identifier)) {
       continue;
     }
     SimpleOperation *conversion = ConversionOperation::construct_if_needed(
@@ -182,9 +172,9 @@ void Operation::evaluate_input_processors()
   }
 
   const Domain domain = this->compute_domain();
-  for (const std::string &identifier : mapped_identifiers) {
-    Result *const *mapped = results_mapped_to_inputs_.lookup_ptr_as(identifier);
-    if (mapped == nullptr || *mapped == nullptr || !input_descriptors_.contains_as(identifier)) {
+  for (const UString identifier : results_mapped_to_inputs_.keys()) {
+    const Result *const *mapped = results_mapped_to_inputs_.lookup_ptr(identifier);
+    if (mapped == nullptr || *mapped == nullptr || !input_descriptors_.contains(identifier)) {
       continue;
     }
     SimpleOperation *realize_on_domain = RealizeOnDomainOperation::construct_if_needed(
@@ -195,31 +185,35 @@ void Operation::evaluate_input_processors()
 
 void Operation::log_data() {};
 
-void Operation::populate_result(StringRef identifier, const ResultType type)
+void Operation::populate_result(const UString identifier, const ResultType type)
 {
   results_.add_new(identifier, this->context().create_result(type));
+  are_results_needed_.add_new(identifier, true);
 }
 
-void Operation::declare_input_descriptor(StringRef identifier, InputDescriptor descriptor)
+void Operation::declare_input_descriptor(const UString identifier, InputDescriptor descriptor)
 {
   input_descriptors_.add_new(identifier, descriptor);
 }
 
-InputDescriptor &Operation::get_input_descriptor(StringRef identifier)
+InputDescriptor &Operation::get_input_descriptor(const UString identifier)
 {
   return input_descriptors_.lookup(identifier);
 }
 
 void Operation::allocate_default_remaining_outputs()
 {
-  for (Result &result : results_.values()) {
-    if (result.should_compute() && !result.is_allocated()) {
+  for (const auto &item : results_.items()) {
+    const UString identifier = item.key;
+    Result &result = item.value;
+    if (this->is_result_needed(identifier) && !result.is_allocated()) {
       result.allocate_invalid();
     }
   }
 }
 
-void Operation::add_and_evaluate_input_processor(StringRef identifier, SimpleOperation *processor)
+void Operation::add_and_evaluate_input_processor(const UString identifier,
+                                                 SimpleOperation *processor)
 {
   /* Allow null inputs to facilitate construct_if_needed pattern of addition. For instance, see the
    * implementation of the evaluate_input_processors method. */
@@ -227,31 +221,28 @@ void Operation::add_and_evaluate_input_processor(StringRef identifier, SimpleOpe
     return;
   }
 
-  const std::string key(identifier);
-  ProcessorsVector &processors = input_processors_.lookup_or_add_default(key);
+  ProcessorsVector &processors = input_processors_.lookup_or_add_default(identifier);
 
   /* Get the result that should serve as the input for the processor. This is either the result
    * mapped to the input or the result of the last processor depending on whether this is the first
    * processor or not. */
-  Result &result = processors.is_empty() ? this->get_input(key) : processors.last()->get_result();
+  const bool processor_exist_already = !processors.is_empty();
+  const Result &result = processor_exist_already ? processors.last()->get_result() :
+                                                   this->get_input(identifier);
 
   /* Map the input result of the processor and add it to the processors vector. */
   processor->map_input_to_result(&result);
   processors.append(std::unique_ptr<SimpleOperation>(processor));
 
   /* Switch the result mapped to the input to be the output result of the processor. */
-  results_mapped_to_inputs_.lookup(key) = &processor->get_result();
+  results_mapped_to_inputs_.lookup(identifier) = &processor->get_result();
 
   processor->evaluate();
-}
 
-void Operation::release_inputs()
-{
-  for (Result *result : results_mapped_to_inputs_.values()) {
-    if (result == nullptr) {
-      continue;
-    }
-    result->release();
+  /* The initial processor is no longer needed, so free it. The processors vector should just be
+   * refactored into a single value in the future. */
+  if (processor_exist_already) {
+    processors.remove(0);
   }
 }
 

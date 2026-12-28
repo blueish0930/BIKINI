@@ -16,13 +16,11 @@ static const EnumPropertyItem format_items[] = {
     {4, "ALEMBIC", 0, "ALEMBIC", "Alembic (.abc)"},
     {5, "STL", 0, "STL", "STL mesh (.stl)"},
     {6, "PLY", 0, "PLY", "Stanford PLY (.ply)"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem gltf_format_items[] = {
     {0, "GLB", 0, "GLB", "Single binary .glb file with embedded buffers and textures"},
     {1, "GLTF_SEPARATE", 0, "GLTF_SEPARATE", "Separate .gltf, .bin, and texture files"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem forward_axis_items[] = {
@@ -32,7 +30,6 @@ static const EnumPropertyItem forward_axis_items[] = {
     {3, "Y", 0, "Y", "Positive Y forward axis"},
     {4, "NEGATIVE_X", 0, "NEGATIVE_X", "Negative X forward axis"},
     {5, "X", 0, "X", "Positive X forward axis"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem up_axis_items[] = {
@@ -42,7 +39,6 @@ static const EnumPropertyItem up_axis_items[] = {
     {3, "NEGATIVE_Y", 0, "NEGATIVE_Y", "Negative Y up axis"},
     {4, "NEGATIVE_Z", 0, "NEGATIVE_Z", "Negative Z up axis"},
     {5, "NEGATIVE_X", 0, "NEGATIVE_X", "Negative X up axis"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

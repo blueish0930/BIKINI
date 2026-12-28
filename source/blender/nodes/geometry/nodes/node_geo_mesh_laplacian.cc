@@ -588,7 +588,6 @@ static void node_rna(StructRNA *srna)
        "diagonal: every point or face corner writes its values to the row of its vertex and the "
        "columns stored in the column index attribute. Both attributes are either single values "
        "or Wrangle arrays"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   RNA_def_node_enum(srna,
                     "mode",

@@ -44,7 +44,7 @@
 #include "IMB_imbuf_types.hh"
 
 #include "RNA_access.hh"
-#include "RNA_define.hh"
+#include "RNA_builder.hh"
 #include "RNA_prototypes.hh"
 
 #include "UI_interface.hh"
@@ -70,7 +70,7 @@ static Image *paint_layer_image_from_context(const bContext *C)
     if (std::optional<CanvasImageData> canvas = BKE_paint_canvas_image_get(
             scene->toolsettings->imapaint, *ob))
     {
-      return canvas->first;
+      return canvas->image;
     }
   }
   return nullptr;
@@ -79,7 +79,7 @@ static Image *paint_layer_image_from_context(const bContext *C)
 static ImageUser paint_layer_iuser_from_context(const bContext *C, Image *ima)
 {
   ImageUser iuser{};
-  BKE_imageuser_default(&iuser);
+  BKE_image_user_default(&iuser);
   if (SpaceImage *sima = CTX_wm_space_image(C)) {
     iuser = sima->iuser;
   }
@@ -178,7 +178,6 @@ void IMAGE_OT_paint_layer_move(wmOperatorType *ot)
   static const EnumPropertyItem direction_items[] = {
       {-1, "UP", 0, "Up", ""},
       {1, "DOWN", 0, "Down", ""},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   ot->name = "Move Paint Layer";
   ot->idname = "IMAGE_OT_paint_layer_move";
@@ -186,7 +185,8 @@ void IMAGE_OT_paint_layer_move(wmOperatorType *ot)
   ot->exec = paint_layer_move_exec;
   ot->poll = paint_layer_poll;
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
-  RNA_def_enum(ot->srna, "direction", direction_items, -1, "Direction", "");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_enum("direction").label("Direction").items(direction_items).default_value(-1);
 }
 
 static wmOperatorStatus paint_layer_duplicate_exec(bContext *C, wmOperator * /*op*/)
@@ -305,7 +305,8 @@ void IMAGE_OT_paint_layer_set_active(wmOperatorType *ot)
   ot->exec = paint_layer_set_active_exec;
   ot->poll = paint_layer_poll;
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO | OPTYPE_INTERNAL;
-  RNA_def_int(ot->srna, "index", 0, 0, INT_MAX, "Index", "", 0, INT_MAX);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int("index").label("Index").range(0, INT_MAX).default_value(0);
 }
 
 static void paint_layer_activate_from_op(Image &ima, wmOperator *op)
@@ -351,8 +352,9 @@ void IMAGE_OT_paint_layer_mask_set_active(wmOperatorType *ot)
   ot->exec = paint_layer_mask_set_active_exec;
   ot->poll = paint_layer_poll;
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO | OPTYPE_INTERNAL;
-  RNA_def_int(ot->srna, "index", 0, 0, INT_MAX, "Index", "", 0, INT_MAX);
-  RNA_def_int(ot->srna, "layer_index", -1, -1, INT_MAX, "Layer", "", -1, INT_MAX);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int("index").label("Index").range(0, INT_MAX).default_value(0);
+  srna.add_int("layer_index").label("Layer").range(-1, INT_MAX).default_value(-1);
 }
 
 static wmOperatorStatus paint_layer_mask_add_exec(bContext *C, wmOperator *op)
@@ -381,7 +383,8 @@ void IMAGE_OT_paint_layer_mask_add(wmOperatorType *ot)
   ot->exec = paint_layer_mask_add_exec;
   ot->poll = paint_layer_poll;
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
-  RNA_def_int(ot->srna, "layer_index", -1, -1, INT_MAX, "Layer", "", -1, INT_MAX);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int("layer_index").label("Layer").range(-1, INT_MAX).default_value(-1);
 }
 
 static wmOperatorStatus paint_layer_mask_remove_exec(bContext *C, wmOperator *op)
@@ -410,7 +413,8 @@ void IMAGE_OT_paint_layer_mask_remove(wmOperatorType *ot)
   ot->exec = paint_layer_mask_remove_exec;
   ot->poll = paint_layer_poll;
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
-  RNA_def_int(ot->srna, "layer_index", -1, -1, INT_MAX, "Layer", "", -1, INT_MAX);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int("layer_index").label("Layer").range(-1, INT_MAX).default_value(-1);
 }
 
 static wmOperatorStatus paint_layer_mask_move_exec(bContext *C, wmOperator *op)
@@ -435,7 +439,6 @@ void IMAGE_OT_paint_layer_mask_move(wmOperatorType *ot)
   static const EnumPropertyItem direction_items[] = {
       {-1, "UP", 0, "Up", ""},
       {1, "DOWN", 0, "Down", ""},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   ot->name = "Move Paint Mask";
   ot->idname = "IMAGE_OT_paint_layer_mask_move";
@@ -443,8 +446,9 @@ void IMAGE_OT_paint_layer_mask_move(wmOperatorType *ot)
   ot->exec = paint_layer_mask_move_exec;
   ot->poll = paint_layer_poll;
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
-  RNA_def_enum(ot->srna, "direction", direction_items, -1, "Direction", "");
-  RNA_def_int(ot->srna, "layer_index", -1, -1, INT_MAX, "Layer", "", -1, INT_MAX);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_enum("direction").label("Direction").items(direction_items).default_value(-1);
+  srna.add_int("layer_index").label("Layer").range(-1, INT_MAX).default_value(-1);
 }
 
 static wmOperatorStatus paint_layer_open_image_exec(bContext *C, wmOperator *op)
@@ -521,9 +525,13 @@ void IMAGE_OT_paint_layer_open_image(wmOperatorType *ot)
                                  WM_FILESEL_FILEPATH | WM_FILESEL_RELPATH,
                                  FILE_DEFAULTDISPLAY,
                                  FILE_SORT_DEFAULT);
-  RNA_def_boolean(ot->srna, "as_mask", false, "As Mask", "Assign the image to the active mask");
-  RNA_def_int(ot->srna, "layer_index", -1, -1, INT_MAX, "Layer", "", -1, INT_MAX);
-  RNA_def_int(ot->srna, "mask_index", -1, -1, INT_MAX, "Mask", "", -1, INT_MAX);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("as_mask")
+      .label("As Mask")
+      .description("Assign the image to the active mask")
+      .default_value(false);
+  srna.add_int("layer_index").label("Layer").range(-1, INT_MAX).default_value(-1);
+  srna.add_int("mask_index").label("Mask").range(-1, INT_MAX).default_value(-1);
 }
 
 static void paint_layers_window_draw_contents(const bContext *C, ui::Layout &layout)

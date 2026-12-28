@@ -41,10 +41,11 @@ bool MOV_write_append(MovieWriter *writer,
                       const ImBuf *image,
                       const char *suffix,
                       ReportList *reports);
-void MOV_write_end(MovieWriter *writer);
+bool MOV_write_end(MovieWriter *writer, ReportList *reports);
 
 /**
  * \note Similar to #BKE_image_path_from_imformat()
+ * \a filepath is empty if the path is invalid or the format is not supported.
  */
 void MOV_filepath_from_settings(char filepath[/*FILE_MAX*/ 1024],
                                 const Scene *scene,

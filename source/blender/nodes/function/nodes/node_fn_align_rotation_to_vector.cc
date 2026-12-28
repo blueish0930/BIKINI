@@ -206,19 +206,23 @@ static int node_gpu_material(GPUMaterial *mat,
   local_main_axis[main_axis_mode.as_int()] = 1.0f;
 
   if (pivot_axis_mode == FN_NODE_ALIGN_EULER_TO_VECTOR_PIVOT_AXIS_AUTO) {
-    return GPU_stack_link(
-        mat, node, "align_rotation_to_vector_auto_pivot", in, out, GPU_constant(local_main_axis));
+    return GPU_node_graph_stack_link(GPU_material_node_graph(*mat),
+                                     node,
+                                     "align_rotation_to_vector_auto_pivot",
+                                     in,
+                                     out,
+                                     {GPU_constant(local_main_axis)});
   }
 
   float3 local_pivot_axis = {0.0f, 0.0f, 0.0f};
   local_pivot_axis[pivot_axis_mode - 1] = 1.0f;
-  return GPU_stack_link(mat,
-                        node,
-                        "align_rotation_to_vector_fixed_pivot",
-                        in,
-                        out,
-                        GPU_constant(local_main_axis),
-                        GPU_constant(local_pivot_axis));
+  return GPU_node_graph_stack_link(
+      GPU_material_node_graph(*mat),
+      node,
+      "align_rotation_to_vector_fixed_pivot",
+      in,
+      out,
+      {GPU_constant(local_main_axis), GPU_constant(local_pivot_axis)});
 }
 
 static void node_rna(StructRNA *srna)
@@ -227,7 +231,6 @@ static void node_rna(StructRNA *srna)
       {int(math::Axis::X), "X", ICON_NONE, "X", "Align the X axis with the vector"},
       {int(math::Axis::Y), "Y", ICON_NONE, "Y", "Align the Y axis with the vector"},
       {int(math::Axis::Z), "Z", ICON_NONE, "Z", "Align the Z axis with the vector"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
   RNA_def_node_enum(srna,
@@ -259,7 +262,6 @@ static void node_rna(StructRNA *srna)
        ICON_NONE,
        "Z",
        "Rotate around the local Z axis"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
   RNA_def_node_enum(srna,

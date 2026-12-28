@@ -51,7 +51,6 @@ static const EnumPropertyItem tess_items[] = {
     {int(TessellateMode::AdaptiveCAD), "ADAPTIVE", 0, N_("Adaptive CAD"), "Curvature-driven adaptive CAD tessellation"},
     {int(TessellateMode::UniformUV), "UNIFORM", 0, N_("Uniform UV Grid"), "Fixed U x V grid resolution"},
     {int(TessellateMode::QuadDominant), "QUAD", 0, N_("Quad Dominant"), "Clean quad-dominant tessellation"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 static void dec_to_mesh(NodeDeclarationBuilder &b)
 {
@@ -149,7 +148,6 @@ static const EnumPropertyItem s2c_items[] = {
     {int(SurfaceToCurvesMode::Isocurves), "ISOCURVES", 0, N_("Isocurves"), "Extract evenly spaced U and V isoparametric curves"},
     {int(SurfaceToCurvesMode::ControlGrid), "CONTROL_GRID", 0, N_("Control Grid"), "Extract the NURBS control polygon cage"},
     {int(SurfaceToCurvesMode::Borders), "BORDERS", 0, N_("Borders"), "Extract outer boundaries and inner trim hole loops"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 static void dec_to_curves(NodeDeclarationBuilder &b)
 {

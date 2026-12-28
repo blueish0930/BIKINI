@@ -1485,9 +1485,6 @@ void store_volume(Context & /*context*/,
                   Result &out_bundle_result,
                   const PyroVolumeDataPtr &volume)
 {
-  if (!out_bundle_result.should_compute()) {
-    return;
-  }
   nodes::BundlePtr bundle = nodes::Bundle::create();
   if (volume) {
     const_cast<nodes::Bundle *>(bundle.get())->add(pyro_volume_bundle_key(), volume);
@@ -2511,8 +2508,8 @@ static void draw_pool(const PyroVolumeData &vol, const Domain &domain,
   cam.h = domain.data_size.y;
   auto &frame = *vol.brick_frame;
 #ifdef GTE_PYRO_VK
-  if (frame.state && !cam.slice && color && color->should_compute() &&
-      (!alpha || !alpha->should_compute()) && (!emission || !emission->should_compute()) &&
+  if (frame.state && !cam.slice && color != nullptr &&
+      alpha == nullptr && emission == nullptr &&
       GPU_backend_get_type() == GPU_BACKEND_VULKAN && !std::getenv("GTE_POOL_STAGING") &&
       gte_vk_export(nullptr, nullptr, nullptr, nullptr, nullptr, nullptr)) {
     std::lock_guard<std::mutex> guard(frame.cache->lock);
@@ -2545,14 +2542,14 @@ static void draw_pool(const PyroVolumeData &vol, const Domain &domain,
   float *data[3] = {};
   size_t count = 0;
   for (int j=0; j<3; j++) {
-    if (outputs[j] && outputs[j]->should_compute()) {
+    if (outputs[j] != nullptr) {
       count += pixels * (j == 1 || cam.slice ? 1 : 4);
     }
   }
   staging.resize(count);
   count = 0;
   for (int j=0; j<3; j++) {
-    if (outputs[j] && outputs[j]->should_compute()) {
+    if (outputs[j] != nullptr) {
       data[j] = staging.data()+count;
       count += pixels * (j == 1 || cam.slice ? 1 : 4);
     }
@@ -6781,9 +6778,9 @@ void render_light_3d(Context &context,
                      const bool legacy_light_coupled_emission,
                      Result *out_emission)
 {
-  const bool need_col = (out_col && out_col->should_compute());
-  const bool need_a = (out_a && out_a->should_compute());
-  const bool need_em = (out_emission && out_emission->should_compute());
+  const bool need_col = (out_col != nullptr);
+  const bool need_a = (out_a != nullptr);
+  const bool need_em = (out_emission != nullptr);
   if (!need_col && !need_a && !need_em) {
     return;
   }
@@ -6822,15 +6819,15 @@ void render_light_3d(Context &context,
   if (in_vol.is_empty()) {
     const float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     if (context.use_gpu()) {
-      if (out_col && out_col->should_compute()) {
+      if (out_col != nullptr) {
         out_col->allocate_texture(domain, true);
         GPU_texture_clear(*out_col, GPU_DATA_FLOAT, zero);
       }
-      if (out_a && out_a->should_compute()) {
+      if (out_a != nullptr) {
         out_a->allocate_texture(domain, true);
         GPU_texture_clear(*out_a, GPU_DATA_FLOAT, zero);
       }
-      if (out_emission && out_emission->should_compute()) {
+      if (out_emission != nullptr) {
         out_emission->allocate_texture(domain, true);
         GPU_texture_clear(*out_emission, GPU_DATA_FLOAT, zero);
       }
@@ -6838,16 +6835,16 @@ void render_light_3d(Context &context,
     }
     else {
       const int2 size = domain.data_size;
-      if (out_col && out_col->should_compute()) {
+      if (out_col != nullptr) {
         out_col->allocate_texture(domain, false, ResultStorageType::CPUImage);
         compositor::parallel_for(
             size, [&](const int2 texel) { out_col->store_pixel(texel, Color(0.0f, 0.0f, 0.0f, 0.0f)); });
       }
-      if (out_a && out_a->should_compute()) {
+      if (out_a != nullptr) {
         out_a->allocate_texture(domain, false, ResultStorageType::CPUImage);
         compositor::parallel_for(size, [&](const int2 texel) { out_a->store_pixel(texel, 0.0f); });
       }
-      if (out_emission && out_emission->should_compute()) {
+      if (out_emission != nullptr) {
         out_emission->allocate_texture(domain, false, ResultStorageType::CPUImage);
         compositor::parallel_for(size, [&](const int2 texel) {
           out_emission->store_pixel(texel, Color(0.0f, 0.0f, 0.0f, 0.0f));
@@ -6919,15 +6916,15 @@ void render_light_3d(Context &context,
         rc_lc.light_cache.size == domain.data_size &&
         rc_lc.light_cache.col_tex && rc_lc.light_cache.a_tex && rc_lc.light_cache.em_tex)
     {
-      if (out_col && out_col->should_compute()) {
+      if (out_col != nullptr) {
         out_col->allocate_texture(domain, true);
         GPU_texture_copy(*out_col, rc_lc.light_cache.col_tex);
       }
-      if (out_a && out_a->should_compute()) {
+      if (out_a != nullptr) {
         out_a->allocate_texture(domain, true);
         GPU_texture_copy(*out_a, rc_lc.light_cache.a_tex);
       }
-      if (out_emission && out_emission->should_compute()) {
+      if (out_emission != nullptr) {
         out_emission->allocate_texture(domain, true);
         GPU_texture_copy(*out_emission, rc_lc.light_cache.em_tex);
       }
@@ -7196,13 +7193,13 @@ void render_light_3d(Context &context,
   const Span<float> t_in = in_vol.temperature ? in_vol.temperature->ensure_cpu() : Span<float>();
   const Span<float> fl_in = in_vol.flame ? in_vol.flame->ensure_cpu() : Span<float>();
 
-  if (out_col && out_col->should_compute()) {
+  if (out_col != nullptr) {
     out_col->allocate_texture(domain, false, ResultStorageType::CPUImage);
   }
-  if (out_a && out_a->should_compute()) {
+  if (out_a != nullptr) {
     out_a->allocate_texture(domain, false, ResultStorageType::CPUImage);
   }
-  if (out_emission && out_emission->should_compute()) {
+  if (out_emission != nullptr) {
     out_emission->allocate_texture(domain, false, ResultStorageType::CPUImage);
   }
 
@@ -7294,13 +7291,13 @@ void render_light_3d(Context &context,
     }
 
     const float a = math::clamp(1.0f - T, 0.0f, 1.0f);
-    if (out_col && out_col->should_compute()) {
+    if (out_col != nullptr) {
       out_col->store_pixel(texel, Color(accum.x, accum.y, accum.z, a));
     }
-    if (out_a && out_a->should_compute()) {
+    if (out_a != nullptr) {
       out_a->store_pixel(texel, a);
     }
-    if (out_emission && out_emission->should_compute()) {
+    if (out_emission != nullptr) {
       out_emission->store_pixel(texel, Color(accum_emiss.x, accum_emiss.y, accum_emiss.z, a));
     }
   });
@@ -7326,9 +7323,9 @@ void render_preview_slice_3d(Context &context,
       return;
     }
   }
-  const int flags = ((out_d && out_d->should_compute()) ? 1 : 0) |
-                    ((out_t && out_t->should_compute()) ? 2 : 0) |
-                    ((out_fl && out_fl->should_compute()) ? 4 : 0);
+  const int flags = ((out_d != nullptr) ? 1 : 0) |
+                    ((out_t != nullptr) ? 2 : 0) |
+                    ((out_fl != nullptr) ? 4 : 0);
   if (flags == 0) {
     return;
   }
@@ -7376,12 +7373,9 @@ void render_preview_slice_3d(Context &context,
       Result dum_d = context.create_result(ResultType::Float);
       Result dum_t = context.create_result(ResultType::Float);
       Result dum_f = context.create_result(ResultType::Float);
-      dum_d.set_reference_count(1);
-      dum_t.set_reference_count(1);
-      dum_f.set_reference_count(1);
-      Result &rd = (out_d && out_d->should_compute()) ? *out_d : dum_d;
-      Result &rt = (out_t && out_t->should_compute()) ? *out_t : dum_t;
-      Result &rf = (out_fl && out_fl->should_compute()) ? *out_fl : dum_f;
+      Result &rd = (out_d != nullptr) ? *out_d : dum_d;
+      Result &rt = (out_t != nullptr) ? *out_t : dum_t;
+      Result &rf = (out_fl != nullptr) ? *out_fl : dum_f;
       rd.allocate_texture(domain, true);
       rt.allocate_texture(domain, true);
       rf.allocate_texture(domain, true);
@@ -7403,13 +7397,13 @@ void render_preview_slice_3d(Context &context,
       dispatch_2d(sh, domain.data_size);
 
       if (dum_d.is_allocated()) {
-        dum_d.release();
+        dum_d.reset();
       }
       if (dum_t.is_allocated()) {
-        dum_t.release();
+        dum_t.reset();
       }
       if (dum_f.is_allocated()) {
-        dum_f.release();
+        dum_f.reset();
       }
       return;
     }

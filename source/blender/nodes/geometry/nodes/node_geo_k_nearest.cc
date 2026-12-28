@@ -171,7 +171,6 @@ static void node_rna(StructRNA *srna)
        0,
        "Radius",
        "Find all target points within a radius of every context point"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   RNA_def_node_enum(srna,
                     "mode",

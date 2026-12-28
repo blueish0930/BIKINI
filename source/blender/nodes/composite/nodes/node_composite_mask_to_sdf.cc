@@ -37,18 +37,17 @@ class MaskToSDFOperation : public NodeOperation {
 
   void execute() override
   {
-    const Result &input_mask = this->get_input("Mask");
-    Result &distance_output = this->get_result("SDF");
-
-    Result &nearest_pixel_output = this->get_result("Nearest Pixel");
+    const Result &input_mask = this->get_input("Mask"_ustr);
+    Result &nearest_pixel_output = this->get_result("Nearest Pixel"_ustr);
     nearest_pixel_output.set_precision(ResultPrecision::Half);
 
     if (input_mask.is_single_value()) {
-      if (distance_output.should_compute()) {
+      if (this->is_result_needed("SDF"_ustr)) {
+        Result &distance_output = this->get_result("SDF"_ustr);
         distance_output.allocate_single_value();
         distance_output.set_single_value(0.0f);
       }
-      if (nearest_pixel_output.should_compute()) {
+      if (this->is_result_needed("Nearest Pixel"_ustr)) {
         nearest_pixel_output.allocate_single_value();
         nearest_pixel_output.set_single_value(int2(0));
       }
@@ -60,17 +59,15 @@ class MaskToSDFOperation : public NodeOperation {
     Result flooded_boundary = this->context().create_result(ResultType::Int2,
                                                             ResultPrecision::Half);
     jump_flooding(this->context(), mask_boundary, flooded_boundary);
-    mask_boundary.release();
+    mask_boundary.reset();
 
-    if (distance_output.should_compute()) {
+    if (this->is_result_needed("SDF"_ustr)) {
       this->compute_signed_distance(flooded_boundary);
     }
 
-    if (nearest_pixel_output.should_compute()) {
+    if (this->is_result_needed("Nearest Pixel"_ustr)) {
       nearest_pixel_output.share_data(flooded_boundary);
     }
-
-    flooded_boundary.release();
   }
 
   /* Compute an image that marks the boundary pixels of the mask region as seed pixels for
@@ -90,7 +87,7 @@ class MaskToSDFOperation : public NodeOperation {
                                                      ResultPrecision::Half);
     GPU_shader_bind(shader);
 
-    const Result &mask = this->get_input("Mask");
+    const Result &mask = this->get_input("Mask"_ustr);
     mask.bind_as_texture(shader, "mask_tx");
 
     Result boundary = this->context().create_result(ResultType::Int2, ResultPrecision::Half);
@@ -109,7 +106,7 @@ class MaskToSDFOperation : public NodeOperation {
 
   Result compute_boundary_cpu()
   {
-    const Result &mask = this->get_input("Mask");
+    const Result &mask = this->get_input("Mask"_ustr);
 
     Result boundary = this->context().create_result(ResultType::Int2, ResultPrecision::Half);
     const Domain domain = mask.domain();
@@ -170,13 +167,13 @@ class MaskToSDFOperation : public NodeOperation {
     gpu::Shader *shader = this->context().get_shader("compositor_mask_to_sdf_compute_distance");
     GPU_shader_bind(shader);
 
-    const Result &mask = this->get_input("Mask");
+    const Result &mask = this->get_input("Mask"_ustr);
     mask.bind_as_texture(shader, "mask_tx");
 
     flooded_boundary.bind_as_texture(shader, "flooded_boundary_tx");
 
     const Domain domain = mask.domain();
-    Result &distance_output = this->get_result("SDF");
+    Result &distance_output = this->get_result("SDF"_ustr);
     distance_output.allocate_texture(domain);
     distance_output.bind_as_image(shader, "distance_img");
 
@@ -190,10 +187,10 @@ class MaskToSDFOperation : public NodeOperation {
 
   void compute_signed_distance_cpu(const Result &flooded_boundary)
   {
-    const Result &mask = this->get_input("Mask");
+    const Result &mask = this->get_input("Mask"_ustr);
 
     const Domain domain = mask.domain();
-    Result &distance_output = this->get_result("SDF");
+    Result &distance_output = this->get_result("SDF"_ustr);
     distance_output.allocate_texture(domain);
 
     const int2 size = math::max(domain.data_size, int2(1));

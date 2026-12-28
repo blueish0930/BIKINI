@@ -1522,13 +1522,15 @@ static void icon_preview_startjob(void *customdata, bool *stop, bool *do_update)
       return;
     }
 
-    ImBuf *ibuf = BKE_image_acquire_ibuf_gpu(ima, nullptr, nullptr);
-    if (ibuf == nullptr) {
-      return;
-    }
+    ImageUser iuser;
+    BKE_image_user_default(&iuser);
+    /* setup dummy image user */
+    iuser.framenr = 1;
+
     /* GPU-only canvases have no host pixels. Do not pull the texture from an
      * icon job (no GL context / paint-layer composites abort()). */
-    if (ibuf->byte_data() == nullptr && ibuf->float_data() == nullptr) {
+    ImBuf *ibuf = BKE_image_acquire_ibuf_gpu(ima, &iuser, nullptr);
+    if (ibuf == nullptr || (ibuf->byte_data() == nullptr && ibuf->float_data() == nullptr)) {
       BKE_image_release_ibuf(ima, ibuf, nullptr);
       return;
     }

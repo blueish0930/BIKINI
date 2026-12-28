@@ -23,6 +23,7 @@ set(SRC
   intermediate.cc
   metadata.cc
   namespace.cc
+  preprocessor.cc
   processor.cc
   resource_table.cc
   string.cc
@@ -36,6 +37,7 @@ set(SRC
   intermediate.hh
   metadata.hh
   pratt_parser.hh
+  preprocessor.hh
   processor.hh
   scope.hh
   time_it.hh
@@ -82,6 +84,10 @@ set(SRC
 
 if(WITH_GPU_SHADER_ASSERT)
   add_definitions(-DWITH_GPU_SHADER_ASSERT)
+endif()
+
+if(WITH_GPU_SHADER_SOURCE_MINIFICATION)
+  add_definitions(-DWITH_GPU_SHADER_SOURCE_MINIFICATION)
 endif()
 
 add_executable(shader_tool shader_tool.cc ${SRC})

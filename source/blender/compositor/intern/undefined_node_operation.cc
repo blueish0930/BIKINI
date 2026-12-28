@@ -463,7 +463,9 @@ static bool type_is_cacheable(const ResultType type)
               ResultType::Color);
 }
 
-static bool capture_result_to_payload(Context &context, Result &input, ImageZonePayload &payload)
+static bool capture_result_to_payload(Context &context,
+                                      const Result &input,
+                                      ImageZonePayload &payload)
 {
   if (!type_is_cacheable(input.type())) {
     return false;
@@ -537,8 +539,8 @@ static bool capture_result_to_payload(Context &context, Result &input, ImageZone
   payload.size = input.domain().data_size;
   if (!can_reuse) {
     payload.texture = std::make_unique<Result>(context, input.type(), input.precision());
-    /* allocate_texture asserts should_compute(); keep a hold so the cache Result is valid. */
-    payload.texture->set_reference_count(1);
+    /* No refcount needed; allocate_texture allocates directly. */
+
     payload.texture->allocate_texture(input.domain(), false);
     if (!payload.texture->is_allocated() ||
         (payload.texture->is_stored_on_gpu() && payload.texture->gpu_texture() == nullptr))
@@ -569,11 +571,11 @@ static bool capture_result_to_payload(Context &context, Result &input, ImageZone
       GPU_texture_copy(payload.texture->gpu_texture(), gpu.gpu_texture());
     }
     else {
-      gpu.release();
+      gpu.reset();
       payload.clear();
       return false;
     }
-    gpu.release();
+    gpu.reset();
   }
   else if (!input.is_stored_on_gpu() && input.cpu_data().data() &&
            !payload.texture->is_stored_on_gpu())
@@ -588,7 +590,9 @@ static bool capture_result_to_payload(Context &context, Result &input, ImageZone
   return true;
 }
 
-static void capture_repeat_feedback(Context &context, Result &input, ImageZonePayload &payload)
+static void capture_repeat_feedback(Context &context,
+                                    const Result &input,
+                                    ImageZonePayload &payload)
 {
   /* The producer's sharing info keeps the texture out of the pool until the next pass finishes
    * reading it. External textures without sharing info still need a snapshot. */
@@ -682,7 +686,7 @@ static bool load_payload_to_result(Context &context,
   Result cpu = context.create_result(payload.type);
   cpu.allocate_texture(Domain(payload.size), false, ResultStorageType::CPUImage);
   if (!cpu.cpu_data().data() || cpu.size_in_bytes() != int64_t(payload.bytes.size())) {
-    cpu.release();
+    cpu.reset();
     return false;
   }
   std::memcpy(cpu.cpu_data_for_write().data(), payload.bytes.data(), size_t(payload.bytes.size()));
@@ -690,12 +694,12 @@ static bool load_payload_to_result(Context &context,
   if (context.use_gpu()) {
     Result gpu = cpu.upload_to_gpu(true);
     output.share_data(gpu);
-    gpu.release();
+    gpu.reset();
   }
   else {
     output.share_data(cpu);
   }
-  cpu.release();
+  cpu.reset();
   return true;
 }
 
@@ -789,7 +793,7 @@ static const bNodeSocket *find_matching_input(const bNode &node, const bNodeSock
   return nullptr;
 }
 
-static bool pass_through_matching(Result &out_result, Result &in_result)
+static bool pass_through_matching(Result &out_result, const Result &in_result)
 {
   if (!(in_result.is_allocated() || in_result.is_single_value())) {
     return false;
@@ -872,7 +876,7 @@ class PassThroughMatchingSocketsOperation : public NodeOperation {
         if (!this->has_input(input.identifier)) {
           continue;
         }
-        Result &in_result = this->get_input(input.identifier);
+        const Result &in_result = this->get_input(input.identifier_ustr());
 
         if (capture_repeat_output) {
           auto &feedback = active_repeat_state->feedback.lookup_or_add_default(zone_output_id);
@@ -905,8 +909,8 @@ class PassThroughMatchingSocketsOperation : public NodeOperation {
       if (!this->has_result(output.identifier)) {
         continue;
       }
-      Result &out_result = this->get_result(output.identifier);
-      if (!out_result.should_compute()) {
+      Result &out_result = this->get_result(output.identifier_ustr());
+      if (!this->is_result_needed(output.identifier_ustr())) {
         continue;
       }
 
@@ -969,7 +973,7 @@ class PassThroughMatchingSocketsOperation : public NodeOperation {
           /* Cold start: external initial values on Sim Input sockets. */
           if (const bNodeSocket *matching = find_matching_input(this->node(), output)) {
             if (this->has_input(matching->identifier)) {
-              Result &in_result = this->get_input(matching->identifier);
+              const Result &in_result = this->get_input(matching->identifier_ustr());
               loaded = pass_through_matching(out_result, in_result);
             }
           }
@@ -998,7 +1002,7 @@ class PassThroughMatchingSocketsOperation : public NodeOperation {
       /* Default: name/identifier-matched pass-through (also Sim Output UI outputs). */
       if (const bNodeSocket *matching = find_matching_input(this->node(), output)) {
         if (this->has_input(matching->identifier)) {
-          Result &in_result = this->get_input(matching->identifier);
+          const Result &in_result = this->get_input(matching->identifier_ustr());
           if (pass_through_matching(out_result, in_result)) {
             continue;
           }

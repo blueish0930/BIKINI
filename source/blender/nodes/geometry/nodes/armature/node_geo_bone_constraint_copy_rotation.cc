@@ -30,7 +30,6 @@ static const EnumPropertyItem mix_items[] = {
      0,
      N_("After Original"),
      N_("Apply the copied rotation after the bone's original rotation")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

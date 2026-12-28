@@ -56,11 +56,11 @@ class EikonalOperation : public NodeOperation {
 
   Domain compute_domain() override
   {
-    const Result &src = this->get_input("Source Mask");
+    const Result &src = this->get_input("Source Mask"_ustr);
     if (!src.is_single_value()) {
       return src.domain();
     }
-    const Result &spd = this->get_input("Speed Field");
+    const Result &spd = this->get_input("Speed Field"_ustr);
     if (!spd.is_single_value()) {
       return spd.domain();
     }
@@ -75,12 +75,12 @@ class EikonalOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &output = this->get_result("Distance");
-    if (!output.should_compute()) {
+    Result &output = this->get_result("Distance"_ustr);
+    if (!this->is_result_needed("Distance"_ustr)) {
       return;
     }
 
-    const Result &src = this->get_input("Source Mask");
+    const Result &src = this->get_input("Source Mask"_ustr);
     if (src.is_single_value()) {
       output.allocate_single_value();
       output.set_single_value(0.0f);
@@ -105,10 +105,10 @@ class EikonalOperation : public NodeOperation {
     const Domain domain = this->compute_domain();
     const int2 size = domain.data_size;
 
-    const Result &src_in = this->get_input("Source Mask");
-    const Result &spd_in = this->get_input("Speed Field");
+    const Result &src_in = this->get_input("Source Mask"_ustr);
+    const Result &spd_in = this->get_input("Speed Field"_ustr);
     const int iterations = math::clamp(
-        this->get_input("Iterations").get_single_value_default<int>(), 1, 1024);
+        this->get_input("Iterations"_ustr).get_single_value_default<int>(), 1, 1024);
 
     Result dummy_spd = this->context().create_result(ResultType::Float, ResultPrecision::Full);
     const Result *spd_tex = &spd_in;
@@ -158,13 +158,13 @@ class EikonalOperation : public NodeOperation {
     /* Pass 2: Finalize. */
     dispatch(2, *cur, *nxt);
 
-    Result &output = this->get_result("Distance");
+    Result &output = this->get_result("Distance"_ustr);
     output.share_data(*nxt);
 
-    buf0.release();
-    buf1.release();
+    buf0.reset();
+    buf1.reset();
     if (spd_in.is_single_value()) {
-      dummy_spd.release();
+      dummy_spd.reset();
     }
   }
 
@@ -174,10 +174,10 @@ class EikonalOperation : public NodeOperation {
     const int2 size = domain.data_size;
     const int count = size.x * size.y;
 
-    const Result &src_in = this->get_input("Source Mask");
-    const Result &spd_in = this->get_input("Speed Field");
+    const Result &src_in = this->get_input("Source Mask"_ustr);
+    const Result &spd_in = this->get_input("Speed Field"_ustr);
     const int iterations = math::clamp(
-        this->get_input("Iterations").get_single_value_default<int>(), 1, 1024);
+        this->get_input("Iterations"_ustr).get_single_value_default<int>(), 1, 1024);
 
     std::vector<float> t_a(count, 1.0e6f), t_b(count, 1.0e6f);
     std::vector<uint8_t> is_src(count, 0);
@@ -220,7 +220,7 @@ class EikonalOperation : public NodeOperation {
       std::swap(t_a, t_b);
     }
 
-    Result &output = this->get_result("Distance");
+    Result &output = this->get_result("Distance"_ustr);
     output.allocate_texture(domain);
     parallel_for(size, [&](const int2 p) {
       const float v = t_a[p.y * size.x + p.x];

@@ -21,7 +21,6 @@ static const EnumPropertyItem mode_items[] = {
     {0, "REGEX", 0, "REGEX", "Group items using a regular expression with group and optional role"},
     {1, "PREFIX_SUFFIX", 0, "PREFIX_SUFFIX", "Split item stem on last separator into group and role"},
     {2, "BUNDLE_KEY", 0, "BUNDLE_KEY", "Group input Bundles by a shared key value"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

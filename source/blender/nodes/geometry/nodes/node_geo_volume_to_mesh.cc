@@ -11,6 +11,7 @@
 
 #include "BKE_material.hh"
 #include "BKE_mesh.hh"
+#include "BKE_mesh_edges.hh"
 #include "BKE_volume.hh"
 #include "BKE_volume_grid.hh"
 #include "BKE_volume_to_mesh.hh"
@@ -22,7 +23,7 @@ namespace blender::nodes::node_geo_volume_to_mesh_cc {
 
 NODE_STORAGE_FUNCS(NodeGeometryVolumeToMesh)
 
-static EnumPropertyItem resolution_mode_items[] = {
+static const EnumPropertyItem resolution_mode_items[] = {
     {VOLUME_TO_MESH_RESOLUTION_MODE_GRID,
      "GRID",
      0,
@@ -38,7 +39,6 @@ static EnumPropertyItem resolution_mode_items[] = {
      0,
      CTX_N_(BLT_I18NCONTEXT_COUNTABLE, "Size"),
      N_("Desired voxel side length")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

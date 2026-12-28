@@ -249,7 +249,6 @@ static void node_rna(StructRNA *srna)
        0,
        "Transpose",
        "Swap the rows and columns of A"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
   RNA_def_node_enum(srna,

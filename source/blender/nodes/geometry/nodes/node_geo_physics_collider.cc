@@ -42,7 +42,6 @@ static const EnumPropertyItem target_domain_items[] = {
      0,
      N_("MPM"),
      N_("Apply this collider only to MPM continuum/granular simulations")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem mpm_contact_items[] = {
@@ -61,7 +60,6 @@ static const EnumPropertyItem mpm_contact_items[] = {
      0,
      N_("Slip"),
      N_("Enforce non-penetration along the surface normal with frictionless tangential slip")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

@@ -14,7 +14,6 @@ static const EnumPropertyItem operation_items[] = {
     {2, "RENAME", 0, "RENAME", "Rename file or directory"},
     {3, "DELETE", 0, "DELETE", "Delete file or directory"},
     {4, "MKDIR", 0, "MKDIR", "Create directory (including parents)"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

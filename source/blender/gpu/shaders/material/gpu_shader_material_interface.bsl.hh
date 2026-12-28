@@ -10,15 +10,16 @@
 
 #pragma once
 
-#include "gpu_shader_codegen_lib.glsl"
+#include "gpu_shader_codegen_lib.bsl.hh"
 
 /* This file must replaced at runtime. The following content is only a possible implementation. */
 #pragma runtime_generated
 
 struct Closure {};
-#define CLOSURE_DEFAULT \
-  { \
-  }
+Closure closure_default()
+{
+  return {};
+}
 
 enum eObjectInfoFlag : uint32_t {
   OBJECT_SELECTED = (1u << 0u),

@@ -40,7 +40,6 @@ static const EnumPropertyItem material_preset_items[] = {
      N_("Elastoplastic"),
      N_("Clay, putty, or soft metal: behaves elastically under light loads, then permanently "
         "bends or dents once stress exceeds Yield Stress")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem elasticity_model_items[] = {
@@ -54,7 +53,6 @@ static const EnumPropertyItem elasticity_model_items[] = {
      0,
      N_("Corotated"),
      N_("Linearized corotated elasticity that stays softer under extreme compression")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

@@ -217,10 +217,17 @@ void update_loose_normals(const MeshRenderData &mr,
   /* Default to zeroed attribute. The overlay shader should expect this and render engines should
    * never draw loose geometry. */
   const uint2 default_normal(0);
+  Vector<gpu::VertBufUpdateRange> ranges;
+  ranges.reserve(vbo_size - loose_geom_start);
   for (const int i : IndexRange::from_begin_end(loose_geom_start, vbo_size)) {
     /* TODO(fclem): This has HORRENDOUS performance. Prefer clearing the buffer on device with
      * something like glClearBufferSubData. */
-    GPU_vertbuf_update_sub(&lnor, i * lnor.format.stride, lnor.format.stride, &default_normal);
+    ranges.append(gpu::VertBufUpdateRange{.source_start = 0,
+                                          .dest_start = uint(i * lnor.format.stride),
+                                          .size = uint(lnor.format.stride)});
+  }
+  if (!ranges.is_empty()) {
+    lnor.update_sub(ranges, &default_normal);
   }
 }
 
@@ -252,9 +259,6 @@ gpu::VertBufPtr extract_normals_subdiv(const MeshRenderData &mr,
     return lnor;
   }
 
-  gpu::VertBufPtr subdiv_corner_verts = gpu::VertBufPtr(draw_subdiv_build_origindex_buffer(
-      subdiv_cache.subdiv_loop_subdiv_vert_index, subdiv_cache.num_subdiv_loops));
-
   /* Calculate vertex normals (stored here per subdivided vertex rather than per subdivided face
    * corner). The values are used for smooth shaded faces later. */
   gpu::VertBufPtr vert_normals = gpu::VertBufPtr(
@@ -263,7 +267,7 @@ gpu::VertBufPtr extract_normals_subdiv(const MeshRenderData &mr,
                                  &pos,
                                  subdiv_cache.subdiv_vert_face_adjacency_offsets,
                                  subdiv_cache.subdiv_vert_face_adjacency,
-                                 subdiv_corner_verts.get(),
+                                 subdiv_cache.subdiv_corner_verts,
                                  vert_normals.get());
 
   /* Compute final normals for face corners, either using the vertex normal corresponding to the
@@ -271,7 +275,7 @@ gpu::VertBufPtr extract_normals_subdiv(const MeshRenderData &mr,
    *
    * TODO: Avoid using face normals or vertex normals if possible, using `mr.normals_domain`. */
   draw_subdiv_build_lnor_buffer(
-      subdiv_cache, &pos, vert_normals.get(), subdiv_corner_verts.get(), lnor.get(), false);
+      subdiv_cache, &pos, vert_normals.get(), subdiv_cache.subdiv_corner_verts, lnor.get(), false);
 
   update_loose_normals(mr, subdiv_cache, *lnor);
 

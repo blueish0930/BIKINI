@@ -23,7 +23,7 @@ namespace nodes::node_shader_tex_environment_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.add_input<decl::Vector>("Vector"_ustr).hide_value();
+  b.add_input<decl::Vector>("Vector"_ustr).default_input_type(NODE_DEFAULT_INPUT_POSITION_FIELD);
   b.add_output<decl::Color>("Color"_ustr).no_muted_links();
 }
 
@@ -33,7 +33,7 @@ static void node_shader_init_tex_environment(bNodeTree * /*ntree*/, bNode *node)
   BKE_texture_mapping_default(&tex->base.tex_mapping, TEXMAP_TYPE_POINT);
   BKE_texture_colormapping_default(&tex->base.color_mapping);
   tex->projection = SHD_PROJ_EQUIRECTANGULAR;
-  BKE_imageuser_default(&tex->iuser);
+  BKE_image_user_default(&tex->iuser);
 
   node->storage = tex;
 }
@@ -67,11 +67,15 @@ static int node_shader_gpu_tex_environment(GPUMaterial *mat,
   GPUNodeLink *outalpha;
 
   if (!ima) {
-    return GPU_stack_link(mat, node, "node_tex_environment_empty", in, out);
+    return GPU_node_graph_stack_link(
+        GPU_material_node_graph(*mat), node, "node_tex_environment_empty", in, out);
   }
 
   if (!in[0].link) {
-    GPU_link(mat, "node_tex_coord_position", GPU_shading_data(), &in[0].link);
+    GPU_node_graph_link(GPU_material_node_graph(*mat),
+                        "node_tex_coord_position",
+                        {GPU_shading_data()},
+                        {&in[0].link});
     node_shader_gpu_bump_tex_coord(mat, node, &in[0].link);
   }
 
@@ -79,7 +83,10 @@ static int node_shader_gpu_tex_environment(GPUMaterial *mat,
 
   /* Compute texture coordinate. */
   if (tex->projection == SHD_PROJ_EQUIRECTANGULAR) {
-    GPU_link(mat, "node_tex_environment_equirectangular", in[0].link, &in[0].link);
+    GPU_node_graph_link(GPU_material_node_graph(*mat),
+                        "node_tex_environment_equirectangular",
+                        {in[0].link},
+                        {&in[0].link});
     /* To fix pole issue we clamp the v coordinate. */
     sampler.extend_yz = GPU_SAMPLER_EXTEND_MODE_EXTEND;
     /* Force the highest mipmap and don't do anisotropic filtering.
@@ -88,7 +95,10 @@ static int node_shader_gpu_tex_environment(GPUMaterial *mat,
                                    GPU_SAMPLER_FILTERING_ANISOTROPIC_MASK);
   }
   else {
-    GPU_link(mat, "node_tex_environment_mirror_ball", in[0].link, &in[0].link);
+    GPU_node_graph_link(GPU_material_node_graph(*mat),
+                        "node_tex_environment_mirror_ball",
+                        {in[0].link},
+                        {&in[0].link});
     /* Fix pole issue. */
     sampler.extend_x = GPU_SAMPLER_EXTEND_MODE_EXTEND;
     sampler.extend_yz = GPU_SAMPLER_EXTEND_MODE_EXTEND;
@@ -114,28 +124,30 @@ static int node_shader_gpu_tex_environment(GPUMaterial *mat,
   }
 
   /* Sample texture with correct interpolation. */
-  GPU_link(mat,
-           gpu_fn,
-           in[0].link,
-           GPU_image(mat, ima, iuser, sampler),
-           GPU_kernel_globals(),
-           &out[0].link,
-           &outalpha);
+  GPU_node_graph_link(GPU_material_node_graph(*mat),
+                      gpu_fn,
+                      {in[0].link, GPU_image(mat, ima, iuser, sampler), GPU_kernel_globals()},
+                      {&out[0].link, &outalpha});
 
   if (out[0].hasoutput && out[0].link && ima) {
     if (ELEM(ima->alpha_mode, IMA_ALPHA_IGNORE, IMA_ALPHA_CHANNEL_PACKED) ||
         IMB_colormanagement_space_name_is_data(ima->colorspace_settings.name))
     {
       /* Don't let alpha affect color output in these cases. */
-      GPU_link(mat, "color_alpha_clear", out[0].link, &out[0].link);
+      GPU_node_graph_link(
+          GPU_material_node_graph(*mat), "color_alpha_clear", {out[0].link}, {&out[0].link});
     }
     else {
       /* Always output with premultiplied alpha. */
       if (ima->alpha_mode == IMA_ALPHA_PREMUL) {
-        GPU_link(mat, "color_alpha_clear", out[0].link, &out[0].link);
+        GPU_node_graph_link(
+            GPU_material_node_graph(*mat), "color_alpha_clear", {out[0].link}, {&out[0].link});
       }
       else {
-        GPU_link(mat, "color_alpha_premultiply", out[0].link, &out[0].link);
+        GPU_node_graph_link(GPU_material_node_graph(*mat),
+                            "color_alpha_premultiply",
+                            {out[0].link},
+                            {&out[0].link});
       }
     }
   }

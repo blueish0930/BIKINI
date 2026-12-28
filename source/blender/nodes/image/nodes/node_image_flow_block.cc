@@ -36,7 +36,6 @@ static const EnumPropertyItem mode_items[] = {
      0,
      N_("Slip"),
      N_("Block flow normal to the obstacle while allowing tangential slip")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)
@@ -84,7 +83,7 @@ class FlowBlockOperation : public NodeOperation {
   {
     const char *candidates[] = {"Velocity", "Collision Mask", "Collision Velocity"};
     for (const char *name : candidates) {
-      const Result &r = this->get_input(name);
+      const Result &r = this->get_input(UString(name));
       if (r.is_allocated() && !r.is_single_value()) {
         return r.domain();
       }
@@ -94,8 +93,8 @@ class FlowBlockOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &out = this->get_result("Velocity");
-    if (!out.should_compute()) {
+    Result &out = this->get_result("Velocity"_ustr);
+    if (!this->is_result_needed("Velocity"_ustr)) {
       return;
     }
 
@@ -105,10 +104,10 @@ class FlowBlockOperation : public NodeOperation {
       return;
     }
 
-    const Result &in_vel = this->get_input("Velocity");
-    const Result &in_col = this->get_input("Collision Mask");
-    const Result &in_cvel = this->get_input("Collision Velocity");
-    const int mode = this->get_input("Mode").get_single_value_default<MenuValue>().value;
+    const Result &in_vel = this->get_input("Velocity"_ustr);
+    const Result &in_col = this->get_input("Collision Mask"_ustr);
+    const Result &in_cvel = this->get_input("Collision Velocity"_ustr);
+    const int mode = this->get_input("Mode"_ustr).get_single_value_default<MenuValue>().value;
 
     if (this->context().use_gpu() &&
         GPU_shader_create_info_get("compositor_flow_block") != nullptr)

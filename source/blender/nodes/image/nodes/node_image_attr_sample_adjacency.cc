@@ -90,7 +90,7 @@ static std::optional<Result> lookup_bundle_result(Context &ctx,
   }
   Result r = BundleItem::get_result(ctx, *item);
   if (!r.is_allocated()) {
-    r.release();
+    r.reset();
     return std::nullopt;
   }
   return r;
@@ -100,7 +100,7 @@ class AttrSampleAdjacencyOperation : public NodeOperation {
  public:
   AttrSampleAdjacencyOperation(Context &context, const bNode &node) : NodeOperation(context, node)
   {
-    InputDescriptor &adj_desc = this->get_input_descriptor("Adjacency");
+    InputDescriptor &adj_desc = this->get_input_descriptor("Adjacency"_ustr);
     adj_desc.skip_type_conversion = true;
     adj_desc.expects_single_value = true;
     adj_desc.realization_mode = InputRealizationMode::None;
@@ -113,32 +113,32 @@ class AttrSampleAdjacencyOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &image_in = this->get_input("Image");
-    Result &output = this->get_result("Image");
-    if (!output.should_compute()) {
+    const Result &image_in = this->get_input("Image"_ustr);
+    Result &output = this->get_result("Image"_ustr);
+    if (!this->is_result_needed("Image"_ustr)) {
       return;
     }
 
     std::optional<Result> adj_uv = lookup_bundle_result(
-        this->context(), this->get_input("Adjacency"), "AdjacencyUV");
+        this->context(), this->get_input("Adjacency"_ustr), "AdjacencyUV");
     std::optional<Result> mask_res = lookup_bundle_result(
-        this->context(), this->get_input("Adjacency"), "Mask");
+        this->context(), this->get_input("Adjacency"_ustr), "Mask");
     std::optional<Result> seam_res = lookup_bundle_result(
-        this->context(), this->get_input("Adjacency"), "SeamMask");
+        this->context(), this->get_input("Adjacency"_ustr), "SeamMask");
     std::optional<Result> seam_angle_res = lookup_bundle_result(
-        this->context(), this->get_input("Adjacency"), "SeamAngle");
+        this->context(), this->get_input("Adjacency"_ustr), "SeamAngle");
     auto release_bundle_res = [&]() {
       if (adj_uv) {
-        adj_uv->release();
+        adj_uv->reset();
       }
       if (mask_res) {
-        mask_res->release();
+        mask_res->reset();
       }
       if (seam_res) {
-        seam_res->release();
+        seam_res->reset();
       }
       if (seam_angle_res) {
-        seam_angle_res->release();
+        seam_angle_res->reset();
       }
     };
     if (!adj_uv || !mask_res || !seam_res || !this->context().use_gpu()) {
@@ -161,11 +161,11 @@ class AttrSampleAdjacencyOperation : public NodeOperation {
     }
 
     const Domain domain = this->context().get_compositing_domain();
-    const float2 offset = this->get_input("Offset").get_single_value_default<float2>();
+    const float2 offset = this->get_input("Offset"_ustr).get_single_value_default<float2>();
     const float radius = math::clamp(
-        this->get_input("Radius").get_single_value_default<float>(), 0.0f, 64.0f);
+        this->get_input("Radius"_ustr).get_single_value_default<float>(), 0.0f, 64.0f);
     const int samples = math::clamp(
-        this->get_input("Samples").get_single_value_default<int>(), 1, 64);
+        this->get_input("Samples"_ustr).get_single_value_default<int>(), 1, 64);
 
     if (!image_in.is_allocated()) {
       release_bundle_res();
@@ -175,7 +175,7 @@ class AttrSampleAdjacencyOperation : public NodeOperation {
 
     output.allocate_texture(domain);
 
-    auto run_pass = [&](Result &src_res,
+    auto run_pass = [&](const Result &src_res,
                         Result &dst_res,
                         const float2 pass_offset,
                         const float pass_radius,
@@ -232,7 +232,7 @@ class AttrSampleAdjacencyOperation : public NodeOperation {
       tmp_a.allocate_texture(domain);
       tmp_b.allocate_texture(domain);
 
-      Result *cur_src = &image_in;
+      const Result *cur_src = &image_in;
       for (int p = 0; p < num_passes; p++) {
         const float frac = use_4 ? fracs_4[p] : fracs_3[p];
         const bool is_last = (p == num_passes - 1);
@@ -242,8 +242,8 @@ class AttrSampleAdjacencyOperation : public NodeOperation {
         cur_src = dst;
       }
 
-      tmp_a.release();
-      tmp_b.release();
+      tmp_a.reset();
+      tmp_b.reset();
     }
 
     release_bundle_res();

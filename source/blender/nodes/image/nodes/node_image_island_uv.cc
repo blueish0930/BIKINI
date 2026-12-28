@@ -61,7 +61,6 @@ static const EnumPropertyItem origin_items[] = {
      0,
      N_("Bottom Left"),
      N_("UV (0,0) is this island's OBB bottom-left (Fit 0-1 → [0, 1])")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem scale_items[] = {
@@ -75,7 +74,6 @@ static const EnumPropertyItem scale_items[] = {
      0,
      N_("Real Size"),
      N_("Keep this island's real size in the texture's 0-1 UV (a quarter-wide island spans 0.25)")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)
@@ -382,7 +380,7 @@ class IslandUVOperation : public NodeOperation {
           key_mode = 5;
           break;
         default:
-          image_out.release();
+          image_out.reset();
           return false;
       }
     }
@@ -613,7 +611,7 @@ void main()
     });
 
     if (!key_sh || !mom_sh || !axes_sh || !bnd_sh || !out_sh) {
-      image_out.release();
+      image_out.reset();
       return false;
     }
 
@@ -714,12 +712,12 @@ void main()
     const bNodeSocket *integer_socket = bke::node_find_socket(
         this->node(), SOCK_IN, "Integer ID"_ustr);
     const bool use_integer = integer_socket && integer_socket->is_logically_linked();
-    const Result &input_in = this->get_input(use_integer ? "Integer ID" : "ID");
-    Result &image_out = this->get_result("UV");
+    const Result &input_in = this->get_input(use_integer ? "Integer ID"_ustr : "ID"_ustr);
+    Result &image_out = this->get_result("UV"_ustr);
     const IslandUVOrigin origin = IslandUVOrigin(
-        this->get_input("Origin").get_single_value_default<MenuValue>().value);
+        this->get_input("Origin"_ustr).get_single_value_default<MenuValue>().value);
     const IslandUVScale scale = IslandUVScale(
-        this->get_input("Scale").get_single_value_default<MenuValue>().value);
+        this->get_input("Scale"_ustr).get_single_value_default<MenuValue>().value);
     if (input_in.is_single_value()) {
       image_out.allocate_single_value();
       image_out.set_single_value(float3(0.0f));
@@ -848,14 +846,14 @@ void main()
     if (this->context().use_gpu()) {
       Result gpu_out = cpu_out.upload_to_gpu(true);
       image_out.share_data(gpu_out);
-      gpu_out.release();
+      gpu_out.reset();
     }
     else {
       image_out.share_data(cpu_out);
     }
-    cpu_out.release();
+    cpu_out.reset();
     if (input_storage.is_allocated()) {
-      input_storage.release();
+      input_storage.reset();
     }
   }
 };

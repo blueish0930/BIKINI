@@ -75,16 +75,6 @@ MINLINE float sqrtf_signed(float f)
   return (f >= 0.0f) ? sqrtf(f) : -sqrtf(-f);
 }
 
-MINLINE float interpf(float target, float origin, float fac)
-{
-  return (fac * target) + (1.0f - fac) * origin;
-}
-
-MINLINE double interpd(double target, double origin, double fac)
-{
-  return (fac * target) + (1.0f - fac) * origin;
-}
-
 MINLINE float ratiof(float min, float max, float pos)
 {
   float range = max - min;
@@ -352,10 +342,6 @@ MINLINE float smoothstep(float edge0, float edge1, float x)
   return result;
 }
 
-MINLINE double min_dd(double a, double b)
-{
-  return (a < b) ? a : b;
-}
 MINLINE double max_dd(double a, double b)
 {
   return (a > b) ? a : b;

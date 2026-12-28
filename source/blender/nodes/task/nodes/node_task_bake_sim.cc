@@ -14,7 +14,6 @@ static void declare_BakeGeometryNodes(NodeDeclarationBuilder &b) {
        "Remove the selected Geometry Nodes bake."},
       {2, "PACK", 0, "PACK", "Embed the baked disk cache in the blend file"},
       {3, "UNPACK", 0, "UNPACK", "Write the embedded cache back to disk"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Operation", operation_items,
        "Choose what this node does. The available parameters depend on the "
@@ -36,7 +35,6 @@ static void declare_BakeGeometryNodes(NodeDeclarationBuilder &b) {
        "Process every bake entry in the chosen modifier."},
       {1, "BY_NODE_NAME", 0, "BY_NODE_NAME",
        "Process bake entries matching the given node name."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Bake Target", bake_target_items,
        "Process all bake entries in the modifier or select one by node name.");
@@ -56,7 +54,6 @@ static void declare_BakeGeometryNodes(NodeDeclarationBuilder &b) {
        "Use the modifier or bake node's storage settings"},
       {1, "DISK", 0, "DISK", "Bake to files on disk"},
       {2, "PACKED", 0, "PACKED", "Bake directly into the blend file"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Bake Storage", bake_storage_items,
        "Choose disk files, embedded cache, or the existing bake settings.");
@@ -91,7 +88,6 @@ static void declare_BakePhysics(NodeDeclarationBuilder &b) {
        "Bake the scene's point caches, including the rigid body world."},
       {3, "FREE_ALL_DYNAMICS", 0, "FREE_ALL_DYNAMICS",
        "Release scene-wide physics bakes."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Operation", operation_items,
        "Choose what this node does. The available parameters depend on the "
@@ -106,7 +102,6 @@ static void declare_BakePhysics(NodeDeclarationBuilder &b) {
       {5, "PARTICLES", 0, "PARTICLES", "Process particle simulation data."},
       {6, "RIGID_BODY_WORLD", 0, "RIGID_BODY_WORLD",
        "Use the current scene's rigid body world cache."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Physics Type", physics_type_items,
        "Limit the operation to a simulation type, or detect matching "
@@ -121,7 +116,6 @@ static void declare_BakePhysics(NodeDeclarationBuilder &b) {
       {2, "NOISE", 0, "NOISE", "Process the gas simulation's noise cache."},
       {3, "MESH", 0, "MESH", "Process the liquid surface mesh cache."},
       {4, "PARTICLES", 0, "PARTICLES", "Process particle simulation data."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Fluid Stage", fluid_stage_items,
        "Select which part of the fluid cache to bake or free.");
@@ -164,7 +158,6 @@ static void declare_BakeAnimation(NodeDeclarationBuilder &b) {
   static const EnumPropertyItem bake_data_items[] = {
       {0, "OBJECT", 0, "OBJECT", "Use object-level data."},
       {1, "POSE", 0, "POSE", "Bake the evaluated pose of armature bones."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(
       b, "Bake Data", bake_data_items,

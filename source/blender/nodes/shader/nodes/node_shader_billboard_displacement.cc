@@ -101,7 +101,8 @@ static int node_gpu(GPUMaterial *mat,
                             ((pos_sock->link->flag & NODE_LINK_MUTED) != 0);
   if (pos_unlinked) {
     pos_in.link = nullptr;
-    GPU_link(mat, "world_position_get", GPU_shading_data(), &pos_in.link);
+    GPU_node_graph_link(
+        GPU_material_node_graph(*mat), "world_position_get", {GPU_shading_data()}, {&pos_in.link});
   }
 
   const bNodeSocket *pivot_sock = bke::node_find_socket(*node, SOCK_IN, "Pivot"_ustr);
@@ -109,7 +110,10 @@ static int node_gpu(GPUMaterial *mat,
                               ((pivot_sock->link->flag & NODE_LINK_MUTED) != 0);
   if (pivot_unlinked) {
     pivot_in.link = nullptr;
-    GPU_link(mat, "object_location_get", GPU_kernel_globals(), GPU_shading_data(), &pivot_in.link);
+    GPU_node_graph_link(GPU_material_node_graph(*mat),
+                        "object_location_get",
+                        {GPU_kernel_globals(), GPU_shading_data()},
+                        {&pivot_in.link});
   }
 
   GPUNodeStack &normal_in = GPU_node_get_input(*node, in, "Normal");
@@ -118,22 +122,20 @@ static int node_gpu(GPUMaterial *mat,
                                ((normal_sock->link->flag & NODE_LINK_MUTED) != 0);
   if (normal_unlinked) {
     normal_in.link = nullptr;
-    GPU_link(mat, "world_normals_get", GPU_shading_data(), &normal_in.link);
+    GPU_node_graph_link(GPU_material_node_graph(*mat),
+                        "world_normals_get",
+                        {GPU_shading_data()},
+                        {&normal_in.link});
   }
 
-  float params[4];
-  params[0] = float(node->custom1);
-  params[1] = float(node->custom2);
-  params[2] = 0.0f;
-  params[3] = 0.0f;
-  return GPU_stack_link(mat,
-                        node,
-                        "node_billboard_displacement",
-                        in,
-                        out,
-                        GPU_constant(params),
-                        GPU_kernel_globals(),
-                        GPU_shading_data());
+  const float4 params(float(node->custom1), float(node->custom2), 0.0f, 0.0f);
+  return GPU_node_graph_stack_link(
+      GPU_material_node_graph(*mat),
+      node,
+      "node_billboard_displacement",
+      in,
+      out,
+      {GPU_constant(params), GPU_kernel_globals(), GPU_shading_data()});
 }
 
 NODE_SHADER_MATERIALX_BEGIN

@@ -59,7 +59,6 @@ inline const EnumPropertyItem stiffness_scale_items[] = {
     {8, "E_P8", 0, N_("×1e+8"), N_("Multiply stiffness by 10^8 (inextensible fabric / pins)")},
     {9, "E_P9", 0, N_("×1e+9"), N_("Multiply stiffness by 10^9")},
     {10, "E_P10", 0, N_("×1e+10"), N_("Multiply stiffness by 10^10 (rigid XPBD limit)")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 inline float stiffness_scale_mult(const int exponent)
@@ -132,7 +131,7 @@ inline void bundle_set_type(Bundle &bundle, const StringRefNull type_name)
   const bke::bNodeSocketType *type = bke::node_socket_type_find_static(SOCK_STRING);
   BLI_assert(type);
   bundle.add_override(
-      Bundle::type_item_name,
+      Bundle::type_item_name(),
       BundleItemSocketValue{type, bke::SocketValueVariant::from(std::string(type_name))});
 }
 

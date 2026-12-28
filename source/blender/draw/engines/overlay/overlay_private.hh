@@ -11,14 +11,15 @@
 #include "BKE_context.hh"
 #include "BKE_movieclip.hh"
 #include "BKE_object.hh"
+#include "BKE_scene.hh"
+#include "BKE_view3d_runtime.hh"
 
 #include "BLI_function_ref.hh"
 
 #include "DNA_space_types.h"
+#include "DNA_view3d_types.h"
 #include "DNA_workspace_types.h"
 #include "DNA_world_types.h"
-
-#include "GPU_matrix.hh"
 
 #include "DRW_gpu_wrapper.hh"
 #include "DRW_render.hh"
@@ -27,12 +28,9 @@
 #include "draw_meshlet.hh"
 #include "draw_pass.hh"
 #include "draw_view_data.hh"
-#include "gpu_shader_create_info.hh"
 
 #include "../select/select_instance.hh"
 #include "overlay_shader_shared.hh"
-
-#include "draw_common.hh"
 
 namespace blender {
 
@@ -456,13 +454,16 @@ class ShaderModule {
       "overlay_viewer_attribute_pointcloud");
   StaticShader attribute_viewer_gsplat = shader_clippable("overlay_viewer_attribute_gsplat");
   StaticShader attribute_viewer_curves = shader_clippable("overlay_viewer_attribute_curves");
+  StaticShader viewer_flat_geometry_edges = shader_clippable("overlay_viewer_flat_geometry_edges");
+  StaticShader viewer_flat_geometry_points = shader_clippable(
+      "overlay_viewer_flat_geometry_points");
   StaticShader background_fill = {"overlay_background"};
   StaticShader background_clip_bound = {"overlay_clipbound"};
   StaticShader curves_edit_points = shader_clippable("overlay_edit_curves_point");
   StaticShader curves_edit_line = shader_clippable("overlay_edit_curves_line");
   StaticShader curves_edit_handles = shader_clippable("overlay_edit_curves_handle");
   StaticShader facing = shader_clippable("overlay_facing");
-  StaticShader grid = {"overlay_grid_next"};
+  StaticShader grid = {"overlay_grid"};
   StaticShader grid_grease_pencil = shader_clippable("overlay_gpencil_canvas");
   StaticShader lattice_points = shader_clippable("overlay_edit_lattice_point");
   StaticShader lattice_wire = shader_clippable("overlay_edit_lattice_wire");
@@ -720,6 +721,7 @@ struct Resources : public select::SelectMap {
     shaders->fluid_velocity_streamline.ensure_compile_async();
     shaders->grid.ensure_compile_async();
     shaders->gsplat_points.ensure_compile_async();
+    shaders->image_plane.ensure_compile_async();
     shaders->lattice.ensure_compile_async();
     shaders->lattice_points.ensure_compile_async();
     shaders->lattice_wire.ensure_compile_async();
@@ -1209,6 +1211,31 @@ static inline bool is_from_dupli_or_set(const Object *ob)
 static inline bool is_from_dupli_or_set(const ObjectRef &ob_ref)
 {
   return is_from_dupli_or_set(ob_ref.object);
+}
+
+static inline eRenderEngineUseBackfaceCulling get_use_backface_culling(const View3D *v3d,
+                                                                       const RegionView3D *rv3d,
+                                                                       Scene *scene)
+{
+  eRenderEngineUseBackfaceCulling use_backface_culling = RE_USE_BACKFACE_CULLING_NONE;
+  if (v3d->shading.flag & V3D_SHADING_BACKFACE_CULLING && v3d->shading.type == OB_SOLID) {
+    use_backface_culling = RE_USE_BACKFACE_CULLING_ALL;
+  }
+  if (ELEM(v3d->shading.type, OB_MATERIAL, OB_RENDER)) {
+    if (BKE_scene_uses_blender_workbench(scene)) {
+      use_backface_culling = scene->display.shading.flag & V3D_SHADING_BACKFACE_CULLING ?
+                                 RE_USE_BACKFACE_CULLING_ALL :
+                                 RE_USE_BACKFACE_CULLING_NONE;
+    }
+    else if (rv3d->runtime->view_render) {
+      RenderEngine *render_engine = RE_view_engine_get(rv3d->runtime->view_render);
+      if (render_engine && render_engine->type->view_use_backface_culling) {
+        use_backface_culling = render_engine->type->view_use_backface_culling(render_engine,
+                                                                              scene);
+      }
+    }
+  }
+  return use_backface_culling;
 }
 
 }  // namespace draw::overlay

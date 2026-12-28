@@ -63,15 +63,15 @@ class NormalToHeightOperation : public NodeOperation {
 
   bool execute_gpu()
   {
-    Result &input = this->get_input("Normal");
-    Result &output = this->get_result("Height");
+    const Result &input = this->get_input("Normal"_ustr);
+    Result &output = this->get_result("Height"_ustr);
     const Domain domain = this->compute_domain();
     const int2 size = domain.data_size;
     if (size.x <= 0 || size.y <= 0) {
       return false;
     }
-    const float scale = this->get_input("Scale").get_single_value_default<float>();
-    const bool invert = this->get_input("Invert").get_single_value_default<bool>();
+    const float scale = this->get_input("Scale"_ustr).get_single_value_default<float>();
+    const bool invert = this->get_input("Invert"_ustr).get_single_value_default<bool>();
 
     output.allocate_texture(domain);
     const gpu::TextureFormat out_fmt = Result::gpu_texture_format(output.type(),
@@ -215,7 +215,7 @@ void main()
     });
 
     if (!row_sh || !col_sh || !norm_sh) {
-      output.release();
+      output.reset();
       return false;
     }
 
@@ -270,8 +270,8 @@ void main()
 
   void execute() override
   {
-    Result &input = this->get_input("Normal");
-    Result &output = this->get_result("Height");
+    const Result &input = this->get_input("Normal"_ustr);
+    Result &output = this->get_result("Height"_ustr);
 
     if (input.is_single_value()) {
       /* Flat normal → mid-gray height (no slopes to integrate). */
@@ -294,8 +294,8 @@ void main()
     const Domain domain = this->compute_domain();
     const int2 size = domain.data_size;
     const int pixel_count = size.x * size.y;
-    const float scale = this->get_input("Scale").get_single_value_default<float>();
-    const bool invert = this->get_input("Invert").get_single_value_default<bool>();
+    const float scale = this->get_input("Scale"_ustr).get_single_value_default<float>();
+    const bool invert = this->get_input("Invert"_ustr).get_single_value_default<bool>();
 
     Array<float> slope_x(pixel_count);
     Array<float> slope_y(pixel_count);
@@ -382,15 +382,15 @@ void main()
     if (this->context().use_gpu()) {
       Result output_gpu = output_cpu.upload_to_gpu(true);
       output.share_data(output_gpu);
-      output_gpu.release();
+      output_gpu.reset();
     }
     else {
       output.share_data(output_cpu);
     }
 
-    output_cpu.release();
+    output_cpu.reset();
     if (this->context().use_gpu()) {
-      input_cpu_storage.release();
+      input_cpu_storage.reset();
     }
   }
 };

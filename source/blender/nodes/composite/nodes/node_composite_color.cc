@@ -95,10 +95,10 @@ class RGBOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &result = get_result("Color");
+    Result &result = get_result("Color"_ustr);
     Color color(0.5f, 0.5f, 0.5f, 1.0f);
     if (input_is_live_linked(this->node())) {
-      const Result &input = this->get_input("Color");
+      const Result &input = this->get_input("Color"_ustr);
       if (!this->context().is_image_process() || !input.is_single_value()) {
         result.share_data(input);
         return;
@@ -106,7 +106,7 @@ class RGBOperation : public NodeOperation {
       color = input.get_single_value<Color>();
     }
     else {
-      /* `default_value != nullptr` is not enough: a sentinel like 0x230 crashes in Color(). */
+      /* default_value != nullptr is not enough: a sentinel like 0x230 crashes in Color(). */
       const bNodeSocket *socket = this->node().outputs.first();
       if (socket != nullptr && intptr_t(socket) >= 4096 && socket->type == SOCK_RGBA &&
           intptr_t(socket->default_value) >= 4096)
@@ -116,8 +116,8 @@ class RGBOperation : public NodeOperation {
     }
 
     /* Image Process: always emit a full texture at the editor texture resolution.
-     * Do not use owner_tree().type (null tree → read at offset ~0x230) or the texture pool
-     * (null GPUContext → same offset on texture_pool). */
+     * Do not use owner_tree().type (null tree -> read at offset ~0x230) or the texture pool
+     * (null GPUContext -> same offset on texture_pool). */
     if (this->context().is_image_process()) {
       const Domain domain = this->context().get_compositing_domain();
       const bool can_gpu = this->context().use_gpu() && GPU_context_active_get() != nullptr;
@@ -127,13 +127,12 @@ class RGBOperation : public NodeOperation {
           GPU_texture_clear(tex, GPU_DATA_FLOAT, color);
           return;
         }
-        result.release();
+        result.reset();
       }
       result.allocate_texture(domain, false, ResultStorageType::CPUImage);
       parallel_for(domain.data_size, [&](const int2 texel) { result.store_pixel(texel, color); });
       return;
     }
-
     result.allocate_single_value();
     result.set_single_value(color);
   }

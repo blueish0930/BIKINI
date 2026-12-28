@@ -2,6 +2,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include "BLI_ustring.hh"
+
 #include "COM_input_descriptor.hh"
 #include "COM_operation.hh"
 #include "COM_result.hh"
@@ -9,22 +11,22 @@
 
 namespace blender::compositor {
 
-const StringRef SimpleOperation::input_identifier_ = StringRef("Input");
-const StringRef SimpleOperation::output_identifier_ = StringRef("Output");
+const UString SimpleOperation::input_identifier_ = "Input"_ustr;
+const UString SimpleOperation::output_identifier_ = "Output"_ustr;
 
 Result &SimpleOperation::get_result()
 {
   return Operation::get_result(output_identifier_);
 }
 
-void SimpleOperation::map_input_to_result(Result *result)
+void SimpleOperation::map_input_to_result(const Result *result)
 {
   Operation::map_input_to_result(input_identifier_, result);
 }
 
 void SimpleOperation::evaluate_input_processors() {}
 
-Result &SimpleOperation::get_input()
+const Result &SimpleOperation::get_input()
 {
   return Operation::get_input(input_identifier_);
 }
@@ -32,9 +34,6 @@ Result &SimpleOperation::get_input()
 void SimpleOperation::populate_result(const ResultType type)
 {
   Operation::populate_result(output_identifier_, type);
-
-  /* The result of a simple operation is guaranteed to have a single user. */
-  get_result().set_reference_count(1);
 }
 
 void SimpleOperation::declare_input_descriptor(InputDescriptor descriptor)

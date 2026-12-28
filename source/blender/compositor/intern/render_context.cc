@@ -23,6 +23,7 @@
 #include "DNA_windowmanager_types.h"
 
 #include "BKE_image.hh"
+#include "BKE_image_metadata.hh"
 #include "BKE_image_save.hh"
 #include "BKE_report.hh"
 #include "BKE_scene.hh"
@@ -93,23 +94,20 @@ void FileOutput::add_view(const char *view_name, const Result &data)
   if (data.channels_count() == 1) {
     color_mode = ImColorMode::BW;
   }
+  else if (data.channels_count() == 2) {
+    color_mode = ImColorMode::BW_A;
+  }
   else if (data.channels_count() == 3) {
     color_mode = ImColorMode::RGB;
   }
   render_view->ibuf = IMB_allocImBuf(UNPACK2(data.domain().data_size), ImBufFlags::Zero);
   render_view->ibuf->color_mode = color_mode;
-  if (data.sharing_info()) {
-    render_view->ibuf->channels = data.channels_count();
-    render_view->ibuf->float_buffer = ImBufFloatBuffer{
-        .data = static_cast<const float *>(data.cpu_data().data()),
-        .sharing_info = data.sharing_info(),
-        .colorspace = nullptr};
-  }
-  else if (data.cpu_data().data() != render_view->ibuf->float_data()) {
-    IMB_alloc_float_pixels(render_view->ibuf, data.channels_count(), false);
-    std::memcpy(
-        render_view->ibuf->float_data_for_write(), data.cpu_data().data(), data.size_in_bytes());
-  }
+  render_view->ibuf->channels = data.channels_count();
+  render_view->ibuf->float_buffer = ImBufFloatBuffer{
+      .data = static_cast<const float *>(data.cpu_data().data()),
+      .sharing_info = data.sharing_info(),
+      .colorspace = nullptr,
+  };
 }
 
 void FileOutput::add_pass(const char *pass_name,
@@ -131,6 +129,8 @@ void FileOutput::add_pass(const char *pass_name,
   render_pass->recty = data.domain().data_size.y;
   render_pass->channels = data.channels_count();
 
+  /* NOTE: Don't use #ImColorMode::BW_A because 2 channel input is likely to be XY vector pass,
+   * where gray-scale + alpha isn't desirable. */
   ImColorMode color_mode = ImColorMode::RGBA;
   if (render_pass->channels == 1) {
     color_mode = ImColorMode::BW;
@@ -140,18 +140,12 @@ void FileOutput::add_pass(const char *pass_name,
   }
   render_pass->ibuf = IMB_allocImBuf(UNPACK2(data.domain().data_size), ImBufFlags::Zero);
   render_pass->ibuf->color_mode = color_mode;
-  if (data.sharing_info()) {
-    render_pass->ibuf->channels = data.channels_count();
-    render_pass->ibuf->float_buffer = ImBufFloatBuffer{
-        .data = static_cast<const float *>(data.cpu_data().data()),
-        .sharing_info = data.sharing_info(),
-        .colorspace = nullptr};
-  }
-  else if (data.cpu_data().data() != render_pass->ibuf->float_data()) {
-    IMB_alloc_float_pixels(render_pass->ibuf, data.channels_count(), false);
-    std::memcpy(
-        render_pass->ibuf->float_data_for_write(), data.cpu_data().data(), data.size_in_bytes());
-  }
+  render_pass->ibuf->channels = data.channels_count();
+  render_pass->ibuf->float_buffer = ImBufFloatBuffer{
+      .data = static_cast<const float *>(data.cpu_data().data()),
+      .sharing_info = data.sharing_info(),
+      .colorspace = nullptr,
+  };
   render_pass->ibuf->meta = render_result_->meta;
 }
 

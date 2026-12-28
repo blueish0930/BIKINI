@@ -26,7 +26,6 @@ static const EnumPropertyItem update_mode_items[] = {
      0,
      N_("Transform"),
      N_("Update full bone transforms from the edited curve's clip_transform attribute")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

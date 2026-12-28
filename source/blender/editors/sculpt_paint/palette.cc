@@ -11,6 +11,7 @@
 #include "DNA_windowmanager_types.h"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 
 #include "BLI_listbase.hh"
@@ -24,6 +25,8 @@
 #include "BKE_library.hh"
 #include "BKE_paint.hh"
 #include "BKE_paint_types.hh"
+
+#include "ED_image.hh"
 
 #include "IMB_colormanagement.hh"
 #include "IMB_imbuf.hh"
@@ -333,7 +336,7 @@ static bool palette_extract_img_poll(bContext *C)
   SpaceLink *sl = CTX_wm_space_data(C);
   if ((sl != nullptr) && (sl->spacetype == SPACE_IMAGE)) {
     SpaceImage *sima = CTX_wm_space_image(C);
-    Image *image = sima->image;
+    Image *image = ED_space_image(sima);
     ImageUser iuser = sima->iuser;
     return BKE_image_has_ibuf(image, &iuser);
   }
@@ -349,7 +352,7 @@ static wmOperatorStatus palette_extract_img_exec(bContext *C, wmOperator *op)
   bool done = false;
 
   SpaceImage *sima = CTX_wm_space_image(C);
-  Image *image = sima->image;
+  Image *image = ED_space_image(sima);
   ImageUser iuser = sima->iuser;
   void *lock;
   ImBuf *ibuf = BKE_image_acquire_ibuf(image, &iuser, &lock);
@@ -387,8 +390,6 @@ static wmOperatorStatus palette_extract_img_exec(bContext *C, wmOperator *op)
 
 void PALETTE_OT_extract_from_image(wmOperatorType *ot)
 {
-  PropertyRNA *prop;
-
   /* identifiers */
   ot->name = "Extract Palette from Image";
   ot->idname = "PALETTE_OT_extract_from_image";
@@ -402,8 +403,13 @@ void PALETTE_OT_extract_from_image(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
   /* properties */
-  prop = RNA_def_int(ot->srna, "threshold", 1, 1, 1, "Threshold", "", 1, 1);
-  RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int("threshold")
+      .label("Threshold")
+      .default_value(1)
+      .soft_range(1, 1)
+      .hidden()
+      .skip_save();
 }
 
 /* Sort Palette color by Hue and Saturation. */
@@ -484,7 +490,6 @@ void PALETTE_OT_sort(wmOperatorType *ot)
       {2, "SVH", 0, "Saturation, Value, Hue", ""},
       {3, "VHS", 0, "Value, Hue, Saturation", ""},
       {4, "LUMINANCE", 0, "Luminance", ""},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
   /* identifiers */
@@ -499,7 +504,8 @@ void PALETTE_OT_sort(wmOperatorType *ot)
   /* flags */
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  ot->prop = RNA_def_enum(ot->srna, "type", sort_type, 1, "Type", "");
+  rna::StructBuilder srna = ot->srna;
+  ot->prop = srna.add_enum("type").label("Type").items(sort_type).default_value(1);
 }
 
 /* Move colors in palette. */
@@ -530,7 +536,6 @@ void PALETTE_OT_color_move(wmOperatorType *ot)
   static const EnumPropertyItem slot_move[] = {
       {-1, "UP", 0, "Up", ""},
       {1, "DOWN", 0, "Down", ""},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
   /* identifiers */
@@ -545,7 +550,8 @@ void PALETTE_OT_color_move(wmOperatorType *ot)
   /* flags */
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  ot->prop = RNA_def_enum(ot->srna, "type", slot_move, 0, "Type", "");
+  rna::StructBuilder srna = ot->srna;
+  ot->prop = srna.add_enum("type").label("Type").items(slot_move);
 }
 
 /* Join Palette swatches. */
@@ -610,6 +616,10 @@ void PALETTE_OT_join(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
   /* properties */
-  RNA_def_string(ot->srna, "palette", nullptr, MAX_ID_NAME - 2, "Palette", "Name of the Palette");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_string("palette")
+      .label("Palette")
+      .description("Name of the Palette")
+      .maxlength(MAX_ID_NAME - 2);
 }
 }  // namespace blender

@@ -46,7 +46,6 @@ static const EnumPropertyItem mode_items[] = {
      0,
      N_("2D Summed Area"),
      N_("2D Summed Area Table (horizontal then vertical prefix sum)")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)
@@ -80,7 +79,7 @@ class PrefixSumOperation : public NodeOperation {
 
   Domain compute_domain() override
   {
-    const Result &img = this->get_input("Image");
+    const Result &img = this->get_input("Image"_ustr);
     if (!img.is_single_value()) {
       return img.domain();
     }
@@ -95,12 +94,12 @@ class PrefixSumOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &output = this->get_result("Result");
-    if (!output.should_compute()) {
+    Result &output = this->get_result("Result"_ustr);
+    if (!this->is_result_needed("Result"_ustr)) {
       return;
     }
 
-    const Result &img = this->get_input("Image");
+    const Result &img = this->get_input("Image"_ustr);
     if (img.is_single_value()) {
       output.share_data(img);
       return;
@@ -124,10 +123,10 @@ class PrefixSumOperation : public NodeOperation {
     const Domain domain = this->compute_domain();
     const int2 size = domain.data_size;
 
-    const Result &img_in = this->get_input("Image");
+    const Result &img_in = this->get_input("Image"_ustr);
     const PrefixSumMode mode = PrefixSumMode(
-        this->get_input("Mode").get_single_value_default<MenuValue>().value);
-    const bool normalize = this->get_input("Normalize").get_single_value_default<bool>();
+        this->get_input("Mode"_ustr).get_single_value_default<MenuValue>().value);
+    const bool normalize = this->get_input("Normalize"_ustr).get_single_value_default<bool>();
 
     Result buf0 = this->context().create_result(ResultType::Color, ResultPrecision::Full);
     Result buf1 = this->context().create_result(ResultType::Color, ResultPrecision::Full);
@@ -186,11 +185,11 @@ class PrefixSumOperation : public NodeOperation {
       src = dst;
     }
 
-    Result &output = this->get_result("Result");
+    Result &output = this->get_result("Result"_ustr);
     output.share_data(*src);
 
-    buf0.release();
-    buf1.release();
+    buf0.reset();
+    buf1.reset();
   }
 
   void execute_cpu()
@@ -199,10 +198,10 @@ class PrefixSumOperation : public NodeOperation {
     const int2 size = domain.data_size;
     const int count = size.x * size.y;
 
-    const Result &img_in = this->get_input("Image");
+    const Result &img_in = this->get_input("Image"_ustr);
     const PrefixSumMode mode = PrefixSumMode(
-        this->get_input("Mode").get_single_value_default<MenuValue>().value);
-    const bool normalize = this->get_input("Normalize").get_single_value_default<bool>();
+        this->get_input("Mode"_ustr).get_single_value_default<MenuValue>().value);
+    const bool normalize = this->get_input("Normalize"_ustr).get_single_value_default<bool>();
 
     std::vector<float4> data(count);
     for (int y = 0; y < size.y; y++) {
@@ -242,7 +241,7 @@ class PrefixSumOperation : public NodeOperation {
       }
     }
 
-    Result &output = this->get_result("Result");
+    Result &output = this->get_result("Result"_ustr);
     output.allocate_texture(domain);
     parallel_for(size, [&](const int2 p) {
       output.store_pixel(p, Color(data[p.y * size.x + p.x]));

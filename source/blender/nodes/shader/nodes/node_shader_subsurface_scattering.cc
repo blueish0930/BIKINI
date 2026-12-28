@@ -55,7 +55,7 @@ static void node_declare(NodeDeclarationBuilder &b)
           "Zero scatters uniformly in all directions, positive values scatter more in the forward "
           "direction, and negative values scatter more backwards. "
           "For example, skin has been measured to have an anisotropy of 0.8");
-  b.add_input<decl::Vector>("Normal"_ustr).hide_value();
+  b.add_input<decl::Vector>("Normal"_ustr).default_input_type(NODE_DEFAULT_INPUT_NORMAL_FIELD);
   b.add_input<decl::Float>("Weight"_ustr).available(is_gpu_internal);
   b.add_output<decl::Shader>("BSSRDF"_ustr);
 }
@@ -78,7 +78,8 @@ static int node_shader_gpu_subsurface_scattering(GPUMaterial *mat,
                                                  GPUNodeStack *out)
 {
   if (!in[6].link) {
-    GPU_link(mat, "world_normals_get", GPU_shading_data(), &in[6].link);
+    GPU_node_graph_link(
+        GPU_material_node_graph(*mat), "world_normals_get", {GPU_shading_data()}, {&in[6].link});
   }
 
   GPU_material_flag_set(mat, GPU_MATFLAG_DIFFUSE | GPU_MATFLAG_SUBSURFACE);
@@ -90,16 +91,15 @@ static int node_shader_gpu_subsurface_scattering(GPUMaterial *mat,
   if (node->custom1 == SHD_SUBSURFACE_RANDOM_WALK) {
     random_walk_scale = 4.0f * M_PI;
   }
-  random_walk_radius_scale = GPU_constant(&random_walk_scale);
+  random_walk_radius_scale = GPU_constant(random_walk_scale);
 
-  return GPU_stack_link(mat,
-                        node,
-                        "node_subsurface_scattering",
-                        in,
-                        out,
-                        random_walk_radius_scale,
-                        GPU_kernel_globals(),
-                        GPU_shading_data());
+  return GPU_node_graph_stack_link(
+      GPU_material_node_graph(*mat),
+      node,
+      "node_subsurface_scattering",
+      in,
+      out,
+      {random_walk_radius_scale, GPU_kernel_globals(), GPU_shading_data()});
 }
 
 static void node_shader_update_subsurface_scattering(bNodeTree *ntree, bNode *node)

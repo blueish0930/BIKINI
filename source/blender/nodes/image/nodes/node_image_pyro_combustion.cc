@@ -76,7 +76,7 @@ class PyroCombustionOperation : public NodeOperation {
  public:
   PyroCombustionOperation(Context &context, const bNode &node) : NodeOperation(context, node)
   {
-    InputDescriptor &desc = this->get_input_descriptor("Volume");
+    InputDescriptor &desc = this->get_input_descriptor("Volume"_ustr);
     desc.skip_type_conversion = true;
     desc.expects_single_value = true;
     desc.realization_mode = InputRealizationMode::None;
@@ -84,28 +84,28 @@ class PyroCombustionOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &out_res = this->get_result("Volume");
-    if (!out_res.should_compute()) {
+    Result &out_res = this->get_result("Volume"_ustr);
+    if (!this->is_result_needed("Volume"_ustr)) {
       return;
     }
 
-    pyro3d::PyroVolumeDataPtr in_vol = pyro3d::extract_volume(this->get_input("Volume"));
+    pyro3d::PyroVolumeDataPtr in_vol = pyro3d::extract_volume(this->get_input("Volume"_ustr));
     if (!in_vol) {
       in_vol = pyro3d::create_volume(int3(96, 96, 96));
     }
 
-    const float ignition = this->get_input("Ignition Temp").get_single_value_default<float>();
+    const float ignition = this->get_input("Ignition Temp"_ustr).get_single_value_default<float>();
     const float burn_rate = math::max(
-        this->get_input("Burn Rate").get_single_value_default<float>(), 0.0f);
+        this->get_input("Burn Rate"_ustr).get_single_value_default<float>(), 0.0f);
     const float smoke_emit = math::max(
-        this->get_input("Smoke Emit").get_single_value_default<float>(), 0.0f);
+        this->get_input("Smoke Emit"_ustr).get_single_value_default<float>(), 0.0f);
     const float heat_emit = math::max(
-        this->get_input("Heat Emit").get_single_value_default<float>(), 0.0f);
+        this->get_input("Heat Emit"_ustr).get_single_value_default<float>(), 0.0f);
     const float expansion = math::max(
-        this->get_input("Expansion").get_single_value_default<float>(), 0.0f);
+        this->get_input("Expansion"_ustr).get_single_value_default<float>(), 0.0f);
     const float flame_decay = math::max(
-        this->get_input("Flame Decay").get_single_value_default<float>(), 0.0f);
-    const float dt = math::max(this->get_input("Time Step").get_single_value_default<float>(),
+        this->get_input("Flame Decay"_ustr).get_single_value_default<float>(), 0.0f);
+    const float dt = math::max(this->get_input("Time Step"_ustr).get_single_value_default<float>(),
                                0.0f);
 
     pyro3d::PyroVolumeDataPtr out_vol = pyro3d::combustion_3d(this->context(),

@@ -94,6 +94,11 @@ struct CodegenContext : NodeErrorHandler {
   SymbolTable &table;
   metadata::Source &metadata;
 
+  struct {
+    /* Error on double literals. */
+    bool double_literal = true;
+  } diagnostics;
+
   struct CodegenResult {
     string str;
 
@@ -219,7 +224,8 @@ struct CodegenContext : NodeErrorHandler {
     {
       const SymbolClass &cls = ctx.table.get_literal_type(t.str());
       if (cls.is_builtin() && (cls.builtin_class == builtin::float_t) && !t.str().ends_with('f')) {
-        ctx.error(t, Diag::UnsupportedDoubleLiteral);
+        /* TODO(fclem): Add a pragma for toggling it off instead of disabling globally. */
+        // ctx.error(t, Diag::UnsupportedDoubleLiteral);
       }
       return {t, ctx.table.get_literal_type(t.str())};
     }
@@ -298,7 +304,8 @@ struct CodegenContext : NodeErrorHandler {
             left.is_ptr = false;
             return left;
           }
-          left.str += string(front) + param.str + string(back);
+          /* Access the array of the BDA reference block. */
+          left.str += "._ptr" + string(front) + param.str + string(back);
           left.is_ptr = false;
           return left;
         }
@@ -353,8 +360,9 @@ struct CodegenContext : NodeErrorHandler {
           rhs.array_dim--;
           return rhs;
         }
-        /* Convert to `[0]` syntax for BDA. */
-        rhs.str += "[0]";
+        /* Convert to `._ptr[0]` syntax for BDA. */
+        /* NOTE: May need to use a macro instead, for Metal support (e.g. `#define _PTR ._ptr`). */
+        rhs.str += "._ptr[0]";
         rhs.is_ptr = false;
         return rhs;
       }
@@ -822,7 +830,15 @@ struct CodegenContext : NodeErrorHandler {
     }
 
     int local_scope_id = 0;
+    /* Statements following a return are unreachable. Skip them to avoid emitting dead code. This
+     * is especially important for inlined functions without wrapper loop, where no `break` is
+     * emitted after the return (see 'inline_function'). */
+    bool after_return = false;
     for (Node node : node.children_range()) {
+      if (after_return && !inlining_stack.empty() && node.type() != NodeType::Preprocessor) {
+        skip_node(node);
+        continue;
+      }
       switch (node.type()) {
         case NodeType::Preprocessor:
           jump_to(node.front());
@@ -869,6 +885,7 @@ struct CodegenContext : NodeErrorHandler {
           break;
         case NodeType::ReturnStmt:
           return_statement(node, symbol);
+          after_return = true;
           break;
         case NodeType::StructuredBinding:
           structured_binding(node, symbol);
@@ -1077,7 +1094,8 @@ struct CodegenContext : NodeErrorHandler {
       builder.curr = stmt.expression().back().next();
 
       if (fn->is_inline) {
-        builder.ss << "; break";
+        /* Exit the wrapper loop, see 'inline_function'. */
+        builder.ss << (inlined_wrapper_loop ? "; break" : ";");
       }
       match_if(';');
     }
@@ -1394,44 +1412,9 @@ struct CodegenContext : NodeErrorHandler {
     local_scope(ns.body(), *sym);
   }
 
-  void enum_decl(ClassDecl decl, SymbolScope &scope)
+  void enum_decl(ClassDecl /*decl*/, SymbolScope & /*scope*/)
   {
-    /* Default to parent scope for anonymous enums. */
-    SymbolScope *body_scope = &scope;
-    const IdQualified id = decl.identifier();
-    if (id.is_valid()) {
-      auto it = scope.scopes.find(string(id.str()));
-      if (it == scope.scopes.end()) {
-        error(decl, Diag::CompilerErrorChildScopeNotFound);
-        return;
-      }
-      body_scope = it->second;
-    }
-    SymbolClass *enum_cls = id.is_valid() ? body_scope->as_class() : nullptr;
-    LocalScope body = decl.body();
-
-    IdQualified type = decl.parent_class();
-
-    if (enum_cls && id.is_valid()) {
-      /* TODO(fclem): Remove. Compatibility with previous BSL version. */
-      builder.ss << "\n#define " << enum_cls->identifier << " " << type.str() << "\n";
-    }
-
-    jump_to(decl.front());
-
-    /* Treat enum values as static variables. */
-    for (EnumValue val : body.children_of_type<EnumValue>()) {
-      line(val.front());
-      string type_str = string("static constexpr ") + string(type.str());
-      builder << type_str;
-      /* Pretty align. */
-      builder.ss << string(
-          max(int64_t(1), int64_t(val.front().char_number()) - int64_t(type_str.size())), ' ');
-
-      const SymbolVariable &var = id_var_decl_resolved(val.identifier(), *body_scope);
-      builder << " = " + var.value_str();
-      builder << string(";");
-    }
+    /* Nothing to do. All values are constexpr and will be expanded as such. */
   }
 
   SymbolClass &lookup_class(IdQualified id, const SymbolScope &scope, int nested_id)
@@ -1603,22 +1586,37 @@ struct CodegenContext : NodeErrorHandler {
       return;
     }
 
-    if (!body.child_first(NodeType::FuncDecl).is_valid() &&
-        !body.child_first(NodeType::FuncForwardDecl).is_valid())
-    {
+    vector<SymbolFunction *> prototypes;
+    for (SymbolFunction *fn : cls.functions_in_declaration_order()) {
+      /* Filter inherited functions. */
+      if (fn->parent_class() != &cls || fn->template_data != nullptr) {
+        continue;
+      }
+      /* Filter functions that aren't used before their definition. See
+       * 'check_function_prototypes'. Template specializations are kept unconditionally with their
+       * first declaration. */
+      if (fn->needs_prototype) {
+        prototypes.push_back(fn);
+      }
+      for (SymbolFunction *overload = fn->overload_next; overload != nullptr;
+           overload = overload->overload_next)
+      {
+        if (overload->needs_prototype || overload->template_data != nullptr) {
+          prototypes.push_back(overload);
+        }
+      }
+    }
+
+    if (prototypes.empty()) {
+      /* Do not emit preprocessor directives for classes without any prototype. */
       return;
     }
+
     /* Emit function prototypes. */
     /* Prototypes are not needed with MSL wrapper class. */
     builder.ss << "\n#ifndef GPU_METAL\n";
-    for (SymbolFunction *fn : cls.functions_in_declaration_order()) {
-      /* Filter inherited functions. */
-      if (fn->parent_class() == &cls && fn->template_data == nullptr) {
-        func_forward_decl(*fn, false, false);
-        while ((fn = fn->overload_next)) {
-          func_forward_decl(*fn, false, false);
-        }
-      }
+    for (SymbolFunction *fn : prototypes) {
+      func_forward_decl(*fn, false, false);
     }
     builder.ss << "#endif\n";
   }
@@ -2267,6 +2265,30 @@ struct CodegenContext : NodeErrorHandler {
   /* Number of member accesses and method calls on the implicit object.
    * Never reset to 0. Save and compare with previous state to check for implicit usage. */
   int implicit_this_uses = 0;
+  /* True while emitting the body of an inlined function wrapped in a `do {} while(false)` loop.
+   * Return statements emit a `break` to exit the loop when set (see 'inline_function'). */
+  bool inlined_wrapper_loop = false;
+
+  /* A return is conditional if nested in control flow within the function body. Only those need
+   * the wrapper loop as a `break` target. */
+  static bool return_is_conditional(ReturnStmt stmt, LocalScope body)
+  {
+    for (Node node = stmt.parent(); node.is_valid() && node.id != body.id; node = node.parent()) {
+      switch (node.type()) {
+        case NodeType::IfStmt:
+        case NodeType::ElseIfStmt:
+        case NodeType::ElseStmt:
+        case NodeType::SwitchStmt:
+        case NodeType::ForLoop:
+        case NodeType::WhileLoop:
+        case NodeType::DoWhileLoop:
+          return true;
+        default:
+          break;
+      }
+    }
+    return false;
+  }
 
   string inline_function(SymbolFunction *fn, FuncCall call, const SymbolScope &scope)
   {
@@ -2292,17 +2314,24 @@ struct CodegenContext : NodeErrorHandler {
       builder.ss << fn->return_type->identifier << " " << ret_val << ";\n";
     }
 
-    /* IMPORTANT: We only emit the `do {} while(false)` if inlined function has a return statement
-     * otherwise it can increase compile time drastically (see #166511). */
-    bool has_return_stmt = false;
-    for ([[maybe_unused]] auto stmt : fn->decl.descendants_of_type<ReturnStmt>()) {
-      has_return_stmt = true;
-      break;
+    /* IMPORTANT: The `do {} while(false)` wrapper loop is only needed as a `break` target for
+     * conditional return statements. A top level unconditional return is always the last
+     * executed statement, so it only needs to assign the return variable. Emitting the loop for
+     * any return statement can increase compile time drastically (see #166511). */
+    bool has_conditional_return_stmt = false;
+    for (ReturnStmt stmt : fn->decl.descendants_of_type<ReturnStmt>()) {
+      if (return_is_conditional(stmt, fn->decl.body())) {
+        has_conditional_return_stmt = true;
+        break;
+      }
     }
+    /* The return statements check this flag to know whether they need to emit a `break`. */
+    const bool previous_wrapper_loop = inlined_wrapper_loop;
+    inlined_wrapper_loop = has_conditional_return_stmt;
 
     /* Create local scope. */
 
-    if (has_return_stmt) {
+    if (has_conditional_return_stmt) {
       builder.ss << "do ";
     }
     builder.ss << "{\n";
@@ -2363,9 +2392,10 @@ struct CodegenContext : NodeErrorHandler {
     local_scope(fn->decl.body(), *fn);
 
     this_identifier = original_this_identifier;
+    inlined_wrapper_loop = previous_wrapper_loop;
 
     /* Close the local scope. */
-    if (has_return_stmt) {
+    if (has_conditional_return_stmt) {
       builder.ss << "} while (false);\n";
     }
     else {
@@ -3058,6 +3088,12 @@ struct CodegenContext : NodeErrorHandler {
       }
     }
 
+    if (decl.type().is_constexpr()) {
+      /* Skip constexpr declaration since they are already lowered. */
+      skip_node(decl);
+      return false;
+    }
+
     if (jump) {
       jump_to(decl.front());
     }
@@ -3071,7 +3107,17 @@ struct CodegenContext : NodeErrorHandler {
       builder << cls->identifier + trivia(decl.type().identifier());
     }
     else {
-      cls = &id_type(decl.type(), scope);
+      /* Initialization from an inlined function emits an assignment after the declaration, which
+       * cannot write to a 'const' variable. Mutate the variable to a mutable one by dropping the
+       * keyword. Single declarators only, to match the check in 'assignment'. */
+      bool const_to_mutable = false;
+      if (!skip_value && decl.has_single_declarator() && decl.type().is_const()) {
+        Declarator d = decl.child_first(NodeType::Declarator);
+        AssignStmt init = d.initial_value();
+        const_to_mutable = init.is_valid() &&
+                           get_inlined_function(init.expr(), scope).first != nullptr;
+      }
+      cls = &id_type(decl.type(), scope, const_to_mutable);
     }
 
     for (Declarator d : decl.children_of_type<Declarator>()) {
@@ -3082,11 +3128,16 @@ struct CodegenContext : NodeErrorHandler {
     return true;
   }
 
-  const SymbolClass &id_type(IdType type, const SymbolScope &scope)
+  const SymbolClass &id_type(IdType type, const SymbolScope &scope, bool const_to_mutable = false)
   {
     match_if(Static);
     match_if(TokenType::Constexpr);
-    match_if(TokenType::Const);
+    if (const_to_mutable) {
+      skip_if(TokenType::Const);
+    }
+    else {
+      match_if(TokenType::Const);
+    }
     skip_if(Struct, Class, Enum);
     if (type.is_decltype()) {
       ast::Expr expr = type.decltype_expr();
@@ -3276,7 +3327,8 @@ struct CodegenContext : NodeErrorHandler {
         /* Could be supported, but keep it simple for now. Continuing will trigger an error. */
       }
       else {
-        /* Need to stop the declaration here. */
+        /* Need to stop the declaration here. Note that 'var_decl' dropped the 'const' keyword of
+         * the declaration so that the assignment below is valid. */
         builder.ss << ";";
         string val = inline_function(fn, call, scope);
         /* Resume. */
@@ -3757,7 +3809,6 @@ struct CodegenContext : NodeErrorHandler {
             .var_array = array_size_to_string(array, cls),
             .res_type = string(attr.attr.identifier().str()),
             .res_condition = parse_condition(cls, attr.condition),
-            .contains_pointer = var.is_ptr,
         };
       case ResourceType::SPECIALIZATION_CONST:
         return {
@@ -3801,7 +3852,6 @@ struct CodegenContext : NodeErrorHandler {
             .res_slot = string(attr.param1.str()),
             .res_condition = parse_condition(cls, attr.condition),
             .res_frequency = parse_frequency(attr.frequency),
-            .contains_pointer = var.is_ptr,
         };
       case ResourceType::STORAGE_BUF:
         return {

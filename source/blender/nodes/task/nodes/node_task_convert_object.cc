@@ -6,7 +6,6 @@ static const EnumPropertyItem targets[] = {
   {0, "MESH", 0, "MESH", "Convert to mesh"},
   {1, "CURVE", 0, "CURVE", "Convert to curve"},
   {2, "POINTCLOUD", 0, "POINTCLOUD", "Convert to point cloud"},
-  {0, nullptr, 0, nullptr, nullptr},
 };
 static void declare(NodeDeclarationBuilder &b)
 {

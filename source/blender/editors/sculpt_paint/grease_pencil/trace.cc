@@ -39,6 +39,7 @@
 #include "MEM_guardedalloc.h"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 
 #include "trace_util.hh"
@@ -100,6 +101,9 @@ struct TraceJob {
   /* Custom source frame, allows overriding the default scene frame. */
   int frame_number;
   int material_index;
+
+  bool use_alpha_limit;
+  float alpha_limit;
 
   bool success;
   bool was_canceled;
@@ -173,6 +177,12 @@ static bke::CurvesGeometry grease_pencil_trace_image(TraceJob &trace_job, const 
    * Note: Colors above threshold are interpreted as "background". This works well for images with
    * black-on-white drawings, but is quite arbitrary. */
   potrace_bitmap_t *bm = image_trace::image_to_bitmap(ibuf, [&](const ColorGeometry4f &color) {
+    if (trace_job.use_alpha_limit && color.a <= trace_job.alpha_limit &&
+        trace_job.alpha_limit != 1.0f)
+    {
+      return false;
+    }
+
     return math::average(float3(color.r, color.g, color.b)) * color.a <= trace_job.threshold;
   });
 
@@ -365,6 +375,8 @@ static wmOperatorStatus grease_pencil_trace_image_exec(bContext *C, wmOperator *
   job->image = id_cast<Image *>(job->ob_active->data);
   job->frame_target = scene->r.cfra;
   job->use_current_frame = RNA_boolean_get(op->ptr, "use_current_frame");
+  job->use_alpha_limit = RNA_boolean_get(op->ptr, "use_alpha_limit");
+  job->alpha_limit = RNA_float_get(op->ptr, "alpha_limit");
 
   /* Create a new grease pencil object or reuse selected. */
   const TargetObjectMode target = RNA_enum_get<TargetObjectMode>(op->ptr, "target");
@@ -434,8 +446,6 @@ static wmOperatorStatus grease_pencil_trace_image_invoke(bContext *C,
 
 static void GREASE_PENCIL_OT_trace_image(wmOperatorType *ot)
 {
-  PropertyRNA *prop;
-
   static const EnumPropertyItem turnpolicy_type[] = {
       {int(TurnPolicy::Foreground),
        "FOREGROUND",
@@ -462,19 +472,16 @@ static void GREASE_PENCIL_OT_trace_image(wmOperatorType *ot)
        "Prefers to connect the color that occurs most frequently in the local "
        "neighborhood of the current position"},
       {int(TurnPolicy::Random), "RANDOM", 0, "Random", "Choose pseudo-randomly"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
   static const EnumPropertyItem trace_modes[] = {
       {int(TraceMode::Single), "SINGLE", 0, "Single", "Trace the current frame of the image"},
       {int(TraceMode::Sequence), "SEQUENCE", 0, "Sequence", "Trace full sequence"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
   static const EnumPropertyItem target_object_modes[] = {
       {int(TargetObjectMode::New), "NEW", 0, "New Object", ""},
       {int(TargetObjectMode::Selected), "SELECTED", 0, "Selected Object", ""},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
   /* identifiers */
@@ -491,51 +498,50 @@ static void GREASE_PENCIL_OT_trace_image(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
   /* properties */
-  ot->prop = RNA_def_enum(ot->srna,
-                          "target",
-                          target_object_modes,
-                          int(TargetObjectMode::New),
-                          "Target Object",
-                          "Target Grease Pencil");
-  RNA_def_property_flag(ot->prop, PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  ot->prop = srna.add_enum("target")
+                 .label("Target Object")
+                 .description("Target Grease Pencil")
+                 .items(target_object_modes)
+                 .default_value(int(TargetObjectMode::New))
+                 .skip_save();
 
-  RNA_def_float_factor(ot->srna,
-                       "threshold",
-                       0.5f,
-                       0.0f,
-                       1.0f,
-                       "Color Threshold",
-                       "Determine the lightness threshold above which strokes are generated",
-                       0.0f,
-                       1.0f);
-  RNA_def_enum(ot->srna,
-               "turnpolicy",
-               turnpolicy_type,
-               int(TurnPolicy::Minority),
-               "Turn Policy",
-               "Determines how to resolve ambiguities during decomposition of bitmaps into paths");
-  RNA_def_enum(ot->srna,
-               "mode",
-               trace_modes,
-               int(TraceMode::Single),
-               "Mode",
-               "Determines if trace simple image or full sequence");
-  RNA_def_boolean(ot->srna,
-                  "use_current_frame",
-                  true,
-                  "Start At Current Frame",
-                  "Trace Image starting in current image frame");
-  prop = RNA_def_int(
-      ot->srna,
-      "frame_number",
-      0,
-      0,
-      9999,
-      "Trace Frame",
-      "Used to trace only one frame of the image sequence, set to zero to trace all",
-      0,
-      9999);
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  srna.add_float("threshold", PROP_FACTOR)
+      .label("Color Threshold")
+      .description("Determine the lightness threshold above which strokes are generated")
+      .default_value(0.5f)
+      .range(0.0f, 1.0f)
+      .step(1);
+  srna.add_enum("turnpolicy")
+      .label("Turn Policy")
+      .description(
+          "Determines how to resolve ambiguities during decomposition of bitmaps into paths")
+      .items(turnpolicy_type)
+      .default_value(int(TurnPolicy::Minority));
+  srna.add_enum("mode")
+      .label("Mode")
+      .description("Determines if trace simple image or full sequence")
+      .items(trace_modes)
+      .default_value(int(TraceMode::Single));
+  srna.add_bool("use_current_frame")
+      .label("Start At Current Frame")
+      .description("Trace Image starting in current image frame")
+      .default_value(true);
+  srna.add_int("frame_number")
+      .label("Trace Frame")
+      .description("Used to trace only one frame of the image sequence, set to zero to trace all")
+      .range(0, 9999)
+      .skip_save();
+  srna.add_bool("use_alpha_limit")
+      .label("Use Alpha Threshold")
+      .description("Ignore any pixel with a transparency that's less than the alpha threshold")
+      .default_value(true);
+  srna.add_float("alpha_limit")
+      .label("Alpha Threshold")
+      .description("Ignore any pixel with a transparency that's less than this threshold")
+      .default_value(0.2f)
+      .range(0.0f, 1.0f)
+      .step(1);
 }
 
 #endif

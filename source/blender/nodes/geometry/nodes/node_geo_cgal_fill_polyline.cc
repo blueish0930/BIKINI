@@ -15,6 +15,7 @@
 #include "BKE_curves.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_mesh.hh"
+#include "BKE_mesh_edges.hh"
 #include "DNA_curves_types.h"
 #include "DNA_mesh_types.h"
 #include "GEO_cgal.hh"

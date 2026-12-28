@@ -41,7 +41,6 @@ static const EnumPropertyItem compare_mode_items[] = {
      0,
      N_("Checker"),
      N_("Alternating checkerboard comparison of Image A and B")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static CompareMode compare_mode_from_node(const bNode *node, bool *r_linked = nullptr)
@@ -152,11 +151,11 @@ class CompareOperation : public NodeOperation {
 
   Domain compute_domain() override
   {
-    const Result &a = this->get_input("Image A");
+    const Result &a = this->get_input("Image A"_ustr);
     if (!a.is_single_value() && a.is_allocated()) {
       return a.domain();
     }
-    const Result &b = this->get_input("Image B");
+    const Result &b = this->get_input("Image B"_ustr);
     if (!b.is_single_value() && b.is_allocated()) {
       return b.domain();
     }
@@ -165,8 +164,8 @@ class CompareOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &output = this->get_result("Result");
-    if (!output.should_compute()) {
+    Result &output = this->get_result("Result"_ustr);
+    if (!this->is_result_needed("Result"_ustr)) {
       return;
     }
     if (this->context().use_gpu()) {
@@ -184,22 +183,22 @@ class CompareOperation : public NodeOperation {
 
     const Domain domain = this->compute_domain();
     const int mode = this->has_input("Mode") ?
-                         this->get_input("Mode").get_single_value_default<MenuValue>().value :
+                         this->get_input("Mode"_ustr).get_single_value_default<MenuValue>().value :
                          int(CompareMode::Wipe);
     const float pos = this->has_input("Position") ?
-                          this->get_input("Position").get_single_value_default<float>() :
+                          this->get_input("Position"_ustr).get_single_value_default<float>() :
                           0.5f;
     const float angle = this->has_input("Angle") ?
-                            this->get_input("Angle").get_single_value_default<float>() :
+                            this->get_input("Angle"_ustr).get_single_value_default<float>() :
                             0.0f;
     const float checker_size = this->has_input("Size") ?
                                    math::max(
-                                       this->get_input("Size").get_single_value_default<float>(),
+                                       this->get_input("Size"_ustr).get_single_value_default<float>(),
                                        1.0f) :
                                    8.0f;
 
-    Result &img_a = this->get_input("Image A");
-    Result &img_b = this->get_input("Image B");
+    const Result &img_a = this->get_input("Image A"_ustr);
+    const Result &img_b = this->get_input("Image B"_ustr);
 
     GPU_shader_uniform_2iv(shader, "output_size", domain.data_size);
     GPU_shader_uniform_1i(shader, "compare_mode", mode);
@@ -210,7 +209,7 @@ class CompareOperation : public NodeOperation {
     gpu::Texture *single_a = img_a.bind_as_texture_or_single_value(shader, "image_a_tx");
     gpu::Texture *single_b = img_b.bind_as_texture_or_single_value(shader, "image_b_tx");
 
-    Result &output = this->get_result("Result");
+    Result &output = this->get_result("Result"_ustr);
     output.allocate_texture(domain);
     output.bind_as_image(shader, "result_img");
 
@@ -226,25 +225,25 @@ class CompareOperation : public NodeOperation {
   {
     const Domain domain = this->compute_domain();
     const int2 size = domain.data_size;
-    Result &img_a = this->get_input("Image A");
-    Result &img_b = this->get_input("Image B");
+    const Result &img_a = this->get_input("Image A"_ustr);
+    const Result &img_b = this->get_input("Image B"_ustr);
 
     const int mode = this->has_input("Mode") ?
-                         this->get_input("Mode").get_single_value_default<MenuValue>().value :
+                         this->get_input("Mode"_ustr).get_single_value_default<MenuValue>().value :
                          int(CompareMode::Wipe);
     const float pos = this->has_input("Position") ?
-                          this->get_input("Position").get_single_value_default<float>() :
+                          this->get_input("Position"_ustr).get_single_value_default<float>() :
                           0.5f;
     const float angle = this->has_input("Angle") ?
-                            this->get_input("Angle").get_single_value_default<float>() :
+                            this->get_input("Angle"_ustr).get_single_value_default<float>() :
                             0.0f;
     const float checker_size = this->has_input("Size") ?
                                    math::max(
-                                       this->get_input("Size").get_single_value_default<float>(),
+                                       this->get_input("Size"_ustr).get_single_value_default<float>(),
                                        1.0f) :
                                    8.0f;
 
-    Result &output = this->get_result("Result");
+    Result &output = this->get_result("Result"_ustr);
     output.allocate_texture(domain);
 
     const float2 dir(std::cos(angle), std::sin(angle));

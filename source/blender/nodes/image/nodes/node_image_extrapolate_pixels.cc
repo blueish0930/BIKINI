@@ -56,7 +56,6 @@ static const EnumPropertyItem mode_items[] = {
      0,
      N_("Linear"),
      N_("Extrapolate values linearly along the local boundary gradient")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)
@@ -105,11 +104,11 @@ class ExtrapolatePixelsOperation : public NodeOperation {
 
   Domain compute_domain() override
   {
-    const Result &img = this->get_input("Image");
+    const Result &img = this->get_input("Image"_ustr);
     if (!img.is_single_value()) {
       return img.domain();
     }
-    const Result &mask = this->get_input("Mask");
+    const Result &mask = this->get_input("Mask"_ustr);
     if (!mask.is_single_value()) {
       return mask.domain();
     }
@@ -124,20 +123,20 @@ class ExtrapolatePixelsOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &output = this->get_result("Result");
-    if (!output.should_compute()) {
+    Result &output = this->get_result("Result"_ustr);
+    if (!this->is_result_needed("Result"_ustr)) {
       return;
     }
 
-    const Result &img = this->get_input("Image");
+    const Result &img = this->get_input("Image"_ustr);
     const int distance = math::clamp(
-        this->get_input("Distance").get_single_value_default<int>(), 0, 4096);
+        this->get_input("Distance"_ustr).get_single_value_default<int>(), 0, 4096);
     if (img.is_single_value() || distance <= 0) {
       output.share_data(img);
       return;
     }
 
-    const int mode = this->get_input("Mode").get_single_value_default<MenuValue>().value;
+    const int mode = this->get_input("Mode"_ustr).get_single_value_default<MenuValue>().value;
 
     if (this->context().use_gpu()) {
       if (mode == int(ExtrapolateMode::Nearest)) {
@@ -164,14 +163,14 @@ class ExtrapolatePixelsOperation : public NodeOperation {
       return false;
     }
 
-    const Result &img_in = this->get_input("Image");
-    const Result &mask_in = this->get_input("Mask");
+    const Result &img_in = this->get_input("Image"_ustr);
+    const Result &mask_in = this->get_input("Mask"_ustr);
     const float threshold = math::max(
-        0.0f, this->get_input("Threshold").get_single_value_default<float>());
+        0.0f, this->get_input("Threshold"_ustr).get_single_value_default<float>());
     const bool use_auto_mask = mask_in.is_single_value() &&
                                (mask_in.get_single_value_default<float>() >= 0.999f);
 
-    Result &output = this->get_result("Result");
+    Result &output = this->get_result("Result"_ustr);
     output.allocate_texture(domain);
     const gpu::TextureFormat out_fmt = Result::gpu_texture_format(output.type(),
                                                                   output.precision());
@@ -293,7 +292,7 @@ void main()
     });
 
     if (!init_sh || !jfa_sh || !res_sh) {
-      output.release();
+      output.reset();
       return false;
     }
 
@@ -367,7 +366,7 @@ void main()
     GPU_storagebuf_free(ssbo_a);
     GPU_storagebuf_free(ssbo_b);
     if (mask_in.is_single_value()) {
-      dummy_mask.release();
+      dummy_mask.reset();
     }
     return true;
   }
@@ -377,8 +376,8 @@ void main()
     const Domain domain = this->compute_domain();
     const int2 size = domain.data_size;
 
-    const Result &img_in = this->get_input("Image");
-    const Result &mask_in = this->get_input("Mask");
+    const Result &img_in = this->get_input("Image"_ustr);
+    const Result &mask_in = this->get_input("Mask"_ustr);
     const bool use_alpha_mask = mask_in.is_single_value() &&
                                 (mask_in.get_single_value_default<float>() >= 0.999f);
 
@@ -439,15 +438,15 @@ void main()
       std::swap(val_a, val_b);
     }
 
-    Result &output = this->get_result("Result");
+    Result &output = this->get_result("Result"_ustr);
     output.share_data(*col_a);
 
-    col_buf0.release();
-    col_buf1.release();
-    val_buf0.release();
-    val_buf1.release();
+    col_buf0.reset();
+    col_buf1.reset();
+    val_buf0.reset();
+    val_buf1.reset();
     if (mask_in.is_single_value()) {
-      dummy_mask.release();
+      dummy_mask.reset();
     }
   }
 
@@ -457,10 +456,10 @@ void main()
     const int2 size = domain.data_size;
     const int count = size.x * size.y;
 
-    const Result &img_in = this->get_input("Image");
-    const Result &mask_in = this->get_input("Mask");
+    const Result &img_in = this->get_input("Image"_ustr);
+    const Result &mask_in = this->get_input("Mask"_ustr);
     const float threshold = math::max(
-        0.0f, this->get_input("Threshold").get_single_value_default<float>());
+        0.0f, this->get_input("Threshold"_ustr).get_single_value_default<float>());
     const bool use_auto_mask = mask_in.is_single_value() &&
                                (mask_in.get_single_value_default<float>() >= 0.999f);
 
@@ -547,7 +546,7 @@ void main()
       std::swap(val_a, val_b);
     }
 
-    Result &output = this->get_result("Result");
+    Result &output = this->get_result("Result"_ustr);
     output.allocate_texture(domain);
     parallel_for(size, [&](const int2 p) {
       output.store_pixel(p, Color(col_a[p.y * size.x + p.x]));

@@ -9,6 +9,7 @@
 #include "BKE_instances.hh"
 #include "BKE_material.hh"
 #include "BKE_mesh.hh"
+#include "BKE_mesh_edges.hh"
 
 #include "GEO_foreach_geometry.hh"
 #include "GEO_join_geometries.hh"

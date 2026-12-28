@@ -177,7 +177,7 @@ static void node_layout(ui::Layout &layout, bContext * /*C*/, PointerRNA *ptr)
 static void node_init(bNodeTree * /*ntree*/, bNode *node)
 {
   NodeShaderParallax *storage = MEM_new<NodeShaderParallax>(__func__);
-  BKE_imageuser_default(&storage->iuser);
+  BKE_image_user_default(&storage->iuser);
   storage->interpolation = SHD_INTERP_LINEAR;
   storage->extension = SHD_IMAGE_EXTENSION_REPEAT;
   storage->mode = NODE_PARALLAX_POM;
@@ -219,12 +219,11 @@ static int node_gpu(GPUMaterial *mat,
   }
 
   if (!ima) {
-    static const float zero = 0.0f;
-    static const float one = 1.0f;
-    GPU_link(mat, "vector_copy", vector_in.link, &out_vector.link);
-    GPU_link(mat, "set_value", GPU_constant(&zero), &out_height.link);
-    GPU_link(mat, "set_value", GPU_constant(&one), &out_shadow.link);
-    GPU_link(mat, "set_value", GPU_constant(&one), &out_alpha.link);
+    GPUNodeGraph &graph = GPU_material_node_graph(*mat);
+    GPU_node_graph_link(graph, "vector_copy", {vector_in.link}, {&out_vector.link});
+    GPU_node_graph_link(graph, "set_value", {GPU_constant(0.0f)}, {&out_height.link});
+    GPU_node_graph_link(graph, "set_value", {GPU_constant(1.0f)}, {&out_shadow.link});
+    GPU_node_graph_link(graph, "set_value", {GPU_constant(1.0f)}, {&out_alpha.link});
     return true;
   }
 
@@ -260,21 +259,18 @@ static int node_gpu(GPUMaterial *mat,
 
   GPUNodeLink *gpu_image = GPU_image(mat, ima, iuser, sampler_state);
 
-  float params[4];
-  params[0] = float(storage.mode);
-  params[1] = (storage.flag & NODE_PARALLAX_INVERT) ? 1.0f : 0.0f;
-  params[2] = (storage.flag & NODE_PARALLAX_CLIP) ? 1.0f : 0.0f;
-  params[3] = float(storage.channel);
+  const float4 params(float(storage.mode),
+                      (storage.flag & NODE_PARALLAX_INVERT) ? 1.0f : 0.0f,
+                      (storage.flag & NODE_PARALLAX_CLIP) ? 1.0f : 0.0f,
+                      float(storage.channel));
 
-  return GPU_stack_link(mat,
-                        node,
-                        "node_parallax_occlusion",
-                        in,
-                        out,
-                        gpu_image,
-                        GPU_constant(params),
-                        GPU_kernel_globals(),
-                        GPU_shading_data());
+  return GPU_node_graph_stack_link(
+      GPU_material_node_graph(*mat),
+      node,
+      "node_parallax_occlusion",
+      in,
+      out,
+      {gpu_image, GPU_constant(params), GPU_kernel_globals(), GPU_shading_data()});
 }
 
 NODE_SHADER_MATERIALX_BEGIN

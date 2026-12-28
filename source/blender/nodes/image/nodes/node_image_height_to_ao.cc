@@ -71,7 +71,7 @@ class HeightToAOOperation : public NodeOperation {
 
   Domain compute_domain() override
   {
-    const Result &h = this->get_input("Height");
+    const Result &h = this->get_input("Height"_ustr);
     if (!h.is_single_value()) {
       return h.domain();
     }
@@ -80,12 +80,12 @@ class HeightToAOOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &output = this->get_result("AO");
-    if (!output.should_compute()) {
+    Result &output = this->get_result("AO"_ustr);
+    if (!this->is_result_needed("AO"_ustr)) {
       return;
     }
 
-    const Result &h = this->get_input("Height");
+    const Result &h = this->get_input("Height"_ustr);
     if (h.is_single_value()) {
       output.allocate_single_value();
       output.set_single_value(1.0f);
@@ -109,19 +109,19 @@ class HeightToAOOperation : public NodeOperation {
     const Domain domain = this->compute_domain();
     const int2 size = domain.data_size;
 
-    const Result &h_in = this->get_input("Height");
+    const Result &h_in = this->get_input("Height"_ustr);
     const float height_scale = math::max(
-        this->get_input("Height Scale").get_single_value_default<float>(), 0.0f);
+        this->get_input("Height Scale"_ustr).get_single_value_default<float>(), 0.0f);
     const float radius = math::clamp(
-        this->get_input("Radius").get_single_value_default<float>(), 0.005f, 1.0f);
+        this->get_input("Radius"_ustr).get_single_value_default<float>(), 0.005f, 1.0f);
     const int directions = math::clamp(
-        this->get_input("Directions").get_single_value_default<int>(), 4, 64);
+        this->get_input("Directions"_ustr).get_single_value_default<int>(), 4, 64);
     const int steps = math::clamp(
-        this->get_input("Steps").get_single_value_default<int>(), 2, 128);
+        this->get_input("Steps"_ustr).get_single_value_default<int>(), 2, 128);
     const float bias = math::clamp(
-        this->get_input("Bias").get_single_value_default<float>(), 0.0f, 1.0f);
+        this->get_input("Bias"_ustr).get_single_value_default<float>(), 0.0f, 1.0f);
 
-    Result &output = this->get_result("AO");
+    Result &output = this->get_result("AO"_ustr);
     output.allocate_texture(domain);
 
     GPU_shader_bind(shader);
@@ -146,19 +146,19 @@ class HeightToAOOperation : public NodeOperation {
   {
     const Domain domain = this->compute_domain();
     const int2 size = domain.data_size;
-    const Result &h_in = this->get_input("Height");
+    const Result &h_in = this->get_input("Height"_ustr);
     const float height_scale = math::max(
-        this->get_input("Height Scale").get_single_value_default<float>(), 0.0f);
+        this->get_input("Height Scale"_ustr).get_single_value_default<float>(), 0.0f);
     const float radius = math::clamp(
-        this->get_input("Radius").get_single_value_default<float>(), 0.005f, 1.0f);
+        this->get_input("Radius"_ustr).get_single_value_default<float>(), 0.005f, 1.0f);
     const int directions = math::clamp(
-        this->get_input("Directions").get_single_value_default<int>(), 4, 64);
+        this->get_input("Directions"_ustr).get_single_value_default<int>(), 4, 64);
     const int steps = math::clamp(
-        this->get_input("Steps").get_single_value_default<int>(), 2, 128);
+        this->get_input("Steps"_ustr).get_single_value_default<int>(), 2, 128);
     const float bias = math::clamp(
-        this->get_input("Bias").get_single_value_default<float>(), 0.0f, 1.0f);
+        this->get_input("Bias"_ustr).get_single_value_default<float>(), 0.0f, 1.0f);
 
-    Result &output = this->get_result("AO");
+    Result &output = this->get_result("AO"_ustr);
     output.allocate_texture(domain);
 
     const float scale_px = float(math::max(size.x, size.y));

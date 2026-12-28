@@ -49,7 +49,6 @@ static destruct_ptr<nodes::eval_log::BundleValueLog> get_bundle_info_log(
         }
       }
       Result bundle_result = BundleItem::get_result(context, item.value);
-      BLI_SCOPED_DEFER([&]() { bundle_result.release(); });
       items.append({item.key.ustr(), {Result::type_name(bundle_result.type())}});
     }
   }

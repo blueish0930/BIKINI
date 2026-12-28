@@ -17,6 +17,7 @@
 
 #include "BKE_colortools.hh"
 #include "BKE_image.hh"
+#include "BKE_image_render.hh"
 #include "BKE_scene.hh"
 
 #include "DEG_depsgraph_query.hh"
@@ -63,29 +64,28 @@ static eDRWColorManagementType drw_color_management_type_for_v3d(const Scene &sc
 
 static eDRWColorManagementType drw_color_management_type_for_space_image(const SpaceImage &sima)
 {
-  const blender::Image *image = sima.image;
+  const blender::Image *image = BKE_image_space_image_get(&sima);
 
   /* Use inverse logic as there isn't a setting for `Color & Alpha`. */
   const eSpaceImage_Flag display_channels_mode = static_cast<eSpaceImage_Flag>(sima.flag);
   const bool display_color_channel = (display_channels_mode & (SI_SHOW_ALPHA | SI_SHOW_ZBUF)) == 0;
 
   if (display_color_channel && image && (image->source != IMA_SRC_GENERATED) &&
-      ((image->flag & IMA_VIEW_AS_RENDER) != 0))
+      BKE_image_view_as_render(image, &sima.iuser))
   {
     return eDRWColorManagementType::UseRenderSettings;
   }
   return eDRWColorManagementType::ViewTransform;
 }
 
-static eDRWColorManagementType drw_color_management_type_for_space_node(Main &bmain,
+static eDRWColorManagementType drw_color_management_type_for_space_node(const Scene &scene,
                                                                         const SpaceNode &snode)
 {
   if ((snode.flag & SNODE_BACKDRAW) &&
       (ED_node_is_compositor(&snode) || ED_node_is_image(&snode)))
   {
-    const blender::Image *image = BKE_image_ensure_viewer(
-        &bmain, IMA_TYPE_COMPOSITE, "Viewer Node");
-    if ((image->flag & IMA_VIEW_AS_RENDER) == 0) {
+    const blender::Image *image = BKE_image_scene_viewer_get(DEG_get_original(&scene));
+    if (image && (image->flag & IMA_VIEW_AS_RENDER) == 0) {
       return eDRWColorManagementType::ViewTransform;
     }
   }
@@ -98,8 +98,7 @@ static eDRWColorManagementType drw_color_management_type_for_space_node(Main &bm
   return eDRWColorManagementType::ViewTransform;
 }
 
-static eDRWColorManagementType drw_color_management_type_get(Main *bmain,
-                                                             const Scene &scene,
+static eDRWColorManagementType drw_color_management_type_get(const Scene &scene,
                                                              const View3D *v3d,
                                                              const SpaceLink *space_data)
 {
@@ -114,7 +113,7 @@ static eDRWColorManagementType drw_color_management_type_get(Main *bmain,
       }
       case SPACE_NODE: {
         const SpaceNode *snode = reinterpret_cast<const SpaceNode *>(space_data);
-        return drw_color_management_type_for_space_node(*bmain, *snode);
+        return drw_color_management_type_for_space_node(scene, *snode);
       }
     }
   }
@@ -156,11 +155,8 @@ static void viewport_settings_apply(GPUViewport &viewport,
 
 void viewport_color_management_set(GPUViewport &viewport, DRWContext &draw_ctx)
 {
-  const Depsgraph *depsgraph = draw_ctx.depsgraph;
-  Main *bmain = DEG_get_bmain(depsgraph);
-
   const eDRWColorManagementType color_management_type = drw_color_management_type_get(
-      bmain, *draw_ctx.scene, draw_ctx.v3d, draw_ctx.space_data);
+      *draw_ctx.scene, draw_ctx.v3d, draw_ctx.space_data);
   viewport_settings_apply(viewport, *draw_ctx.scene, color_management_type);
 }
 

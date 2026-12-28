@@ -45,7 +45,6 @@ static const EnumPropertyItem skinning_method_items[] = {
     {int(geometry::SkinningMethod::OCoR), "OCOR", 0,
      N_("Optimized Centers (OCoR)"),
      N_("Disney Optimized Centers of Rotation (Le & Hodgins, SIGGRAPH 2016)")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b) {

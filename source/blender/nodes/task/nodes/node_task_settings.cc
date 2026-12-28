@@ -65,36 +65,29 @@ static StructRNA *schema(const NodeTaskSettings &storage)
 /* Menu sockets use the enum name as the Python identifier. Keep the RNA identifier there,
  * and let the common Task socket renderer translate the human display text. Own all strings
  * because Python operators may be unregistered and registered again. */
-static const EnumPropertyItem *socket_enum_items(PointerRNA &ptr, PropertyRNA &prop)
+static Span<EnumPropertyItem> socket_enum_items(PointerRNA &ptr, PropertyRNA &prop)
 {
   static std::mutex mutex;
   struct OwnedItems {
     std::vector<std::string> strings;
-    std::unique_ptr<EnumPropertyItem[]> items;
+    Vector<EnumPropertyItem> items;
   };
   static std::map<std::string, std::unique_ptr<OwnedItems>> cache;
-  const EnumPropertyItem *items = nullptr;
-  int count = 0;
-  bool free_items = false;
-  RNA_property_enum_items_ex(nullptr, &ptr, &prop, true, &items, &count, &free_items);
-  if (items == nullptr || count <= 0) {
-    if (free_items && items != nullptr) {
-      MEM_delete(items);
-    }
-    return nullptr;
+  Vector<EnumPropertyItem> items_buf;
+  const Span<EnumPropertyItem> items = RNA_property_enum_items_ex(
+      nullptr, &ptr, &prop, true, items_buf);
+  if (items.is_empty()) {
+    return {};
   }
   Vector<EnumPropertyItem> valid_items;
-  valid_items.reserve(count);
-  for (int i = 0; i < count; i++) {
-    if (items[i].identifier != nullptr && items[i].identifier[0] != '\0') {
-      valid_items.append(items[i]);
+  valid_items.reserve(items.size());
+  for (const EnumPropertyItem &it : items) {
+    if (it.identifier != nullptr && it.identifier[0] != '\0') {
+      valid_items.append(it);
     }
   }
   if (valid_items.is_empty()) {
-    if (free_items) {
-      MEM_delete(items);
-    }
-    return nullptr;
+    return {};
   }
   std::string key = RNA_struct_identifier(ptr.type);
   key += ":";
@@ -107,7 +100,7 @@ static const EnumPropertyItem *socket_enum_items(PointerRNA &ptr, PropertyRNA &p
   if (!owned) {
     owned = std::make_unique<OwnedItems>();
     owned->strings.reserve(valid_items.size() * 2);
-    owned->items = std::make_unique<EnumPropertyItem[]>(valid_items.size() + 1);
+    owned->items.resize(valid_items.size());
     for (int i = 0; i < valid_items.size(); i++) {
       EnumPropertyItem &item = owned->items[i];
       item = valid_items[i];
@@ -123,12 +116,8 @@ static const EnumPropertyItem *socket_enum_items(PointerRNA &ptr, PropertyRNA &p
       owned->strings.emplace_back(item_desc);
       item.description = owned->strings.back().c_str();
     }
-    owned->items[valid_items.size()] = {0, nullptr, 0, nullptr, nullptr};
   }
-  if (free_items) {
-    MEM_delete(items);
-  }
-  return owned->items.get();
+  return owned->items.as_span();
 }
 static bool excluded(const PropertyRNA &prop, const bool own_file_path)
 {
@@ -337,24 +326,20 @@ static void reflect(NodeDeclarationBuilder &b, StructRNA &type, const char *pref
       MEM_SAFE_DELETE(value);
     }
     else if (ptype == PROP_ENUM) {
-      const EnumPropertyItem *items = socket_enum_items(ptr, *prop);
-      if (items && items[0].identifier) {
+      const Span<EnumPropertyItem> items = socket_enum_items(ptr, *prop);
+      if (!items.is_empty()) {
         group->add_input<decl::Menu>(UString(label), UString(id)).static_items(items)
             .default_value([&]() {
               const int value = (ELEM(storage.target, 0, 6) ? RNA_property_enum_get(&ptr, prop) : RNA_property_enum_get_default(&ptr, prop));
               const bool flags = RNA_property_flag(prop) & PROP_ENUM_FLAG;
               int bits = 0;
               if (flags) {
-                const EnumPropertyItem *original = nullptr;
-                int num = 0;
-                bool free_items = false;
-                RNA_property_enum_items_ex(nullptr, &ptr, prop, true, &original, &num, &free_items);
-                if (original != nullptr) {
-                  for (int i = 0; i < num && i < 31; i++) {
-                    if (value & original[i].value) bits |= 1 << i;
-                  }
+                Vector<EnumPropertyItem> original_buf;
+                const Span<EnumPropertyItem> original = RNA_property_enum_items_ex(
+                    nullptr, &ptr, prop, true, original_buf);
+                for (int i = 0; i < original.size() && i < 31; i++) {
+                  if (value & original[i].value) bits |= 1 << i;
                 }
-                if (free_items && original != nullptr) MEM_delete(original);
               }
               return MenuValue(flags ? bits : value, flags);
             }())

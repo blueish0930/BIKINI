@@ -27,7 +27,6 @@ static const EnumPropertyItem type_items[] = {
      0,
      N_("To Straight"),
      N_("Convert premultiplied to straight")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)
@@ -52,7 +51,8 @@ static int node_gpu_material(GPUMaterial *material,
                              GPUNodeStack *inputs,
                              GPUNodeStack *outputs)
 {
-  return GPU_stack_link(material, node, "node_composite_convert_alpha", inputs, outputs);
+  return GPU_node_graph_stack_link(
+      GPU_material_node_graph(*material), node, "node_composite_convert_alpha", inputs, outputs);
 }
 
 static float4 convert_alpha(const float4 &color, const MenuValue &type)

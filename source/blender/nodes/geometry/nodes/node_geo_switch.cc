@@ -255,14 +255,14 @@ class SwitchOperation : public NodeOperation {
 
   void execute() override
   {
-    const Result &input = this->get_input(this->get_condition() ? "True" : "False");
-    Result &output = this->get_result("Output");
+    const Result &input = this->get_input(this->get_condition() ? "True"_ustr : "False"_ustr);
+    Result &output = this->get_result("Output"_ustr);
     output.share_data(input);
   }
 
   bool get_condition()
   {
-    return this->get_input("Switch").get_single_value_default<bool>();
+    return this->get_input("Switch"_ustr).get_single_value_default<bool>();
   }
 
   bool uses_asynchronous_execution() const override
@@ -293,15 +293,18 @@ static void node_rna(StructRNA *srna)
                     rna_enum_node_socket_data_type_items,
                     NOD_storage_enum_accessors(input_type),
                     SOCK_GEOMETRY,
-                    [](bContext * /*C*/, PointerRNA *ptr, PropertyRNA * /*prop*/, bool *r_free) {
-                      *r_free = true;
+                    [](bContext * /*C*/,
+                       PointerRNA *ptr,
+                       PropertyRNA * /*prop*/,
+                       Vector<EnumPropertyItem> &r_items) -> Span<EnumPropertyItem> {
                       const bNodeTree &ntree = *id_cast<const bNodeTree *>(ptr->owner_id);
                       return enum_items_filter(
                           rna_enum_node_socket_data_type_items,
                           [&](const EnumPropertyItem &item) -> bool {
                             return bke::node_tree_type_supports_socket_type_static(
                                 ntree.type, eNodeSocketDatatype(item.value));
-                          });
+                          },
+                          r_items);
                     });
 }
 

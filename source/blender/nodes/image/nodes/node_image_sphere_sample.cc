@@ -43,7 +43,6 @@ static const EnumPropertyItem projection_items[] = {
      0,
      N_("Angular Map"),
      N_("Light probe angular map projection")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)
@@ -103,11 +102,11 @@ class SphereSampleOperation : public NodeOperation {
 
   Domain compute_domain() override
   {
-    const Result &dir = this->get_input("Direction");
+    const Result &dir = this->get_input("Direction"_ustr);
     if (!dir.is_single_value() && dir.is_allocated()) {
       return dir.domain();
     }
-    const Result &env = this->get_input("Image");
+    const Result &env = this->get_input("Image"_ustr);
     if (!env.is_single_value() && env.is_allocated()) {
       return env.domain();
     }
@@ -116,8 +115,8 @@ class SphereSampleOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &output = this->get_result("Color");
-    if (!output.should_compute()) {
+    Result &output = this->get_result("Color"_ustr);
+    if (!this->is_result_needed("Color"_ustr)) {
       return;
     }
     if (this->context().use_gpu()) {
@@ -134,12 +133,12 @@ class SphereSampleOperation : public NodeOperation {
     GPU_shader_bind(shader);
 
     const Domain domain = this->compute_domain();
-    const float3 rot_euler = this->get_input("Rotation").get_single_value_default<float3>();
+    const float3 rot_euler = this->get_input("Rotation"_ustr).get_single_value_default<float3>();
     const float3x3 rot_mat = math::from_rotation<float3x3>(math::EulerXYZ(rot_euler));
-    const int proj = this->get_input("Projection").get_single_value_default<MenuValue>().value;
+    const int proj = this->get_input("Projection"_ustr).get_single_value_default<MenuValue>().value;
 
-    Result &env = this->get_input("Image");
-    Result &dir_in = this->get_input("Direction");
+    const Result &env = this->get_input("Image"_ustr);
+    const Result &dir_in = this->get_input("Direction"_ustr);
     const bool dir_single = dir_in.is_single_value() || !dir_in.is_allocated();
 
     const float4 c0(rot_mat[0], 0.0f);
@@ -157,7 +156,7 @@ class SphereSampleOperation : public NodeOperation {
     gpu::Texture *single_env = env.bind_as_texture_or_single_value(shader, "env_tx");
     gpu::Texture *single_dir = dir_in.bind_as_texture_or_single_value(shader, "dir_tx");
 
-    Result &output = this->get_result("Color");
+    Result &output = this->get_result("Color"_ustr);
     output.allocate_texture(domain);
     output.bind_as_image(shader, "result_img");
 
@@ -173,16 +172,16 @@ class SphereSampleOperation : public NodeOperation {
   {
     const Domain domain = this->compute_domain();
     const int2 out_size = domain.data_size;
-    Result &env = this->get_input("Image");
-    Result &dir_in = this->get_input("Direction");
+    const Result &env = this->get_input("Image"_ustr);
+    const Result &dir_in = this->get_input("Direction"_ustr);
     const int2 env_size = env.is_single_value() ? int2(1) : env.domain().data_size;
     const bool dir_single = dir_in.is_single_value() || !dir_in.is_allocated();
 
-    const float3 rot_euler = this->get_input("Rotation").get_single_value_default<float3>();
+    const float3 rot_euler = this->get_input("Rotation"_ustr).get_single_value_default<float3>();
     const float3x3 rot_mat = math::from_rotation<float3x3>(math::EulerXYZ(rot_euler));
-    const int proj = this->get_input("Projection").get_single_value_default<MenuValue>().value;
+    const int proj = this->get_input("Projection"_ustr).get_single_value_default<MenuValue>().value;
 
-    Result &output = this->get_result("Color");
+    Result &output = this->get_result("Color"_ustr);
     output.allocate_texture(domain);
 
     constexpr float pi = 3.141592653589793f;

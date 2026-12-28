@@ -25,7 +25,6 @@ static const EnumPropertyItem operation_items[] = {
     {4, "UNIQUE", 0, "UNIQUE", "Remove duplicate items preserving order"},
     {5, "FILTER_PATTERN", 0, "FILTER_PATTERN", "Filter items using type-appropriate criteria"},
     {6, "REVERSE", 0, "REVERSE", "Reverse list order"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

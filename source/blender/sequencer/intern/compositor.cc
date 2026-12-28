@@ -17,6 +17,7 @@
 #include "PRF_profile.hh"
 
 #include "COM_algorithm_parallel_reduction.hh"
+#include "COM_closure.hh"
 #include "COM_ocio_color_space_conversion_shader.hh"
 #include "COM_realize_on_domain_operation.hh"
 #include "COM_scheduler.hh"
@@ -183,10 +184,16 @@ static std::optional<int> get_socket_dimension(const bNodeTreeInterfaceSocket *s
 void set_input_result_from_rna(PointerRNA &inputs_ptr,
                                const bNodeTreeInterfaceSocket &socket,
                                const eNodeSocketDatatype socket_type,
+                               const ComputeContext &compute_context,
                                compositor::Result &result)
 {
   PointerRNA input_props_ptr = RNA_pointer_get(&inputs_ptr, socket.identifier);
   result.allocate_single_value();
+  if (socket_type == SOCK_CLOSURE) {
+    result.set_single_value(compositor::Closure::create_builtin_from_properties(
+        input_props_ptr, socket, compute_context));
+    return;
+  }
   set_single_input_from_rna_value(
       &input_props_ptr, socket_type, result, get_socket_dimension(&socket, socket_type));
 }
@@ -220,7 +227,7 @@ void CompositorContext::create_result_from_input(compositor::Result &result, ImB
     /* CPU path: ensure input is linear float. */
     ensure_ibuf_is_linear_space(&input, true);
     BLI_assert(input.float_data());
-    result.share_data(input.float_data(), size);
+    result.share_data(input.float_buffer.data, size, input.float_buffer.sharing_info);
     return;
   }
 
@@ -312,14 +319,10 @@ void CompositorContext::write_viewer_impl(const compositor::Result &result, ImBu
     return;
   }
 
-  Result realize_input = this->create_result(ResultType::Color, result.precision());
-  realize_input.share_data(result);
-  realization_operation->map_input_to_result(&realize_input);
+  realization_operation->map_input_to_result(&result);
   realization_operation->evaluate();
 
-  Result &realized_result = realization_operation->get_result();
-  this->write_output(realized_result, image);
-  realized_result.release();
+  this->write_output(realization_operation->get_result(), image);
   delete realization_operation;
 }
 
@@ -354,18 +357,13 @@ void CompositorContext::write_output(const compositor::Result &result, ImBuf &im
     IMB_alloc_float_pixels(&image, 4, false);
     GPU_texture_read(result.gpu_texture(), GPU_DATA_FLOAT, 0, image.float_data_for_write());
   }
-  else if (result.sharing_info()) {
+  else {
     image.channels = 4;
     image.float_buffer = ImBufFloatBuffer{
         .data = static_cast<const float *>(result.cpu_data().data()),
         .sharing_info = result.sharing_info(),
-        .colorspace = nullptr};
-  }
-  else if (result.cpu_data().data() != image.float_data()) {
-    IMB_alloc_float_pixels(&image, 4, false);
-    std::memcpy(image.float_data_for_write(),
-                result.cpu_data().data(),
-                IMB_get_pixel_count(&image) * sizeof(float) * 4);
+        .colorspace = nullptr,
+    };
   }
   const char *to_colorspace = IMB_colormanagement_role_colorspace_name_get(
       COLOR_ROLE_SCENE_LINEAR);
@@ -378,18 +376,18 @@ void CompositorContext::write_outputs(const bNodeTree &node_group,
 {
   using namespace compositor;
   for (const bNodeTreeInterfaceSocket *output_socket : node_group.interface_outputs()) {
-    Result &output_result = node_group_operation.get_result(output_socket->identifier);
-    if (!output_result.should_compute()) {
+    const UString identifier = UString(output_socket->identifier);
+    if (!node_group_operation.is_result_needed(identifier)) {
       continue;
     }
 
+    Result &output_result = node_group_operation.get_result(identifier);
     this->write_viewer_impl(output_result, output_image);
-    output_result.release();
   }
 }
 
-void CompositorContext::set_output_refcount(const bNodeTree &node_group,
-                                            compositor::NodeGroupOperation &node_group_operation)
+void CompositorContext::set_needed_outputs(const bNodeTree &node_group,
+                                           compositor::NodeGroupOperation &node_group_operation)
 {
   using namespace compositor;
 
@@ -406,11 +404,12 @@ void CompositorContext::set_output_refcount(const bNodeTree &node_group,
    * while the rest are ignored. */
   node_group.ensure_interface_cache();
   for (const bNodeTreeInterfaceSocket *output_socket : node_group.interface_outputs()) {
+    const UString output_identifier = UString(output_socket->identifier);
     const bool is_first_output = output_socket == node_group.interface_outputs().first();
-    Result &output_result = node_group_operation.get_result(output_socket->identifier);
+    Result &output_result = node_group_operation.get_result(output_identifier);
     const bool is_color = output_result.type() == ResultType::Color;
     const bool is_needed = is_group_output_needed && is_first_output && is_color;
-    output_result.set_reference_count(is_needed ? 1 : 0);
+    node_group_operation.set_is_result_needed(output_identifier, is_needed);
   }
 }
 

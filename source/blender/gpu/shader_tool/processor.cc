@@ -18,6 +18,7 @@
 
 #include "intermediate.hh"
 #include "metadata.hh"
+#include "preprocessor.hh"
 #include "processor.hh"
 
 #include "bsl/symbol_table.hh"
@@ -264,6 +265,11 @@ SourceProcessor::Result SourceProcessor::convert_bsl()
   /* Init symbol table and add builtin symbols. */
   bsl::SymbolTable symbols(builtin_parser);
 
+  /* Defines aggregated from all the includes. */
+  std::unordered_map<std::string, std::string> defines_map;
+
+  const bool do_preprocessor = str.find("pragma bsl preprocessor") != string::npos;
+
   Parser &parser = sources.new_source(error_handler);
   try {
     /* Allow CPP grammar until we remove #ifndef GPU_SHADER blocks. */
@@ -280,7 +286,9 @@ SourceProcessor::Result SourceProcessor::convert_bsl()
 
     parser.only_apply_mutations();
 
-    scan_external_symbols(sources, symbols, metadata_.visited_files);
+    scan_external_symbols(
+        sources, symbols, metadata_.visited_files, do_preprocessor ? &defines_map : nullptr);
+    lower_preprocessor(parser, do_preprocessor ? &defines_map : nullptr);
 
     parser.include_id = sources.include_id_get();
 
@@ -289,7 +297,6 @@ SourceProcessor::Result SourceProcessor::convert_bsl()
 
     parse_draw_debug(parser, filename);
     parse_library_functions_ast(parser);
-    lower_preprocessor_ast(parser);
 
     /* Lower high level parsing complexity.
      * Merge tokens that can be combined together,
@@ -342,6 +349,9 @@ SourceProcessor::Result SourceProcessor::convert_bsl()
 
     /* Cleanup to make output more human readable and smaller for runtime. */
     cleanup_whitespace(parser, true);
+    if (use_source_minification_) {
+      cleanup_trailing_spaces(parser);
+    }
     cleanup_empty_lines(parser);
     cleanup_line_directives(parser);
 
@@ -400,7 +410,9 @@ SourceProcessor::Result SourceProcessor::convert(metadata::Source external_sourc
     case Language::CPP:
       /* Should become BSL, but until the new compiler is fully working, fallback
        * to the legacy path. */
-      return (filename.starts_with("eevee_") || filename.starts_with("draw_")) ?
+      return (filename.starts_with("eevee_") || filename.starts_with("draw_") ||
+              filename.starts_with("select_") || filename.starts_with("image_") ||
+              filename.starts_with("overlay_") || filename.starts_with("gpencil_")) ?
                  convert_bsl() :
                  convert_bsl_legacy(external_sources_symbols);
     case Language::BSL:
@@ -468,9 +480,11 @@ metadata::Source SourceProcessor::parse_include_and_symbols()
   return metadata_;
 }
 
-void SourceProcessor::scan_external_symbols(SourceManager &sources,
-                                            bsl::SymbolTable &symbols,
-                                            vector<string> &visited_files)
+void SourceProcessor::scan_external_symbols(
+    SourceManager &sources,
+    bsl::SymbolTable &symbols,
+    vector<string> &visited_files,
+    std::unordered_map<std::string, std::string> *external_defines)
 {
   for (const auto &dep : metadata_.dependencies) {
     string file;
@@ -501,7 +515,7 @@ void SourceProcessor::scan_external_symbols(SourceManager &sources,
       Language language = language_from_filename(file);
       SourceProcessor processor(buffer.str(), file, language, file_list_);
       /* Recursive. */
-      processor.parse_include_and_symbols(sources, symbols, visited_files);
+      processor.parse_include_and_symbols(sources, symbols, visited_files, external_defines);
 
       /* If an error occur, cancel everything and let the error bubble up. */
       if (processor.error_handler.err) {
@@ -512,13 +526,22 @@ void SourceProcessor::scan_external_symbols(SourceManager &sources,
   }
 }
 
-metadata::Source SourceProcessor::parse_include_and_symbols(SourceManager &sources,
-                                                            bsl::SymbolTable &symbols,
-                                                            vector<string> &visited_files)
+metadata::Source SourceProcessor::parse_include_and_symbols(
+    SourceManager &sources,
+    bsl::SymbolTable &symbols,
+    vector<string> &visited_files,
+    std::unordered_map<std::string, std::string> *external_defines)
 {
   string str = remove_comments(this->source_);
   /* Add source file line directive first so that error lines are correct. */
   str = line_directive_prefix(filename) + str;
+
+  const bool do_preprocessor = str.find("pragma bsl preprocessor") != string::npos;
+  std::unordered_map<std::string, std::string> empty_defines;
+
+  if (do_preprocessor && external_defines == nullptr) {
+    external_defines = &empty_defines;
+  }
 
   Parser &parser = sources.new_source(error_handler);
   try {
@@ -544,7 +567,9 @@ metadata::Source SourceProcessor::parse_include_and_symbols(SourceManager &sourc
 
     parser.apply_mutations();
 
-    lower_preprocessor(parser);
+    scan_external_symbols(sources, symbols, visited_files, external_defines);
+
+    lower_preprocessor(parser, external_defines);
 
     parser.language = Language::BSL;
     parser.only_apply_mutations();
@@ -554,8 +579,6 @@ metadata::Source SourceProcessor::parse_include_and_symbols(SourceManager &sourc
     lower_attribute_sequences_ast(parser);
 
     parser.apply_mutations();
-
-    scan_external_symbols(sources, symbols, visited_files);
 
     parser.include_id = sources.include_id_get();
 
@@ -650,10 +673,40 @@ void SourceProcessor::cleanup_whitespace(ParserT &parser, bool do_leading)
   parser.apply_mutations();
 }
 
+/* Successive mutations can introduce a lot of unneeded trailing spaces.
+ * Reduce all space sequences after a token to a single space.
+ * Whitespaces are parsed as part of the previous token. */
+void SourceProcessor::cleanup_trailing_spaces(Parser &parser)
+{
+  for (Token tok : parser) {
+    const string_view with_ws = tok.str_with_whitespace();
+    /* Select either the last non-whitespace character or the last newline character. */
+    const size_t anchor = with_ws.find_last_not_of(" ");
+    if (anchor == string::npos) {
+      continue;
+    }
+    /* Only trim sequences made purely of spaces. */
+    if (with_ws.size() - anchor - 1 > 1 &&
+        with_ws.find_first_not_of(' ', anchor + 1) == string::npos)
+    {
+      /* Keep the first space and remove the excess until the end of the token. */
+      parser.replace(tok.str_index_start() + anchor + 2, tok.str_index_last(), "");
+    }
+  }
+  parser.apply_mutations();
+}
+
 /* Parse defines in order to output them with the create infos.
  * This allow the create infos to use shared defines values. */
 void SourceProcessor::parse_defines(Parser &parser)
 {
+  /* Special case for this macro heavy file. The whole define parsing is EOL anyway. */
+  if (filename.ends_with("gpu_shader_smaa_lib.bsl.hh") ||
+      filename.ends_with("gpu_shader_material_radial_tiling_shared.bsl.hh"))
+  {
+    return;
+  }
+
   parser().foreach_match<true>("#A", [&](const vector<Token> &tokens) {
     if (tokens[1].str() == "define") {
       if (tokens[1].next().str().starts_with("gather_")) {
@@ -672,17 +725,8 @@ void SourceProcessor::parse_defines(Parser &parser)
 string SourceProcessor::get_create_info_placeholder(const string &name)
 {
   string placeholder;
-  placeholder += "#ifdef CREATE_INFO_RES_PASS_" + name + "\n";
-  placeholder += "CREATE_INFO_RES_PASS_" + name + "\n";
-  placeholder += "#endif\n";
-  placeholder += "#ifdef CREATE_INFO_RES_BATCH_" + name + "\n";
-  placeholder += "CREATE_INFO_RES_BATCH_" + name + "\n";
-  placeholder += "#endif\n";
-  placeholder += "#ifdef CREATE_INFO_RES_GEOMETRY_" + name + "\n";
-  placeholder += "CREATE_INFO_RES_GEOMETRY_" + name + "\n";
-  placeholder += "#endif\n";
-  placeholder += "#ifdef CREATE_INFO_RES_SHARED_VARS_" + name + "\n";
-  placeholder += "CREATE_INFO_RES_SHARED_VARS_" + name + "\n";
+  placeholder += "#ifdef CREATE_INFO_RES_" + name + "\n";
+  placeholder += "CREATE_INFO_RES_" + name + "\n";
   placeholder += "#endif\n";
   return placeholder;
 };
@@ -1029,8 +1073,18 @@ string SourceProcessor::disabled_code_mutation(const string &str)
   return parser.result_get();
 }
 
-void SourceProcessor::lower_preprocessor(Parser &parser)
+void SourceProcessor::lower_preprocessor(
+    Parser &parser, std::unordered_map<std::string, std::string> *external_defines)
 {
+  if (external_defines != nullptr) {
+    /* Execute a full blown preprocessor pass on file requiring it. */
+    string src = parser.result_get();
+    string result = preprocess(src, *external_defines, error_handler);
+    parser.replace(parser.front(), parser.back(), result);
+    parser.apply_mutations();
+    /* The preprocessor keeps unsupported directives, remove them below. */
+  }
+
   /* Remove unsupported directives. */
 
   parser().foreach_match<true>("#A", [&](const vector<Token> &tokens) {
@@ -1042,6 +1096,9 @@ void SourceProcessor::lower_preprocessor(Parser &parser)
       else if (next.str() == "runtime_generated") {
         parser.erase(tokens.front(), next);
       }
+      else if (next.str() == "bsl" && next.next().str() == "preprocessor") {
+        parser.erase(tokens.front(), next.next());
+      }
     }
     else if (tokens[1].str() == "include" && tokens[1].next() == String) {
       parser.erase(tokens.front(), tokens[1].next());
@@ -1050,8 +1107,18 @@ void SourceProcessor::lower_preprocessor(Parser &parser)
   parser.apply_mutations();
 }
 
-void SourceProcessor::lower_preprocessor_ast(Parser &parser)
+void SourceProcessor::lower_preprocessor_ast(
+    Parser &parser, std::unordered_map<std::string, std::string> *external_defines)
 {
+  if (external_defines != nullptr) {
+    /* Execute a full blown preprocessor pass on file requiring it. */
+    string src = parser.result_get();
+    string result = preprocess(src, *external_defines, error_handler);
+    parser.replace(parser.front(), parser.back(), result);
+    parser.apply_mutations();
+    /* The preprocessor keeps unsupported directives, remove them below. */
+  }
+
   /* Remove unsupported directives. */
   for (Preprocessor directive : parser.root().descendants_of_type<Preprocessor>()) {
     Token type = directive.front().next();
@@ -1061,6 +1128,9 @@ void SourceProcessor::lower_preprocessor_ast(Parser &parser)
         parser.erase(directive);
       }
       else if (pragma.str() == "runtime_generated") {
+        parser.erase(directive);
+      }
+      else if (pragma.str() == "bsl" && pragma.next().str() == "preprocessor") {
         parser.erase(directive);
       }
     }

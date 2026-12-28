@@ -12,6 +12,7 @@
 
 #include "MEM_guardedalloc.h"
 
+#include "BLI_assert.hh"
 #include "BLI_listbase.hh"
 #include "BLI_string.hh"
 #include "BLI_string_utf8.hh"
@@ -23,6 +24,7 @@
 #include "BKE_context.hh"
 #include "BKE_fcurve.hh"
 #include "BKE_fcurve_driver.h"
+#include "BKE_main.hh"
 #include "BKE_report.hh"
 
 #include "DEG_depsgraph.hh"
@@ -37,6 +39,7 @@
 #include "WM_types.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 #include "RNA_path.hh"
 #include "RNA_prototypes.hh"
@@ -563,12 +566,53 @@ bool ANIM_driver_can_paste()
 
 /* ------------------- */
 
+/* The copy/paste buffers do not own the IDs their variables point to, which can be freed before
+ * pasting. Only compare pointers here, the target must not be read. */
+static void driver_vars_clear_missing_targets(Main &bmain, ListBaseT<DriverVar> &variables)
+{
+  for (DriverVar &dvar : variables) {
+    DRIVER_TARGETS_USED_LOOPER_BEGIN (&dvar) {
+      if (dtar->id == nullptr) {
+        continue;
+      }
+
+      /* Warning: because it is unclear whether dtar->id is still valid, we cannot follow the
+       * pointer to check if it's an embedded ID. It should never be an embedded ID, though --
+       * drivers should target the real ID, and use the RNA path to get to the embedded one. So if
+       * the driver targets an embedded ID, it is ok to reset it because it was invalid in the
+       * first place. */
+
+      ListBaseT<ID> *ids = which_libbase(&bmain, dtar->idtype);
+      if (!ids) [[unlikely]] {
+        BLI_assert_unreachable();
+        dtar->id = nullptr;
+        dtar->idtype = 0;
+        continue;
+      }
+
+      bool found = false;
+      for (ID &id : *ids) {
+        if (&id == dtar->id) {
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        dtar->id = nullptr;
+      }
+    }
+    DRIVER_TARGETS_LOOPER_END;
+  }
+}
+
 bool ANIM_copy_driver(
     ReportList *reports, ID *id, const char rna_path[], int array_index, short /*flag*/)
 {
   PointerRNA ptr;
   PropertyRNA *prop;
   FCurve *fcu;
+
+  BLI_assert((id->flag & ID_FLAG_EMBEDDED_DATA) == 0);
 
   /* validate pointer first - exit if failure */
   PointerRNA id_ptr = RNA_id_pointer_create(id);
@@ -599,8 +643,12 @@ bool ANIM_copy_driver(
   return false;
 }
 
-bool ANIM_paste_driver(
-    ReportList *reports, ID *id, const char rna_path[], int array_index, short /*flag*/)
+bool ANIM_paste_driver(Main &bmain,
+                       ReportList *reports,
+                       ID *id,
+                       const char rna_path[],
+                       int array_index,
+                       short /*flag*/)
 {
   PointerRNA ptr;
   PropertyRNA *prop;
@@ -644,6 +692,7 @@ bool ANIM_paste_driver(
 
     /* the 'juicy' stuff - the driver */
     fcu->driver = fcurve_copy_driver(channeldriver_copypaste_buf->driver);
+    driver_vars_clear_missing_targets(bmain, fcu->driver->variables);
   }
 
   /* done */
@@ -701,7 +750,7 @@ bool ANIM_driver_vars_copy(ReportList *reports, FCurve *fcu)
   return (driver_vars_copybuf.is_empty() == false);
 }
 
-bool ANIM_driver_vars_paste(ReportList *reports, FCurve *fcu, bool replace)
+bool ANIM_driver_vars_paste(Main &bmain, ReportList *reports, FCurve *fcu, bool replace)
 {
   ChannelDriver *driver = (fcu) ? fcu->driver : nullptr;
   ListBaseT<DriverVar> tmp_list = {nullptr, nullptr};
@@ -719,6 +768,7 @@ bool ANIM_driver_vars_paste(ReportList *reports, FCurve *fcu, bool replace)
 
   /* 1) Make a new copy of the variables in the buffer - these will get pasted later... */
   driver_variables_copy(&tmp_list, &driver_vars_copybuf);
+  driver_vars_clear_missing_targets(bmain, tmp_list);
 
   /* 2) Prepare destination array */
   if (replace) {
@@ -799,7 +849,7 @@ void ANIM_copy_as_driver(ID *target_id, const char *target_path, const char *var
 
 /* Add Driver - Enum Defines ------------------------- */
 
-const EnumPropertyItem prop_driver_create_mapping_types[] = {
+static const EnumPropertyItem prop_driver_create_mapping_types_data[] = {
     /* XXX: These names need reviewing. */
     {CREATEDRIVER_MAPPING_1_N,
      "SINGLE_MANY",
@@ -828,23 +878,22 @@ const EnumPropertyItem prop_driver_create_mapping_types[] = {
      0,
      "Manually Create Later (Single)",
      "Create driver for this property only and without assigning any targets yet"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
+const Span<EnumPropertyItem> prop_driver_create_mapping_types =
+    prop_driver_create_mapping_types_data;
+
 /* Filtering callback for driver mapping types enum */
-static const EnumPropertyItem *driver_mapping_type_itemf(bContext *C,
-                                                         PointerRNA * /*owner_ptr*/,
-                                                         PropertyRNA * /*owner_prop*/,
-                                                         bool *r_free)
+static Span<EnumPropertyItem> driver_mapping_type_itemf(bContext *C,
+                                                        PointerRNA * /*owner_ptr*/,
+                                                        PropertyRNA * /*owner_prop*/,
+                                                        Vector<EnumPropertyItem> &r_items)
 {
-  const EnumPropertyItem *input = prop_driver_create_mapping_types;
-  EnumPropertyItem *item = nullptr;
+  const Span<EnumPropertyItem> input = prop_driver_create_mapping_types;
 
   PointerRNA ptr = {};
   PropertyRNA *prop = nullptr;
   int index;
-
-  int totitem = 0;
 
   if (!C) { /* needed for docs */
     return prop_driver_create_mapping_types;
@@ -855,22 +904,18 @@ static const EnumPropertyItem *driver_mapping_type_itemf(bContext *C,
   if (ptr && ptr.has_owner_id() && prop && RNA_property_driver_editable(&ptr, prop)) {
     const bool is_array = RNA_property_array_check(prop);
 
-    while (input->identifier) {
-      if (ELEM(input->value, CREATEDRIVER_MAPPING_1_1, CREATEDRIVER_MAPPING_NONE) || (is_array)) {
-        RNA_enum_item_add(&item, &totitem, input);
+    for (const EnumPropertyItem &item : input) {
+      if (ELEM(item.value, CREATEDRIVER_MAPPING_1_1, CREATEDRIVER_MAPPING_NONE) || (is_array)) {
+        r_items.append(item);
       }
-      input++;
     }
   }
   else {
     /* We need at least this one! */
-    RNA_enum_items_add_value(&item, &totitem, input, CREATEDRIVER_MAPPING_NONE);
+    RNA_enum_items_add_value(r_items, input, CREATEDRIVER_MAPPING_NONE);
   }
 
-  RNA_enum_item_end(&item, &totitem);
-
-  *r_free = true;
-  return item;
+  return r_items;
 }
 
 /* Add Driver (With Menu) Button Operator ------------------------ */
@@ -987,13 +1032,12 @@ static void UNUSED_FUNCTION(ANIM_OT_driver_button_add_menu)(wmOperatorType *ot)
   ot->flag = OPTYPE_UNDO | OPTYPE_INTERNAL;
 
   /* properties */
-  ot->prop = RNA_def_enum(ot->srna,
-                          "mapping_type",
-                          prop_driver_create_mapping_types,
-                          0,
-                          "Mapping Type",
-                          "Method used to match target and driven properties");
-  RNA_def_enum_funcs(ot->prop, driver_mapping_type_itemf);
+  rna::StructBuilder srna = ot->srna;
+  ot->prop = srna.add_enum("mapping_type")
+                 .label("Mapping Type")
+                 .description("Method used to match target and driven properties")
+                 .items(prop_driver_create_mapping_types)
+                 .items_func(driver_mapping_type_itemf);
 }
 
 /* Add Driver Button Operator ------------------------ */
@@ -1100,7 +1144,11 @@ void ANIM_OT_driver_button_remove(wmOperatorType *ot)
   ot->flag = OPTYPE_UNDO | OPTYPE_INTERNAL;
 
   /* properties */
-  RNA_def_boolean(ot->srna, "all", true, "All", "Delete drivers for all elements of the array");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("all")
+      .label("All")
+      .description("Delete drivers for all elements of the array")
+      .default_value(true);
 }
 
 /* Edit Driver Button Operator ------------------------ */
@@ -1189,7 +1237,8 @@ static wmOperatorStatus paste_driver_button_exec(bContext *C, wmOperator *op)
   if (ptr && ptr.has_owner_id() && prop && RNA_property_driver_editable(&ptr, prop)) {
     if (const std::optional<std::string> path = RNA_path_from_ID_to_property(&ptr, prop)) {
       /* only copy the driver for the button that this was involved for */
-      changed = ANIM_paste_driver(op->reports, ptr.owner_id, path->c_str(), index, 0);
+      changed = ANIM_paste_driver(
+          *CTX_data_main(C), op->reports, ptr.owner_id, path->c_str(), index, 0);
 
       ui::context_update_anim_flag(C);
 

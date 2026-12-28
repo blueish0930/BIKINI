@@ -63,11 +63,12 @@ NodeGroupOperation::NodeGroupOperation(Context &context,
   for (const bNodeTreeInterfaceSocket *input : node_group.interface_inputs()) {
     const InputDescriptor input_descriptor = input_descriptor_from_interface_input(node_group,
                                                                                    *input);
-    this->declare_input_descriptor(input->identifier, input_descriptor);
+    this->declare_input_descriptor(UString(input->identifier), input_descriptor);
   }
 
   for (const bNodeTreeInterfaceSocket *output : node_group.interface_outputs()) {
-    this->populate_result(output->identifier, get_node_interface_socket_result_type(*output));
+    this->populate_result(UString(output->identifier),
+                          get_node_interface_socket_result_type(*output));
   }
 }
 
@@ -258,19 +259,6 @@ static VectorSet<const bNode *> repeat_state_nodes(const Schedule &schedule)
   return nodes;
 }
 
-/* Get the results associated with sockets in the node group prior to its evaluation. */
-static Result *get_node_group_result_for_socket(NodeGroupOperation &operation,
-                                                const bNodeSocket &socket)
-{
-  if (socket.owner_node().is_group_input()) {
-    return &operation.get_input(socket.identifier);
-  }
-  if (socket.owner_node().is_group_output()) {
-    return &operation.get_result(socket.identifier);
-  }
-  return nullptr;
-}
-
 /**
  * Evaluate one demand schedule with optional Repeat multipass.
  * Each pass uses the official NodeTreeEvaluator. Intermediate passes free with the evaluator
@@ -307,16 +295,13 @@ void NodeGroupOperation::execute()
                                               image_process_profile_gpu &&
                                                   this->context().is_image_process() &&
                                                   this->context().use_gpu()};
-  auto socket_result_fn = [&](const bNodeSocket &socket) {
-    return get_node_group_result_for_socket(*this, socket);
-  };
 
   /* Preserve incoming texture resolutions when evaluated as a referenced node group. */
 
   /* Houdini-style demand cook: only nodes feeding Viewer / File Output / Bake are scheduled.
    * Unused Repeat/Simulation zones never enter the schedule and cannot affect performance. */
   const Schedule full_schedule = compute_schedule(
-      this->context(), this->node_group(), compute_context_, socket_result_fn);
+      this->context(), this->node_group(), compute_context_, *this);
 
   /* Image Process: terminals are cooked in groups, one schedule per group.
    *
@@ -355,7 +340,7 @@ void NodeGroupOperation::execute()
         const int term_id = term->identifier;
         image_process_set_terminal_filter(Span<int>(&term_id, 1));
         const Schedule schedule = compute_schedule(
-            this->context(), this->node_group(), compute_context_, socket_result_fn);
+            this->context(), this->node_group(), compute_context_, *this);
         Vector<int> repeat_zones;
         if (schedule_repeat_iterations(schedule, *this) > 1) {
           repeat_zones = schedule_repeat_zones(schedule);
@@ -383,7 +368,7 @@ void NodeGroupOperation::execute()
         image_process_set_terminal_filter(group.terminals.as_span());
 
         const Schedule schedule = compute_schedule(
-            this->context(), this->node_group(), compute_context_, socket_result_fn);
+            this->context(), this->node_group(), compute_context_, *this);
         this->evaluate_schedule_multipass(schedule);
       }
 

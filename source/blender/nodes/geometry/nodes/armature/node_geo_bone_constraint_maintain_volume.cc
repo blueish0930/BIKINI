@@ -25,7 +25,6 @@ static const EnumPropertyItem mode_items[] = {
      0,
      N_("Single Axis"),
      N_("Preserve volume when scaled only on the free axis, passing through non-free scaling")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

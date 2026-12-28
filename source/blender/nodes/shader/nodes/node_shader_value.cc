@@ -86,11 +86,12 @@ static int gpu_shader_value(GPUMaterial *mat,
                             GPUNodeStack *out)
 {
   if (input_is_live_linked(*node) && in && in[0].link) {
-    return GPU_stack_link(mat, node, "set_value", in, out);
+    return GPU_node_graph_stack_link(GPU_material_node_graph(*mat), node, "set_value", in, out);
   }
   const bNodeSocket *socket = node->outputs.first();
   float value = static_cast<bNodeSocketValueFloat *>(socket->default_value)->value;
-  return GPU_link(mat, "set_value", GPU_uniform(&value), &out->link);
+  return GPU_node_graph_link(
+      GPU_material_node_graph(*mat), "set_value", {GPU_uniform(value)}, {&out->link});
 }
 
 static void sh_node_value_build_multi_function(NodeMultiFunctionBuilder &builder)
@@ -137,6 +138,8 @@ void register_node_type_sh_value()
   ntype.gpu_fn = file_ns::gpu_shader_value;
   ntype.build_multi_function = file_ns::sh_node_value_build_multi_function;
   ntype.materialx_fn = file_ns::node_shader_materialx;
+  ntype.deduplicate_equal = bke::node_equal_common;
+  ntype.deduplicate_hash = bke::node_hash_common;
 
   bke::node_register_type(ntype);
 }

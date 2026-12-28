@@ -19,6 +19,7 @@
 #include "RE_engine.h"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 
 #include "node_shader_util.hh"
@@ -43,11 +44,8 @@ static void lux_ensure_shader_node_rna(const char *idname,
     return;
   }
   BlenderRNA *brna = &RNA_blender_rna_get();
-  StructRNA *srna = RNA_def_struct_ptr(brna, idname, base);
-  RNA_def_struct_flag(srna, STRUCT_PUBLIC_NAMESPACE);
-  RNA_def_struct_ui_text(srna, ui_name, ui_desc);
-  RNA_def_struct_identifier(brna, srna, "");
-  RNA_def_struct_identifier(brna, srna, idname);
+  rna::StructBuilder srna = rna::add_struct(brna, idname, base);
+  srna.label(ui_name).description(ui_desc);
 }
 
 namespace nodes::node_shader_lux_cc {

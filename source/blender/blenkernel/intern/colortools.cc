@@ -183,6 +183,11 @@ CurveMapping *BKE_curvemapping_copy(const CurveMapping *cumap)
   return nullptr;
 }
 
+void CurveMappingDeleter::operator()(CurveMapping *curve_mapping) const
+{
+  BKE_curvemapping_free(curve_mapping);
+}
+
 void BKE_curvemapping_set_black_white_ex(const float black[3],
                                          const float white[3],
                                          float r_bwmul[3])
@@ -1677,10 +1682,13 @@ void BKE_histogram_update_sample_line(Histogram *hist,
 {
   int i, x, y;
 
-  int x1 = roundf(hist->co[0][0] * ibuf->x);
-  int x2 = roundf(hist->co[1][0] * ibuf->x);
-  int y1 = roundf(hist->co[0][1] * ibuf->y);
-  int y2 = roundf(hist->co[1][1] * ibuf->y);
+  const int2 display_offset = flag_is_set(ibuf->flags, ImBufFlags::HasDisplayWindow) ?
+                                  int2(ibuf->display_offset) :
+                                  int2(0.0f);
+  int x1 = roundf(hist->co[0][0] * ibuf->x) - display_offset.x;
+  int x2 = roundf(hist->co[1][0] * ibuf->x) - display_offset.x;
+  int y1 = roundf(hist->co[0][1] * ibuf->y) - display_offset.y;
+  int y2 = roundf(hist->co[1][1] * ibuf->y) - display_offset.y;
 
   std::optional<ColormanageProcessor> cm_processor;
 

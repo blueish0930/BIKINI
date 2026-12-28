@@ -33,7 +33,6 @@ static const EnumPropertyItem extend_mode_items[] = {
     {int(ExtendMode::Clamp), "CLAMP", 0, N_("Clamp"), N_("Extend border pixels")},
     {int(ExtendMode::Repeat), "REPEAT", 0, N_("Repeat"), N_("Tile seamlessly")},
     {int(ExtendMode::Mirror), "MIRROR", 0, N_("Mirror"), N_("Mirror-tile outside bounds")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)
@@ -123,7 +122,7 @@ class Transform3DOperation : public NodeOperation {
 
   Domain compute_domain() override
   {
-    const Result &src = this->get_input("Image");
+    const Result &src = this->get_input("Image"_ustr);
     if (!src.is_single_value() && src.is_allocated()) {
       return src.domain();
     }
@@ -132,9 +131,9 @@ class Transform3DOperation : public NodeOperation {
 
   float4x4 compute_inverse_matrix() const
   {
-    const float3 translation = this->get_input("Translation").get_single_value_default<float3>();
-    const float3 rot_euler = this->get_input("Rotation").get_single_value_default<float3>();
-    float3 scale = this->get_input("Scale").get_single_value_default<float3>();
+    const float3 translation = this->get_input("Translation"_ustr).get_single_value_default<float3>();
+    const float3 rot_euler = this->get_input("Rotation"_ustr).get_single_value_default<float3>();
+    float3 scale = this->get_input("Scale"_ustr).get_single_value_default<float3>();
     if (std::abs(scale.x) < 1e-5f) {
       scale.x = 1e-5f;
     }
@@ -154,14 +153,14 @@ class Transform3DOperation : public NodeOperation {
   float compute_focal_length() const
   {
     const float fov = math::clamp(
-        this->get_input("FOV").get_single_value_default<float>(), 0.05f, 2.9670597f);
+        this->get_input("FOV"_ustr).get_single_value_default<float>(), 0.05f, 2.9670597f);
     return 1.0f / std::tan(fov * 0.5f);
   }
 
   void execute() override
   {
-    Result &output = this->get_result("Result");
-    if (!output.should_compute()) {
+    Result &output = this->get_result("Result"_ustr);
+    if (!this->is_result_needed("Result"_ustr)) {
       return;
     }
     if (this->context().use_gpu()) {
@@ -180,9 +179,9 @@ class Transform3DOperation : public NodeOperation {
     const Domain domain = this->compute_domain();
     const float4x4 inv_mat = this->compute_inverse_matrix();
     const float focal = this->compute_focal_length();
-    const int extend_mode = this->get_input("Extend Mode").get_single_value_default<MenuValue>().value;
+    const int extend_mode = this->get_input("Extend Mode"_ustr).get_single_value_default<MenuValue>().value;
 
-    Result &src = this->get_input("Image");
+    const Result &src = this->get_input("Image"_ustr);
     GPU_shader_uniform_2iv(shader, "output_size", domain.data_size);
     GPU_shader_uniform_4fv(shader, "inv_col0", inv_mat[0]);
     GPU_shader_uniform_4fv(shader, "inv_col1", inv_mat[1]);
@@ -194,7 +193,7 @@ class Transform3DOperation : public NodeOperation {
 
     gpu::Texture *single_tx = src.bind_as_texture_or_single_value(shader, "source_tx");
 
-    Result &output = this->get_result("Result");
+    Result &output = this->get_result("Result"_ustr);
     output.allocate_texture(domain);
     output.bind_as_image(shader, "result_img");
 
@@ -209,14 +208,14 @@ class Transform3DOperation : public NodeOperation {
   {
     const Domain domain = this->compute_domain();
     const int2 out_size = domain.data_size;
-    Result &src = this->get_input("Image");
+    const Result &src = this->get_input("Image"_ustr);
     const int2 src_size = src.is_single_value() ? int2(1) : src.domain().data_size;
 
     const float4x4 inv_mat = this->compute_inverse_matrix();
     const float focal = this->compute_focal_length();
-    const int extend_mode = this->get_input("Extend Mode").get_single_value_default<MenuValue>().value;
+    const int extend_mode = this->get_input("Extend Mode"_ustr).get_single_value_default<MenuValue>().value;
 
-    Result &output = this->get_result("Result");
+    Result &output = this->get_result("Result"_ustr);
     output.allocate_texture(domain);
 
     parallel_for(out_size, [&](const int2 texel) {

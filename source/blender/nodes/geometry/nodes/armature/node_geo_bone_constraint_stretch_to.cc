@@ -30,7 +30,6 @@ static const EnumPropertyItem volume_items[] = {
      0,
      N_("None"),
      N_("Do not preserve volume when stretching")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem rotation_items[] = {
@@ -44,7 +43,6 @@ static const EnumPropertyItem rotation_items[] = {
      0,
      N_("Swing"),
      N_("Rotate using minimal-twist swing rotation toward the target")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

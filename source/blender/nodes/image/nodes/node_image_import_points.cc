@@ -118,8 +118,8 @@ class ImportPointsOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &points_out = this->get_result("Points");
-    if (!points_out.should_compute()) {
+    Result &points_out = this->get_result("Points"_ustr);
+    if (!this->is_result_needed("Points"_ustr)) {
       return;
     }
 

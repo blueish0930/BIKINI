@@ -13,6 +13,7 @@
 
 #include "DNA_camera_types.h"
 #include "DNA_color_types.h"
+#include "DNA_image_types.h"
 #include "DNA_listBase.h"
 #include "DNA_object_types.h"
 #include "DNA_screen_types.h"
@@ -35,6 +36,7 @@
 #include "BKE_context.hh"
 #include "BKE_global.hh"
 #include "BKE_image.hh"
+#include "BKE_image_render.hh"
 #include "BKE_layer.hh"
 #include "BKE_main.hh"
 #include "BKE_scene.hh"
@@ -452,7 +454,7 @@ static void wm_region_draw_ime(const wmWindow *win, const ScrArea *area, const A
 /** \name Internal Utilities
  * \{ */
 
-static bool wm_draw_region_stereo_set(Main *bmain,
+static bool wm_draw_region_stereo_set(Scene *scene,
                                       ScrArea *area,
                                       ARegion *region,
                                       eStereoViews sview)
@@ -499,8 +501,9 @@ static bool wm_draw_region_stereo_set(Main *bmain,
       if (region->regiontype == RGN_TYPE_WINDOW) {
         SpaceNode *snode = area->spacedata.first_as<SpaceNode>();
         if (ED_node_uses_viewer_backdrop(snode)) {
-          Image *ima = BKE_image_ensure_viewer(bmain, IMA_TYPE_COMPOSITE, "Viewer Node");
-          ima->eye = sview;
+          if (Image *ima = BKE_image_scene_viewer_get(scene)) {
+            ima->eye = sview;
+          }
           return true;
         }
       }
@@ -1011,7 +1014,7 @@ GPUViewport *WM_draw_region_get_bound_viewport(ARegion *region)
 static void wm_draw_area_offscreen(bContext *C, wmWindow *win, ScrArea *area, bool stereo)
 {
   wmWindowManager *wm = CTX_wm_manager(C);
-  Main *bmain = CTX_data_main(C);
+  Scene *scene = WM_window_get_active_scene(win);
 
   CTX_wm_area_set(C, area);
   GPU_debug_group_begin(wm_area_name(area));
@@ -1077,8 +1080,7 @@ static void wm_draw_area_offscreen(bContext *C, wmWindow *win, ScrArea *area, bo
 
     GPU_debug_group_begin(use_viewport ? "Viewport" : "ARegion");
 
-    if (stereo && wm_draw_region_stereo_set(bmain, area, &region, STEREO_LEFT_ID)) {
-      Scene *scene = WM_window_get_active_scene(win);
+    if (stereo && wm_draw_region_stereo_set(scene, area, &region, STEREO_LEFT_ID)) {
       wm_draw_region_buffer_create(scene, &region, true, use_viewport);
 
       for (int view = 0; view < 2; view++) {
@@ -1088,7 +1090,7 @@ static void wm_draw_area_offscreen(bContext *C, wmWindow *win, ScrArea *area, bo
         }
         else {
           sview = STEREO_RIGHT_ID;
-          wm_draw_region_stereo_set(bmain, area, &region, sview);
+          wm_draw_region_stereo_set(scene, area, &region, sview);
         }
 
         wm_draw_region_bind(&region, view);
@@ -1101,8 +1103,7 @@ static void wm_draw_area_offscreen(bContext *C, wmWindow *win, ScrArea *area, bo
       }
     }
     else {
-      wm_draw_region_stereo_set(bmain, area, &region, STEREO_LEFT_ID);
-      Scene *scene = WM_window_get_active_scene(win);
+      wm_draw_region_stereo_set(scene, area, &region, STEREO_LEFT_ID);
       wm_draw_region_buffer_create(scene, &region, false, use_viewport);
       wm_draw_region_bind(&region, 0);
       ED_region_do_draw(C, &region);

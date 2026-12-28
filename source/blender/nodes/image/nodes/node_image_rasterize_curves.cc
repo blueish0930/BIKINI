@@ -102,19 +102,16 @@ static const EnumPropertyItem curve_mode_items[] = {
      0,
      N_("Camera Space"),
      N_("Project through a Blender Camera object (empty uses scene camera)")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem joint_items[] = {
     {int(CurveJointMode::Round), "ROUND", 0, N_("Round"), N_("Smooth circular joins between segments")},
     {int(CurveJointMode::Sharp), "SHARP", 0, N_("Sharp"), N_("Mitered sharp joins clamped by Max Joint Scale")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem endpoint_items[] = {
     {int(CurveEndpointMode::Flat), "FLAT", 0, N_("Flat"), N_("Butt/flat curve endpoints")},
     {int(CurveEndpointMode::Round), "ROUND", 0, N_("Round"), N_("Semicircular rounded curve endpoints")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 /* -------------------------------------------------------------------- */
@@ -618,7 +615,7 @@ class RasterizeCurvesOperation : public NodeOperation {
  public:
   RasterizeCurvesOperation(Context &context, const bNode &node) : NodeOperation(context, node)
   {
-    InputDescriptor &geo_desc = this->get_input_descriptor("Geometry");
+    InputDescriptor &geo_desc = this->get_input_descriptor("Geometry"_ustr);
     geo_desc.skip_type_conversion = true;
     geo_desc.expects_single_value = true;
     geo_desc.realization_mode = InputRealizationMode::None;
@@ -631,9 +628,9 @@ class RasterizeCurvesOperation : public NodeOperation {
 
   void execute() override
   {
-    const bool need_alpha = this->get_result("Alpha").should_compute();
-    const bool need_uv = this->get_result("UV").should_compute();
-    const bool need_bundle = this->get_result("Bundle").should_compute();
+    const bool need_alpha = this->is_result_needed("Alpha"_ustr);
+    const bool need_uv = this->is_result_needed("UV"_ustr);
+    const bool need_bundle = this->is_result_needed("Bundle"_ustr);
 
     if (!need_alpha && !need_uv && !need_bundle) {
       return;
@@ -644,7 +641,7 @@ class RasterizeCurvesOperation : public NodeOperation {
 
     const bke::GeometrySet *geometry = nullptr;
     if (this->has_input("Geometry")) {
-      const Result &geo_in = this->get_input("Geometry");
+      const Result &geo_in = this->get_input("Geometry"_ustr);
       if (geo_in.type() == ResultType::Geometry && geo_in.is_allocated()) {
         geometry = geo_in.get_single_value<GeometryPtr>().get();
       }
@@ -712,11 +709,11 @@ class RasterizeCurvesOperation : public NodeOperation {
       cam = build_curve_world_camera(setup.ray_origin, setup.ray_direction, setup.size, res);
     }
 
-    const int joint_mode = this->get_input("Joints").get_single_value_default<MenuValue>().value;
+    const int joint_mode = this->get_input("Joints"_ustr).get_single_value_default<MenuValue>().value;
     const float max_joint_scale = math::clamp(
-        this->get_input("Max Joint Scale").get_single_value_default<float>(), 1.0f, 10.0f);
+        this->get_input("Max Joint Scale"_ustr).get_single_value_default<float>(), 1.0f, 10.0f);
     const int endpoint_mode =
-        this->get_input("Endpoints").get_single_value_default<MenuValue>().value;
+        this->get_input("Endpoints"_ustr).get_single_value_default<MenuValue>().value;
 
     const Vector<std::string> dynamic_attrs = collect_all_curve_attributes(geometry);
 
@@ -913,18 +910,18 @@ class RasterizeCurvesOperation : public NodeOperation {
     if (need_alpha) {
       Result alpha_f = this->context().create_result(ResultType::Float);
       this->extract_gpu(alpha_mrt, alpha_f, "compositor_point_stamp_extract_alpha");
-      this->get_result("Alpha").share_data(alpha_f);
-      alpha_f.release();
+      this->get_result("Alpha"_ustr).share_data(alpha_f);
+      alpha_f.reset();
     }
-    alpha_mrt.release();
+    alpha_mrt.reset();
 
     if (need_uv) {
       Result uv_f2 = this->context().create_result(ResultType::Float2);
       this->extract_gpu(uv_mrt, uv_f2, "compositor_point_stamp_extract_float2");
-      this->get_result("UV").share_data(uv_f2);
-      uv_f2.release();
+      this->get_result("UV"_ustr).share_data(uv_f2);
+      uv_f2.reset();
     }
-    uv_mrt.release();
+    uv_mrt.reset();
 
     if (need_bundle) {
       const bke::CurvesGeometry *curves =
@@ -950,11 +947,11 @@ class RasterizeCurvesOperation : public NodeOperation {
         else {
           val.share_data(dyn_mrts[i]);
         }
-        dyn_mrts[i].release();
+        dyn_mrts[i].reset();
         add_bundle(dynamic_attrs[i], val);
-        val.release();
+        val.reset();
       }
-      Result &bundle_out = this->get_result("Bundle");
+      Result &bundle_out = this->get_result("Bundle"_ustr);
       bundle_out.allocate_single_value();
       bundle_out.set_single_value(std::move(bundle));
     }
@@ -984,18 +981,18 @@ class RasterizeCurvesOperation : public NodeOperation {
   void allocate_empty(const bool need_alpha, const bool need_uv, const bool need_bundle)
   {
     if (need_alpha) {
-      Result &r = this->get_result("Alpha");
+      Result &r = this->get_result("Alpha"_ustr);
       r.allocate_single_value();
       r.set_single_value(0.0f);
     }
     if (need_uv) {
-      Result &r = this->get_result("UV");
+      Result &r = this->get_result("UV"_ustr);
       r.allocate_single_value();
       r.set_single_value(float2(0.0f));
     }
     if (need_bundle) {
       BundlePtr bundle = Bundle::create();
-      Result &out = this->get_result("Bundle");
+      Result &out = this->get_result("Bundle"_ustr);
       out.allocate_single_value();
       out.set_single_value(std::move(bundle));
     }

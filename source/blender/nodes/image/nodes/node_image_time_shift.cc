@@ -69,7 +69,6 @@ static const EnumPropertyItem mode_items[] = {
      0,
      N_("Loop"),
      N_("Wrap (current + Frame) cyclically within [Range Start, Range End]")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static TimeShiftMode timeshift_mode_from_node(const bNode *node, bool *r_linked = nullptr)
@@ -255,8 +254,8 @@ class TimeShiftOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &input = this->get_input("Image");
-    Result &output = this->get_result("Image");
+    const Result &input = this->get_input("Image"_ustr);
+    Result &output = this->get_result("Image"_ustr);
 
     const int current_frame = this->context().get_frame_number();
 
@@ -296,7 +295,7 @@ class TimeShiftOperation : public NodeOperation {
                       cap.cpu_pixels.as_span().size_in_bytes());
         }
       }
-      if (output.should_compute()) {
+      if (this->is_result_needed("Image"_ustr)) {
         output.share_data(input);
       }
       return;
@@ -304,22 +303,22 @@ class TimeShiftOperation : public NodeOperation {
 
     const TimeShiftMode mode =
         this->has_input("Mode") ?
-            TimeShiftMode(this->get_input("Mode").get_single_value_default<MenuValue>().value) :
+            TimeShiftMode(this->get_input("Mode"_ustr).get_single_value_default<MenuValue>().value) :
             TimeShiftMode::Offset;
     const int frame_param = this->has_input("Frame") ?
-                                this->get_input("Frame").get_single_value_default<int>() :
+                                this->get_input("Frame"_ustr).get_single_value_default<int>() :
                                 0;
     const int range_start = this->has_input("Range Start") ?
-                                this->get_input("Range Start").get_single_value_default<int>() :
+                                this->get_input("Range Start"_ustr).get_single_value_default<int>() :
                                 1;
     const int range_end = this->has_input("Range End") ?
-                              this->get_input("Range End").get_single_value_default<int>() :
+                              this->get_input("Range End"_ustr).get_single_value_default<int>() :
                               250;
 
     const int target_frame = compute_target_frame(
         current_frame, mode, frame_param, range_start, range_end);
 
-    if (!output.should_compute()) {
+    if (!this->is_result_needed("Image"_ustr)) {
       return;
     }
 

@@ -3699,13 +3699,15 @@ void blo_do_versions_280(FileData *fd, Library * /*lib*/, Main *bmain)
         }
       }
     }
-    if (!DNA_struct_member_exists(fd->filesdna, "View3DOverlay", "float", "wireframe_threshold")) {
+    if (!DNA_struct_member_exists(
+            fd->filesdna, "View3DOverlay", "float", "wireframe_threshold_legacy"))
+    {
       for (bScreen &screen : bmain->screens) {
         for (ScrArea &area : screen.areabase) {
           for (SpaceLink &sl : area.spacedata) {
             if (sl.spacetype == SPACE_VIEW3D) {
               View3D *v3d = reinterpret_cast<View3D *>(&sl);
-              v3d->overlay.wireframe_threshold = 0.5f;
+              v3d->overlay.wireframe_threshold_legacy = 0.5f;
             }
           }
         }
@@ -4548,7 +4550,7 @@ void blo_do_versions_280(FileData *fd, Library * /*lib*/, Main *bmain)
           switch (sl.spacetype) {
             case SPACE_IMAGE: {
               SpaceImage *sima = reinterpret_cast<SpaceImage *>(&sl);
-              sima->flag &= ~(SI_FLAG_UNUSED_0 | SI_FLAG_UNUSED_1 | SI_FLAG_UNUSED_3 |
+              sima->flag &= ~(SI_RENDER_VIEWER | SI_FLAG_UNUSED_1 | SI_FLAG_UNUSED_3 |
                               SI_FLAG_UNUSED_6 | SI_FLAG_UNUSED_7 | SI_FLAG_UNUSED_8 |
                               SI_FLAG_UNUSED_17 | SI_FLAG_UNUSED_18 | SI_FLAG_UNUSED_23 |
                               SI_FLAG_UNUSED_24);

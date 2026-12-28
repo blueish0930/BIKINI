@@ -52,6 +52,7 @@
 #include "BKE_global.hh"
 #include "BKE_idprop.hh"
 #include "BKE_image.hh"
+#include "BKE_image_render.hh"
 #include "BKE_layer.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_main.hh"
@@ -409,11 +410,11 @@ class ImageNodesContext : public Context {
     return ResultPrecision::Full;
   }
 
-  void write_viewer(Result &viewer_result) override
+  void write_viewer(const Result &viewer_result) override
   {
     const Domain canvas = this->get_compositing_domain();
     const auto mode = nodes::image_backdrop_mode(node_tree_);
-    Result *result_to_write = &viewer_result;
+    const Result *result_to_write = &viewer_result;
     SimpleOperation *realization_operation = nullptr;
     Result realize_input = this->create_result(viewer_result.type(), viewer_result.precision());
     std::optional<Domain> placed_input;
@@ -444,15 +445,18 @@ class ImageNodesContext : public Context {
         result_to_write = &realization_operation->get_result();
       }
       else {
-        realize_input.release();
+        realize_input.reset();
       }
     }
 
-    Image *image = BKE_image_ensure_viewer(&bmain_, IMA_TYPE_COMPOSITE, "Viewer Node");
+    Image *image = BKE_image_scene_viewer_get(&scene_);
+    if (image == nullptr) {
+      return;
+    }
 
     const int2 size = canvas.data_size;
 
-    ImageUser image_user = {nullptr};
+    ImageUser image_user = {};
     BLI_thread_lock(LOCK_DRAW_IMAGE);
 
     void *lock = nullptr;
@@ -505,7 +509,7 @@ class ImageNodesContext : public Context {
         if (gpu_result.is_stored_on_gpu() && gpu_result.gpu_texture() != nullptr) {
           GPU_texture_copy(image_buffer->gpu.texture, gpu_result);
         }
-        gpu_result.release();
+        gpu_result.reset();
       }
       else {
         const float black[4] = {0.0f, 0.0f, 0.0f, 0.0f};
@@ -538,7 +542,7 @@ class ImageNodesContext : public Context {
       }
     }
 
-    if (result_to_write->meta_data.is_non_color_data) {
+    if (result_to_write->meta_data().is_non_color_data) {
       /* Non-color / data images skip the scene view transform. */
       image->flag &= ~IMA_VIEW_AS_RENDER;
       IMB_colormanagement_assign_float_colorspace(
@@ -557,7 +561,7 @@ class ImageNodesContext : public Context {
     BLI_thread_unlock(LOCK_DRAW_IMAGE);
 
     if (realization_operation) {
-      realization_operation->get_result().release();
+      realization_operation->get_result().reset();
       delete realization_operation;
     }
   }
@@ -695,13 +699,13 @@ class ImageNodesContext : public Context {
       const ResultType type = get_node_interface_socket_result_type(*input_socket);
       auto input_result = std::make_unique<Result>(this->create_result(type, ResultPrecision::Full));
       this->fill_interface_input_default(*input_result, *input_socket);
-      node_group_operation.map_input_to_result(input_socket->identifier, input_result.get());
+      node_group_operation.map_input_to_result(UString(input_socket->identifier),
+                                               input_result.get());
       owned_inputs_.append(std::move(input_result));
     }
 
     for (const bNodeTreeInterfaceSocket *output_socket : node_tree_.interface_outputs()) {
-      Result &output_result = node_group_operation.get_result(output_socket->identifier);
-      output_result.set_reference_count(0);
+      node_group_operation.set_is_result_needed(UString(output_socket->identifier), false);
     }
 
     /* A pure group does not require a CPU fence between independent image outputs.
@@ -1426,8 +1430,8 @@ static bool image_process_static_cache_load(const compositor::Context &context,
     if (!out || !out->is_available() || !operation.has_result(out->identifier)) {
       continue;
     }
-    const compositor::Result &res = operation.get_result(out->identifier);
-    if (!res.should_compute()) {
+    const compositor::Result &res = operation.get_result(out->identifier_ustr());
+    if (!operation.is_result_needed(out->identifier_ustr())) {
       continue;
     }
     const StaticFrontierOutput *co = entry->outputs.lookup_ptr_as(out->identifier);
@@ -1445,8 +1449,8 @@ static bool image_process_static_cache_load(const compositor::Context &context,
     if (!out || !out->is_available() || !operation.has_result(out->identifier)) {
       continue;
     }
-    compositor::Result &res = operation.get_result(out->identifier);
-    if (!res.should_compute()) {
+    compositor::Result &res = operation.get_result(out->identifier_ustr());
+    if (!operation.is_result_needed(out->identifier_ustr())) {
       continue;
     }
     const StaticFrontierOutput &co = entry->outputs.lookup_as(out->identifier);
@@ -1558,8 +1562,8 @@ static void image_process_static_cache_store(const compositor::Context &context,
     if (!out || !out->is_available() || !operation.has_result(out->identifier)) {
       continue;
     }
-    const compositor::Result &res = operation.get_result(out->identifier);
-    if (!res.should_compute()) {
+    const compositor::Result &res = operation.get_result(out->identifier_ustr());
+    if (!operation.is_result_needed(out->identifier_ustr())) {
       continue;
     }
     if (!res.is_allocated()) {

@@ -17,8 +17,8 @@ public:
                                 rest ? "Rest Length" : "Length"),
         rest_(rest) {}
 
-  GVArray get_varray_for_context(const bke::ArmatureGeometry &armature,
-                                 const IndexMask & /*mask*/) const final {
+  fn::FieldInputValues get_values_for_context(const bke::ArmatureGeometry &armature,
+                                              const IndexMask & /*mask*/) const final {
     const Span<float4x4> transforms =
         rest_ ? armature.rest_transforms() : armature.world_transforms();
     return VArray<float>::from_func(
@@ -74,7 +74,6 @@ static const EnumPropertyItem mode_items[] = {
      0,
      N_("Pose and Rest"),
      N_("Modify both the posed and rest transforms")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void set_length_declare(NodeDeclarationBuilder &b) {

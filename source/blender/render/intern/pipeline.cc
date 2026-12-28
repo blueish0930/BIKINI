@@ -50,6 +50,8 @@
 #include "BKE_global.hh"
 #include "BKE_image.hh"
 #include "BKE_image_format.hh"
+#include "BKE_image_metadata.hh"
+#include "BKE_image_render.hh"
 #include "BKE_image_save.hh"
 #include "BKE_layer.hh"
 #include "BKE_main.hh"
@@ -103,8 +105,6 @@
 namespace blender {
 
 static CLG_LogRef LOG = {"render"};
-
-namespace path_templates = bke::path_templates;
 
 /* render flow
  *
@@ -180,7 +180,8 @@ static bool do_write_image_or_movie(Render *re,
                                     Scene *scene,
                                     const int totvideos,
                                     const char *filepath_override,
-                                    const bool write_anim_or_still);
+                                    const bool write_anim_or_still,
+                                    bool &r_is_written);
 
 /* default callbacks, set in each new render */
 static void result_rcti_nothing(void * /*arg*/, RenderResult * /*rr*/) {}
@@ -259,12 +260,6 @@ RenderLayer *RE_GetRenderLayer(RenderResult *rr, const char *name)
 bool RE_HasSingleLayer(Render *re)
 {
   return (re->r.scemode & R_SINGLE_LAYER);
-}
-
-RenderResult *RE_MultilayerConvert(
-    ExrReadHandle *exrhandle, const char *colorspace, bool predivide, int rectx, int recty)
-{
-  return render_result_new_from_exr(exrhandle, colorspace, predivide, rectx, recty);
 }
 
 RenderLayer *render_get_single_layer(Render *re, RenderResult *rr)
@@ -678,7 +673,8 @@ void RE_FreeUnusedGPUResources()
         }
         else if (space.spacetype == SPACE_IMAGE) {
           const SpaceImage &sima = reinterpret_cast<const SpaceImage &>(space);
-          if (sima.image && sima.image->source == IMA_SRC_VIEWER) {
+          const Image *image = BKE_image_space_image_get(&sima);
+          if (image && image->source == IMA_SRC_VIEWER) {
             do_free = false;
           }
         }
@@ -879,8 +875,10 @@ void RE_InitState(Render *re,
     /* make empty render result, so display callbacks can initialize */
     render_result_free(re->result);
     re->result = MEM_new<RenderResult>("new render result");
+    re->result->layers_version = render_result_layers_version_new();
     re->result->rectx = re->rectx;
     re->result->recty = re->recty;
+    re->result->framenr = re->r.cfra;
     BKE_scene_image_metadata_get(&re->r, &re->result->meta);
     render_result_view_new(re->result, "");
   }
@@ -1106,6 +1104,12 @@ static void do_render_compositor_scene(Render *re, Scene *sce, int cfra)
   RE_display_free(resc);
 }
 
+static bool group_input_node_needs_scene_render(const bNode &group_input_node)
+{
+  /* Only the first input socket comes from the scene render. */
+  return group_input_node.output_socket(0).is_directly_linked();
+}
+
 /* Get the set of all scenes that needs to be rendered by the given compositor node group in the
  * given pipeline scene. If the node group is that of the first enabled compositor effect,
  * is_first_enabled_effect will be true. */
@@ -1121,7 +1125,7 @@ static VectorSet<Scene *> get_scenes_that_needs_render_by_node_group(
   /* Group Input nodes. */
   if (is_first_enabled_effect) {
     for (const bNode *node : node_group.group_input_nodes()) {
-      if (!node->is_muted()) {
+      if (!node->is_muted() && group_input_node_needs_scene_render(*node)) {
         needed_scenes_to_render.add(&pipeline_scene);
       }
     }
@@ -2049,30 +2053,17 @@ void RE_RenderFrame(Render *re,
       }
       else {
         char filepath_override[FILE_MAX];
-        const char *relbase = BKE_main_blendfile_path(bmain);
-        path_templates::VariableMap template_variables;
-        BKE_blender_project_read_callback(bmain, [&](const bke::BlenderProject *project) {
-          BKE_add_template_variables_general(template_variables, &scene->id, project);
-        });
-        BKE_add_template_variables_for_render_path(template_variables, *scene);
-
-        const Vector<path_templates::Error> errors = BKE_image_path_from_imformat(
-            filepath_override,
-            rd.pic,
-            relbase,
-            &template_variables,
-            scene->r.cfra,
-            &rd.im_format,
-            (rd.scemode & R_EXTENSION) != 0,
-            false,
-            nullptr);
-
-        if (errors.is_empty()) {
-          is_written = do_write_image_or_movie(
-              re, bmain, scene, 0, filepath_override, write_still);
-        }
-        else {
-          BKE_report_path_template_errors(re->reports, RPT_ERROR, rd.pic, errors);
+        if (BKE_image_path_from_render_output(bmain,
+                                              scene,
+                                              &rd,
+                                              scene->r.cfra,
+                                              &rd.im_format,
+                                              false,
+                                              nullptr,
+                                              re->reports,
+                                              filepath_override))
+        {
+          do_write_image_or_movie(re, bmain, scene, 0, filepath_override, write_still, is_written);
         }
       }
     }
@@ -2270,7 +2261,8 @@ static bool do_write_image_or_movie(Render *re,
                                     Scene *scene,
                                     const int totvideos,
                                     const char *filepath_override,
-                                    const bool write_anim_or_still)
+                                    const bool write_anim_or_still,
+                                    bool &r_is_written)
 {
   char filepath[FILE_MAX];
   RenderResult rres;
@@ -2278,10 +2270,7 @@ static bool do_write_image_or_movie(Render *re,
   bool ok = true;
   RenderEngineType *re_type = RE_engines_find(re->r.engine);
 
-  /* Only disable file writing if postprocessing is also disabled. */
-  const bool do_write_file = (!(re_type->flag & RE_USE_NO_IMAGE_SAVE) ||
-                              (re_type->flag & RE_USE_POSTPROCESS)) &&
-                             write_anim_or_still;
+  const bool do_write_file = !(re_type->flag & RE_USE_NO_IMAGE_SAVE) && write_anim_or_still;
 
   if (do_write_file) {
     RE_AcquireResultImageViews(re, &rres);
@@ -2289,42 +2278,31 @@ static bool do_write_image_or_movie(Render *re,
     /* write movie or image */
     if (BKE_imtype_is_movie(scene->r.im_format.imtype)) {
       BKE_blender_project_read_callback(bmain, [&](const bke::BlenderProject *project) {
-        RE_WriteRenderViewsMovie(re->reports,
-                                 &rres,
-                                 project,
-                                 scene,
-                                 &re->r,
-                                 re->movie_writers.data(),
-                                 totvideos,
-                                 false);
+        ok = RE_WriteRenderViewsMovie(re->reports,
+                                      &rres,
+                                      project,
+                                      scene,
+                                      &re->r,
+                                      re->movie_writers.data(),
+                                      totvideos,
+                                      false);
       });
     }
     else {
       if (filepath_override) {
         STRNCPY(filepath, filepath_override);
       }
-      else {
-        const char *relbase = BKE_main_blendfile_path(bmain);
-        path_templates::VariableMap template_variables;
-        BKE_blender_project_read_callback(bmain, [&](const bke::BlenderProject *project) {
-          BKE_add_template_variables_general(template_variables, &scene->id, project);
-        });
-        BKE_add_template_variables_for_render_path(template_variables, *scene);
-
-        const Vector<path_templates::Error> errors = BKE_image_path_from_imformat(
-            filepath,
-            scene->r.pic,
-            relbase,
-            &template_variables,
-            scene->r.cfra,
-            &scene->r.im_format,
-            (scene->r.scemode & R_EXTENSION) != 0,
-            true,
-            nullptr);
-        if (!errors.is_empty()) {
-          BKE_report_path_template_errors(re->reports, RPT_ERROR, scene->r.pic, errors);
-          ok = false;
-        }
+      else if (!BKE_image_path_from_render_output(bmain,
+                                                  scene,
+                                                  &scene->r,
+                                                  scene->r.cfra,
+                                                  &scene->r.im_format,
+                                                  true,
+                                                  nullptr,
+                                                  re->reports,
+                                                  filepath))
+      {
+        ok = false;
       }
 
       /* write images as individual images or stereo */
@@ -2362,6 +2340,9 @@ static bool do_write_image_or_movie(Render *re,
     fflush(stdout);
   }
 
+  /* Success does not imply a file was written, as writing can be disabled. */
+  r_is_written = do_write_file && ok;
+
   return ok;
 }
 
@@ -2390,12 +2371,14 @@ static void get_videos_dimensions(const Render *re,
   BKE_scene_multiview_videos_dimensions_get(rd, imf, width, height, r_width, r_height);
 }
 
-static void re_movie_free_all(Render *re)
+static bool re_movie_free_all(Render *re)
 {
+  bool ok = true;
   for (MovieWriter *writer : re->movie_writers) {
-    MOV_write_end(writer);
+    ok &= MOV_write_end(writer, re->reports);
   }
   re->movie_writers.clear_and_shrink();
+  return ok;
 }
 
 static void touch_file(const char *filepath)
@@ -2441,6 +2424,8 @@ void RE_RenderAnim(Render *re,
 
   /* do not fully call for each frame, it initializes & pops output window */
   if (!render_init_from_main(re, &rd, bmain, scene, single_layer, camera_override, false, true)) {
+    G.is_break = true;
+    render_callback_exec_id(re, re->main, &scene->id, BKE_CB_EVT_RENDER_CANCEL);
     return;
   }
 
@@ -2456,11 +2441,7 @@ void RE_RenderAnim(Render *re,
                                   (image_format.views_format == R_IMF_VIEWS_INDIVIDUAL));
   const bool write_anim = (scene->r.mode & R_SAVE_OUTPUT);
 
-  /* Disable file writing if postprocessing is also disabled or if it's explicitly disabled by the
-   * user. */
-  const bool do_write_file = (!(re_type->flag & RE_USE_NO_IMAGE_SAVE) ||
-                              (re_type->flag & RE_USE_POSTPROCESS)) &&
-                             write_anim;
+  const bool do_write_file = !(re_type->flag & RE_USE_NO_IMAGE_SAVE) && write_anim;
   const bool write_audio = is_movie && do_write_file &&
                            rd.ffcodecdata.audio_codec_id_get() != FFMPEG_CODEC_ID_NONE;
 
@@ -2495,8 +2476,11 @@ void RE_RenderAnim(Render *re,
     }
 
     if (is_error) {
+      /* Let the caller know the render failed, like for invalid file paths below. */
+      G.is_break = true;
       re_movie_free_all(re);
       BKE_image_format_free(&image_format);
+      render_callback_exec_id(re, re->main, &scene->id, BKE_CB_EVT_RENDER_CANCEL);
       render_pipeline_free(re);
       return;
     }
@@ -2554,27 +2538,18 @@ void RE_RenderAnim(Render *re,
 
     /* Touch/NoOverwrite options are only valid for image's */
     if (is_movie == false && do_write_file) {
-      path_templates::VariableMap template_variables;
-      BKE_blender_project_read_callback(bmain, [&](const bke::BlenderProject *project) {
-        BKE_add_template_variables_general(template_variables, &scene->id, project);
-      });
-      BKE_add_template_variables_for_render_path(template_variables, *scene);
-
-      const Vector<path_templates::Error> errors = BKE_image_path_from_imformat(
-          filepath,
-          rd.pic,
-          BKE_main_blendfile_path(bmain),
-          &template_variables,
-          scene->r.cfra,
-          &image_format,
-          (rd.scemode & R_EXTENSION) != 0,
-          true,
-          nullptr);
-
       /* The filepath cannot be parsed, so we can't save the renders anywhere.
        * So we just cancel. */
-      if (!errors.is_empty()) {
-        BKE_report_path_template_errors(re->reports, RPT_ERROR, rd.pic, errors);
+      if (!BKE_image_path_from_render_output(bmain,
+                                             scene,
+                                             &rd,
+                                             scene->r.cfra,
+                                             &image_format,
+                                             true,
+                                             nullptr,
+                                             re->reports,
+                                             filepath))
+      {
         /* We have to set the `is_break` flag here so that final cleanup code
          * recognizes that the render has failed. */
         G.is_break = true;
@@ -2627,7 +2602,7 @@ void RE_RenderAnim(Render *re,
 
             BKE_scene_multiview_filepath_get(&srv, filepath, filepath_view);
 
-            touch_file(filepath);
+            touch_file(filepath_view);
           }
         }
       }
@@ -2646,8 +2621,8 @@ void RE_RenderAnim(Render *re,
     bool is_written = false;
     if (re->display->test_break() == 0) {
       if (!G.is_break && should_write) {
-        is_written = do_write_image_or_movie(re, bmain, scene, totvideos, nullptr, write_anim);
-        if (!is_written) {
+        if (!do_write_image_or_movie(re, bmain, scene, totvideos, nullptr, write_anim, is_written))
+        {
           G.is_break = true;
         }
       }
@@ -2699,7 +2674,10 @@ void RE_RenderAnim(Render *re,
 
   /* end movie */
   if (is_movie && do_write_file) {
-    re_movie_free_all(re);
+    if (!re_movie_free_all(re)) {
+      /* Frames still in the encoder may have been lost. */
+      G.is_break = true;
+    }
   }
 
   BKE_image_format_free(&image_format);

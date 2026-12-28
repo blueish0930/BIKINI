@@ -17,7 +17,6 @@ static const EnumPropertyItem object_type_items[] = {
     {5, "LIGHT", 0, "LIGHT", "Match Light objects"},
     {6, "ARMATURE", 0, "ARMATURE", "Match Armature objects"},
     {7, "POINTCLOUD", 0, "POINTCLOUD", "Match Point Cloud objects"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

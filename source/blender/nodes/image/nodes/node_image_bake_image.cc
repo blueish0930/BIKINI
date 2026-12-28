@@ -408,11 +408,11 @@ static std::string join_dir_filename(const StringRef directory,
 
 /** Download Color/Float/Vector result into packed float RGBA. */
 static bool result_to_rgba(Context &context,
-                           Result &result,
+                           const Result &result,
                            Array<float> &r_rgba,
                            int2 &r_size)
 {
-  auto fill_from_cpu = [&](Result &cpu) {
+  auto fill_from_cpu = [&](const Result &cpu) {
     r_size = math::max(cpu.domain().data_size, int2(1));
     const int64_t n = int64_t(r_size.x) * r_size.y;
     r_rgba.reinitialize(n * 4);
@@ -483,7 +483,7 @@ static bool result_to_rgba(Context &context,
   if (context.use_gpu()) {
     Result cpu = result.download_to_cpu();
     fill_from_cpu(cpu);
-    cpu.release();
+    cpu.reset();
   }
   else {
     fill_from_cpu(result);
@@ -498,16 +498,16 @@ class BakeImageOperation : public NodeOperation {
   BakeImageOperation(Context &context, const bNode &node) : NodeOperation(context, node)
   {
     if (this->has_input("Path")) {
-      this->get_input_descriptor("Path").expects_single_value = true;
+      this->get_input_descriptor("Path"_ustr).expects_single_value = true;
     }
     if (this->has_input("Prefix")) {
-      this->get_input_descriptor("Prefix").expects_single_value = true;
+      this->get_input_descriptor("Prefix"_ustr).expects_single_value = true;
     }
     const NodeImageBakeImage &storage = node_storage(node);
     for (const int i : IndexRange(storage.items_num)) {
       const std::string id = ImageBakeItemsAccessor::socket_identifier_for_item(storage.items[i]);
       if (this->has_input(id)) {
-        InputDescriptor &desc = this->get_input_descriptor(id);
+        InputDescriptor &desc = this->get_input_descriptor(UString(id));
         desc.realization_mode = InputRealizationMode::None;
       }
     }
@@ -523,7 +523,7 @@ class BakeImageOperation : public NodeOperation {
     const BakeFormat format = BakeFormat(storage.format);
     const char *output_cs = resolve_output_colorspace(storage, format);
 
-    const std::string directory = this->get_input("Path").get_single_value_default<std::string>();
+    const std::string directory = this->get_input("Path"_ustr).get_single_value_default<std::string>();
     if (directory.empty()) {
       this->add_warning(NodeWarningType::Error, TIP_("Bake Path is empty"));
       return;
@@ -545,7 +545,7 @@ class BakeImageOperation : public NodeOperation {
     }
 
     const std::string prefix = this->has_input("Prefix") ?
-                                   this->get_input("Prefix").get_single_value_default<std::string>() :
+                                   this->get_input("Prefix"_ustr).get_single_value_default<std::string>() :
                                    std::string();
 
     int written = 0;
@@ -555,7 +555,7 @@ class BakeImageOperation : public NodeOperation {
       if (!this->has_input(identifier)) {
         continue;
       }
-      Result &input = this->get_input(identifier);
+      const Result &input = this->get_input(UString(identifier));
       if (!(input.is_allocated() || input.is_single_value())) {
         this->add_warning(
             NodeWarningType::Error,

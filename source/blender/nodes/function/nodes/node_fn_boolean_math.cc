@@ -59,13 +59,10 @@ static void node_gather_link_searches(GatherLinkSearchOpParams &params)
     return;
   }
 
-  for (const EnumPropertyItem *item = rna_enum_node_boolean_math_items;
-       item->identifier != nullptr;
-       item++)
-  {
-    if (item->name != nullptr && item->identifier[0] != '\0') {
-      NodeBooleanMathOperation operation = static_cast<NodeBooleanMathOperation>(item->value);
-      params.add_item(IFACE_(item->name), [operation](LinkSearchOpParams &params) {
+  for (const EnumPropertyItem &item : rna_enum_node_boolean_math_items) {
+    if (item.name != nullptr && item.identifier[0] != '\0') {
+      NodeBooleanMathOperation operation = static_cast<NodeBooleanMathOperation>(item.value);
+      params.add_item(IFACE_(item.name), [operation](LinkSearchOpParams &params) {
         bNode &node = params.add_node("FunctionNodeBooleanMath"_ustr);
         node.custom1 = operation;
         params.update_and_connect_available_socket(node, "Boolean"_ustr);
@@ -176,7 +173,7 @@ static int node_gpu_material(GPUMaterial *mat,
     return 0;
   }
 
-  return GPU_stack_link(mat, node, name, in, out);
+  return GPU_node_graph_stack_link(GPU_material_node_graph(*mat), node, name, in, out);
 }
 
 static void node_eval_inverse(inverse_eval::InverseEvalParams &params)

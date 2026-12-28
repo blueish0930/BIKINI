@@ -121,7 +121,6 @@ void VKDevice::deinit()
         resources.pop_discardable_resources();
     orphaned_data.discard_resources(discardable, UINT64_MAX);
   }
-  orphaned_data_render.deinit(*this);
   orphaned_data.deinit(*this);
   descriptor_pools.deinit(*this);
   pipelines.write_to_disk();
@@ -301,6 +300,9 @@ shader::GeneratedSource VKDevice::extensions_define(StringRefNull stage_define,
   ss << "#define gl_InstanceID (gpu_InstanceIndex)\n";
 
   ss << "#extension GL_ARB_shader_viewport_layer_array: enable\n";
+
+  ss << "#extension GL_EXT_buffer_reference : require\n";
+  ss << "#extension GL_EXT_scalar_block_layout : require\n";
   if (GPU_stencil_export_support()) {
     ss << "#extension GL_ARB_shader_stencil_export: enable\n";
     ss << "#define GPU_ARB_shader_stencil_export 1\n";
@@ -538,8 +540,6 @@ void VKDevice::debug_print() const
   os << " VkDescriptorSetLayouts: " << descriptor_set_layouts_.size() << "\n";
   os << "Discard pool\n";
   os << orphaned_data << "\n";
-  os << "Discard pool (render)\n";
-  os << orphaned_data_render << "\n";
   os << "\n";
 
   for (const std::reference_wrapper<VKContext> &context : contexts_) {

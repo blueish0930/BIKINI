@@ -15,7 +15,7 @@
 #include "DNA_scene_types.h"
 #include "DNA_space_types.h"
 
-#include "BLI_bitmap.hh"
+#include "BLI_bit_vector.hh"
 #include "BLI_listbase.hh"
 #include "BLI_rect.hh"
 #include "BLI_math_color_blend.hh"
@@ -28,13 +28,16 @@
 #include "BKE_context.hh"
 #include "BKE_image.hh"
 #include "BKE_image_gpu.hh"
+#include "BKE_image_pack.hh"
 #include "BKE_image_paint_layers.hh"
+#include "BKE_image_tiles.hh"
 #include "BKE_paint.hh"
 #include "BKE_paint_types.hh"
 #include "BKE_report.hh"
 
 #include "DEG_depsgraph.hh"
 
+#include "ED_image.hh"
 #include "ED_paint.hh"
 #include "ED_screen.hh"
 
@@ -235,7 +238,8 @@ static ushort *brush_painter_mask_ibuf_new(BrushPainter *painter,
                                            const float pressure)
 {
   Brush *brush = painter->brush;
-  const MTex *mtex = BKE_brush_mask_texture_get(brush, PaintMode::Texture2D);
+  const MTex &mtex = BKE_brush_mask_texture_get(*brush, PaintMode::Texture2D);
+  BLI_assert(mtex.tex);
   rctf mask_mapping = painter->mask_mapping;
   ImagePool *pool = painter->pool;
 
@@ -250,7 +254,7 @@ static ushort *brush_painter_mask_ibuf_new(BrushPainter *painter,
     for (x = 0; x < size; x++, m++) {
       float res;
       brush_imbuf_tex_co(&mask_mapping, x, y, texco);
-      res = BKE_brush_sample_masktex(painter->paint, brush, mtex, texco, pressure, thread, pool);
+      res = BKE_brush_sample_masktex(*painter->paint, *brush, mtex, texco, pressure, thread, pool);
       *m = ushort(65535.0f * res);
     }
   }
@@ -272,7 +276,8 @@ static void brush_painter_mask_imbuf_update(BrushPainter *painter,
                                             const float pressure)
 {
   Brush *brush = painter->brush;
-  const MTex *mtex = BKE_brush_mask_texture_get(brush, PaintMode::Texture2D);
+  const MTex &mtex = BKE_brush_mask_texture_get(*brush, PaintMode::Texture2D);
+  BLI_assert(mtex.tex);
   BrushPainterCache *cache = &tile->cache;
   rctf tex_mapping = painter->mask_mapping;
   ImagePool *pool = painter->pool;
@@ -298,7 +303,7 @@ static void brush_painter_mask_imbuf_update(BrushPainter *painter,
       if (!use_texture_old) {
         brush_imbuf_tex_co(&tex_mapping, x, y, texco);
         res = ushort(65535.0f * BKE_brush_sample_masktex(
-                                    painter->paint, brush, mtex, texco, pressure, thread, pool));
+                                    *painter->paint, *brush, mtex, texco, pressure, thread, pool));
       }
 
       /* read from old texture buffer */
@@ -450,7 +455,10 @@ static ImBuf *brush_painter_imbuf_new(
       if (is_texbrush) {
         brush_imbuf_tex_co(&tex_mapping, x, y, texco);
         const MTex *mtex = &brush->mtex;
-        BKE_brush_sample_tex_3d(painter->paint, brush, mtex, texco, thread, pool, rgba);
+        BLI_assert(mtex->tex);
+        const TextureSampleResult result = BKE_brush_sample_tex_3d(
+            *painter->paint, *brush, *mtex, texco, thread, pool);
+        rgba = result.rgba;
         if (cache->is_srgb) {
           IMB_colormanagement_scene_linear_to_srgb_v3(rgba, rgba);
         }
@@ -547,7 +555,10 @@ static void brush_painter_imbuf_update(BrushPainter *painter,
       if (!use_texture_old) {
         if (is_texbrush) {
           brush_imbuf_tex_co(&tex_mapping, x, y, texco);
-          BKE_brush_sample_tex_3d(painter->paint, brush, mtex, texco, thread, pool, rgba);
+          BLI_assert(mtex->tex);
+          const TextureSampleResult result = BKE_brush_sample_tex_3d(
+              *painter->paint, *brush, *mtex, texco, thread, pool);
+          rgba = result.rgba;
           if (cache->is_srgb) {
             IMB_colormanagement_scene_linear_to_srgb_v3(rgba, rgba);
           }
@@ -1677,14 +1688,14 @@ void *paint_2d_new_stroke(bContext *C, wmOperator *op, const BrushStrokeMode mod
   s->brush_type = brush->image_brush_type;
   s->blend = brush->blend;
 
-  s->image = s->sima->image;
+  s->image = ED_space_image(s->sima);
   s->symmetry = settings->imapaint.paint.symmetry_flags;
 
   if (s->image == nullptr) {
     MEM_delete(s);
     return nullptr;
   }
-  if (BKE_image_has_packedfile(s->image) && s->image->rr != nullptr) {
+  if (BKE_image_has_packedfile(s->image) && s->image->type == IMA_TYPE_MULTILAYER) {
     BKE_report(op->reports, RPT_WARNING, "Packed MultiLayer files cannot be painted");
     MEM_delete(s);
     return nullptr;
@@ -1816,7 +1827,7 @@ static void paint_2d_fill_add_pixel_byte(const int x_px,
                                          const int y_px,
                                          ImBuf *ibuf,
                                          BLI_Stack *stack,
-                                         BLI_bitmap *touched,
+                                         MutableBitSpan touched,
                                          const float color[4],
                                          float threshold_sq)
 {
@@ -1828,7 +1839,7 @@ static void paint_2d_fill_add_pixel_byte(const int x_px,
 
   coordinate = size_t(y_px) * ibuf->x + x_px;
 
-  if (!BLI_BITMAP_TEST(touched, coordinate)) {
+  if (!touched[coordinate]) {
     float color_f[4];
     const uchar *color_b = ibuf->byte_data() + 4 * coordinate;
     rgba_uchar_to_float(color_f, color_b);
@@ -1837,7 +1848,7 @@ static void paint_2d_fill_add_pixel_byte(const int x_px,
     if (len_squared_v4v4(color_f, color) <= threshold_sq) {
       BLI_stack_push(stack, &coordinate);
     }
-    BLI_BITMAP_SET(touched, coordinate, true);
+    touched[coordinate].set();
   }
 }
 
@@ -1845,7 +1856,7 @@ static void paint_2d_fill_add_pixel_float(const int x_px,
                                           const int y_px,
                                           ImBuf *ibuf,
                                           BLI_Stack *stack,
-                                          BLI_bitmap *touched,
+                                          MutableBitSpan touched,
                                           const float color[4],
                                           float threshold_sq)
 {
@@ -1857,11 +1868,11 @@ static void paint_2d_fill_add_pixel_float(const int x_px,
 
   coordinate = size_t(y_px) * ibuf->x + x_px;
 
-  if (!BLI_BITMAP_TEST(touched, coordinate)) {
+  if (!touched[coordinate]) {
     if (len_squared_v4v4(ibuf->float_data() + 4 * coordinate, color) <= threshold_sq) {
       BLI_stack_push(stack, &coordinate);
     }
-    BLI_BITMAP_SET(touched, coordinate, true);
+    touched[coordinate].set();
   }
 }
 
@@ -1890,7 +1901,7 @@ void paint_2d_bucket_fill(const bContext *C,
 {
   SpaceImage *sima = CTX_wm_space_image(C);
   Paint *paint = BKE_paint_get_active_from_context(C);
-  Image *ima = sima->image;
+  Image *ima = ED_space_image(sima);
 
   ImagePaintState *s = static_cast<ImagePaintState *>(ps);
 
@@ -1911,7 +1922,7 @@ void paint_2d_bucket_fill(const bContext *C,
   float image_init[2];
   paint_2d_transform_mouse(v2d, mouse_init, image_init);
 
-  int tile_number = BKE_image_get_tile_from_pos(ima, image_init, image_init, uv_origin);
+  int tile_number = BKE_image_tile_from_uv(ima, image_init, image_init, uv_origin);
 
   ImageUser local_iuser, *iuser;
   if (s != nullptr) {
@@ -1922,7 +1933,7 @@ void paint_2d_bucket_fill(const bContext *C,
   }
   else {
     iuser = &local_iuser;
-    BKE_imageuser_default(iuser);
+    BKE_image_user_default(iuser);
     iuser->tile = tile_number;
   }
 
@@ -1974,7 +1985,6 @@ void paint_2d_bucket_fill(const bContext *C,
     /* second case, start sweeping the neighboring pixels, looking for pixels whose
      * value is within the brush fill threshold from the fill color */
     BLI_Stack *stack;
-    BLI_bitmap *touched;
     size_t coordinate;
     int width = ibuf->x;
     float pixel_color[4];
@@ -1994,7 +2004,7 @@ void paint_2d_bucket_fill(const bContext *C,
     ED_imapaint_dirty_region(ima, ibuf, iuser, 0, 0, ibuf->x, ibuf->y);
 
     stack = BLI_stack_new(sizeof(size_t), __func__);
-    touched = BLI_BITMAP_NEW(size_t(ibuf->x) * ibuf->y, "bucket_fill_bitmap");
+    BitVector<> touched(int64_t(ibuf->x) * ibuf->y);
 
     coordinate = (size_t(y_px) * ibuf->x + x_px);
 
@@ -2008,7 +2018,7 @@ void paint_2d_bucket_fill(const bContext *C,
     }
 
     BLI_stack_push(stack, &coordinate);
-    BLI_BITMAP_SET(touched, coordinate, true);
+    touched[coordinate].set();
 
     if (do_float) {
       while (!BLI_stack_is_empty(stack)) {
@@ -2073,7 +2083,6 @@ void paint_2d_bucket_fill(const bContext *C,
       }
     }
 
-    MEM_delete(touched);
     BLI_stack_free(stack);
   }
 
@@ -2094,7 +2103,7 @@ void paint_2d_gradient_fill(
     const bContext *C, Brush *br, const float mouse_init[2], const float mouse_final[2], void *ps)
 {
   SpaceImage *sima = CTX_wm_space_image(C);
-  Image *ima = sima->image;
+  Image *ima = ED_space_image(sima);
   ImagePaintState *s = static_cast<ImagePaintState *>(ps);
 
   ImBuf *ibuf;
@@ -2113,7 +2122,7 @@ void paint_2d_gradient_fill(
   }
 
   float uv_origin[2];
-  int tile_number = BKE_image_get_tile_from_pos(ima, image_init, image_init, uv_origin);
+  int tile_number = BKE_image_tile_from_uv(ima, image_init, image_init, uv_origin);
   ImageUser *iuser = paint_2d_get_tile_iuser(s, tile_number);
   if (!iuser) {
     return;

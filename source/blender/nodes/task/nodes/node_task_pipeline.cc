@@ -17,7 +17,6 @@ static void declare_SceneViewLayer(NodeDeclarationBuilder &b) {
        "Change collection visibility settings for the chosen view layer."},
       {5, "SET_RENDER_PASSES", 0, "SET_RENDER_PASSES",
        "Set which render passes the view layer produces."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Operation", operation_items,
        "Choose what this node does. The available parameters depend on the "
@@ -96,7 +95,6 @@ static void declare_ManageAsset(NodeDeclarationBuilder &b) {
       {3, "ACTION", 0, "ACTION", "Use the named action as the asset target."},
       {4, "DATABLOCK", 0, "DATABLOCK",
        "Choose from all local datablocks eligible as assets."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Target Type", target_type_items,
        "Choose an object list, a specific asset type, or any eligible local "
@@ -127,7 +125,6 @@ static void declare_ManageAsset(NodeDeclarationBuilder &b) {
        "Generate a preview for the asset."},
       {4, "LOAD_PREVIEW", 0, "LOAD_PREVIEW",
        "Use an image on disk as the asset preview."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Operation", operation_items,
        "Choose what this node does. The available parameters depend on the "
@@ -176,7 +173,6 @@ static void declare_ManageImage(NodeDeclarationBuilder &b) {
       {3, "RESIZE", 0, "RESIZE", "Change the image's pixel dimensions."},
       {4, "CONVERT_FORMAT", 0, "CONVERT_FORMAT",
        "Write the image in a different file format."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Operation", operation_items,
        "Choose what this node does. The available parameters depend on the "
@@ -186,7 +182,6 @@ static void declare_ManageImage(NodeDeclarationBuilder &b) {
        "Process just the supplied image."},
       {1, "ALL_IMAGES", 0, "ALL_IMAGES",
        "Process all eligible image datablocks."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Scope", scope_items,
        "Process a single image or all eligible images in the file.");
@@ -210,7 +205,6 @@ static void declare_ManageImage(NodeDeclarationBuilder &b) {
       {2, "JPEG", 0, "JPEG", "Write a compressed JPEG image."},
       {3, "WEBP", 0, "WEBP", "Write a WebP image."},
       {4, "TIFF", 0, "TIFF", "Write a TIFF image."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "File Format", file_format_items,
        "Format used to write the converted images.");
@@ -247,7 +241,6 @@ static void declare_RunCompositor(NodeDeclarationBuilder &b) {
        "Update an existing effect's node group and enable flags."},
       {4, "REMOVE_EFFECT", 0, "REMOVE_EFFECT",
        "Remove an effect from the scene stack."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Operation", operation_items,
        "Choose what this node does. The available parameters depend on the "
@@ -323,7 +316,6 @@ static void declare_EncodeVideo(NodeDeclarationBuilder &b) {
        "Write a QuickTime container, usually using the .mov extension."},
       {2, "MKV", 0, "MKV",
        "Write a Matroska container, usually using the .mkv extension."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Container", container_items,
        "File container used for the exported video.");
@@ -332,7 +324,6 @@ static void declare_EncodeVideo(NodeDeclarationBuilder &b) {
       {1, "PRORES", 0, "PRORES",
        "Encode video with ProRes in a QuickTime container."},
       {2, "WEBM", 0, "WEBM", "Encode VP9 video in a Matroska container."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Codec", codec_items,
        "Video encoder. Choose a supported container and codec combination.");
@@ -342,7 +333,6 @@ static void declare_EncodeVideo(NodeDeclarationBuilder &b) {
       {2, "PERC_LOSSLESS", 0, "PERC_LOSSLESS",
        "Use compression intended to appear visually lossless."},
       {3, "LOSSLESS", 0, "LOSSLESS", "Use lossless encoding where supported."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Quality", quality_items,
        "Compression quality used by the selected video encoder.");

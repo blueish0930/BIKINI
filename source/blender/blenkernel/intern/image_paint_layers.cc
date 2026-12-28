@@ -237,7 +237,7 @@ static ImBuf *acquire_source_ibuf(Image *src, Image *self)
     return nullptr;
   }
   ImageUser iuser{};
-  BKE_imageuser_default(&iuser);
+  BKE_image_user_default(&iuser);
   if (src->tiles.first()) {
     iuser.tile = src->tiles.first()->tile_number;
   }
@@ -1055,7 +1055,7 @@ static bool paint_stack_uses_source(const Image &ima, const Image &source)
 static void paint_layers_refresh_canvas(Image &ima)
 {
   ImageUser iuser{};
-  BKE_imageuser_default(&iuser);
+  BKE_image_user_default(&iuser);
   if (const ImageTile *tile = ima.tiles.first()) {
     iuser.tile = tile->tile_number;
   }

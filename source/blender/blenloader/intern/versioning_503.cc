@@ -13,6 +13,7 @@
 #include "DNA_camera_types.h"
 #include "DNA_collection_types.h"
 #include "DNA_curves_types.h"
+#include "DNA_dynamic_override_types.h"
 #include "DNA_grease_pencil_types.h"
 #include "DNA_mesh_types.h"
 #include "DNA_modifier_types.h"
@@ -135,14 +136,14 @@ static void version_convert_shader_geo_image_texture(bNode &node)
   NodeTexImage *tex = MEM_new<NodeTexImage>(__func__);
   BKE_texture_mapping_default(&tex->base.tex_mapping, TEXMAP_TYPE_POINT);
   BKE_texture_colormapping_default(&tex->base.color_mapping);
-  BKE_imageuser_default(&tex->iuser);
+  BKE_image_user_default(&tex->iuser);
   if (old_tex) {
     tex->interpolation = old_tex->interpolation;
     tex->extension = old_tex->extension;
     tex->projection = old_tex->projection;
     tex->projection_blend = old_tex->projection_blend;
     tex->iuser = old_tex->iuser;
-    tex->iuser.scene = nullptr;
+    /* ImageUser::scene was removed in Blender 5.4. */
     MEM_delete(old_tex);
   }
   node.storage = tex;

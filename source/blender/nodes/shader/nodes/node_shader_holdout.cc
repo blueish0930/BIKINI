@@ -28,8 +28,12 @@ static int gpu_shader_rgb(GPUMaterial *mat,
                           GPUNodeStack *out)
 {
   GPU_material_flag_set(mat, GPU_MATFLAG_HOLDOUT);
-  return GPU_stack_link(
-      mat, node, "node_holdout", in, out, GPU_kernel_globals(), GPU_shading_data());
+  return GPU_node_graph_stack_link(GPU_material_node_graph(*mat),
+                                   node,
+                                   "node_holdout",
+                                   in,
+                                   out,
+                                   {GPU_kernel_globals(), GPU_shading_data()});
 }
 
 }  // namespace nodes::node_shader_holdout_cc
@@ -53,6 +57,8 @@ void register_node_type_sh_holdout()
   ntype.declare = file_ns::node_declare;
   ntype.gather_link_search_ops = search_link_ops_for_shader_bsdf_node;
   ntype.gpu_fn = file_ns::gpu_shader_rgb;
+  ntype.deduplicate_equal = bke::node_equal_common;
+  ntype.deduplicate_hash = bke::node_hash_common;
 
   bke::node_register_type(ntype);
 }

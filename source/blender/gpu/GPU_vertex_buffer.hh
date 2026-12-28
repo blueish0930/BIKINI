@@ -85,6 +85,16 @@ struct VertBufCopyRange {
   uint vertex_len;
 };
 
+/** A source/destination byte range for #gpu::VertBuf::update_sub. */
+struct VertBufUpdateRange {
+  /** Byte offset within the host data block to read from. */
+  uint source_start;
+  /** Byte offset within the destination buffer to write to. */
+  uint dest_start;
+  /** Size in bytes to write. */
+  uint size;
+};
+
 class VertBufDeleter {
  public:
   void operator()(VertBuf *vbo)
@@ -186,7 +196,8 @@ class VertBuf {
   /* Data management. */
   void allocate(uint vert_len);
   void resize(uint vert_len);
-  void upload();
+  /** Allocate device storage and upload dirty host data, returning false on failure. */
+  bool upload();
   virtual void bind_as_ssbo(uint binding) = 0;
   virtual void bind_as_texture(uint binding) = 0;
 
@@ -232,7 +243,29 @@ class VertBuf {
     return MutableSpan<uchar>(data_, this->size_alloc_get()).cast<T>();
   }
 
-  virtual void update_sub(uint start, uint len, const void *data) = 0;
+  /**
+   * \brief Update portions of this vertex buffer from a host data block.
+   *
+   * Each range reads `size` bytes from `data + source_start` and writes them at `dest_start` of
+   * this buffer. Source ranges may overlap, but destination ranges must be non-overlapping and
+   * within the buffer bounds.
+   *
+   * \return True if the update was recorded; false if it was rejected (buffer not allocated,
+   * device buffer size mismatch, out-of-bounds range, or transfer failure).
+   */
+  virtual bool update_sub(Span<VertBufUpdateRange> ranges, const void *data) = 0;
+  /**
+   * Convenience overload writing a single byte range; forwards to the ranged overload.
+   *
+   * \note The ranged #update_sub overload above is preferred: passing all updates of a group as
+   * one range array lets the backends record them as a single command with a single set of
+   * barriers.
+   */
+  bool update_sub(uint start, uint size, const void *data)
+  {
+    const VertBufUpdateRange range = {.source_start = 0, .dest_start = start, .size = size};
+    return update_sub(Span<VertBufUpdateRange>(&range, 1), data);
+  }
   /**
    * \brief Copy from part of source vertex buffer into the vertex buffer.
    *
@@ -262,21 +295,28 @@ class VertBuf {
     const VertBufCopyRange range = {source_first_vertex, dest_first_vertex, vertex_len};
     copy_sub(source_buf, Span<VertBufCopyRange>(&range, 1));
   }
-  virtual void read(void *data) const = 0;
+  /** Synchronously read the buffer. On failure the destination must not be used. */
+  virtual bool read(void *data) const = 0;
 
  protected:
   virtual void acquire_data() = 0;
   virtual void release_data() = 0;
-  virtual void upload_data() = 0;
+  virtual bool upload_data() = 0;
 };
 
 }  // namespace gpu
 
 /**
  * (Download and) fill data with the data from the vertex buffer.
- * NOTE: caller is responsible to reserve enough memory of the data parameter.
+ * The destination must have room for the complete allocation. Returns false on failure, in which
+ * case its contents must not be used. The amount read is unchanged: OpenGL and Metal read the used
+ * range, Vulkan reads the complete allocation.
+ *
+ * Failures of GPU work are only reported for the submission the read waits for: Metal checks the
+ * command buffer that contains the copy (with all work still pending in the context), not command
+ * buffers that were submitted earlier. OpenGL reports mapping failures only.
  */
-void GPU_vertbuf_read(const gpu::VertBuf *verts, void *data);
+bool GPU_vertbuf_read(const gpu::VertBuf *verts, void *data);
 /** Same as discard but does not free. */
 void GPU_vertbuf_clear(gpu::VertBuf *verts);
 
@@ -372,20 +412,23 @@ GPUVertBufStatus GPU_vertbuf_get_status(const gpu::VertBuf *verts);
 void GPU_vertbuf_tag_dirty(gpu::VertBuf *verts);
 
 /**
- * Should be rename to #GPU_vertbuf_data_upload.
+ * Allocate device storage and upload dirty host data. Returns false on failure.
+ * Device-only buffers allocate storage without uploading host data.
+ * Should be renamed to #GPU_vertbuf_data_upload.
  */
-void GPU_vertbuf_use(gpu::VertBuf *);
+bool GPU_vertbuf_use(gpu::VertBuf *);
 void GPU_vertbuf_bind_as_ssbo(gpu::VertBuf *verts, int binding);
 void GPU_vertbuf_bind_as_texture(gpu::VertBuf *verts, int binding);
 
 void GPU_vertbuf_wrap_handle(gpu::VertBuf *verts, uint64_t handle);
 
 /**
- * XXX: do not use!
- * This is just a wrapper for the use of the Hair refine workaround.
- * To be used with #GPU_vertbuf_use().
+ * Update a byte range of an uploaded vertex buffer. Returns false on failure, including ranges
+ * outside of the uploaded vertices (Vulkan accepts the complete allocation).
+ * Use #GPU_vertbuf_use() first to allocate device storage and upload any dirty host data.
+ * Success records the transfer; it does not wait for completion.
  */
-void GPU_vertbuf_update_sub(gpu::VertBuf *verts, uint start, uint len, const void *data);
+bool GPU_vertbuf_update_sub(gpu::VertBuf *verts, uint start, uint len, const void *data);
 
 /* Metrics */
 uint GPU_vertbuf_get_memory_usage();

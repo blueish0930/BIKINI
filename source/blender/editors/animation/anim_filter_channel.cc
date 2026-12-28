@@ -22,13 +22,16 @@
 #include "RNA_path.hh"
 #include "RNA_prototypes.hh"
 
+#include "BKE_animsys.hh"
 #include "BKE_context.hh"
 #include "BKE_fcurve.hh"
 #include "BKE_global.hh"
 #include "BKE_grease_pencil.hh"
+#include "BKE_key.hh"
 #include "BKE_layer.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_library.hh"
+#include "BKE_scene.hh"
 
 #include "ED_anim_api.hh"
 #include "ED_anim_filter.hh"
@@ -341,6 +344,54 @@ class PoseBoneChannelAPI : public AbstractChannelAPI {
   }
 };
 
+class ShapeKeyChannelAPI : public AbstractChannelAPI {
+  PointerRNA shape_key_ptr_;
+
+ public:
+  ShapeKeyChannelAPI(const PointerRNA &shape_key_ptr) : shape_key_ptr_(shape_key_ptr)
+  {
+    BLI_assert(shape_key_ptr.has_owner_id());
+    BLI_assert(shape_key_ptr.has_data());
+    BLI_assert(shape_key_ptr.type == RNA_ShapeKey);
+  }
+
+  void set_selected(const bContext & /*C*/,
+                    const bool is_selected,
+                    const bool /* do_sync_to_secondary */) override
+  {
+    KeyBlock *shape_key = this->shape_key_ptr_.data_as<KeyBlock>();
+    flag_update(shape_key->flag, KeyBlockFlag::KEYBLOCK_SEL, is_selected);
+    WM_main_add_notifier(NC_ANIMATION | ND_ANIMCHAN | NA_SELECTED, nullptr);
+  }
+  bool is_selected() const override
+  {
+    const KeyBlock *shape_key = this->shape_key_ptr_.data_as<KeyBlock>();
+    return flag_is_set(shape_key->flag, KeyBlockFlag::KEYBLOCK_SEL);
+  }
+  void set_active(const bContext &C, bool /* do_sync_to_secondary */) override
+  {
+    /* The active shape key index is stored on the object for some crazy reason,
+     * so we have to find the right object.
+     *
+     * For now, we just check the active object, and if it's not a match we bail.
+     * In practice this is fine, because changing the active shape key is only
+     * meaningful when working on the active object anyway. */
+    Object *active_object = CTX_data_active_object(&C);
+    if (active_object == nullptr) {
+      return;
+    }
+    Key *key = BKE_key_from_object(active_object);
+    if (key == nullptr || &key->id != this->shape_key_ptr_.owner_id) {
+      return;
+    }
+
+    KeyBlock *shape_key = this->shape_key_ptr_.data_as<KeyBlock>();
+    active_object->shapenr = BLI_findindex(&key->block, shape_key) + 1;
+
+    WM_main_add_notifier(NC_ANIMATION | ND_ANIMCHAN | NA_SELECTED, nullptr);
+  }
+};
+
 void AbstractChannelAPI::set_active(const bContext & /*C*/, bool /*do_sync_to_secondary*/) {}
 
 std::unique_ptr<AbstractChannelAPI> create_channel_api(const AnimationChannel &channel)
@@ -381,6 +432,9 @@ std::unique_ptr<AbstractChannelAPI> create_channel_api(const AnimationChannel &c
   }
   if (ptr.type == RNA_PoseBone) {
     return std::make_unique<PoseBoneChannelAPI>(ptr);
+  }
+  if (ptr.type == RNA_ShapeKey) {
+    return std::make_unique<ShapeKeyChannelAPI>(ptr);
   }
 
   /* Keep last. Most generic channel API. */
@@ -639,7 +693,7 @@ const ChannelIdentifier &AnimationChannel::identifier() const
     return *this->identifier_;
   }
 
-  unsigned int owner_session_uid = MAIN_ID_SESSION_UID_UNSET;
+  uint owner_session_uid = MAIN_ID_SESSION_UID_UNSET;
   if (source_.has_owner_id()) {
     BLI_assert_msg(!(source_.owner_id->flag & ID_FLAG_EMBEDDED_DATA),
                    "A channel's source cannot be an embedded data-block");
@@ -681,7 +735,16 @@ bool AnimationChannel::is_source_editable() const
   if (!this->source_) {
     return false;
   }
-  return ID_IS_EDITABLE(this->source_.owner_id);
+
+  /* We use `BKE_id_is_editable()` rather than `ID_IS_EDITABLE()` because
+   * the latter doesn't account for higher-level things like system overrides
+   * that shouldn't be treated as editable outside of e.g. library override
+   * internals and such.
+   *
+   * `nullptr` is passed as the bmain parameter because that
+   * parameter isn't actually needed (and appears to not even
+   * be used?). */
+  return BKE_id_is_editable(nullptr, this->source_.owner_id);
 }
 
 void AnimationChannel::source_set(PointerRNA &&source_ptr)
@@ -720,6 +783,12 @@ const ChannelSettings &AnimationChannel::channel_settings()
     this->flags_ &= ~ANIM_CHANNEL_DIRTY_SETTINGS;
   }
   return this->channel_settings_;
+}
+
+bool AnimationChannel::is_setting_on(ChannelSettingKey setting)
+{
+  const ChannelSettings &settings = this->channel_settings();
+  return settings.get_state(setting).value == ChannelSettingValue::ON;
 }
 
 /* ===== SummaryChannel ===== */
@@ -1043,6 +1112,21 @@ void SummaryChannel::finalize_after_grouping(const bool collapse_leaf_summaries)
   this->is_default_collapsed_ = all_children_are_datachannel && collapse_leaf_summaries;
 }
 
+void SummaryChannel::remove_sentinel_children()
+{
+  for (int64_t i = 0; i < this->children_.size();) {
+    AnimationChannel *child = this->children_[i];
+    if (child->type() == AnimationChannelType::DATA &&
+        static_cast<DataChannel *>(child)->data_type() == DataChannelType::SENTINEL)
+    {
+      this->children_.remove_and_reorder(i);
+      continue;
+    }
+
+    i++;
+  }
+}
+
 void SummaryChannel::sort_children()
 {
   std::ranges::sort(this->children_, animation_channel_compare_function);
@@ -1077,18 +1161,13 @@ void DataChannel::datachannel_hash(UniqueHashBytes &hash) const
    * same type, then this data channel should be safe to use. */
   hash.add(source.owner_id ? source.owner_id->id_type() : ID_Type(0));
   hash.add(source.data);
-}
 
-template<> FCurve *DataChannel::get_source<FCurve>() const
-{
-  BLI_assert(ELEM(this->data_type_, DataChannelType::FCURVE, DataChannelType::DRIVER));
-  return static_cast<FCurve *>(this->source().data);
-}
-
-template<> GreasePencilLayer *DataChannel::get_source<GreasePencilLayer>() const
-{
-  BLI_assert(this->data_type_ == DataChannelType::GREASE_PENCIL);
-  return static_cast<GreasePencilLayer *>(this->source().data);
+  /* Include sort priority of both the data channel itself and its tags, to ensure that the UI
+   * tree gets rebuilt with the proper ordering when sort order changes. */
+  hash.add(this->sorting_priority());
+  for (const ChannelTag &tag : this->tags_.all()) {
+    hash.add(tag.sort_priority());
+  }
 }
 
 /* ===== F-Curve Channel ===== */
@@ -1254,7 +1333,7 @@ void FCurveChannel::gather_channel_data()
                       ProfileCategory::Editor);
 
   BLI_assert(this->data_type_ == DataChannelType::FCURVE);
-  const FCurve *fcurve = this->get_source<FCurve>();
+  const FCurve *fcurve = this->source().data_as<FCurve>();
   if (!fcurve || !fcurve->bezt) {
     /* Sampled FCurves cannot be edited and don't show up in the dopesheet. */
     return;
@@ -1296,7 +1375,7 @@ void FCurveChannel::gather_channel_data()
 
 void FCurveChannel::gather_channel_settings()
 {
-  const FCurve *fcurve = this->get_source<FCurve>();
+  const FCurve *fcurve = this->source().data_as<FCurve>();
 
   this->channel_settings_.set_state(ChannelSettingKey::VISIBLE_ANIM_EDITOR,
                                     fcurve->flag & FCURVE_VISIBLE);
@@ -1312,7 +1391,7 @@ void FCurveChannel::gather_channel_settings()
 void FCurveChannel::set_setting(const ChannelSettingKey setting, const bool value)
 {
   this->flags_ |= ANIM_CHANNEL_DIRTY_SETTINGS;
-  FCurve *fcurve = this->get_source<FCurve>();
+  FCurve *fcurve = this->source().data_as<FCurve>();
 
   switch (setting) {
     case ChannelSettingKey::VISIBLE_ANIM_EDITOR: {
@@ -1345,7 +1424,7 @@ void FCurveChannel::set_setting(const ChannelSettingKey setting, const bool valu
 
 void FCurveChannel::change_datapoint_selection(const SelectionMode mode, const Bounds<float> range)
 {
-  FCurve *fcurve = this->get_source<FCurve>();
+  FCurve *fcurve = this->source().data_as<FCurve>();
   change_fcurve_key_selection(*fcurve,
                               mode,
                               {this->fcurve_to_scene_time_.unmap(range.min),
@@ -1361,7 +1440,8 @@ StringRefNull FCurveChannel::label() const
   }
 
   char local_label[1024];
-  if (getname_anim_fcurve(local_label, const_cast<ID *>(animated_id), this->get_source<FCurve>()))
+  if (getname_anim_fcurve(
+          local_label, const_cast<ID *>(animated_id), this->source().data_as<FCurve>()))
   {
     this->label_ = local_label;
   }
@@ -1372,12 +1452,12 @@ StringRefNull FCurveChannel::label() const
 int FCurveChannel::animated_property_icon() const
 {
   return animated_property_icon_from_id_tag(this->tags(),
-                                            this->get_source<FCurve>()->rna_path_parsed());
+                                            this->source().data_as<FCurve>()->rna_path_parsed());
 }
 
 std::optional<ParsedSourcePath> FCurveChannel::sorting_rna_path() const
 {
-  FCurve *fcurve = this->get_source<FCurve>();
+  FCurve *fcurve = this->source().data_as<FCurve>();
   ParsedSourcePath rna_path = fcurve->rna_path_parsed();
   rna_path.append_lookup(fcurve->array_index);
   return rna_path;
@@ -1404,7 +1484,8 @@ StringRefNull DriverChannel::label() const
   }
 
   char local_label[1024];
-  if (getname_anim_fcurve(local_label, const_cast<ID *>(animated_id), this->get_source<FCurve>()))
+  if (getname_anim_fcurve(
+          local_label, const_cast<ID *>(animated_id), this->source().data_as<FCurve>()))
   {
     this->label_ = local_label;
   }
@@ -1415,13 +1496,13 @@ StringRefNull DriverChannel::label() const
 int DriverChannel::animated_property_icon() const
 {
   return animated_property_icon_from_id_tag(this->tags(),
-                                            this->get_source<FCurve>()->rna_path_parsed());
+                                            this->source().data_as<FCurve>()->rna_path_parsed());
 }
 
 void DriverChannel::set_setting(const ChannelSettingKey setting, const bool value)
 {
   this->flags_ |= ANIM_CHANNEL_DIRTY_SETTINGS;
-  FCurve *fcurve = this->get_source<FCurve>();
+  FCurve *fcurve = this->source().data_as<FCurve>();
   switch (setting) {
     case ChannelSettingKey::VISIBLE_ANIM_EDITOR: {
       flag_update(fcurve->flag, FCURVE_VISIBLE, value);
@@ -1446,7 +1527,7 @@ void DriverChannel::set_setting(const ChannelSettingKey setting, const bool valu
 
 void DriverChannel::change_datapoint_selection(const SelectionMode mode, const Bounds<float> range)
 {
-  FCurve *fcurve = this->get_source<FCurve>();
+  FCurve *fcurve = this->source().data_as<FCurve>();
   change_fcurve_key_selection(*fcurve, mode, range);
 }
 
@@ -1458,7 +1539,7 @@ void DriverChannel::gather_channel_data()
 
 void DriverChannel::gather_channel_settings()
 {
-  const FCurve *fcurve = this->get_source<FCurve>();
+  const FCurve *fcurve = this->source().data_as<FCurve>();
 
   this->channel_settings_.set_state(ChannelSettingKey::VISIBLE_ANIM_EDITOR,
                                     fcurve->flag & FCURVE_VISIBLE);
@@ -1491,7 +1572,7 @@ void GreasePencilChannel::gather_channel_data()
 
   BLI_assert(this->data_type_ == DataChannelType::GREASE_PENCIL);
 
-  GreasePencilLayer *gp_layer = this->get_source<GreasePencilLayer>();
+  GreasePencilLayer *gp_layer = this->source().data_as<GreasePencilLayer>();
 
   bke::greasepencil::Layer &layer = gp_layer->wrap();
   this->datapoints_.resize(layer.frames().size());
@@ -1521,7 +1602,7 @@ void GreasePencilChannel::gather_channel_data()
 
 void GreasePencilChannel::gather_channel_settings()
 {
-  GreasePencilLayer *gp_layer = this->get_source<GreasePencilLayer>();
+  GreasePencilLayer *gp_layer = this->source().data_as<GreasePencilLayer>();
   bke::greasepencil::Layer &layer = gp_layer->wrap();
   /* Checking the flag explicitly since we need to separate the self visibility from the hierarchy
    * visibility. */
@@ -1539,7 +1620,7 @@ void GreasePencilChannel::gather_channel_settings()
 void GreasePencilChannel::set_setting(const ChannelSettingKey setting, const bool value)
 {
   this->flags_ |= ANIM_CHANNEL_DIRTY_SETTINGS;
-  GreasePencilLayer *gp_layer = this->get_source<GreasePencilLayer>();
+  GreasePencilLayer *gp_layer = this->source().data_as<GreasePencilLayer>();
   bke::greasepencil::Layer &layer = gp_layer->wrap();
   switch (setting) {
     case ChannelSettingKey::VISIBLE_V3D:
@@ -1556,7 +1637,7 @@ void GreasePencilChannel::set_setting(const ChannelSettingKey setting, const boo
 void GreasePencilChannel::change_datapoint_selection(const SelectionMode mode,
                                                      const Bounds<float> range)
 {
-  GreasePencilLayer *gp_layer = this->get_source<GreasePencilLayer>();
+  GreasePencilLayer *gp_layer = this->source().data_as<GreasePencilLayer>();
   bke::greasepencil::Layer &layer = gp_layer->wrap();
   /* not using ed::greasepencil::select_frames_range because that uses inclusive/exclusive. for its
    * selection range. */
@@ -1744,6 +1825,111 @@ Span<ChannelTag> ChannelTagSet::by_type(const ChannelTagType tag_type)
   /* Defer to the const version, then cast the constness away. */
   Span<const ChannelTag> found = const_this().by_type(tag_type);
   return Span<ChannelTag>(const_cast<ChannelTag *>(found.data()), found.size());
+}
+
+void insert_key_on_data_channel(ed::animfilter::DataChannel &data_channel,
+                                Main &bmain,
+                                const AnimationEvalContext anim_eval_context,
+                                const Scene &scene)
+{
+  using namespace ed::animfilter;
+
+  BLI_assert(data_channel.is_source_editable());
+
+  const ToolSettings *ts = scene.toolsettings;
+  /* We only use the cycle aware flag here because this is only used when directly inserting to a
+   * single FCurve in which case INSERTKEY_MATRIX and INSERTKEY_NEEDED are not useful.*/
+  const eInsertKeyFlags flag = animrig::get_keyframing_flags(&scene) & INSERTKEY_CYCLE_AWARE;
+
+  auto insert_fcurve_key = [ts, flag](FCurve &fcu, const float fcurve_frame) {
+    const float curval = evaluate_fcurve(&fcu, fcurve_frame);
+    animrig::KeyframeSettings settings = animrig::get_keyframe_settings(/*from_userprefs=*/true);
+    settings.keyframe_type = eBezTriple_KeyframeType(ts->keyframe_type);
+    insert_vert_fcurve(&fcu, {fcurve_frame, curval}, settings, flag);
+  };
+
+  const bool grease_pencil_hold_previous = ((ts->gpencil_flags & GP_TOOL_FLAG_RETAIN_LAST) != 0);
+  const float scene_frame = BKE_scene_frame_get(&scene);
+
+  switch (data_channel.data_type()) {
+    case DataChannelType::DRIVER: {
+      FCurve *fcu = data_channel.source().data_as<FCurve>();
+      insert_fcurve_key(*fcu, scene_frame);
+      break;
+    }
+
+    case DataChannelType::FCURVE: {
+      FCurveChannel &fcurve_channel = static_cast<FCurveChannel &>(data_channel);
+      FCurve *fcu = data_channel.source().data_as<FCurve>();
+      ID *id = data_channel.tags().data_of_first_tag<ID>(ChannelTagType::ANIMATED_ID);
+      /* If an ID exists in the tags, go through the full key insertion codepath so unkeyed
+       * changes on the data are recorded into keys, instead of just keying the current F-Curve
+       * value. */
+      if (id) {
+        const std::optional<StringRefNull> channel_group = fcu->grp ?
+                                                               std::optional(fcu->grp->name) :
+                                                               std::nullopt;
+        PointerRNA id_rna_pointer = RNA_id_pointer_create(id);
+        bAction *action = data_channel.tags().data_of_first_tag<bAction>(ChannelTagType::ACTION);
+        if (action) {
+          /* Once layered actions are added, `animrig::insert_keyframes` is the wrong function to
+           * call. The main key insertion function has to decide where keys go, which could put
+           * them into a different channel than the one currently selected. What we need here is
+           * to answer the question of "What value should the key have for the channel given the
+           * layer stack" and insert that. */
+          animrig::assert_baklava_phase_1_invariants(action->wrap());
+        }
+        animrig::insert_keyframes(&bmain,
+                                  &id_rna_pointer,
+                                  channel_group,
+                                  {{fcu->rna_path(), {}, fcu->array_index}},
+                                  std::nullopt,
+                                  anim_eval_context,
+                                  eBezTriple_KeyframeType(ts->keyframe_type),
+                                  flag);
+      }
+      else {
+        const TimeMapping fcurve_to_scene_time = fcurve_channel.get_time_mapping();
+        const float fcurve_frame = fcurve_to_scene_time.unmap(scene_frame);
+        insert_fcurve_key(*fcu, fcurve_frame);
+      }
+      break;
+    }
+
+    case DataChannelType::GREASE_PENCIL: {
+      using namespace blender::bke::greasepencil;
+      ID *owner_id = data_channel.source().owner_id;
+      GreasePencil *grease_pencil = id_cast<GreasePencil *>(owner_id);
+      Layer &layer = data_channel.source().data_as<GreasePencilLayer>()->wrap();
+      bool changed = false;
+      if (grease_pencil_hold_previous) {
+        const std::optional<int> active_frame_number = layer.start_frame_at(scene_frame);
+        if (active_frame_number) {
+          /* Duplicate the active frame. */
+          changed = grease_pencil->insert_duplicate_frame(
+              layer, *active_frame_number, scene_frame, /*do_instance=*/false);
+        }
+        else {
+          /* There is no active frame to hold to, or it's an end frame. Therefore just insert a
+           * blank frame. */
+          changed |= grease_pencil->insert_frame(layer, scene_frame) != nullptr;
+        }
+      }
+      else {
+        /* Insert a blank frame. */
+        changed |= grease_pencil->insert_frame(layer, scene_frame) != nullptr;
+      }
+
+      if (changed) {
+        DEG_id_tag_update(&grease_pencil->id, ID_RECALC_GEOMETRY);
+      }
+      break;
+    }
+
+    case DataChannelType::SENTINEL:
+      /* Don't do anything for Sentinel channels. They don't represent animation data. */
+      break;
+  }
 }
 
 }  // namespace blender::ed::animfilter

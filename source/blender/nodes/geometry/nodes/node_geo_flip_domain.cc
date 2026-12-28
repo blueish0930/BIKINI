@@ -12,7 +12,6 @@ namespace blender::nodes::node_geo_flip_domain_cc {
 static const EnumPropertyItem domain_bounds_mode_items[] = {
     {0, "BOX", 0, "Box", "Define domain extents using explicit Domain Min / Max coordinates"},
     {1, "GEOMETRY", 0, "From Geometry", "Derive domain extents from the input geometry bounding box"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

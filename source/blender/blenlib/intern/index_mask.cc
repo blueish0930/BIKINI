@@ -406,6 +406,9 @@ struct ParallelSegmentsCollector {
 
 IndexMask IndexMask::complement(const IndexMask &universe, LinearAllocator<> &memory) const
 {
+  if (this->is_empty()) {
+    return universe;
+  }
   ExprBuilder builder;
   const Expr &expr = builder.subtract(&universe, {this});
   return evaluate_expression(expr, memory);
@@ -712,6 +715,12 @@ IndexMask IndexMask::from_ranges(OffsetIndices<T> offsets,
                                  const IndexMask &mask,
                                  LinearAllocator<> &memory)
 {
+  if (mask.is_empty()) {
+    return {};
+  }
+  if (const std::optional<IndexRange> range = mask.to_range()) {
+    return offsets[*range];
+  }
   Vector<IndexMaskSegment, 16> segments;
   mask.foreach_range([&](const IndexRange mask_range) {
     const IndexRange range = offsets[mask_range];
@@ -1374,6 +1383,63 @@ template IndexMask IndexMask::from_grouped_indices(GroupedSpan<int32_t>,
 template IndexMask IndexMask::from_grouped_indices(GroupedSpan<int64_t>,
                                                    const IndexMask &,
                                                    LinearAllocator<> &);
+
+void foreach_group_with_indices(const IndexMask &mask,
+                                const OffsetIndices<int> groups,
+                                const FunctionRef<void(int group, const IndexMask &indices)> fn,
+                                const exec_mode::Mode mode)
+{
+  if (mask.is_empty()) {
+    return;
+  }
+  BLI_assert(mask.first() >= groups.data().first() && mask.last() < groups.data().last());
+  auto process_groups = [&](const IndexRange group_range) {
+    const IndexMask mask_in_groups = mask.slice_content(groups[group_range]);
+    if (mask_in_groups.is_empty()) {
+      return;
+    }
+    /* A group can span multiple segments, so the function is only called for a group once a part
+     * in another group starts. Most groups are contained in a single part, which can be passed
+     * to the function without the cost of slicing the mask using #IndexMaskFromSegment. */
+    IndexMaskFromSegment mask_from_segment;
+    int current_group = -1;
+    IndexMaskSegment current_part(0, {});
+    int64_t current_start_pos = 0;
+    auto flush = [&](const int64_t end_pos) {
+      if (current_start_pos + current_part.size() == end_pos) {
+        fn(current_group, mask_from_segment.update(current_part));
+      }
+      else {
+        fn(current_group, mask_in_groups.slice(current_start_pos, end_pos - current_start_pos));
+      }
+    };
+    foreach_segment_with_group(
+        mask_in_groups,
+        groups,
+        [&](const IndexMaskSegment part, const int64_t part_pos, const int group) {
+          if (group == current_group) {
+            return;
+          }
+          if (current_group != -1) {
+            flush(part_pos);
+          }
+          current_group = group;
+          current_part = part;
+          current_start_pos = part_pos;
+        });
+    flush(mask_in_groups.size());
+  };
+  if (mode.is_parallel) {
+    threading::parallel_for(groups.index_range(),
+                            mode.grain_size(4096),
+                            process_groups,
+                            threading::accumulated_task_sizes(
+                                [&](const IndexRange range) { return groups[range].size(); }));
+  }
+  else {
+    process_groups(groups.index_range());
+  }
+}
 
 IndexMask random_mask(const IndexMask &mask,
                       const int64_t universe_size,

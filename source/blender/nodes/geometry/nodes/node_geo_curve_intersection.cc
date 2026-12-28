@@ -69,7 +69,6 @@ static const EnumPropertyItem mode_items[] = {
      0,
      N_("Surface"),
      N_("Find all the intersection positions for each curve in reference to a mesh surface")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem pair_data_mode_items[] = {
@@ -83,7 +82,6 @@ static const EnumPropertyItem pair_data_mode_items[] = {
      0,
      N_("Full Data"),
      N_("Return all intersections and corresponding pair data")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

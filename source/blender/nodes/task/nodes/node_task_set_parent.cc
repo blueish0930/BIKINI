@@ -11,7 +11,6 @@ namespace blender::nodes::node_task_set_parent_cc {
 static const EnumPropertyItem mode_items[] = {
     {0, "SET", 0, "SET", "Parent Children to Parent"},
     {1, "CLEAR", 0, "CLEAR", "Clear parenting on Children"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

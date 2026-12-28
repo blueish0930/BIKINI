@@ -7,7 +7,6 @@
  */
 
 #include "ABC_alembic.h"
-#include "IO_subdiv_disabler.hh"
 #include "abc_archive.h"
 #include "abc_hierarchy_iterator.h"
 
@@ -23,6 +22,7 @@
 #include "BKE_global.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_main.hh"
+#include "BKE_report.hh"
 #include "BKE_scene.hh"
 
 #include "BLI_fileops.hh"
@@ -58,15 +58,22 @@ struct ExportJobData {
 
 namespace io::alembic {
 
-/* Construct the depsgraph for exporting. */
-static bool build_depsgraph(ExportJobData *job)
+/**
+ * Construct the depsgraph for exporting.
+ *
+ * \param reports: The caller's reports, the job's reports can't be used as this runs before
+ * the job is created (or without a job when not running in the background).
+ */
+static bool build_depsgraph(ExportJobData *job, ReportList *reports)
 {
   if (job->params.collection[0]) {
     Collection *collection = reinterpret_cast<Collection *>(
         BKE_libblock_find_name(job->bmain, ID_GR, job->params.collection));
     if (!collection) {
-      WM_global_reportf(
-          RPT_ERROR, "Alembic Export: Unable to find collection '%s'", job->params.collection);
+      BKE_reportf(reports,
+                  RPT_ERROR,
+                  "Alembic Export: Unable to find collection '%s'",
+                  job->params.collection);
       return false;
     }
 
@@ -102,12 +109,6 @@ static void export_startjob(void *customdata, wmJobWorkerStatus *worker_status)
 
   BKE_scene_graph_update_tagged(data->depsgraph, data->bmain);
 
-  SubdivModifierDisabler subdiv_disabler(data->depsgraph);
-  if (!data->params.apply_subdiv) {
-    subdiv_disabler.disable_modifiers();
-    BKE_scene_graph_update_tagged(data->depsgraph, data->bmain);
-  }
-
   /* For restoring the current frame after exporting animation is done. */
   Scene *scene = DEG_get_input_scene(data->depsgraph);
   const int orig_frame = scene->r.cfra;
@@ -127,7 +128,7 @@ static void export_startjob(void *customdata, wmJobWorkerStatus *worker_status)
     /* The exception message can be very cryptic (just "iostream error" on Linux, for example),
      * so better not to include it in the report. */
     CLOG_ERROR(&LOG, "%s: %s", error_message.c_str(), ex.what());
-    WM_global_report(RPT_ERROR, error_message.c_str());
+    BKE_report(worker_status->reports, RPT_ERROR, error_message.c_str());
     data->export_ok = false;
     return;
   }
@@ -135,7 +136,7 @@ static void export_startjob(void *customdata, wmJobWorkerStatus *worker_status)
     /* Unknown exception class, so we cannot include its message. */
     std::stringstream error_message_stream;
     error_message_stream << "Unknown error writing to " << data->filepath;
-    WM_global_report(RPT_ERROR, error_message_stream.str().c_str());
+    BKE_report(worker_status->reports, RPT_ERROR, error_message_stream.str().c_str());
     data->export_ok = false;
     return;
   }
@@ -211,7 +212,8 @@ bool ABC_export(Scene *scene,
                 bContext *C,
                 const char *filepath,
                 const AlembicExportParams *params,
-                bool as_background_job)
+                bool as_background_job,
+                ReportList *reports)
 {
   ViewLayer *view_layer = CTX_data_view_layer(C);
 
@@ -231,7 +233,7 @@ bool ABC_export(Scene *scene,
    *
    * Has to be done from main thread currently, as it may affect Main original data (e.g. when
    * doing deferred update of the view-layers, see #112534 for details). */
-  if (!io::alembic::build_depsgraph(job)) {
+  if (!io::alembic::build_depsgraph(job, reports)) {
     return false;
   }
 
@@ -255,6 +257,8 @@ bool ABC_export(Scene *scene,
   }
   else {
     wmJobWorkerStatus worker_status = {};
+    /* Use the operator's reports in non-background case. */
+    worker_status.reports = reports;
     io::alembic::export_startjob(job, &worker_status);
     io::alembic::export_endjob(job);
     export_ok = job->export_ok;

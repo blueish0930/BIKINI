@@ -37,7 +37,12 @@ static int node_shader_gpu_wavelength(GPUMaterial *mat,
 
   float layer;
   GPUNodeLink *ramp_texture = GPU_color_band(mat, size, data, &layer);
-  return GPU_stack_link(mat, node, "node_wavelength", in, out, ramp_texture, GPU_constant(&layer));
+  return GPU_node_graph_stack_link(GPU_material_node_graph(*mat),
+                                   node,
+                                   "node_wavelength",
+                                   in,
+                                   out,
+                                   {ramp_texture, GPU_constant(layer)});
 }
 
 }  // namespace nodes::node_shader_wavelength_cc
@@ -57,6 +62,8 @@ void register_node_type_sh_wavelength()
   ntype.declare = file_ns::node_declare;
   ntype.default_width = bke::NodeWidth::_160;
   ntype.gpu_fn = file_ns::node_shader_gpu_wavelength;
+  ntype.deduplicate_equal = bke::node_equal_common;
+  ntype.deduplicate_hash = bke::node_hash_common;
 
   bke::node_register_type(ntype);
 }

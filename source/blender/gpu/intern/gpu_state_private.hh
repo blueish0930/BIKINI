@@ -50,6 +50,9 @@ union GPUState {
   };
   /* Here to allow fast bit-wise ops. */
   uint64_t data;
+
+  /* Force zero initialization, so comparing/hashing data doesn't fail due to padded bits.*/
+  GPUState() : data(0) {}
 };
 
 BLI_STATIC_ASSERT(sizeof(GPUState) == sizeof(uint64_t), "GPUState is too big.");
@@ -139,7 +142,7 @@ class StateManager {
   GPUStateMutable mutable_state;
 
   /* Formats of all image units. */
-  std::array<TextureWriteFormat, GPU_MAX_IMAGE> image_formats;
+  std::array<TextureWriteFormat, GPU_IMAGE_SLOT_MAX> image_formats;
 
   StateManager();
   virtual ~StateManager() = default;

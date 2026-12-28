@@ -456,13 +456,16 @@ static void node_rna(StructRNA *srna)
             node_storage(node).component_type = int8_t(value);
           }),
       int(GeometryComponent::Type::Mesh),
-      [](bContext * /*C*/, PointerRNA * /*ptr*/, PropertyRNA * /*prop*/, bool *r_free) {
-        *r_free = true;
-        return enum_items_filter(rna_enum_geometry_component_type_items,
-                                 [](const EnumPropertyItem &item) -> bool {
-                                   return elements_component_slot(
-                                              GeometryComponent::Type(item.value)) != -1;
-                                 });
+      [](bContext * /*C*/,
+         PointerRNA * /*ptr*/,
+         PropertyRNA * /*prop*/,
+         Vector<EnumPropertyItem> &r_items) -> Span<EnumPropertyItem> {
+        return enum_items_filter(
+            rna_enum_geometry_component_type_items,
+            [](const EnumPropertyItem &item) -> bool {
+              return elements_component_slot(GeometryComponent::Type(item.value)) != -1;
+            },
+            r_items);
       });
 }
 

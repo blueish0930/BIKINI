@@ -5,9 +5,13 @@
 #include "BLI_rect.hh"
 #include "BLI_string.hh"
 
+#include "BKE_animsys.hh"
 #include "BKE_context.hh"
 #include "BKE_global.hh"
+#include "BKE_key.hh"
 #include "BKE_library.hh"
+#include "BKE_scene.hh"
+#include "BKE_scene_context.hh"
 #include "BKE_screen.hh"
 
 #include "BLT_translation.hh"
@@ -137,32 +141,6 @@ static uchar4 get_fcurve_color(FCurve &fcurve)
     color[3] *= 0.3;
   }
   return color;
-}
-
-static bool get_actiongroup_color(const bActionGroup *agrp, uchar4 &r_color)
-{
-  if (!agrp) {
-    return false;
-  }
-
-  const int8_t color_index = agrp->customCol;
-  if (color_index == 0) {
-    return false;
-  }
-
-  const ThemeWireColor *wire_color;
-  if (color_index < 0) {
-    wire_color = &agrp->cs;
-  }
-  else {
-    const bTheme *btheme = ui::theme::theme_get();
-    wire_color = &btheme->tarm[(color_index - 1)];
-  }
-
-  r_color[0] = wire_color->solid[0];
-  r_color[1] = wire_color->solid[1];
-  r_color[2] = wire_color->solid[2];
-  return true;
 }
 
 static BIFIconID icon_for_channel_setting(const ChannelSettingKey key,
@@ -404,6 +382,23 @@ class ChannelTreeView : public ui::AbstractTreeView {
     return tree_settings_.show_channel_group_color_rect;
   }
 
+  /**
+   * Whether this is a channel tree for the shape key editor.
+   *
+   * In general we want to avoid "is this X editor" queries for UI differences,
+   * but the shape key editor is different/strange in several ways that are
+   * nonsensical outside of its context. So rather than itemize them all, we
+   * just check if we're in the shape key editor or not.
+   *
+   * In the future we may want to revisit the shape key editor design to make
+   * it only differ in ways that are also (potentially) meaningful outside of
+   * its context, and then properly itemize those.
+   */
+  bool is_shape_key_editor() const
+  {
+    return tree_settings_.is_shape_key_editor;
+  }
+
   bool show_property_sliders() const
   {
     return tree_settings_.show_property_sliders;
@@ -472,12 +467,38 @@ std::optional<const uchar4> ChannelItem::get_row_channel_color()
     return {};
   }
 
-  FCurve *fcurve = data_channel.get_source<FCurve>();
+  FCurve *fcurve = data_channel.source().data_as<FCurve>();
   return get_fcurve_color(*fcurve);
 }
 
 std::optional<ChannelItem::SliderProperty> ChannelItem::get_row_slider_property()
 {
+  const ChannelTreeView &tree_view = static_cast<ChannelTreeView &>(this->get_tree_view());
+
+  /* Special case for shape key summary channels in shape key mode of dopesheet. */
+  if (tree_view.is_shape_key_editor() && channel_.type() == AnimationChannelType::SUMMARY &&
+      channel_.source_is_type(RNA_ShapeKey))
+  {
+    const SummaryChannel &summary_channel = static_cast<const SummaryChannel &>(channel_);
+    if (!summary_channel.children().is_empty() && !this->is_collapsed()) {
+      return {};
+    }
+
+    PointerRNA key_block_ptr = this->channel_.source();
+    PointerRNA ptr;
+    PropertyRNA *prop;
+    if (!RNA_path_resolve_property(&key_block_ptr,
+                                   {
+                                       rna_path::Item(rna_path::Member("value"_ustr)),
+                                   },
+                                   &ptr,
+                                   &prop))
+    {
+      return {};
+    }
+    return SliderProperty{ptr, prop, {}};
+  }
+
   if (channel_.type() != AnimationChannelType::DATA) {
     return {};
   }
@@ -493,7 +514,7 @@ std::optional<ChannelItem::SliderProperty> ChannelItem::get_row_slider_property(
     return {};
   }
 
-  FCurve *fcurve = data_channel.get_source<FCurve>();
+  FCurve *fcurve = data_channel.source().data_as<FCurve>();
   PointerRNA ptr;
   PropertyRNA *prop;
   if (!RNA_path_resolve_property(&animated_id_ptr, fcurve->rna_path_parsed(), &ptr, &prop)) {
@@ -505,6 +526,24 @@ std::optional<ChannelItem::SliderProperty> ChannelItem::get_row_slider_property(
 
 void ChannelItem::build_row_settings(const ChannelTreeView &tree_view, ui::Layout &layout)
 {
+  /* Special case for shape key mode of dopesheet. */
+  if (tree_view.is_shape_key_editor()) {
+    if (channel_.type() != AnimationChannelType::SUMMARY || !channel_.source_is_type(RNA_ShapeKey))
+    {
+      /* Only the shape key summary channels get settings. Otherwise it's easy to
+       * confuse e.g. the checkbox for enabling/disabling f-curves with the checkbox
+       * for enabling/disabling the shape key itself.
+       *
+       * In the future we can revisit this, but for now this keeps things more consistent
+       * with the old animfilter system. */
+      return;
+    }
+    PointerRNA key_block_ptr = this->channel_.source();
+    layout.prop(&key_block_ptr, "mute", ui::eUI_Item_Flag(0), "", ICON_NONE);
+    layout.prop(&key_block_ptr, "lock_shape", ui::eUI_Item_Flag(0), "", ICON_NONE);
+    return;
+  }
+
   const ChannelSettings &settings = channel_.channel_settings();
   for (const int setting_int : IndexRange(int(ChannelSettingKey::_MAX))) {
     const ChannelSettingKey key = ChannelSettingKey(setting_int);
@@ -554,11 +593,11 @@ std::optional<const uchar4> ChannelItem::get_row_parent_color()
     return {};
   }
 
-  uchar4 color(255);
-  if (!get_actiongroup_color(group, color)) {
+  std::optional<uchar3> color = get_actiongroup_color(group);
+  if (!color) {
     return {};
   }
-  return color;
+  return uchar4(*color, 255);
 }
 
 std::optional<uchar4> ChannelItem::get_background_color() const
@@ -566,12 +605,83 @@ std::optional<uchar4> ChannelItem::get_background_color() const
   if (this->channel_.type() == AnimationChannelType::DATA) {
     return std::nullopt;
   }
-  uchar4 color = channel_color_from_rna_pointer(this->channel_.source());
+  uchar4 color = channel_color_from_rna_pointer(this->channel_.source(),
+                                                /*read_custom_group_colors=*/false);
   /* This makes the tree view colors brighter than the key 'swimlanes'.
    * Skipping this will break the background color of the active tree item, making it appear
    * completely transparent */
   color[3] = 255;
   return color;
+}
+
+/* Callback for when the user changes channel slider values. Auto-inserts keys. */
+static void channel_slider_autokey_callback(bContext *C, void *channel_voidp, void * /*arg2*/)
+{
+  AnimationChannel &channel = *static_cast<AnimationChannel *>(channel_voidp);
+
+  Scene *scene = bke::scene_or_sequencer_scene_from_context(*C);
+  Main *bmain = CTX_data_main(C);
+  BLI_assert(scene != nullptr);
+  BLI_assert(bmain != nullptr);
+  const float cfra = BKE_scene_frame_get(scene);
+  const AnimationEvalContext anim_eval_context = BKE_animsys_eval_context_construct(
+      CTX_data_depsgraph_pointer(C), cfra);
+
+  if (channel.type() == AnimationChannelType::SUMMARY) {
+    /* Shape key summary channel special case.
+     *
+     * This should only ever come up in the shape key editor mode of
+     * the dope sheet, since that's the only place where the shape
+     * key summary channel gets a silder.
+     *
+     * Our approach here is to simply key the shape key's `value`
+     * property directly, rather than specifying an FCurve. The rationale
+     * is that `value` slider on a shape key *summary channel* does not
+     * represent any particular FCurve, it only represents the property. */
+
+    SummaryChannel &summary_channel = static_cast<SummaryChannel &>(channel);
+    if (summary_channel.tag_type() != ChannelTagType::SHAPE_KEY) {
+      return;
+    }
+
+    ChannelTag *tag = summary_channel.tags().first_by_type(ChannelTagType::SHAPE_KEY);
+    if (tag == nullptr) {
+      return;
+    }
+
+    const PointerRNA &shape_key_ptr = tag->source_data();
+    Key *key = id_cast<Key *>(shape_key_ptr.owner_id);
+    BLI_assert(key != nullptr);
+    KeyBlock *key_block = shape_key_ptr.data_as<KeyBlock>();
+    BLI_assert(key_block != nullptr);
+
+    PointerRNA id_rna_pointer = RNA_id_pointer_create(&key->id);
+    const std::optional<std::string> rna_path = BKE_keyblock_curval_rnapath_get(key, key_block);
+    if (!rna_path) {
+      return;
+    }
+
+    animrig::insert_keyframes(bmain,
+                              &id_rna_pointer,
+                              std::nullopt,
+                              {{*rna_path, {}, {}}},
+                              std::nullopt,
+                              anim_eval_context,
+                              eBezTriple_KeyframeType(scene->toolsettings->keyframe_type),
+                              animrig::get_keyframing_flags(scene));
+    return;
+  }
+
+  /* There are only two animation channel types, so if it wasn't a summary, it must be data. */
+  BLI_assert(channel.type() == AnimationChannelType::DATA);
+  if (channel.type() != AnimationChannelType::DATA) {
+    return;
+  }
+
+  DataChannel &data_channel = static_cast<DataChannel &>(channel);
+  insert_key_on_data_channel(data_channel, *bmain, anim_eval_context, *scene);
+
+  WM_event_add_notifier(C, NC_ANIMATION | ND_KEYFRAME | NA_ADDED, nullptr);
 }
 
 void ChannelItem::build_row(ui::Layout &layout)
@@ -609,14 +719,20 @@ void ChannelItem::build_row(ui::Layout &layout)
     if (slider_prop) {
       ui::Block *block = layout.block();
       block_emboss_set(block, ui::EmbossType::Emboss);
-      layout.prop(&slider_prop->ptr,
-                  slider_prop->prop,
-                  slider_prop->array_index,
-                  0,
-                  UI_ITEM_NONE,
-                  "",
-                  ICON_NONE,
-                  std::nullopt);
+
+      /* Create the slider button, and assign callback that always auto-keys. */
+      ui::Button *but = uiDefAutoButR(block,
+                                      &slider_prop->ptr,
+                                      slider_prop->prop,
+                                      slider_prop->array_index,
+                                      "",
+                                      ICON_NONE,
+                                      0,
+                                      0,
+                                      4.0 * UI_UNIT_X, /* Same as in old animfilter system. */
+                                      this->get_tree_view().row_height());
+      button_func_set(but, channel_slider_autokey_callback, &this->channel_, nullptr);
+
       block_emboss_set(block, ui::EmbossType::None);
     }
   }

@@ -401,7 +401,7 @@ static void do_version_free_effect_245(Effect *eff)
 
 static void do_version_free_effects_245(ListBaseT<Effect> *lb)
 {
-  while (Effect *eff = static_cast<Effect *>(BLI_pophead(lb))) {
+  while (Effect *eff = BLI_pophead(lb)) {
     do_version_free_effect_245(eff);
   }
 }
@@ -440,7 +440,7 @@ void blo_do_version_old_trackto_to_constraints(Object *ob)
 static bool strip_set_alpha_mode_cb(Strip *strip, void * /*user_data*/)
 {
   if (ELEM(strip->type, STRIP_TYPE_IMAGE, STRIP_TYPE_MOVIE)) {
-    strip->alpha_mode = SEQ_ALPHA_STRAIGHT;
+    strip->alpha_mode = IMA_ALPHA_STRAIGHT;
   }
   return true;
 }

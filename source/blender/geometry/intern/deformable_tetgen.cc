@@ -26,6 +26,7 @@
 #include "BKE_attribute.hh"
 #include "BKE_bvhutils.hh"
 #include "BKE_mesh.hh"
+#include "BKE_mesh_edges.hh"
 
 #include "DNA_mesh_types.h"
 

@@ -75,7 +75,6 @@ static void node_declare(NodeDeclarationBuilder &b)
        0,
        N_("Radius"),
        N_("Connect every pair closer than Radius")},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   b.add_input<decl::Menu>("Mode"_ustr)
       .static_items(mode_items)

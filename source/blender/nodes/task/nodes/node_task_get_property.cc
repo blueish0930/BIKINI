@@ -23,7 +23,6 @@ static const EnumPropertyItem target_type_items[] = {
     {2, "MATERIAL", 0, "MATERIAL", "Read property from a Material"},
     {3, "COLLECTION", 0, "COLLECTION", "Read property from a Collection"},
     {4, "IMAGE", 0, "IMAGE", "Read property from an Image"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem value_type_items[] = {
@@ -33,7 +32,6 @@ static const EnumPropertyItem value_type_items[] = {
     {3, "STRING", 0, "STRING", "Output property value as a String"},
     {4, "VECTOR", 0, "VECTOR", "Output property value as a 3D Vector"},
     {5, "OBJECT", 0, "OBJECT", "Output property value as an Object reference"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

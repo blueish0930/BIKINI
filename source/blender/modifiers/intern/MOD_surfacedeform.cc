@@ -7,6 +7,7 @@
  */
 
 #include "BKE_bvh.hh"
+#include "BLI_math_base.hh"
 #include "BLI_math_geom_c.hh"
 #include "BLI_math_matrix_c.hh"
 #include "BLI_task_c.hh"
@@ -191,10 +192,9 @@ enum {
   MOD_SDEF_INFINITE_WEIGHT_DIST = (1 << 2),
 };
 
-static void init_data(ModifierData *md)
+static ModifierData *new_data()
 {
-  SurfaceDeformModifierData *smd = reinterpret_cast<SurfaceDeformModifierData *>(md);
-  INIT_DEFAULT_STRUCT_AFTER(smd, modifier);
+  return &MEM_new<SurfaceDeformModifierData>(__func__)->modifier;
 }
 
 static void required_data_mask(ModifierData *md, CustomData_MeshMasks *r_cddata_masks)
@@ -234,21 +234,26 @@ class BindVertsImplicitSharing : public ImplicitSharingInfo {
   }
 };
 
-static void free_data(ModifierData *md)
+static void free_bind_data(ModifierData *md)
 {
   SurfaceDeformModifierData *smd = reinterpret_cast<SurfaceDeformModifierData *>(md);
   implicit_sharing::free_shared_data(&smd->verts, &smd->verts_sharing_info);
 }
 
-static void copy_data(const ModifierData *md, ModifierData *target, const int flag)
+static void free_data(ModifierData *md)
+{
+  free_bind_data(md);
+  MEM_delete(reinterpret_cast<SurfaceDeformModifierData *>(md));
+}
+
+static ModifierData *copy_data(const ModifierData *md, const int /*flag*/)
 {
   const SurfaceDeformModifierData *smd = reinterpret_cast<const SurfaceDeformModifierData *>(md);
-  SurfaceDeformModifierData *tsmd = reinterpret_cast<SurfaceDeformModifierData *>(target);
-
-  BKE_modifier_copydata_generic(md, target, flag);
+  SurfaceDeformModifierData *tsmd = MEM_new<SurfaceDeformModifierData>(__func__, *smd);
 
   implicit_sharing::copy_shared_pointer(
       smd->verts, smd->verts_sharing_info, &tsmd->verts, &tsmd->verts_sharing_info);
+  return &tsmd->modifier;
 }
 
 static void foreach_ID_link(ModifierData *md, Object *ob, IDWalkFunc walk, void *user_data)
@@ -690,9 +695,9 @@ BLI_INLINE SDefBindWeightData *computeBindWeights(SDefBindCalcData *const data,
             /* When inside, interpolate to centroid-based scale close to the center. */
             float min_dist = min_ff(bpoly->scales[0], bpoly->scales[1]);
 
-            bpoly->scale_mid = interpf(bpoly->scale_mid,
-                                       (bpoly->scales[0] + bpoly->scales[1]) / 2,
-                                       min_ff(bpoly->weight_dist_proj / min_dist, 1));
+            bpoly->scale_mid = math::interpolate((bpoly->scales[0] + bpoly->scales[1]) / 2,
+                                                 bpoly->scale_mid,
+                                                 min_ff(bpoly->weight_dist_proj / min_dist, 1));
           }
 
           /* Verify that the additional computed values are valid. */
@@ -816,11 +821,11 @@ BLI_INLINE SDefBindWeightData *computeBindWeights(SDefBindCalcData *const data,
 
       /* Compute interpolated scale (no longer need the individual scales,
        * so simply storing the result over the scale in index zero) */
-      bpoly->scales[0] = interpf(bpoly->scale_mid,
-                                 interpf(bpoly->scales[!bpoly->dominant_edge],
-                                         bpoly->scales[bpoly->dominant_edge],
-                                         scale_weight),
-                                 bpoly->dominant_angle_weight);
+      bpoly->scales[0] = math::interpolate(math::interpolate(bpoly->scales[bpoly->dominant_edge],
+                                                             bpoly->scales[!bpoly->dominant_edge],
+                                                             scale_weight),
+                                           bpoly->scale_mid,
+                                           bpoly->dominant_angle_weight);
 
       /* Scale the point distance weights, and introduce falloff */
       bpoly->weight_dist_proj /= bpoly->scales[0];
@@ -1264,7 +1269,7 @@ static bool surfacedeformBind(Object *ob,
 
   if (data.targetCos == nullptr) {
     BKE_modifier_set_error(ob, reinterpret_cast<ModifierData *>(smd_eval), "Out of memory");
-    free_data(reinterpret_cast<ModifierData *>(smd_orig));
+    free_bind_data(reinterpret_cast<ModifierData *>(smd_orig));
     return false;
   }
 
@@ -1290,23 +1295,23 @@ static bool surfacedeformBind(Object *ob,
 
   if (data.success == MOD_SDEF_BIND_RESULT_MEM_ERR) {
     BKE_modifier_set_error(ob, reinterpret_cast<ModifierData *>(smd_eval), "Out of memory");
-    free_data(reinterpret_cast<ModifierData *>(smd_orig));
+    free_bind_data(reinterpret_cast<ModifierData *>(smd_orig));
   }
   else if (data.success == MOD_SDEF_BIND_RESULT_NONMANY_ERR) {
     BKE_modifier_set_error(ob,
                            reinterpret_cast<ModifierData *>(smd_eval),
                            "Target has edges with more than two polygons");
-    free_data(reinterpret_cast<ModifierData *>(smd_orig));
+    free_bind_data(reinterpret_cast<ModifierData *>(smd_orig));
   }
   else if (data.success == MOD_SDEF_BIND_RESULT_CONCAVE_ERR) {
     BKE_modifier_set_error(
         ob, reinterpret_cast<ModifierData *>(smd_eval), "Target contains concave polygons");
-    free_data(reinterpret_cast<ModifierData *>(smd_orig));
+    free_bind_data(reinterpret_cast<ModifierData *>(smd_orig));
   }
   else if (data.success == MOD_SDEF_BIND_RESULT_OVERLAP_ERR) {
     BKE_modifier_set_error(
         ob, reinterpret_cast<ModifierData *>(smd_eval), "Target contains overlapping vertices");
-    free_data(reinterpret_cast<ModifierData *>(smd_orig));
+    free_bind_data(reinterpret_cast<ModifierData *>(smd_orig));
   }
   else if (data.success == MOD_SDEF_BIND_RESULT_GENERIC_ERR) {
     /* I know this message is vague, but I could not think of a way
@@ -1315,13 +1320,13 @@ static bool surfacedeformBind(Object *ob,
      * because this is very unlikely to occur */
     BKE_modifier_set_error(
         ob, reinterpret_cast<ModifierData *>(smd_eval), "Target contains invalid polygons");
-    free_data(reinterpret_cast<ModifierData *>(smd_orig));
+    free_bind_data(reinterpret_cast<ModifierData *>(smd_orig));
   }
   else if (smd_orig->bind_verts_num == 0 || !smd_orig->verts) {
     data.success = MOD_SDEF_BIND_RESULT_GENERIC_ERR;
     BKE_modifier_set_error(
         ob, reinterpret_cast<ModifierData *>(smd_eval), "No vertices were bound");
-    free_data(reinterpret_cast<ModifierData *>(smd_orig));
+    free_bind_data(reinterpret_cast<ModifierData *>(smd_orig));
   }
 
   freeAdjacencyMap(vert_edges, adj_array, edge_polys);
@@ -1437,7 +1442,7 @@ static void surfacedeformModifier_do(ModifierData *md,
         return;
       }
       ModifierData *md_orig = BKE_modifier_get_original(ob, md);
-      free_data(md_orig);
+      free_bind_data(md_orig);
     }
     return;
   }
@@ -1728,7 +1733,9 @@ ModifierTypeInfo modifierType_SurfaceDeform = {
     /*flags*/ eModifierTypeFlag_AcceptsMesh | eModifierTypeFlag_SupportsEditmode,
     /*icon*/ ICON_MOD_MESHDEFORM,
 
+    /*new_data*/ new_data,
     /*copy_data*/ copy_data,
+    /*free_data*/ free_data,
 
     /*deform_verts*/ deform_verts,
     /*deform_matrices*/ nullptr,
@@ -1737,9 +1744,7 @@ ModifierTypeInfo modifierType_SurfaceDeform = {
     /*modify_mesh*/ nullptr,
     /*modify_geometry_set*/ nullptr,
 
-    /*init_data*/ init_data,
     /*required_data_mask*/ required_data_mask,
-    /*free_data*/ free_data,
     /*is_disabled*/ is_disabled,
     /*update_depsgraph*/ update_depsgraph,
     /*depends_on_time*/ nullptr,

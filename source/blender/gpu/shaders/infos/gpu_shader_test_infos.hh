@@ -11,8 +11,6 @@
 #  include "gpu_shader_compat.hh"
 
 #  include "GPU_shader_shared.hh"
-
-#  include "gpu_shader_fullscreen_infos.hh"
 #endif
 
 #include "gpu_shader_create_info.hh"
@@ -217,4 +215,12 @@ STORAGE_BUF(2, write, uint, custom_index_out[])
 ACCELERATION_STRUCTURE(0, scene_as)
 BUILTINS(BuiltinBits::RAY_QUERY)
 DO_STATIC_COMPILATION()
+GPU_SHADER_CREATE_END()
+
+GPU_SHADER_CREATE_INFO(gpu_buffer_binding_array_test)
+BUFFER_BINDING_ARRAY(0, read, float4, in_buffers)
+BUFFER_BINDING_ARRAY(1, write, float4, out_buffers)
+/* Runtime-only. Buffer binding arrays are Vulkan-only for now. */
+/* TODO: Enable static compilation when Metal support is added and OpenGL backend is removed. */
+// DO_STATIC_COMPILATION()
 GPU_SHADER_CREATE_END()

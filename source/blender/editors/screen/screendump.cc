@@ -28,6 +28,7 @@
 #include "BKE_global.hh"
 #include "BKE_image.hh"
 #include "BKE_image_format.hh"
+#include "BKE_image_save.hh"
 #include "BKE_main.hh"
 #include "BKE_report.hh"
 #include "BKE_screen.hh"
@@ -128,11 +129,14 @@ static wmOperatorStatus screenshot_exec(bContext *C, wmOperator *op)
                  int2(BLI_rcti_size_x(&scd->crop) + 1, BLI_rcti_size_y(&scd->crop) + 1));
       }
 
-      if ((scd->im_format.color_mode == ImColorMode::BW) &&
+      if (ELEM(scd->im_format.color_mode, ImColorMode::BW, ImColorMode::BW_A) &&
           (scd->im_format.imtype != R_IMF_IMTYPE_MULTILAYER))
       {
         /* bw screenshot? - users will notice if it fails! */
         IMB_color_to_bw(ibuf);
+        /* Ignore alpha (as with RGBA), the pixels read back don't contain the window's alpha
+         * (used by CSD for rounded corners). */
+        ibuf->color_mode = ImColorMode::BW;
       }
       if (BKE_imbuf_write(ibuf, filepath, &scd->im_format)) {
         ok = true;

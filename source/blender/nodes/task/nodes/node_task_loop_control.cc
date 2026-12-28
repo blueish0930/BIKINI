@@ -11,7 +11,6 @@ namespace blender::nodes::node_task_loop_control_cc {
 static const EnumPropertyItem action_items[] = {
     {0, "BREAK", 0, "BREAK", "Exit the innermost enclosing loop zone immediately"},
     {1, "CONTINUE", 0, "CONTINUE", "Skip the rest of this iteration and advance to the next"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

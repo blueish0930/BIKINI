@@ -36,11 +36,11 @@
 
 namespace blender {
 
-static void init_data(ModifierData *md)
+static ModifierData *new_data()
 {
-  auto *gpmd = reinterpret_cast<GreasePencilSimplifyModifierData *>(md);
-  INIT_DEFAULT_STRUCT_AFTER(gpmd, modifier);
+  GreasePencilSimplifyModifierData *gpmd = MEM_new<GreasePencilSimplifyModifierData>(__func__);
   modifier::greasepencil::init_influence_data(&gpmd->influence, true);
+  return &gpmd->modifier;
 }
 
 static void free_data(ModifierData *md)
@@ -48,15 +48,16 @@ static void free_data(ModifierData *md)
   auto *mmd = reinterpret_cast<GreasePencilSimplifyModifierData *>(md);
 
   modifier::greasepencil::free_influence_data(&mmd->influence);
+  MEM_delete(mmd);
 }
 
-static void copy_data(const ModifierData *md, ModifierData *target, int flag)
+static ModifierData *copy_data(const ModifierData *md, const int flag)
 {
   const auto *gmd = reinterpret_cast<const GreasePencilSimplifyModifierData *>(md);
-  auto *tgmd = reinterpret_cast<GreasePencilSimplifyModifierData *>(target);
-
-  BKE_modifier_copydata_generic(md, target, flag);
+  GreasePencilSimplifyModifierData *tgmd = MEM_new<GreasePencilSimplifyModifierData>(__func__,
+                                                                                     *gmd);
   modifier::greasepencil::copy_influence_data(&gmd->influence, &tgmd->influence, flag);
+  return &tgmd->modifier;
 }
 
 static void blend_write(BlendWriter *writer, const ID * /*id_owner*/, const ModifierData *md)
@@ -79,9 +80,10 @@ static IndexMask simplify_fixed(const bke::CurvesGeometry &curves,
                                 IndexMaskMemory &memory)
 {
   const OffsetIndices points_by_curve = curves.points_by_curve();
-  const Array<int> point_to_curve_map = curves.point_to_curve_map();
+  LinearAllocator<> allocator;
+  const RankedBitSpan point_to_curve_map = curves.point_to_curve_map(allocator);
   return IndexMask::from_predicate(curves.points_range(), memory, [&](const int64_t i) {
-    const int curve_i = point_to_curve_map[i];
+    const int curve_i = point_to_curve_map.rank(i);
     const IndexRange points = points_by_curve[curve_i];
     if (points.size() <= 2) {
       return true;
@@ -137,10 +139,11 @@ static void simplify_drawing(const GreasePencilSimplifyModifierData &mmd,
     }
     case MOD_GREASE_PENCIL_SIMPLIFY_MERGE: {
       const OffsetIndices points_by_curve = curves.points_by_curve();
-      const Array<int> point_to_curve_map = curves.point_to_curve_map();
+      LinearAllocator<> allocator;
+      const RankedBitSpan point_to_curve_map = curves.point_to_curve_map(allocator);
       const IndexMask points = IndexMask::from_predicate(
           curves.points_range(), memory, [&](const int64_t i) {
-            const int curve_i = point_to_curve_map[i];
+            const int curve_i = point_to_curve_map.rank(i);
             const IndexRange points = points_by_curve[curve_i];
             if (points.drop_front(1).drop_back(1).contains(i)) {
               return true;
@@ -242,7 +245,9 @@ ModifierTypeInfo modifierType_GreasePencilSimplify = {
         eModifierTypeFlag_EnableInEditmode,
     /*icon*/ ICON_MOD_SIMPLIFY,
 
+    /*new_data*/ new_data,
     /*copy_data*/ copy_data,
+    /*free_data*/ free_data,
 
     /*deform_verts*/ nullptr,
     /*deform_matrices*/ nullptr,
@@ -251,9 +256,7 @@ ModifierTypeInfo modifierType_GreasePencilSimplify = {
     /*modify_mesh*/ nullptr,
     /*modify_geometry_set*/ modify_geometry_set,
 
-    /*init_data*/ init_data,
     /*required_data_mask*/ nullptr,
-    /*free_data*/ free_data,
     /*is_disabled*/ nullptr,
     /*update_depsgraph*/ nullptr,
     /*depends_on_time*/ nullptr,

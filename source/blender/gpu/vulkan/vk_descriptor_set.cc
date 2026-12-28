@@ -7,6 +7,7 @@
  */
 
 #include "vk_descriptor_set.hh"
+#include "vk_binding_array.hh"
 #include "vk_buffer.hh"
 #include "vk_index_buffer.hh"
 #include "vk_ray_tracing.hh"
@@ -127,6 +128,33 @@ void VKDescriptorSetTracker::update_resource_access_info_binding_storage_buffer(
   }
   if (resource.vk_handle != VK_NULL_HANDLE) {
     access_info.buffers.append({resource.resource_handle, resource_binding.access_mask});
+  }
+}
+
+void VKDescriptorSetTracker::update_resource_access_info_binding_buffer_binding_array(
+    const VKStateManager &state_manager,
+    const VKResourceBinding &resource_binding,
+    render_graph::VKResourceAccessInfo &access_info)
+{
+  const VKBufferBindingArray *buffer_binding_array = state_manager.buffer_binding_arrays_.get(
+      resource_binding.binding);
+  if (!buffer_binding_array) {
+    return;
+  }
+
+  auto track_buffer = [&](const BufferBindingArray::Buffer &buffer, VkAccessFlags access_mask) {
+    VKResourceWithHandle<VkBuffer> resource =
+        VKBufferBindingArray::buffer_info_get(buffer).resource;
+    if (resource.vk_handle != VK_NULL_HANDLE) {
+      access_info.buffers.append({resource.resource_handle, access_mask});
+    }
+  };
+
+  /* The resource_binding.access_mask refers to the array contents.
+   * The array itself is always read-only. */
+  track_buffer(buffer_binding_array->storage_buffer, VK_ACCESS_SHADER_READ_BIT);
+  for (const BufferBindingArray::Buffer &buffer : buffer_binding_array->buffers()) {
+    track_buffer(buffer, resource_binding.access_mask);
   }
 }
 
@@ -278,6 +306,12 @@ void VKDescriptorSetTracker::update_resource_access_info_binding(
 
     case VKBindType::STORAGE_BUFFER: {
       update_resource_access_info_binding_storage_buffer(
+          state_manager, resource_binding, access_info);
+      break;
+    }
+
+    case VKBindType::BUFFER_BINDING_ARRAY: {
+      update_resource_access_info_binding_buffer_binding_array(
           state_manager, resource_binding, access_info);
       break;
     }
@@ -499,6 +533,19 @@ void VKDescriptorSetUpdator::bind_storage_buffer_resource(
               resource_binding.location);
 }
 
+void VKDescriptorSetUpdator::bind_buffer_binding_array_resource(
+    const VKStateManager &state_manager, const VKResourceBinding &resource_binding)
+{
+  const VKBufferBindingArray &buffer_binding_array = *state_manager.buffer_binding_arrays_.get(
+      resource_binding.binding);
+  VKStorageBuffer &storage_buffer = *unwrap(buffer_binding_array.storage_buffer);
+  bind_buffer(VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+              storage_buffer.vk_handle(),
+              0,
+              storage_buffer.usage_size_get(),
+              resource_binding.location);
+}
+
 void VKDescriptorSetUpdator::bind_acceleration_structure_resource(
     const VKStateManager &state_manager, const VKResourceBinding &resource_binding)
 {
@@ -554,6 +601,10 @@ void VKDescriptorSetUpdator::bind_shader_resources(const VKDevice &device,
 
       case VKBindType::STORAGE_BUFFER:
         bind_storage_buffer_resource(state_manager, resource_binding);
+        break;
+
+      case VKBindType::BUFFER_BINDING_ARRAY:
+        bind_buffer_binding_array_resource(state_manager, resource_binding);
         break;
 
       case VKBindType::SAMPLER:

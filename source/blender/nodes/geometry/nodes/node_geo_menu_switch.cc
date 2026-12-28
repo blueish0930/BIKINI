@@ -793,13 +793,13 @@ class MenuSwitchOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &value_output = this->get_result("Output");
+    Result &value_output = this->get_result("Output"_ustr);
     /* Same read as the scheduler: a group-interface menu may still be a raw int. */
     const bool multi_if_int = menu_switch_is_multi_selection(&this->node().owner_tree(),
                                                             this->node());
     const NodeEnumDefinition &enum_definition = node_storage(node()).enum_definition;
     const MenuValue menu_raw =
-        menu_value_from_result(this->get_input("Menu"), multi_if_int).value_or(MenuValue(-1));
+        menu_value_from_result(this->get_input("Menu"_ustr), multi_if_int).value_or(MenuValue(-1));
     /* Identifier 3 must stay item 3 when multi is off. Bits only if multi is already set,
      * or the integer is not one of the items (dropped multi flag). */
     const MenuValue menu_identifier = menu_raw.normalized(
@@ -810,11 +810,11 @@ class MenuSwitchOperation : public NodeOperation {
 
     for (const int i : IndexRange(enum_definition.items_num)) {
       const NodeEnumItem &enum_item = enum_definition.items()[i];
-      const std::string identifier = MenuSwitchItemsAccessor::socket_identifier_for_item(
-          enum_item);
+      const UString identifier = UString(
+          MenuSwitchItemsAccessor::socket_identifier_for_item(enum_item));
       const bool is_selected = menu_identifier.item_is_selected(enum_item.identifier);
-      Result &item_output = this->get_result(identifier);
-      if (item_output.should_compute()) {
+      if (this->is_result_needed(identifier)) {
+        Result &item_output = this->get_result(identifier);
         item_output.allocate_single_value();
         item_output.set_single_value(is_selected);
       }
@@ -901,19 +901,20 @@ static const bNodeSocket *node_internally_linked_input(const bNodeTree & /*tree*
   return nullptr;
 }
 
-static const EnumPropertyItem *data_type_items_callback(bContext * /*C*/,
-                                                        PointerRNA *ptr,
-                                                        PropertyRNA * /*prop*/,
-                                                        bool *r_free)
+static Span<EnumPropertyItem> data_type_items_callback(bContext * /*C*/,
+                                                       PointerRNA *ptr,
+                                                       PropertyRNA * /*prop*/,
+                                                       Vector<EnumPropertyItem> &r_items)
 {
-  *r_free = true;
   const bNodeTree &ntree = *reinterpret_cast<bNodeTree *>(ptr->owner_id);
   bke::bNodeTreeType *ntree_type = ntree.typeinfo;
   return enum_items_filter(
-      rna_enum_node_socket_data_type_items, [&](const EnumPropertyItem &item) -> bool {
+      rna_enum_node_socket_data_type_items,
+      [&](const EnumPropertyItem &item) -> bool {
         bke::bNodeSocketType *socket_type = bke::node_socket_type_find_static(item.value);
         return ntree_type->valid_socket_type(ntree_type, socket_type);
-      });
+      },
+      r_items);
 }
 
 static void node_rna(StructRNA *srna)

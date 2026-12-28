@@ -24,7 +24,6 @@ static const EnumPropertyItem operation_items[] = {
     {1, "CONFIGURE", 0, "CONFIGURE", "Configure an existing modifier"},
     {2, "APPLY", 0, "APPLY", "Apply an existing modifier"},
     {3, "REMOVE", 0, "REMOVE", "Remove an existing modifier"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 /**
@@ -36,15 +35,13 @@ static const EnumPropertyItem *get_modifier_type_menu_items()
 {
   static const Vector<EnumPropertyItem> items = []() {
     Vector<EnumPropertyItem> vec;
-    for (const EnumPropertyItem *it = rna_enum_object_modifier_type_items; it && it->identifier;
-         ++it)
-    {
-      if (it->identifier[0] == '\0') {
+    for (const EnumPropertyItem &it : rna_enum_object_modifier_type_items) {
+      if (it.identifier == nullptr || it.identifier[0] == '\0') {
         continue;
       }
-      EnumPropertyItem entry = *it;
-      entry.name = it->identifier;
-      entry.description = it->description ? it->description : "";
+      EnumPropertyItem entry = it;
+      entry.name = it.identifier;
+      entry.description = it.description ? it.description : "";
       vec.append(entry);
     }
     vec.append({0, nullptr, 0, nullptr, nullptr});

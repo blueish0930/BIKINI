@@ -38,7 +38,6 @@ static const EnumPropertyItem mode_items[] = {
      0,
      N_("Symmetric Difference"),
      N_("(A ∪ B) − (A ∩ B)")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

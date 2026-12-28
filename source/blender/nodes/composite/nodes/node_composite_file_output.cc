@@ -41,6 +41,7 @@
 #include "GPU_state.hh"
 #include "GPU_texture.hh"
 
+#include "COM_meta_data.hh"
 #include "COM_node_operation.hh"
 #include "COM_utilities.hh"
 
@@ -466,7 +467,7 @@ class FileOutputOperation : public NodeOperation {
     for (const int i : IndexRange(storage.items_count)) {
       const NodeCompositorFileOutputItem &item = storage.items[i];
       const std::string identifier = FileOutputItemsAccessor::socket_identifier_for_item(item);
-      const Result &result = this->get_input(identifier);
+      const Result &result = this->get_input(UString(identifier));
       /* We only write images, not single values. */
       if (result.is_single_value()) {
         continue;
@@ -579,7 +580,7 @@ class FileOutputOperation : public NodeOperation {
     for (const int i : IndexRange(storage.items_count)) {
       const NodeCompositorFileOutputItem &item = storage.items[i];
       const std::string identifier = FileOutputItemsAccessor::socket_identifier_for_item(item);
-      const Result &input_result = this->get_input(identifier);
+      const Result &input_result = this->get_input(UString(identifier));
       this->add_pass_for_result(file_output, input_result, item.name, pass_view);
 
       this->add_meta_data_for_result(file_output, input_result, item.name);
@@ -606,7 +607,6 @@ class FileOutputOperation : public NodeOperation {
     else if (this->context().use_gpu()) {
       Result result_cpu = result.download_to_cpu();
       data.share_data(result_cpu);
-      result_cpu.release();
     }
     else {
       data.share_data(result);
@@ -617,7 +617,7 @@ class FileOutputOperation : public NodeOperation {
         /* Use lowercase rgba for Cryptomatte layers because the EXR internal compression rules
          * specify that all uppercase RGBA channels will be compressed, and Cryptomatte should not
          * be compressed. */
-        if (result.meta_data.is_cryptomatte_layer()) {
+        if (result.meta_data().is_cryptomatte_layer()) {
           file_output.add_pass(pass_name, view_name, "rgba", data);
         }
         else {
@@ -658,8 +658,6 @@ class FileOutputOperation : public NodeOperation {
         BLI_assert_unreachable();
         break;
     }
-
-    data.release();
   }
 
   /* Read the data stored the given result and add a view of the given name and read buffer. */
@@ -669,7 +667,6 @@ class FileOutputOperation : public NodeOperation {
     if (this->context().use_gpu()) {
       Result result_cpu = result.download_to_cpu();
       data.share_data(result_cpu);
-      result_cpu.release();
     }
     else {
       data.share_data(result);
@@ -711,8 +708,6 @@ class FileOutputOperation : public NodeOperation {
         BLI_assert_unreachable();
         break;
     }
-
-    data.release();
   }
 
   /* Add Cryptomatte meta data to the file if they exist for the given result of the given layer
@@ -721,31 +716,31 @@ class FileOutputOperation : public NodeOperation {
   {
     StringRef cryptomatte_layer_name = bke::cryptomatte::BKE_cryptomatte_extract_layer_name(name);
 
-    if (result.meta_data.is_cryptomatte_layer()) {
+    if (result.meta_data().is_cryptomatte_layer()) {
       file_output.add_meta_data(
           bke::cryptomatte::BKE_cryptomatte_meta_data_key(cryptomatte_layer_name, "name"),
           cryptomatte_layer_name);
     }
 
-    if (!result.meta_data.cryptomatte.manifest.empty()) {
+    if (!result.meta_data().cryptomatte.manifest.empty()) {
       file_output.add_meta_data(
           bke::cryptomatte::BKE_cryptomatte_meta_data_key(cryptomatte_layer_name, "manifest"),
-          result.meta_data.cryptomatte.manifest);
+          result.meta_data().cryptomatte.manifest);
     }
 
-    if (!result.meta_data.cryptomatte.hash.empty()) {
+    if (!result.meta_data().cryptomatte.hash.empty()) {
       file_output.add_meta_data(
           bke::cryptomatte::BKE_cryptomatte_meta_data_key(cryptomatte_layer_name, "hash"),
-          result.meta_data.cryptomatte.hash);
+          result.meta_data().cryptomatte.hash);
     }
 
-    if (!result.meta_data.cryptomatte.conversion.empty()) {
+    if (!result.meta_data().cryptomatte.conversion.empty()) {
       file_output.add_meta_data(
           bke::cryptomatte::BKE_cryptomatte_meta_data_key(cryptomatte_layer_name, "conversion"),
-          result.meta_data.cryptomatte.conversion);
+          result.meta_data().cryptomatte.conversion);
     }
 
-    for (const auto &item : result.meta_data.fields.items()) {
+    for (const auto &item : result.meta_data().fields.items()) {
       file_output.add_meta_data(item.key, item.value);
     }
   }

@@ -25,7 +25,6 @@ static const EnumPropertyItem bounds_mode_items[] = {
      0,
      N_("Dynamic Unbounded"),
      N_("Expand the sparse 4x4x4 brick grid dynamically around active particles without a fixed box")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

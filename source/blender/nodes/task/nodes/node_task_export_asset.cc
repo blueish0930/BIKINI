@@ -17,7 +17,6 @@ static const EnumPropertyItem format_items[] = {
     {5, "ALEMBIC", 0, "ALEMBIC", "Alembic (.abc)"},
     {6, "STL", 0, "STL", "STL mesh"},
     {7, "PLY", 0, "PLY", "Stanford PLY"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

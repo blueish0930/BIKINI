@@ -330,17 +330,8 @@ void func([[resource_table]] Resources &srt)
 )";
     string expect = R"(
 #define access_Resources_use_color_band() use_color_band
-#ifdef CREATE_INFO_RES_PASS_Resources
-CREATE_INFO_RES_PASS_Resources
-#endif
-#ifdef CREATE_INFO_RES_BATCH_Resources
-CREATE_INFO_RES_BATCH_Resources
-#endif
-#ifdef CREATE_INFO_RES_GEOMETRY_Resources
-CREATE_INFO_RES_GEOMETRY_Resources
-#endif
-#ifdef CREATE_INFO_RES_SHARED_VARS_Resources
-CREATE_INFO_RES_SHARED_VARS_Resources
+#ifdef CREATE_INFO_RES_Resources
+CREATE_INFO_RES_Resources
 #endif
 #line 2
 struct Resources {
@@ -722,23 +713,11 @@ void f(Res res)
 )";
     string expect = R"(
 
-#define E int
-#line 3
-static constexpr int ENUM  = 1;
 #define access_Res_i() i
 
 
-#ifdef CREATE_INFO_RES_PASS_Res
-CREATE_INFO_RES_PASS_Res
-#endif
-#ifdef CREATE_INFO_RES_BATCH_Res
-CREATE_INFO_RES_BATCH_Res
-#endif
-#ifdef CREATE_INFO_RES_GEOMETRY_Res
-CREATE_INFO_RES_GEOMETRY_Res
-#endif
-#ifdef CREATE_INFO_RES_SHARED_VARS_Res
-CREATE_INFO_RES_SHARED_VARS_Res
+#ifdef CREATE_INFO_RES_Res
+CREATE_INFO_RES_Res
 #endif
 #line 6
 struct Res {
@@ -910,6 +889,76 @@ void foo() {
 )";
     auto [output, _, error] = process_test_string(input, Language::BSL);
     EXPECT_EQ(error, "");
+  }
+
+  /* Initialization of a const variable. The 'const' qualifier is dropped so that the inlined
+   * body can assign to the variable. */
+  {
+    string input = R"(
+[[force_inline]] int get_val() {
+  return 42;
+}
+void foo() {
+  const int result = get_val();
+}
+)";
+    auto [output, _, error] = process_test_string(input, Language::BSL);
+    EXPECT_EQ(error, "");
+    EXPECT_EQ(output.find("const"), string::npos);
+  }
+
+  /* Only unconditional returns: no `do {} while(false)` wrapper nor `break` are emitted. */
+  {
+    string input = R"(
+[[force_inline]] int add_one(int val) {
+  return val + 1;
+}
+void foo() {
+  int result = add_one(1);
+}
+)";
+    auto [output, _, error] = process_test_string(input, Language::BSL);
+    EXPECT_EQ(error, "");
+    EXPECT_EQ(output.find("while (false)"), string::npos);
+    EXPECT_EQ(output.find("break"), string::npos);
+  }
+
+  /* Conditional return: the `do {} while(false)` wrapper loop is emitted as `break` target. */
+  {
+    string input = R"(
+[[force_inline]] int abs_val(int val) {
+  if (val < 0) {
+    return -val;
+  }
+  return val;
+}
+void foo() {
+  int result = abs_val(1);
+}
+)";
+    auto [output, _, error] = process_test_string(input, Language::BSL);
+    EXPECT_EQ(error, "");
+    EXPECT_NE(output.find("while (false)"), string::npos);
+    EXPECT_NE(output.find("break"), string::npos);
+  }
+
+  /* Statements after a return are unreachable and skipped. Note that no `break` is emitted after
+   * an unconditional return, so the dead code must not be emitted either. */
+  {
+    string input = R"(
+[[force_inline]] int get_val(int a) {
+  return a;
+  int dead = a + 1;
+  return dead;
+}
+void foo() {
+  int result = get_val(1);
+}
+)";
+    auto [output, _, error] = process_test_string(input, Language::BSL);
+    EXPECT_EQ(error, "");
+    EXPECT_EQ(output.find("dead"), string::npos);
+    EXPECT_EQ(output.find("while (false)"), string::npos);
   }
 }
 

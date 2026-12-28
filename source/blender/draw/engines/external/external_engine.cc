@@ -21,6 +21,9 @@
 #include "DNA_screen_types.h"
 #include "DNA_view3d_types.h"
 
+#include "BKE_image.hh"
+#include "BKE_image_render.hh"
+#include "BKE_render_slots.hh"
 #include "BKE_view3d_runtime.hh"
 
 #include "ED_image.hh"
@@ -475,6 +478,7 @@ RenderEngineType DRW_engine_viewport_external_type = {
     /*view_draw*/ nullptr,
     /*view_pause*/ nullptr,
     /*view_resume*/ nullptr,
+    /*view_use_backface_culling*/ nullptr,
     /*update_script_node*/ nullptr,
     /*update_render_passes*/ nullptr,
     /*update_custom_camera*/ nullptr,
@@ -511,7 +515,12 @@ bool DRW_engine_external_acquire_for_image_editor(const DRWContext *draw_ctx)
     return false;
   }
 
-  if (image->render_slot != image->last_render_slot) {
+  /* Render image of a specific scene. */
+  if (Scene *owner_scene = BKE_image_owner_scene(image)) {
+    scene = owner_scene;
+  }
+
+  if (!BKE_render_slot_active_in_renderer(scene)) {
     return false;
   }
 

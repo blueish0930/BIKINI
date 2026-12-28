@@ -72,19 +72,19 @@ class TranslateOperation : public NodeOperation {
  public:
   TranslateOperation(Context &context, const bNode &node) : NodeOperation(context, node)
   {
-    InputDescriptor &image_descriptor = this->get_input_descriptor("Image");
+    InputDescriptor &image_descriptor = this->get_input_descriptor("Image"_ustr);
     image_descriptor.skip_type_conversion = true;
   }
 
   void execute() override
   {
-    const Result &input = this->get_input("Image");
+    const Result &input = this->get_input("Image"_ustr);
 
-    float x = this->get_input("X").get_single_value_default<float>();
-    float y = this->get_input("Y").get_single_value_default<float>();
+    float x = this->get_input("X"_ustr).get_single_value_default<float>();
+    float y = this->get_input("Y"_ustr).get_single_value_default<float>();
     const float2 translation = float2(x, y) * input.domain().pixel_size;
 
-    Result &output = this->get_result("Image");
+    Result &output = this->get_result("Image"_ustr);
     output.set_type(input.type());
 
     const float3x3 transformation = math::from_location<float3x3>(translation);
@@ -105,11 +105,11 @@ class TranslateOperation : public NodeOperation {
         Result &realized = realize_op->get_result();
         output.set_precision(realized.precision());
         output.share_data(realized);
-        realized.release();
+        realized.reset();
         delete realize_op;
         return;
       }
-      staged.release();
+      staged.reset();
     }
 
     output.share_data(input);
@@ -122,7 +122,7 @@ class TranslateOperation : public NodeOperation {
   Interpolation get_interpolation()
   {
     const CMPNodeInterpolation interpolation = CMPNodeInterpolation(
-        this->get_input("Interpolation").get_single_value_default<MenuValue>().value);
+        this->get_input("Interpolation"_ustr).get_single_value_default<MenuValue>().value);
     switch (interpolation) {
       case CMP_NODE_INTERPOLATION_NEAREST:
         return Interpolation::Nearest;
@@ -140,7 +140,7 @@ class TranslateOperation : public NodeOperation {
   Extension get_extension_mode_x()
   {
     const CMPExtensionMode extension_x = CMPExtensionMode(
-        this->get_input("Extension X").get_single_value_default<MenuValue>().value);
+        this->get_input("Extension X"_ustr).get_single_value_default<MenuValue>().value);
     switch (extension_x) {
       case CMP_NODE_EXTENSION_MODE_CLIP:
         return Extension::Clip;
@@ -156,7 +156,7 @@ class TranslateOperation : public NodeOperation {
   Extension get_extension_mode_y()
   {
     const CMPExtensionMode extension_y = CMPExtensionMode(
-        this->get_input("Extension Y").get_single_value_default<MenuValue>().value);
+        this->get_input("Extension Y"_ustr).get_single_value_default<MenuValue>().value);
     switch (extension_y) {
       case CMP_NODE_EXTENSION_MODE_CLIP:
         return Extension::Clip;

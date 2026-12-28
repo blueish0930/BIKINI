@@ -18,6 +18,7 @@
 #include "NOD_rna_define.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 #include "RNA_types.hh"
 
@@ -237,22 +238,23 @@ static void portal_name_search(const bContext * /*C*/,
 
 static void node_rna(StructRNA *srna, const bool with_search)
 {
-  PropertyRNA *prop = RNA_def_property(srna, "portal_name", PROP_STRING, PROP_NONE);
-  RNA_def_property_ui_text(prop, "Portal", "Name of the Store Named Portal in this node tree");
-  RNA_def_property_string_maxlength(prop, MAX_NAME);
-  RNA_def_property_string_funcs_runtime(
-      prop, portal_name_get, portal_name_length, portal_name_set, nullptr, nullptr);
+  rna::StringPropertyBuilder prop =
+      rna::StructBuilder(srna)
+          .add_string("portal_name")
+          .label("Portal")
+          .description("Name of the Store Named Portal in this node tree")
+          .maxlength(MAX_NAME)
+          .funcs(portal_name_get, portal_name_length, portal_name_set)
+          .textedit_update(true)
+          .animatable(false)
+          .update(NC_NODE | NA_EDITED, rna_Node_socket_update);
   if (with_search) {
     /* Do not use PROP_STRING_SEARCH_SUGGESTION: RNA string-search items have null
      * #CollItemSearch::data pointers, and #searchbox_apply refuses to apply suggestion
      * rows without a pointer (and also skips writing the name into the edit string).
      * Sort-only search still lists Store Named Portal names and applies the chosen text. */
-    RNA_def_property_string_search_func_runtime(prop, portal_name_search, PROP_STRING_SEARCH_SORT);
+    prop.search_func(portal_name_search, PROP_STRING_SEARCH_SORT);
   }
-  RNA_def_property_flag(prop, PROP_TEXTEDIT_UPDATE);
-  RNA_def_property_clear_flag(prop, PROP_ANIMATABLE);
-  RNA_def_property_update_runtime(prop, rna_Node_socket_update);
-  RNA_def_property_update_notifier(prop, NC_NODE | NA_EDITED);
 }
 
 static void register_store_named_portal()

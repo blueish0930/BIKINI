@@ -140,7 +140,7 @@ class PyroFromVolumeOperation : public NodeOperation {
   PyroFromVolumeOperation(Context &context, const bNode &node) : NodeOperation(context, node)
   {
     if (this->has_input("Geometry")) {
-      InputDescriptor &desc = this->get_input_descriptor("Geometry");
+      InputDescriptor &desc = this->get_input_descriptor("Geometry"_ustr);
       desc.skip_type_conversion = true;
       desc.expects_single_value = true;
       desc.realization_mode = InputRealizationMode::None;
@@ -156,32 +156,32 @@ class PyroFromVolumeOperation : public NodeOperation {
   {
     const float dens_scale =
         this->has_input("Density Scale") ?
-            std::max(this->get_input("Density Scale").get_single_value_default<float>(), 0.0f) :
+            std::max(this->get_input("Density Scale"_ustr).get_single_value_default<float>(), 0.0f) :
             1.0f;
     const float temp_scale =
         this->has_input("Temperature Scale") ?
-            std::max(this->get_input("Temperature Scale").get_single_value_default<float>(),
+            std::max(this->get_input("Temperature Scale"_ustr).get_single_value_default<float>(),
                      0.0f) :
             1.0f;
     const float flame_scale =
         this->has_input("Flame Scale") ?
-            std::max(this->get_input("Flame Scale").get_single_value_default<float>(), 0.0f) :
+            std::max(this->get_input("Flame Scale"_ustr).get_single_value_default<float>(), 0.0f) :
             1.0f;
     const bool convert_z_up =
         this->has_input("Convert Z-Up to Y-Up") ?
-            this->get_input("Convert Z-Up to Y-Up").get_single_value_default<bool>() :
+            this->get_input("Convert Z-Up to Y-Up"_ustr).get_single_value_default<bool>() :
             true;
     const bool apply_tf =
         this->has_input("Apply Transform") ?
-            this->get_input("Apply Transform").get_single_value_default<bool>() :
+            this->get_input("Apply Transform"_ustr).get_single_value_default<bool>() :
             true;
     const int max_res =
         this->has_input("Max Resolution") ?
-            std::clamp(this->get_input("Max Resolution").get_single_value_default<int>(), 16, 512) :
+            std::clamp(this->get_input("Max Resolution"_ustr).get_single_value_default<int>(), 16, 512) :
             192;
     const float padding =
         this->has_input("Padding") ?
-            std::clamp(this->get_input("Padding").get_single_value_default<float>(), 0.0f, 0.35f) :
+            std::clamp(this->get_input("Padding"_ustr).get_single_value_default<float>(), 0.0f, 0.35f) :
             0.05f;
 
     const Volume *vdb_vol = nullptr;
@@ -189,7 +189,7 @@ class PyroFromVolumeOperation : public NodeOperation {
     bke::GeometrySet owned_geo;
 
     if (this->has_input("Geometry")) {
-      const Result &geo_in = this->get_input("Geometry");
+      const Result &geo_in = this->get_input("Geometry"_ustr);
       if (geo_in.type() == ResultType::Geometry && geo_in.is_allocated()) {
         if (const GeometryPtr gp = geo_in.get_single_value<GeometryPtr>()) {
           if (gp && gp->has_volume()) {
@@ -200,7 +200,7 @@ class PyroFromVolumeOperation : public NodeOperation {
     }
 
     if (vdb_vol == nullptr && this->has_input("Object")) {
-      const Object *ob = this->get_input("Object").get_single_value_default<Object *>();
+      const Object *ob = this->get_input("Object"_ustr).get_single_value_default<Object *>();
       if (ob != nullptr) {
         Depsgraph *depsgraph = get_depsgraph_for_context(this->context());
         const Object *eval_ob = depsgraph ? DEG_get_evaluated(depsgraph, ob) : ob;
@@ -437,21 +437,21 @@ class PyroFromVolumeOperation : public NodeOperation {
       out_vol = pyro3d::create_volume(int3(64, 64, 64), false, 0.0f, 0);
     }
 
-    if (this->has_result("Volume") && this->get_result("Volume").should_compute()) {
-      pyro3d::store_volume(this->context(), this->get_result("Volume"), out_vol);
+    if (this->has_result("Volume") && this->is_result_needed("Volume"_ustr)) {
+      pyro3d::store_volume(this->context(), this->get_result("Volume"_ustr), out_vol);
     }
-    if (this->has_result("Bounds Min") && this->get_result("Bounds Min").should_compute()) {
-      Result &r = this->get_result("Bounds Min");
+    if (this->has_result("Bounds Min") && this->is_result_needed("Bounds Min"_ustr)) {
+      Result &r = this->get_result("Bounds Min"_ustr);
       r.allocate_single_value();
       r.set_single_value(out_bmin);
     }
-    if (this->has_result("Bounds Max") && this->get_result("Bounds Max").should_compute()) {
-      Result &r = this->get_result("Bounds Max");
+    if (this->has_result("Bounds Max") && this->is_result_needed("Bounds Max"_ustr)) {
+      Result &r = this->get_result("Bounds Max"_ustr);
       r.allocate_single_value();
       r.set_single_value(out_bmax);
     }
-    if (this->has_result("Voxel Size") && this->get_result("Voxel Size").should_compute()) {
-      Result &r = this->get_result("Voxel Size");
+    if (this->has_result("Voxel Size") && this->is_result_needed("Voxel Size"_ustr)) {
+      Result &r = this->get_result("Voxel Size"_ustr);
       r.allocate_single_value();
       r.set_single_value(out_voxel);
     }

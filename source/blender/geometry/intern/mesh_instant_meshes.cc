@@ -19,6 +19,7 @@
 #include "DNA_mesh_types.h"
 
 #include "BKE_mesh.hh"
+#include "BKE_mesh_edges.hh"
 
 #include "MEM_guardedalloc.h"
 #include <cstdlib>

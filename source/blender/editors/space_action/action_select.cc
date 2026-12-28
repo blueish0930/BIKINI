@@ -25,6 +25,7 @@
 #include "DNA_scene_types.h"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 #include "RNA_enum_types.hh"
 
@@ -382,7 +383,7 @@ static bool is_any_data_selected(ed::animfilter::DataChannel &channel)
   switch (channel.data_type()) {
     case DataChannelType::DRIVER:
     case DataChannelType::FCURVE: {
-      FCurve *fcurve = channel.get_source<FCurve>();
+      FCurve *fcurve = channel.source().data_as<FCurve>();
       if (!fcurve->bezt) {
         return false;
       }
@@ -394,10 +395,14 @@ static bool is_any_data_selected(ed::animfilter::DataChannel &channel)
       break;
     }
     case DataChannelType::GREASE_PENCIL: {
-      GreasePencilLayer *gp_layer = channel.get_source<GreasePencilLayer>();
+      GreasePencilLayer *gp_layer = channel.source().data_as<GreasePencilLayer>();
       if (ed::greasepencil::has_any_frame_selected(gp_layer->wrap())) {
         return true;
       }
+      break;
+    }
+    case DataChannelType::SENTINEL: {
+      /* Sentinel channels have no data. */
       break;
     }
   }
@@ -778,7 +783,7 @@ static wmOperatorStatus actkeys_box_select_exec(bContext *C, wmOperator *op)
       else {
         const float first_channel = ANIM_UI_get_first_channel_top(v2d);
         const float channel_step = ANIM_UI_get_channel_step();
-        const bool visit_root = true;
+        const bool visit_root = ac.ads && (ac.ads->filterflag & ADS_FILTER_SUMMARY);
         Bounds<float> selection_bounds = {rectf.xmin, rectf.xmax};
         if (mode == ACTKEYS_BORDERSEL_CHANNELS) {
           selection_bounds = {-INFINITY, INFINITY};
@@ -828,15 +833,17 @@ void ACTION_OT_select_box(wmOperatorType *ot)
   ot->flag = OPTYPE_UNDO;
 
   /* rna */
-  ot->prop = RNA_def_boolean(ot->srna, "axis_range", false, "Axis Range", "");
+  rna::StructBuilder srna = ot->srna;
+  ot->prop = srna.add_bool("axis_range").label("Axis Range");
 
   /* properties */
   WM_operator_properties_gesture_box(ot);
   WM_operator_properties_select_operation_simple(ot);
 
-  PropertyRNA *prop = RNA_def_boolean(
-      ot->srna, "tweak", false, "Tweak", "Operator has been activated using a click-drag event");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  srna.add_bool("tweak")
+      .label("Tweak")
+      .description("Operator has been activated using a click-drag event")
+      .skip_save();
 }
 
 /** \} */
@@ -1190,7 +1197,6 @@ static const EnumPropertyItem prop_column_select_types[] = {
      0,
      "Between Min/Max Selected Markers",
      ""},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 /* ------------------- */
@@ -1420,8 +1426,8 @@ void ACTION_OT_select_column(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
   /* props */
-  ot->prop = RNA_def_enum(ot->srna, "mode", prop_column_select_types, 0, "Mode", "");
-  RNA_def_property_flag(ot->prop, PROP_HIDDEN);
+  rna::StructBuilder srna = ot->srna;
+  ot->prop = srna.add_enum("mode").label("Mode").items(prop_column_select_types).hidden();
 }
 
 /** \} */
@@ -1623,7 +1629,6 @@ static const EnumPropertyItem prop_actkeys_leftright_select_types[] = {
     {ACTKEYS_LRSEL_TEST, "CHECK", 0, "Check if Select Left or Right", ""},
     {ACTKEYS_LRSEL_LEFT, "LEFT", 0, "Before Current Frame", ""},
     {ACTKEYS_LRSEL_RIGHT, "RIGHT", 0, "After Current Frame", ""},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 /* --------------------------------- */
@@ -1796,8 +1801,6 @@ static wmOperatorStatus actkeys_select_leftright_invoke(bContext *C,
 
 void ACTION_OT_select_leftright(wmOperatorType *ot)
 {
-  PropertyRNA *prop;
-
   /* identifiers */
   ot->name = "Select Left/Right";
   ot->idname = "ACTION_OT_select_leftright";
@@ -1812,12 +1815,14 @@ void ACTION_OT_select_leftright(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
   /* properties */
-  ot->prop = RNA_def_enum(
-      ot->srna, "mode", prop_actkeys_leftright_select_types, ACTKEYS_LRSEL_TEST, "Mode", "");
-  RNA_def_property_flag(ot->prop, PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  ot->prop = srna.add_enum("mode")
+                 .label("Mode")
+                 .items(prop_actkeys_leftright_select_types)
+                 .default_value(ACTKEYS_LRSEL_TEST)
+                 .skip_save();
 
-  prop = RNA_def_boolean(ot->srna, "extend", false, "Extend Select", "");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  srna.add_bool("extend").label("Extend Select").skip_save();
 }
 
 /** \} */
@@ -2211,6 +2216,7 @@ static wmOperatorStatus handle_channel_keys_click(ed::animfilter::ChannelArena &
                                                   const ClickSelectRange range_mode,
                                                   const bool extend,
                                                   const bool deselect_all,
+                                                  const bool show_summary,
                                                   bool wait_to_deselect_others)
 {
   using namespace ed::animfilter;
@@ -2223,9 +2229,8 @@ static wmOperatorStatus handle_channel_keys_click(ed::animfilter::ChannelArena &
   if (extend) {
     wait_to_deselect_others = false;
   }
-
-  auto [channel_under_cursor,
-        closest_datapoint] = dopesheet_key_area_closest_to_pos(*channels.root(), v2d, mval);
+  auto [channel_under_cursor, closest_datapoint] = dopesheet_key_area_closest_to_pos(
+      *channels.root(), v2d, mval, show_summary);
 
   if (!channel_under_cursor || !closest_datapoint) {
     return handle_no_key_under_cursor(channels, deselect_all, wait_to_deselect_others);
@@ -2296,8 +2301,15 @@ static wmOperatorStatus actkeys_clickselect_exec(bContext *C, wmOperator *op)
     else if (channel) {
       range_mode = ClickSelectRange::ROW;
     }
-    ret_value = handle_channel_keys_click(
-        channels, ac.region->v2d, mval, range_mode, extend, deselect_all, wait_to_deselect_others);
+    const bool show_summary = ac.ads && (ac.ads->filterflag & ADS_FILTER_SUMMARY);
+    ret_value = handle_channel_keys_click(channels,
+                                          ac.region->v2d,
+                                          mval,
+                                          range_mode,
+                                          extend,
+                                          deselect_all,
+                                          show_summary,
+                                          wait_to_deselect_others);
   }
   else {
     /* Select keyframe(s) based upon mouse position. */
@@ -2315,8 +2327,6 @@ static wmOperatorStatus actkeys_clickselect_exec(bContext *C, wmOperator *op)
 
 void ACTION_OT_clickselect(wmOperatorType *ot)
 {
-  PropertyRNA *prop;
-
   /* identifiers */
   ot->name = "Select Keyframes";
   ot->idname = "ACTION_OT_clickselect";
@@ -2334,37 +2344,28 @@ void ACTION_OT_clickselect(wmOperatorType *ot)
   /* properties */
   WM_operator_properties_generic_select(ot);
   /* Key-map: Enable with `Shift`. */
-  prop = RNA_def_boolean(
-      ot->srna,
-      "extend",
-      false,
-      "Extend Select",
-      "Toggle keyframe selection instead of leaving newly selected keyframes only");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("extend")
+      .label("Extend Select")
+      .description("Toggle keyframe selection instead of leaving newly selected keyframes only")
+      .skip_save();
 
-  prop = RNA_def_boolean(ot->srna,
-                         "deselect_all",
-                         false,
-                         "Deselect On Nothing",
-                         "Deselect all when nothing under the cursor");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  srna.add_bool("deselect_all")
+      .label("Deselect On Nothing")
+      .description("Deselect all when nothing under the cursor")
+      .skip_save();
 
   /* Key-map: Enable with `Alt`. */
-  prop = RNA_def_boolean(
-      ot->srna,
-      "column",
-      false,
-      "Column Select",
-      "Select all keyframes that occur on the same frame as the one under the mouse");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  srna.add_bool("column")
+      .label("Column Select")
+      .description("Select all keyframes that occur on the same frame as the one under the mouse")
+      .skip_save();
 
   /* Key-map: Enable with `Ctrl-Alt`. */
-  prop = RNA_def_boolean(ot->srna,
-                         "channel",
-                         false,
-                         "Only Channel",
-                         "Select all the keyframes in the channel under the mouse");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  srna.add_bool("channel")
+      .label("Only Channel")
+      .description("Select all the keyframes in the channel under the mouse")
+      .skip_save();
 }
 
 /** \} */
@@ -2381,20 +2382,15 @@ static wmOperatorStatus select_by_type_exec(bContext *C, wmOperator *op)
     return OPERATOR_CANCELLED;
   }
 
-  ListBaseT<bAnimListElem> anim_data = {nullptr, nullptr};
-  const eAnimFilter_Flags filter = (ANIMFILTER_DATA_VISIBLE | ANIMFILTER_LIST_VISIBLE |
-                                    ANIMFILTER_NODUPLIS | ANIMFILTER_FOREDIT |
-                                    ANIMFILTER_FCURVESONLY);
-  ANIM_animdata_filter(&ac, &anim_data, filter, ac.data, ac.datatype);
   const eBezTriple_KeyframeType key_type = RNA_enum_get<eBezTriple_KeyframeType>(op->ptr, "type");
   const bool extend = RNA_boolean_get(op->ptr, "extend");
-  for (bAnimListElem &elem : anim_data) {
-    FCurve *fcurve = static_cast<FCurve *>(elem.data);
-    if (!fcurve->bezt) {
-      continue;
+
+  auto do_key_selection_on_fcurve = [&](FCurve &fcurve) {
+    if (fcurve.bezt == nullptr) {
+      return;
     }
-    for (int i = 0; i < fcurve->totvert; i++) {
-      BezTriple &key = fcurve->bezt[i];
+    for (int i = 0; i < fcurve.totvert; i++) {
+      BezTriple &key = fcurve.bezt[i];
       if (BEZKEYTYPE(&key) == key_type) {
         BEZT_SEL_ALL(&key);
       }
@@ -2402,11 +2398,45 @@ static wmOperatorStatus select_by_type_exec(bContext *C, wmOperator *op)
         BEZT_DESEL_ALL(&key);
       }
     }
+  };
+
+  if (USER_EXPERIMENTAL_TEST(&U, use_new_animfilter)) {
+    using namespace ed::animfilter;
+    ChannelArenaMaybeOwner arena = get_summary_tree_for_context(*C);
+    const ChannelVisitRule visit_rule = ChannelVisitRule::DATACHANNEL |
+                                        ChannelVisitRule::DATA_EDITABLE;
+    foreach_channel(arena, visit_rule, [&](AnimationChannel &channel) {
+      BLI_assert(channel.type() == AnimationChannelType::DATA);
+      DataChannel &data_channel = static_cast<DataChannel &>(channel);
+
+      if (data_channel.data_type() != DataChannelType::FCURVE) {
+        return;
+      }
+      FCurve *fcurve = data_channel.source().data_as<FCurve>();
+      if (fcurve == nullptr) {
+        BLI_assert_unreachable();
+        return;
+      }
+
+      do_key_selection_on_fcurve(*fcurve);
+    });
+  }
+  else {
+    ListBaseT<bAnimListElem> anim_data = {nullptr, nullptr};
+    const eAnimFilter_Flags filter = (ANIMFILTER_DATA_VISIBLE | ANIMFILTER_LIST_VISIBLE |
+                                      ANIMFILTER_NODUPLIS | ANIMFILTER_FOREDIT |
+                                      ANIMFILTER_FCURVESONLY);
+    ANIM_animdata_filter(&ac, &anim_data, filter, ac.data, ac.datatype);
+
+    for (bAnimListElem &elem : anim_data) {
+      FCurve *fcurve = static_cast<FCurve *>(elem.data);
+      do_key_selection_on_fcurve(*fcurve);
+    }
+
+    ANIM_animdata_freelist(&anim_data);
   }
 
   WM_event_add_notifier(C, NC_ANIMATION | ND_KEYFRAME | NA_SELECTED, nullptr);
-  ANIM_animdata_freelist(&anim_data);
-
   return OPERATOR_FINISHED;
 }
 
@@ -2426,20 +2456,19 @@ void ACTION_OT_select_by_type(wmOperatorType *ot)
 
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  PropertyRNA *prop = RNA_def_boolean(ot->srna,
-                                      "extend",
-                                      true,
-                                      "Extend Selection",
-                                      "Keeps the current selection and adds the given type to it. "
-                                      "If disabled, only keys of the type will be selected");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("extend")
+      .label("Extend Selection")
+      .description(
+          "Keeps the current selection and adds the given type to it. "
+          "If disabled, only keys of the type will be selected")
+      .default_value(true)
+      .skip_save();
 
-  RNA_def_enum(ot->srna,
-               "type",
-               rna_enum_beztriple_keyframe_type_items,
-               0,
-               "Type",
-               "The type of keyframe to select");
+  srna.add_enum("type")
+      .label("Type")
+      .description("The type of keyframe to select")
+      .items(rna_enum_beztriple_keyframe_type_items);
 }
 
 /** \} */

@@ -25,7 +25,6 @@ static const EnumPropertyItem space_items[] = {
      N_("Local"),
      N_("Modify bone transform relative to parent world transform")},
     {int(SetTransformSpace::Rest), "REST", 0, N_("Rest"), N_("Modify rest_transform directly")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem mode_items[] = {
@@ -35,7 +34,6 @@ static const EnumPropertyItem mode_items[] = {
      0,
      N_("Multiply"),
      N_("Multiply existing transform by input transform")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

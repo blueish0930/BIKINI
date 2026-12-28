@@ -904,6 +904,30 @@ class USDExportTest(AbstractUSDTest):
         self.assertEqual(len([sharp for sharp in usd_crease_sharpness if sharp < 10]), 9)
         self.assertEqual(len([sharp for sharp in usd_crease_sharpness if sharp == 10]), 1)
 
+    def test_export_mesh_subd_instanced(self):
+        """Test exporting Subdivision Surface on a mesh that is only exported through
+        a collection instance (not part of the view layer itself)."""
+        bpy.ops.wm.open_mainfile(filepath=str(self.testdir / "empty.blend"))
+        view_layer = bpy.context.view_layer
+        source = bpy.data.collections.new("InstancedSource")
+        bpy.context.scene.collection.children.link(source)
+        bpy.ops.object.collection_instance_add(collection=source.name)
+        view_layer.active_layer_collection = view_layer.layer_collection.children[source.name]
+        bpy.ops.mesh.primitive_cube_add()
+        bpy.context.object.modifiers.new("Subdivision", 'SUBSURF')
+        view_layer.active_layer_collection.exclude = True
+
+        export_path = self.tempdir / "usd_mesh_subd_instanced.usda"
+        self.export_and_validate(filepath=str(export_path), export_subdivision='BEST_MATCH')
+
+        # Should be exported as the original 6 faces cube with a subdivision scheme,
+        # not as a subdivided mesh.
+        stage = Usd.Stage.Open(str(export_path))
+        meshes = [UsdGeom.Mesh(prim) for prim in stage.Traverse() if prim.IsA(UsdGeom.Mesh)]
+        self.assertEqual(len(meshes), 1)
+        self.assertEqual(meshes[0].GetSubdivisionSchemeAttr().Get(), 'catmullClark')
+        self.assertEqual(len(meshes[0].GetFaceVertexCountsAttr().Get()), 6)
+
     def test_export_mesh_triangulate(self):
         """Test exporting with different triangulation options for meshes."""
 
@@ -1122,6 +1146,14 @@ class USDExportTest(AbstractUSDTest):
         self.assertEqual(loc_samples, [])
         self.assertEqual(rot_samples, [1.0, 2.0, 3.0])
         self.assertEqual(scale_samples, [])
+
+        # Validate skinning method
+        prim_side_a = stage.GetPrimAtPath("/root/Armature2/side_a/side_a")
+        prim_side_b = stage.GetPrimAtPath("/root/Armature2/side_b/side_b")
+        prim_skel_side_a = UsdSkel.BindingAPI(prim_side_a)
+        prim_skel_side_b = UsdSkel.BindingAPI(prim_side_b)
+        self.assertEqual(prim_skel_side_a.GetSkinningMethodAttr().Get(), "classicLinear")
+        self.assertEqual(prim_skel_side_b.GetSkinningMethodAttr().Get(), "dualQuaternion")
 
         # Validate the shape key animation
         prim = stage.GetPrimAtPath("/root/cube_anim_keys")

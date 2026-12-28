@@ -59,7 +59,6 @@ static const EnumPropertyItem force_mode_items[] = {
      N_("Custom Field"),
      N_("Evaluate a per-element Vector Field and Boolean Selection across matching simulation "
         "elements")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem apply_mode_items[] = {
@@ -83,7 +82,6 @@ static const EnumPropertyItem apply_mode_items[] = {
      0,
      N_("Velocity Blend"),
      N_("Blend element velocity toward Field * Strength using Blend Factor")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem target_domain_items[] = {
@@ -117,7 +115,6 @@ static const EnumPropertyItem target_domain_items[] = {
      0,
      N_("MPM"),
      N_("Apply force only to MPM continuum/granular simulations")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

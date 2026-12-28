@@ -89,7 +89,7 @@ class StreakBlurOperation : public NodeOperation {
 
   Domain compute_domain() override
   {
-    const Result &src = this->get_input("Image");
+    const Result &src = this->get_input("Image"_ustr);
     if (!src.is_single_value() && src.is_allocated()) {
       return src.domain();
     }
@@ -98,11 +98,11 @@ class StreakBlurOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &output = this->get_result("Image");
-    if (!output.should_compute()) {
+    Result &output = this->get_result("Image"_ustr);
+    if (!this->is_result_needed("Image"_ustr)) {
       return;
     }
-    const Result &src = this->get_input("Image");
+    const Result &src = this->get_input("Image"_ustr);
     if (src.is_single_value()) {
       output.share_data(src);
       return;
@@ -121,18 +121,18 @@ class StreakBlurOperation : public NodeOperation {
     GPU_shader_bind(shader);
 
     const Domain domain = this->compute_domain();
-    const float angle = this->get_input("Angle").get_single_value_default<float>();
-    const float length = math::max(this->get_input("Length").get_single_value_default<float>(),
+    const float angle = this->get_input("Angle"_ustr).get_single_value_default<float>();
+    const float length = math::max(this->get_input("Length"_ustr).get_single_value_default<float>(),
                                    0.0f);
     const float decay = math::clamp(
-        this->get_input("Decay").get_single_value_default<float>(), 0.01f, 1.0f);
+        this->get_input("Decay"_ustr).get_single_value_default<float>(), 0.01f, 1.0f);
     const int samples = math::clamp(
-        this->get_input("Samples").get_single_value_default<int>(), 1, 128);
+        this->get_input("Samples"_ustr).get_single_value_default<int>(), 1, 128);
     const float threshold = math::max(
-        this->get_input("Threshold").get_single_value_default<float>(), 0.0f);
+        this->get_input("Threshold"_ustr).get_single_value_default<float>(), 0.0f);
 
     const float2 dir(std::cos(angle), std::sin(angle));
-    Result &src = this->get_input("Image");
+    const Result &src = this->get_input("Image"_ustr);
 
     GPU_shader_uniform_2iv(shader, "output_size", domain.data_size);
     GPU_shader_uniform_2fv(shader, "streak_dir", dir);
@@ -144,7 +144,7 @@ class StreakBlurOperation : public NodeOperation {
 
     gpu::Texture *single_tx = src.bind_as_texture_or_single_value(shader, "source_tx");
 
-    Result &output = this->get_result("Image");
+    Result &output = this->get_result("Image"_ustr);
     output.allocate_texture(domain);
     output.bind_as_image(shader, "result_img");
 
@@ -159,21 +159,21 @@ class StreakBlurOperation : public NodeOperation {
   {
     const Domain domain = this->compute_domain();
     const int2 out_size = domain.data_size;
-    Result &src = this->get_input("Image");
+    const Result &src = this->get_input("Image"_ustr);
     const int2 src_size = src.is_single_value() ? int2(1) : src.domain().data_size;
 
-    const float angle = this->get_input("Angle").get_single_value_default<float>();
-    const float length = math::max(this->get_input("Length").get_single_value_default<float>(),
+    const float angle = this->get_input("Angle"_ustr).get_single_value_default<float>();
+    const float length = math::max(this->get_input("Length"_ustr).get_single_value_default<float>(),
                                    0.0f);
     const float decay = math::clamp(
-        this->get_input("Decay").get_single_value_default<float>(), 0.01f, 1.0f);
+        this->get_input("Decay"_ustr).get_single_value_default<float>(), 0.01f, 1.0f);
     const int count = math::clamp(
-        this->get_input("Samples").get_single_value_default<int>(), 1, 128);
+        this->get_input("Samples"_ustr).get_single_value_default<int>(), 1, 128);
     const float threshold = math::max(
-        this->get_input("Threshold").get_single_value_default<float>(), 0.0f);
+        this->get_input("Threshold"_ustr).get_single_value_default<float>(), 0.0f);
     const float2 step_uv = float2(std::cos(angle), std::sin(angle)) * (length / float(count));
 
-    Result &output = this->get_result("Image");
+    Result &output = this->get_result("Image"_ustr);
     output.allocate_texture(domain);
 
     parallel_for(out_size, [&](const int2 texel) {

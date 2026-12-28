@@ -96,7 +96,6 @@ static const EnumPropertyItem vellum_edge_type_items[] = {
      0,
      N_("Hair Bend"),
      N_("Hair strand angular bending constraint")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static Span<int> rest_length_types()
@@ -154,7 +153,6 @@ static const EnumPropertyItem vellum_restlength_mode_items[] = {
      0,
      N_("Scale"),
      N_("Multiply existing restlength (or current edge length) by a scale factor")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static MStringProperty make_mstring(const StringRef s)

@@ -64,15 +64,15 @@ class HeightToNormalOperation : public NodeOperation {
 
   bool execute_gpu()
   {
-    Result &input = this->get_input("Height");
-    Result &output = this->get_result("Normal");
+    const Result &input = this->get_input("Height"_ustr);
+    Result &output = this->get_result("Normal"_ustr);
 
     const Domain domain = this->compute_domain();
     const int2 size = domain.data_size;
     output.allocate_texture(domain);
 
-    const float scale = this->get_input("Scale").get_single_value_default<float>();
-    const bool invert = this->get_input("Invert").get_single_value_default<bool>();
+    const float scale = this->get_input("Scale"_ustr).get_single_value_default<float>();
+    const bool invert = this->get_input("Invert"_ustr).get_single_value_default<bool>();
     const float sign = invert ? -1.0f : 1.0f;
     const float2 scale_uv(0.5f * float(size.x) * scale * sign,
                           0.5f * float(size.y) * scale * sign);
@@ -110,7 +110,7 @@ void main()
           reinterpret_cast<const GPUShaderCreateInfo *>(&info));
     });
     if (!shader) {
-      output.release();
+      output.reset();
       return false;
     }
 
@@ -129,8 +129,8 @@ void main()
 
   void execute() override
   {
-    Result &input = this->get_input("Height");
-    Result &output = this->get_result("Normal");
+    const Result &input = this->get_input("Height"_ustr);
+    Result &output = this->get_result("Normal"_ustr);
 
     if (input.is_single_value()) {
       /* Flat height → flat normal pointing up. */
@@ -154,8 +154,8 @@ void main()
     Result output_cpu = this->context().create_result(ResultType::Color);
     output_cpu.allocate_texture(domain, false, ResultStorageType::CPUImage);
 
-    const float scale = this->get_input("Scale").get_single_value_default<float>();
-    const bool invert = this->get_input("Invert").get_single_value_default<bool>();
+    const float scale = this->get_input("Scale"_ustr).get_single_value_default<float>();
+    const bool invert = this->get_input("Invert"_ustr).get_single_value_default<bool>();
     const float sign = invert ? -1.0f : 1.0f;
     const int2 size = domain.data_size;
     /* Unit-square [0,1]² gradients: neighbor spacing is 1/size, so
@@ -187,15 +187,15 @@ void main()
     if (this->context().use_gpu()) {
       Result output_gpu = output_cpu.upload_to_gpu(true);
       output.share_data(output_gpu);
-      output_gpu.release();
+      output_gpu.reset();
     }
     else {
       output.share_data(output_cpu);
     }
 
-    output_cpu.release();
+    output_cpu.reset();
     if (this->context().use_gpu()) {
-      input_cpu_storage.release();
+      input_cpu_storage.reset();
     }
   }
 };

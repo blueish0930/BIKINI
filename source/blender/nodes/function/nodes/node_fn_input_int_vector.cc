@@ -84,12 +84,13 @@ static int node_gpu(GPUMaterial *mat,
                     GPUNodeStack *out)
 {
   if (input_is_live_linked(*node) && in && in[0].link) {
-    return GPU_stack_link(mat, node, "set_rgb", in, out);
+    return GPU_node_graph_stack_link(GPU_material_node_graph(*mat), node, "set_rgb", in, out);
   }
   NodeInputIntVector *node_storage = static_cast<NodeInputIntVector *>(node->storage);
   /* Passed as float3 for now since GPU material graphs do not support integer vectors. */
   const float3 vector = float3(int3(node_storage->vector));
-  return GPU_link(mat, "set_rgb", GPU_uniform(vector), &out->link);
+  return GPU_node_graph_link(
+      GPU_material_node_graph(*mat), "set_rgb", {GPU_uniform(vector)}, {&out->link});
 }
 
 static void node_build_multi_function(NodeMultiFunctionBuilder &builder)

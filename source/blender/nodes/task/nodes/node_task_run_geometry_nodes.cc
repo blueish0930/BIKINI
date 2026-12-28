@@ -18,7 +18,6 @@ namespace blender::nodes::node_task_run_geometry_nodes_cc {
 static const EnumPropertyItem mode_items[] = {
     {0, "APPLY", 0, "APPLY", "Evaluate and apply the Geometry Nodes modifier"},
     {1, "KEEP", 0, "KEEP", "Keep the Geometry Nodes modifier on the object"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

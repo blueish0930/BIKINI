@@ -23,7 +23,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .min(0.0f)
       .max(1.0f)
       .subtype(PROP_FACTOR);
-  b.add_input<decl::Vector>("Normal"_ustr).hide_value();
+  b.add_input<decl::Vector>("Normal"_ustr).default_input_type(NODE_DEFAULT_INPUT_NORMAL_FIELD);
   b.add_input<decl::Float>("Weight"_ustr).available(is_gpu_internal);
   b.add_output<decl::Shader>("BSDF"_ustr);
 }
@@ -35,21 +35,25 @@ static int node_shader_gpu_bsdf_diffuse(GPUMaterial *mat,
                                         GPUNodeStack *out)
 {
   if (!in[2].link) {
-    GPU_link(mat, "world_normals_get", GPU_shading_data(), &in[2].link);
+    GPU_node_graph_link(
+        GPU_material_node_graph(*mat), "world_normals_get", {GPU_shading_data()}, {&in[2].link});
   }
 
   GPU_material_flag_set(mat, GPU_MATFLAG_DIFFUSE);
 
-  const float zero = 0.0f;
   if (in[1].socket_not_zero()) {
     GPU_material_flag_set(mat, GPU_MATFLAG_DIFFUSE_ROUGHNESS);
   }
   else {
-    in[1].link = GPU_constant(&zero);
+    in[1].link = GPU_constant(0.0f);
   }
 
-  return GPU_stack_link(
-      mat, node, "node_bsdf_diffuse", in, out, GPU_kernel_globals(), GPU_shading_data());
+  return GPU_node_graph_stack_link(GPU_material_node_graph(*mat),
+                                   node,
+                                   "node_bsdf_diffuse",
+                                   in,
+                                   out,
+                                   {GPU_kernel_globals(), GPU_shading_data()});
 }
 
 NODE_SHADER_MATERIALX_BEGIN
@@ -90,6 +94,8 @@ void register_node_type_sh_bsdf_diffuse()
   ntype.default_width = bke::NodeWidth::_160;
   ntype.gpu_fn = file_ns::node_shader_gpu_bsdf_diffuse;
   ntype.materialx_fn = file_ns::node_shader_materialx;
+  ntype.deduplicate_equal = bke::node_equal_common;
+  ntype.deduplicate_hash = bke::node_hash_common;
 
   bke::node_register_type(ntype);
 }

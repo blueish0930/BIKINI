@@ -353,6 +353,18 @@ struct Layout : public Item, NonCopyable, NonMovable {
                          PointerRNA *open_prop_owner,
                          StringRefNull open_prop_name);
   /**
+   * This is a variant of #panel_prop that does not draw anything into the header row by default.
+   * The caller is resposible for that. This gives the caller more flexibility.
+   */
+  PanelLayout panel_prop_custom_header(const bContext *C,
+                                       PointerRNA *open_prop_owner,
+                                       StringRefNull open_prop_name);
+  /**
+   * Mainly intended to be used with `panel_prop_custom_header`. It draws the icon to open and
+   * close the panel layout it is contained in.
+   */
+  void panel_header_arrow(bool is_open);
+  /**
    * Variant of #panel_prop that automatically creates the header row with the
    * given label and only returns the body layout.
    *
@@ -551,8 +563,7 @@ struct Layout : public Item, NonCopyable, NonMovable {
                      IDProperty *properties,
                      wm::OpCallContext context,
                      eUI_Item_Flag flag,
-                     const EnumPropertyItem *item_array,
-                     int totitem,
+                     Span<EnumPropertyItem> item_array,
                      int active = -1);
 
   /**
@@ -615,12 +626,13 @@ struct Layout : public Item, NonCopyable, NonMovable {
             std::optional<StringRef> name,
             int icon);
 
-  void popover(const bContext *C, PanelType *pt, std::optional<StringRef> name_opt, int icon);
-  void popover(const bContext *C,
-               StringRef panel_type,
-               std::optional<StringRef> name_opt,
-               int icon,
-               PopupAttachDirection direction = PopupAttachDirection::Vertical);
+  Button *popover(const bContext *C, PanelType *pt, std::optional<StringRef> name_opt, int icon);
+  /** Returns the popover button, or null if the panel type was not found. */
+  Button *popover(const bContext *C,
+                  StringRef panel_type,
+                  std::optional<StringRef> name_opt,
+                  int icon,
+                  PopupAttachDirection direction = PopupAttachDirection::Vertical);
   void popover_group(
       bContext *C, int space_id, int region_id, const char *context, const char *category);
 

@@ -15,7 +15,7 @@
 #include "ED_select_utils.hh"
 
 #include "RNA_access.hh"
-#include "RNA_define.hh"
+#include "RNA_builder.hh"
 
 #include "WM_api.hh"
 #include "WM_types.hh"
@@ -80,9 +80,12 @@ void GEOMETRY_EDIT_OT_select_mode(wmOperatorType *ot)
       {1, "VERT", 0, "Vertex", ""},
       {2, "EDGE", 0, "Edge", ""},
       {3, "FACE", 0, "Face", ""},
-      {0, nullptr, 0, nullptr, nullptr},
   };
-  RNA_def_enum(ot->srna, "type", type_items, 1, "Type", "");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_enum("type")
+      .label("Type")
+      .items(type_items)
+      .default_value(1);
 }
 
 void operatortypes_geometry_edit()

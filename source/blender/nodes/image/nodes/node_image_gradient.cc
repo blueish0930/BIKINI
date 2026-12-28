@@ -38,9 +38,9 @@ class GradientOperation : public NodeOperation {
 
   void execute() override
   {
-    const Result &input = this->get_input("Image");
+    const Result &input = this->get_input("Image"_ustr);
     if (input.is_single_value()) {
-      Result &output = this->get_result("Gradient");
+      Result &output = this->get_result("Gradient"_ustr);
       output.allocate_single_value();
       output.set_single_value(float3(0.0f));
       return;
@@ -54,10 +54,10 @@ class GradientOperation : public NodeOperation {
 
   bool execute_gpu()
   {
-    Result &input = this->get_input("Image");
+    const Result &input = this->get_input("Image"_ustr);
     const Domain domain = this->compute_domain();
     const int2 size = domain.data_size;
-    Result &output = this->get_result("Gradient");
+    Result &output = this->get_result("Gradient"_ustr);
     output.allocate_texture(domain);
 
     const gpu::TextureFormat out_fmt = Result::gpu_texture_format(output.type(),
@@ -87,7 +87,7 @@ void main()
           reinterpret_cast<const GPUShaderCreateInfo *>(&info));
     });
     if (!shader) {
-      output.release();
+      output.reset();
       return false;
     }
 
@@ -105,9 +105,9 @@ void main()
 
   void execute_cpu()
   {
-    Result &input = get_input("Image");
+    const Result &input = get_input("Image"_ustr);
     const Domain domain = compute_domain();
-    Result &output = get_result("Gradient");
+    Result &output = get_result("Gradient"_ustr);
     output.allocate_texture(domain);
 
     const int2 size = domain.data_size;

@@ -44,14 +44,18 @@
 #include "BKE_icons.hh"
 #include "BKE_image.hh"
 #include "BKE_image_format.hh"
+#include "BKE_image_pack.hh"
 #include "BKE_image_paint_layers.hh"
+#include "BKE_image_render.hh"
 #include "BKE_image_save.hh"
+#include "BKE_image_tiles.hh"
 #include "BKE_layer.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_library.hh"
 #include "BKE_main.hh"
 #include "BKE_mask.hh"
 #include "BKE_packedFile.hh"
+#include "BKE_render_slots.hh"
 #include "BKE_report.hh"
 #include "BKE_scene.hh"
 
@@ -68,6 +72,7 @@
 #include "RE_pipeline.h"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 #include "RNA_enum_types.hh"
 #include "RNA_prototypes.hh"
@@ -202,7 +207,7 @@ static Image *image_from_context(const bContext *C)
 
   /* Image editor. */
   SpaceImage *sima = CTX_wm_space_image(C);
-  return (sima) ? sima->image : nullptr;
+  return (sima) ? ED_space_image(sima) : nullptr;
 }
 
 static ImageUser *image_user_from_context(const bContext *C)
@@ -230,7 +235,7 @@ static ImageUser image_user_from_context_and_active_tile(const bContext *C, Imag
     iuser = *iuser_context;
   }
   else {
-    BKE_imageuser_default(&iuser);
+    BKE_image_user_default(&iuser);
   }
 
   /* Use the file associated with the active tile. Otherwise use the first tile. */
@@ -278,9 +283,10 @@ static bool image_from_context_editable_has_data_poll_active_tile(bContext *C)
 
 static bool image_not_packed_poll(bContext *C)
 {
-  /* Do not run 'replace' on packed images, it does not give user expected results at all. */
+  /* Do not run 'replace' on packed images, it does not give user expected results at all.
+   * Scene render result and viewer images must keep their type. */
   Image *ima = image_from_context(C);
-  return (ima && ima->packedfiles.is_empty());
+  return (ima && ima->packedfiles.is_empty() && BKE_image_owner_scene(ima) == nullptr);
 }
 
 static void image_view_all(SpaceImage *sima, ARegion *region, wmOperator *op)
@@ -296,16 +302,17 @@ static void image_view_all(SpaceImage *sima, ARegion *region, wmOperator *op)
   h = height * aspy;
 
   float xof = 0.0f, yof = 0.0f;
-  if ((sima->image == nullptr) || (sima->image->source == IMA_SRC_TILED)) {
+  Image *image = ED_space_image(sima);
+  if ((image == nullptr) || (image->source == IMA_SRC_TILED)) {
     /* Extend the shown area to cover all UDIM tiles. */
     int x_tiles, y_tiles;
-    if (sima->image == nullptr) {
+    if (image == nullptr) {
       x_tiles = sima->tile_grid_shape[0];
       y_tiles = sima->tile_grid_shape[1];
     }
     else {
       x_tiles = y_tiles = 1;
-      for (ImageTile &tile : sima->image->tiles) {
+      for (ImageTile &tile : image->tiles) {
         int tile_x = (tile.tile_number - 1001) % 10;
         int tile_y = (tile.tile_number - 1001) / 10;
         x_tiles = max_ii(x_tiles, tile_x + 1);
@@ -537,16 +544,12 @@ void IMAGE_OT_view_pan(wmOperatorType *ot)
   ot->flag = OPTYPE_BLOCKING | OPTYPE_GRAB_CURSOR_XY | OPTYPE_LOCK_BYPASS;
 
   /* properties */
-  RNA_def_float_vector(ot->srna,
-                       "offset",
-                       2,
-                       nullptr,
-                       -FLT_MAX,
-                       FLT_MAX,
-                       "Offset",
-                       "Offset in floating-point units, 1.0 is the width and height of the image",
-                       -FLT_MAX,
-                       FLT_MAX);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_float_array("offset", 2, PROP_XYZ)
+      .label("Offset")
+      .description("Offset in floating-point units, 1.0 is the width and height of the image")
+      .range(-FLT_MAX, FLT_MAX)
+      .step(1);
 }
 
 /** \} */
@@ -820,8 +823,6 @@ static void image_view_zoom_cancel(bContext *C, wmOperator *op)
 
 void IMAGE_OT_view_zoom(wmOperatorType *ot)
 {
-  PropertyRNA *prop;
-
   /* identifiers */
   ot->name = "Zoom View";
   ot->idname = "IMAGE_OT_view_zoom";
@@ -838,16 +839,13 @@ void IMAGE_OT_view_zoom(wmOperatorType *ot)
   ot->flag = OPTYPE_BLOCKING | OPTYPE_GRAB_CURSOR_XY | OPTYPE_LOCK_BYPASS;
 
   /* properties */
-  prop = RNA_def_float(ot->srna,
-                       "factor",
-                       0.0f,
-                       -FLT_MAX,
-                       FLT_MAX,
-                       "Factor",
-                       "Zoom factor, values higher than 1.0 zoom in, lower values zoom out",
-                       -FLT_MAX,
-                       FLT_MAX);
-  RNA_def_property_flag(prop, PROP_HIDDEN);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_float("factor")
+      .label("Factor")
+      .description("Zoom factor, values higher than 1.0 zoom in, lower values zoom out")
+      .range(-FLT_MAX, FLT_MAX)
+      .step(1)
+      .hidden();
 
   WM_operator_properties_use_cursor_init(ot);
 }
@@ -938,8 +936,6 @@ static wmOperatorStatus image_view_all_exec(bContext *C, wmOperator *op)
 
 void IMAGE_OT_view_all(wmOperatorType *ot)
 {
-  PropertyRNA *prop;
-
   /* identifiers */
   ot->name = "Frame All";
   ot->idname = "IMAGE_OT_view_all";
@@ -953,8 +949,8 @@ void IMAGE_OT_view_all(wmOperatorType *ot)
   ot->flag = OPTYPE_LOCK_BYPASS;
 
   /* properties */
-  prop = RNA_def_boolean(ot->srna, "fit_view", false, "Fit View", "Fit frame to the viewport");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("fit_view").label("Fit View").description("Fit frame to the viewport").skip_save();
 }
 
 /** \} */
@@ -984,8 +980,6 @@ static wmOperatorStatus view_cursor_center_exec(bContext *C, wmOperator *op)
 
 void IMAGE_OT_view_cursor_center(wmOperatorType *ot)
 {
-  PropertyRNA *prop;
-
   /* identifiers */
   ot->name = "Cursor To Center View";
   ot->description = "Set 2D cursor to center view location";
@@ -996,8 +990,8 @@ void IMAGE_OT_view_cursor_center(wmOperatorType *ot)
   ot->poll = ED_space_image_region_cursor_poll;
 
   /* properties */
-  prop = RNA_def_boolean(ot->srna, "fit_view", false, "Fit View", "Fit frame to the viewport");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("fit_view").label("Fit View").description("Fit frame to the viewport").skip_save();
 }
 
 /** \} */
@@ -1067,8 +1061,8 @@ static wmOperatorStatus image_view_selected_exec(bContext *C, wmOperator * /*op*
     if (!ED_mask_selected_minmax(C, min, max, false, false)) {
       return OPERATOR_CANCELLED;
     }
-    BKE_mask_coord_to_image(sima->image, &sima->iuser, min, min);
-    BKE_mask_coord_to_image(sima->image, &sima->iuser, max, max);
+    BKE_mask_coord_to_image(ED_space_image(sima), &sima->iuser, min, min);
+    BKE_mask_coord_to_image(ED_space_image(sima), &sima->iuser, max, max);
   }
   rctf bounds{};
   bounds.xmin = min[0];
@@ -1141,8 +1135,6 @@ static wmOperatorStatus image_view_zoom_in_invoke(bContext *C,
 
 void IMAGE_OT_view_zoom_in(wmOperatorType *ot)
 {
-  PropertyRNA *prop;
-
   /* identifiers */
   ot->name = "Zoom In";
   ot->idname = "IMAGE_OT_view_zoom_in";
@@ -1157,17 +1149,14 @@ void IMAGE_OT_view_zoom_in(wmOperatorType *ot)
   ot->flag = OPTYPE_LOCK_BYPASS;
 
   /* properties */
-  prop = RNA_def_float_vector(ot->srna,
-                              "location",
-                              2,
-                              nullptr,
-                              -FLT_MAX,
-                              FLT_MAX,
-                              "Location",
-                              "Cursor location in screen coordinates",
-                              -10.0f,
-                              10.0f);
-  RNA_def_property_flag(prop, PROP_HIDDEN);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_float_array("location", 2, PROP_XYZ)
+      .label("Location")
+      .description("Cursor location in screen coordinates")
+      .range(-FLT_MAX, FLT_MAX)
+      .soft_range(-10.0f, 10.0f)
+      .step(1)
+      .hidden();
 }
 
 static wmOperatorStatus image_view_zoom_out_exec(bContext *C, wmOperator *op)
@@ -1202,8 +1191,6 @@ static wmOperatorStatus image_view_zoom_out_invoke(bContext *C,
 
 void IMAGE_OT_view_zoom_out(wmOperatorType *ot)
 {
-  PropertyRNA *prop;
-
   /* identifiers */
   ot->name = "Zoom Out";
   ot->idname = "IMAGE_OT_view_zoom_out";
@@ -1218,17 +1205,14 @@ void IMAGE_OT_view_zoom_out(wmOperatorType *ot)
   ot->flag = OPTYPE_LOCK_BYPASS;
 
   /* properties */
-  prop = RNA_def_float_vector(ot->srna,
-                              "location",
-                              2,
-                              nullptr,
-                              -FLT_MAX,
-                              FLT_MAX,
-                              "Location",
-                              "Cursor location in screen coordinates",
-                              -10.0f,
-                              10.0f);
-  RNA_def_property_flag(prop, PROP_HIDDEN);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_float_array("location", 2, PROP_XYZ)
+      .label("Location")
+      .description("Cursor location in screen coordinates")
+      .range(-FLT_MAX, FLT_MAX)
+      .soft_range(-10.0f, 10.0f)
+      .step(1)
+      .hidden();
 }
 
 /** \} */
@@ -1268,15 +1252,12 @@ void IMAGE_OT_view_zoom_ratio(wmOperatorType *ot)
   ot->flag = OPTYPE_LOCK_BYPASS;
 
   /* properties */
-  RNA_def_float(ot->srna,
-                "ratio",
-                0.0f,
-                -FLT_MAX,
-                FLT_MAX,
-                "Ratio",
-                "Zoom ratio, 1.0 is 1:1, higher is zoomed in, lower is zoomed out",
-                -FLT_MAX,
-                FLT_MAX);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_float("ratio")
+      .label("Ratio")
+      .description("Zoom ratio, 1.0 is 1:1, higher is zoomed in, lower is zoomed out")
+      .range(-FLT_MAX, FLT_MAX)
+      .step(1);
 }
 
 /** \} */
@@ -1375,6 +1356,7 @@ static void image_open_cancel(bContext * /*C*/, wmOperator *op)
 
 static Image *image_open_single(Main *bmain,
                                 Library *owner_library,
+                                const Scene *scene,
                                 wmOperator *op,
                                 const ImageFrameRange *range,
                                 const bool use_multiview)
@@ -1409,6 +1391,7 @@ static Image *image_open_single(Main *bmain,
     ima->flag |= IMA_USE_VIEWS;
     ima->views_format = imf->views_format;
     *ima->stereo3d_format = imf->stereo3d_format;
+    BKE_image_views_init_from_scene(ima, scene);
   }
   else {
     ima->flag &= ~IMA_USE_VIEWS;
@@ -1421,7 +1404,7 @@ static Image *image_open_single(Main *bmain,
       ImageTile *first_tile = ima->tiles.first();
       first_tile->tile_number = range->offset;
       for (LinkData &node : range->udim_tiles) {
-        BKE_image_add_tile(ima, POINTER_AS_INT(node.data), nullptr);
+        BKE_image_tile_add(ima, POINTER_AS_INT(node.data), nullptr);
       }
     }
     else if (range->length > 1) {
@@ -1458,7 +1441,7 @@ static wmOperatorStatus image_open_exec(bContext *C, wmOperator *op)
   ListBaseT<ImageFrameRange> ranges = ED_image_filesel_detect_sequences(
       blendfile_path, root_path, op, use_udim);
   for (ImageFrameRange &range : ranges) {
-    Image *ima_range = image_open_single(bmain, owner_library, op, &range, use_multiview);
+    Image *ima_range = image_open_single(bmain, owner_library, scene, op, &range, use_multiview);
 
     /* take the first image */
     if ((ima == nullptr) && ima_range) {
@@ -1535,14 +1518,17 @@ static wmOperatorStatus image_open_exec(bContext *C, wmOperator *op)
     else {
       iuser->offset = frame_ofs - 1;
     }
-    iuser->scene = scene;
-    BKE_image_init_imageuser(ima, iuser);
   }
 
   /* XXX BKE_packedfile_unpack_image frees image buffers */
   ED_preview_kill_jobs(CTX_wm_manager(C), bmain);
 
   BKE_image_signal(bmain, ima, iuser, IMA_SIGNAL_RELOAD);
+
+  if (iuser) {
+    BKE_image_user_init(ima, iuser);
+  }
+
   WM_event_add_notifier(C, NC_IMAGE | NA_EDITED, ima);
 
   op->customdata = nullptr;
@@ -1559,7 +1545,7 @@ static wmOperatorStatus image_open_invoke(bContext *C, wmOperator *op, const wmE
   Scene *scene = CTX_data_scene(C);
 
   if (sima) {
-    ima = sima->image;
+    ima = ED_space_image(sima);
   }
 
   if (ima == nullptr) {
@@ -1644,9 +1630,12 @@ static void image_open_draw(bContext * /*C*/, wmOperator *op)
 
 static void image_operator_prop_allow_tokens(wmOperatorType *ot)
 {
-  PropertyRNA *prop = RNA_def_boolean(
-      ot->srna, "allow_path_tokens", true, "", "Allow the path to contain substitution tokens");
-  RNA_def_property_flag(prop, PROP_HIDDEN);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("allow_path_tokens")
+      .label("")
+      .description("Allow the path to contain substitution tokens")
+      .default_value(true)
+      .hidden();
 }
 
 void IMAGE_OT_open(wmOperatorType *ot)
@@ -1676,17 +1665,16 @@ void IMAGE_OT_open(wmOperatorType *ot)
                                  FILE_DEFAULTDISPLAY,
                                  FILE_SORT_DEFAULT);
 
-  RNA_def_boolean(
-      ot->srna,
-      "use_sequence_detection",
-      true,
-      "Detect Sequences",
-      "Automatically detect animated sequences in selected images (based on file names)");
-  RNA_def_boolean(ot->srna,
-                  "use_udim_detecting",
-                  true,
-                  "Detect UDIMs",
-                  "Detect selected UDIM files and load all matching tiles");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("use_sequence_detection")
+      .label("Detect Sequences")
+      .description(
+          "Automatically detect animated sequences in selected images (based on file names)")
+      .default_value(true);
+  srna.add_bool("use_udim_detecting")
+      .label("Detect UDIMs")
+      .description("Detect selected UDIM files and load all matching tiles")
+      .default_value(true);
 }
 
 /** \} */
@@ -1717,7 +1705,7 @@ static wmOperatorStatus image_file_browse_exec(bContext *C, wmOperator *op)
 
   /* If loading into a tiled texture, ensure that the filename is tokenized. */
   if (ima->source == IMA_SRC_TILED) {
-    BKE_image_ensure_tile_token(filepath);
+    BKE_image_tile_token_ensure(filepath);
   }
 
   PropertyRNA *imaprop;
@@ -1869,36 +1857,40 @@ static wmOperatorStatus image_replace_exec(bContext *C, wmOperator *op)
 {
   Main *bmain = CTX_data_main(C);
   SpaceImage *sima = CTX_wm_space_image(C);
+  Image *ima = ED_space_image(sima);
   char filepath[FILE_MAX];
 
-  if (!sima->image) {
+  if (!ima) {
     return OPERATOR_CANCELLED;
   }
 
   RNA_string_get(op->ptr, "filepath", filepath);
 
   /* we can't do much if the filepath is longer than FILE_MAX :/ */
-  STRNCPY(sima->image->filepath, filepath);
+  STRNCPY(ima->filepath, filepath);
 
-  if (sima->image->source == IMA_SRC_GENERATED) {
-    sima->image->source = IMA_SRC_FILE;
-    BKE_image_signal(bmain, sima->image, &sima->iuser, IMA_SIGNAL_SRC_CHANGE);
+  if (ima->source == IMA_SRC_GENERATED) {
+    ima->source = IMA_SRC_FILE;
+    BKE_image_signal(bmain, ima, &sima->iuser, IMA_SIGNAL_SRC_CHANGE);
   }
 
   if (BLI_path_extension_check_array(filepath, imb_ext_movie)) {
-    sima->image->source = IMA_SRC_MOVIE;
+    ima->source = IMA_SRC_MOVIE;
   }
   else {
-    sima->image->source = IMA_SRC_FILE;
+    ima->source = IMA_SRC_FILE;
   }
+
+  /* The new file may use different view suffixes, find its views with those of the scene. */
+  BKE_image_views_init_from_scene(ima, CTX_data_scene(C));
 
   /* XXX BKE_packedfile_unpack_image frees image buffers */
   ED_preview_kill_jobs(CTX_wm_manager(C), CTX_data_main(C));
 
-  BKE_icon_changed(BKE_icon_id_ensure(&sima->image->id));
-  BKE_image_signal(bmain, sima->image, &sima->iuser, IMA_SIGNAL_RELOAD);
-  DEG_id_tag_update(&sima->image->id, 0);
-  WM_event_add_notifier(C, NC_IMAGE | NA_EDITED, sima->image);
+  BKE_icon_changed(BKE_icon_id_ensure(&ima->id));
+  BKE_image_signal(bmain, ima, &sima->iuser, IMA_SIGNAL_RELOAD);
+  DEG_id_tag_update(&ima->id, 0);
+  WM_event_add_notifier(C, NC_IMAGE | NA_EDITED, ima);
 
   return OPERATOR_FINISHED;
 }
@@ -1908,8 +1900,9 @@ static wmOperatorStatus image_replace_invoke(bContext *C,
                                              const wmEvent * /*event*/)
 {
   SpaceImage *sima = CTX_wm_space_image(C);
+  Image *ima = ED_space_image(sima);
 
-  if (!sima->image) {
+  if (!ima) {
     return OPERATOR_CANCELLED;
   }
 
@@ -1918,10 +1911,10 @@ static wmOperatorStatus image_replace_invoke(bContext *C,
   }
 
   if (!RNA_struct_property_is_set(op->ptr, "relative_path")) {
-    RNA_boolean_set(op->ptr, "relative_path", BLI_path_is_rel(sima->image->filepath));
+    RNA_boolean_set(op->ptr, "relative_path", BLI_path_is_rel(ima->filepath));
   }
 
-  image_filesel(C, op, sima->image->filepath);
+  image_filesel(C, op, ima->filepath);
 
   return OPERATOR_RUNNING_MODAL;
 }
@@ -2018,8 +2011,11 @@ static ImageSaveData *image_save_as_init(bContext *C, wmOperator *op)
     RNA_string_set(op->ptr, "filepath", isd->opts.filepath);
   }
 
-  /* Enable save_copy by default for render results. */
-  if (image->source == IMA_SRC_VIEWER && !RNA_struct_property_is_set(op->ptr, "copy")) {
+  /* Enable save_copy by default for render results. Scene render result and viewer images
+   * are always saved as a copy. */
+  if ((image->source == IMA_SRC_VIEWER && !RNA_struct_property_is_set(op->ptr, "copy")) ||
+      BKE_image_owner_scene(image) != nullptr)
+  {
     RNA_boolean_set(op->ptr, "copy", true);
   }
 
@@ -2071,7 +2067,7 @@ static wmOperatorStatus image_save_as_exec(bContext *C, wmOperator *op)
   save_image_op(bmain, isd->image, isd->iuser, op, &isd->opts);
 
   if (isd->opts.save_copy == false) {
-    BKE_image_free_packedfiles(isd->image);
+    BKE_image_packedfiles_free(isd->image);
   }
 
   image_save_as_free(op);
@@ -2117,9 +2113,11 @@ static bool image_save_as_draw_check_prop(PointerRNA *ptr, PropertyRNA *prop, vo
 {
   ImageSaveData *isd = static_cast<ImageSaveData *>(user_data);
   const char *prop_id = RNA_property_identifier(prop);
+  /* Scene render result and viewer images are always saved as a copy. */
+  const bool always_copy = BKE_image_owner_scene(isd->image) != nullptr;
 
   return !(STREQ(prop_id, "filepath") || STREQ(prop_id, "directory") ||
-           STREQ(prop_id, "filename") ||
+           STREQ(prop_id, "filename") || (STREQ(prop_id, "copy") && always_copy) ||
            /* when saving a copy, relative path has no effect */
            (STREQ(prop_id, "relative_path") && RNA_boolean_get(ptr, "copy")) ||
            (STREQ(prop_id, "save_as_render") && isd->image->source == IMA_SRC_VIEWER));
@@ -2207,22 +2205,18 @@ void IMAGE_OT_save_as(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
   /* properties */
-  PropertyRNA *prop;
-  prop = RNA_def_boolean(
-      ot->srna,
-      "save_as_render",
-      false,
-      "Save As Render",
-      "Save image with render color management.\n"
-      "For display image formats like PNG, apply view and display transform.\n"
-      "For intermediate image formats like OpenEXR, use the default render output color space");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
-  prop = RNA_def_boolean(ot->srna,
-                         "copy",
-                         false,
-                         "Copy",
-                         "Create a new image file without modifying the current image in Blender");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("save_as_render")
+      .label("Save As Render")
+      .description(
+          "Save image with render color management.\n"
+          "For display image formats like PNG, apply view and display transform.\n"
+          "For intermediate image formats like OpenEXR, use the default render output color space")
+      .skip_save();
+  srna.add_bool("copy")
+      .label("Copy")
+      .description("Create a new image file without modifying the current image in Blender")
+      .skip_save();
 
   image_operator_prop_allow_tokens(ot);
   WM_operator_properties_filesel(ot,
@@ -2293,7 +2287,9 @@ static wmOperatorStatus image_save_exec(bContext *C, wmOperator *op)
 
   if (BKE_image_has_packedfile(image)) {
     /* Save packed files to memory. */
-    BKE_image_memorypack(image);
+    if (!BKE_image_pack_buffers(image, op->reports)) {
+      return OPERATOR_CANCELLED;
+    }
     /* Report since this can be called from key shortcuts. */
     BKE_reportf(op->reports, RPT_INFO, "Packed to memory image \"%s\"", image->filepath);
     return OPERATOR_FINISHED;
@@ -2504,7 +2500,14 @@ int ED_image_save_all_modified_info(const Main *bmain, ReportList *reports)
 
     if (image_should_be_saved(ima, &is_format_writable)) {
       if (BKE_image_has_packedfile(ima) || image_should_pack_during_save_all(ima)) {
-        if (ID_IS_EDITABLE(ima)) {
+        if (ima->type == IMA_TYPE_MULTILAYER) {
+          /* Not supported by #BKE_image_pack_buffers. */
+          BKE_reportf(reports,
+                      RPT_WARNING,
+                      "Packed multi-layer image cannot be saved: \"%s\"",
+                      ima->id.name + 2);
+        }
+        else if (ID_IS_EDITABLE(ima)) {
           num_saveable_images++;
         }
         else {
@@ -2560,7 +2563,7 @@ bool ED_image_save_all_modified(const bContext *C, ReportList *reports)
 
     if (image_should_be_saved(ima, &is_format_writable)) {
       if (BKE_image_has_packedfile(ima) || image_should_pack_during_save_all(ima)) {
-        BKE_image_memorypack(ima);
+        ok = BKE_image_pack_buffers(ima, reports) && ok;
       }
       else if (is_format_writable) {
         if (image_has_valid_path(ima)) {
@@ -2587,7 +2590,7 @@ void ED_image_internal_autosave_flush(const Main *bmain)
       if (BKE_image_has_packedfile(ima) || image_should_pack_during_save_all(ima) ||
           (is_format_writable && image_has_valid_path(ima)))
       {
-        BKE_image_autosave_memorypack(ima);
+        BKE_image_autosave_pack(ima);
       }
     }
   }
@@ -2636,7 +2639,7 @@ static wmOperatorStatus image_reload_exec(bContext *C, wmOperator * /*op*/)
     return OPERATOR_CANCELLED;
   }
 
-  BKE_image_clear_autosave(ima);
+  BKE_image_autosave_clear(ima);
 
   /* XXX BKE_packedfile_unpack_image frees image buffers */
   ED_preview_kill_jobs(CTX_wm_manager(C), CTX_data_main(C));
@@ -2839,7 +2842,6 @@ static void image_new_cancel(bContext * /*C*/, wmOperator *op)
 
 void IMAGE_OT_new(wmOperatorType *ot)
 {
-  PropertyRNA *prop;
   static const float default_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
 
   /* identifiers */
@@ -2857,33 +2859,52 @@ void IMAGE_OT_new(wmOperatorType *ot)
   ot->flag = OPTYPE_UNDO;
 
   /* properties */
-  ot->prop = RNA_def_string(
-      ot->srna, "name", IMA_DEF_NAME, MAX_ID_NAME - 2, "Name", "Image data-block name");
-  prop = RNA_def_int(ot->srna, "width", 1024, 1, INT_MAX, "Width", "Image width", 1, 16384);
-  RNA_def_property_subtype(prop, PROP_PIXEL);
-  prop = RNA_def_int(ot->srna, "height", 1024, 1, INT_MAX, "Height", "Image height", 1, 16384);
-  RNA_def_property_subtype(prop, PROP_PIXEL);
-  prop = RNA_def_float_color(
-      ot->srna, "color", 4, nullptr, 0.0f, FLT_MAX, "Color", "Default fill color", 0.0f, 1.0f);
-  RNA_def_property_subtype(prop, PROP_COLOR_GAMMA);
-  RNA_def_property_float_array_default(prop, default_color);
-  RNA_def_boolean(ot->srna, "alpha", true, "Alpha", "Create an image with an alpha channel");
-  RNA_def_enum(ot->srna,
-               "generated_type",
-               rna_enum_image_generated_type_items,
-               IMA_GENTYPE_BLANK,
-               "Generated Type",
-               "Fill the image with a grid for UV map testing");
-  RNA_def_boolean(ot->srna,
-                  "float",
-                  false,
-                  "32-bit Float",
-                  "Create image with 32-bit floating-point bit depth");
-  prop = RNA_def_boolean(
-      ot->srna, "use_stereo_3d", false, "Stereo 3D", "Create an image with left and right views");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE | PROP_HIDDEN);
-  prop = RNA_def_boolean(ot->srna, "tiled", false, "Tiled", "Create a tiled image");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  ot->prop = srna.add_string("name")
+                 .label("Name")
+                 .description("Image data-block name")
+                 .maxlength(MAX_ID_NAME - 2)
+                 .default_value(IMA_DEF_NAME);
+  srna.add_int("width")
+      .label("Width")
+      .description("Image width")
+      .default_value(1024)
+      .range(1, INT_MAX)
+      .soft_range(1, 16384)
+      .subtype(PROP_PIXEL);
+  srna.add_int("height")
+      .label("Height")
+      .description("Image height")
+      .default_value(1024)
+      .range(1, INT_MAX)
+      .soft_range(1, 16384)
+      .subtype(PROP_PIXEL);
+  srna.add_float_array("color", 4, PROP_COLOR)
+      .label("Color")
+      .description("Default fill color")
+      .range(0.0f, FLT_MAX)
+      .soft_range(0.0f, 1.0f)
+      .step(1)
+      .subtype(PROP_COLOR_GAMMA)
+      .default_value(default_color);
+  srna.add_bool("alpha")
+      .label("Alpha")
+      .description("Create an image with an alpha channel")
+      .default_value(true);
+  srna.add_enum("generated_type")
+      .label("Generated Type")
+      .description("Fill the image with a grid for UV map testing")
+      .items(rna_enum_image_generated_type_items)
+      .default_value(IMA_GENTYPE_BLANK);
+  srna.add_bool("float")
+      .label("32-bit Float")
+      .description("Create image with 32-bit floating-point bit depth");
+  srna.add_bool("use_stereo_3d")
+      .label("Stereo 3D")
+      .description("Create an image with left and right views")
+      .hidden()
+      .skip_save();
+  srna.add_bool("tiled").label("Tiled").description("Create a tiled image").skip_save();
 }
 
 #undef IMA_DEF_NAME
@@ -2996,12 +3017,15 @@ void IMAGE_OT_flip(wmOperatorType *ot)
   ot->poll = image_from_context_editable_has_data_poll_active_tile;
 
   /* properties */
-  PropertyRNA *prop;
-  prop = RNA_def_boolean(
-      ot->srna, "use_flip_x", false, "Horizontal", "Flip the image horizontally");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
-  prop = RNA_def_boolean(ot->srna, "use_flip_y", false, "Vertical", "Flip the image vertically");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("use_flip_x")
+      .label("Horizontal")
+      .description("Flip the image horizontally")
+      .skip_save();
+  srna.add_bool("use_flip_y")
+      .label("Vertical")
+      .description("Flip the image vertically")
+      .skip_save();
 
   /* flags */
   ot->flag = OPTYPE_REGISTER;
@@ -3058,7 +3082,6 @@ void IMAGE_OT_rotate_orthogonal(wmOperatorType *ot)
       {90, "90", 0, "90 Degrees", "Rotate 90 degrees clockwise"},
       {180, "180", 0, "180 Degrees", "Rotate 180 degrees clockwise"},
       {270, "270", 0, "270 Degrees", "Rotate 270 degrees clockwise"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
   /* identifiers */
@@ -3071,14 +3094,13 @@ void IMAGE_OT_rotate_orthogonal(wmOperatorType *ot)
   ot->poll = image_from_context_editable_has_data_poll_active_tile;
 
   /* properties */
-  PropertyRNA *prop;
-  prop = RNA_def_enum(ot->srna,
-                      "degrees",
-                      orthogonal_rotation_items,
-                      90,
-                      "Degrees",
-                      "Amount of rotation in degrees (90, 180, 270)");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_enum("degrees")
+      .label("Degrees")
+      .description("Amount of rotation in degrees (90, 180, 270)")
+      .items(orthogonal_rotation_items)
+      .default_value(90)
+      .skip_save();
 
   /* flags */
   ot->flag = OPTYPE_REGISTER;
@@ -3110,7 +3132,7 @@ static wmOperatorStatus image_clipboard_copy_exec(bContext *C, wmOperator *op)
   bool changed = false;
   if (ibuf) {
     /* Clipboard uses byte buffer, so match saving an 8 bit PNG for color management. */
-    const bool save_as_render = ima->flag & IMA_VIEW_AS_RENDER;
+    const bool save_as_render = BKE_image_view_as_render(ima, iuser);
 
     ImageFormatData image_format;
     BKE_image_format_init_for_write(&image_format, scene, nullptr);
@@ -3323,8 +3345,6 @@ static wmOperatorStatus image_invert_exec(bContext *C, wmOperator *op)
 
 void IMAGE_OT_invert(wmOperatorType *ot)
 {
-  PropertyRNA *prop;
-
   /* identifiers */
   ot->name = "Invert Channels";
   ot->idname = "IMAGE_OT_invert";
@@ -3335,14 +3355,11 @@ void IMAGE_OT_invert(wmOperatorType *ot)
   ot->poll = image_from_context_editable_has_data_poll_active_tile;
 
   /* properties */
-  prop = RNA_def_boolean(ot->srna, "invert_r", false, "Red", "Invert red channel");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
-  prop = RNA_def_boolean(ot->srna, "invert_g", false, "Green", "Invert green channel");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
-  prop = RNA_def_boolean(ot->srna, "invert_b", false, "Blue", "Invert blue channel");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
-  prop = RNA_def_boolean(ot->srna, "invert_a", false, "Alpha", "Invert alpha channel");
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("invert_r").label("Red").description("Invert red channel").skip_save();
+  srna.add_bool("invert_g").label("Green").description("Invert green channel").skip_save();
+  srna.add_bool("invert_b").label("Blue").description("Invert blue channel").skip_save();
+  srna.add_bool("invert_a").label("Alpha").description("Invert alpha channel").skip_save();
 
   /* flags */
   ot->flag = OPTYPE_REGISTER;
@@ -3467,9 +3484,11 @@ void IMAGE_OT_resize(wmOperatorType *ot)
   ot->poll = image_from_context_editable_has_data_poll_active_tile;
 
   /* properties */
-  RNA_def_int_vector(ot->srna, "size", 2, nullptr, 1, INT_MAX, "Size", "", 1, SHRT_MAX);
-  RNA_def_boolean(
-      ot->srna, "all_udims", false, "All UDIM Tiles", "Scale all the image's UDIM tiles");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int_array("size", 2, PROP_XYZ).label("Size").range(1, INT_MAX).soft_range(1, SHRT_MAX);
+  srna.add_bool("all_udims")
+      .label("All UDIM Tiles")
+      .description("Scale all the image's UDIM tiles");
 
   /* flags */
   ot->flag = OPTYPE_REGISTER;
@@ -3539,10 +3558,12 @@ static wmOperatorStatus image_pack_exec(bContext *C, wmOperator *op)
   }
 
   if (BKE_image_is_dirty(ima)) {
-    BKE_image_memorypack(ima);
+    if (!BKE_image_pack_buffers(ima, op->reports)) {
+      return OPERATOR_CANCELLED;
+    }
   }
   else {
-    BKE_image_packfiles(op->reports, ima, ID_BLEND_PATH(bmain, &ima->id));
+    BKE_image_pack_files(op->reports, ima, ID_BLEND_PATH(bmain, &ima->id));
   }
 
   WM_event_add_notifier(C, NC_IMAGE | NA_EDITED, ima);
@@ -3671,11 +3692,17 @@ void IMAGE_OT_unpack(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
   /* properties */
-  RNA_def_enum(
-      ot->srna, "method", rna_enum_unpack_method_items, PF_USE_LOCAL, "Method", "How to unpack");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_enum("method")
+      .label("Method")
+      .description("How to unpack")
+      .items(rna_enum_unpack_method_items)
+      .default_value(PF_USE_LOCAL);
   /* XXX, weak!, will fail with library, name collisions */
-  RNA_def_string(
-      ot->srna, "id", nullptr, MAX_ID_NAME - 2, "Image Name", "Image data-block name to unpack");
+  srna.add_string("id")
+      .label("Image Name")
+      .description("Image data-block name to unpack")
+      .maxlength(MAX_ID_NAME - 2);
 }
 
 /** \} */
@@ -3713,13 +3740,14 @@ bool ED_space_image_color_sample(
   if (r_is_data) {
     *r_is_data = false;
   }
-  if (sima->image == nullptr) {
+  Image *image = ED_space_image(sima);
+  if (image == nullptr) {
     return false;
   }
 
   float uv[2];
   ui::view2d_region_to_view(&region->v2d, mval[0], mval[1], &uv[0], &uv[1]);
-  const int tile = BKE_image_get_tile_from_pos(sima->image, uv, uv, nullptr);
+  const int tile = BKE_image_tile_from_uv(image, uv, uv, nullptr);
 
   void *lock;
   ImBuf *ibuf = ED_space_image_acquire_buffer(sima, &lock, tile, true);
@@ -3735,7 +3763,7 @@ bool ED_space_image_color_sample(
     sub_v2_v2(uv, normalized_offset);
   }
 
-  const bool is_repeat_display = sima->image->source != IMA_SRC_TILED &&
+  const bool is_repeat_display = image->source != IMA_SRC_TILED &&
                                  ((sima->flag & SI_DRAW_TILE) != 0);
   if (is_repeat_display) {
     /* When displaying with "Repeat Image" and the mouse outside the main view, make sure we still
@@ -3790,10 +3818,14 @@ void IMAGE_OT_sample(wmOperatorType *ot)
   /* flags */
   ot->flag = OPTYPE_BLOCKING;
 
-  PropertyRNA *prop;
-  prop = RNA_def_int(ot->srna, "size", 1, 1, 128, "Sample Size", "", 1, 64);
-  RNA_def_property_subtype(prop, PROP_PIXEL);
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int("size")
+      .label("Sample Size")
+      .default_value(1)
+      .range(1, 128)
+      .soft_range(1, 64)
+      .subtype(PROP_PIXEL)
+      .skip_save();
 }
 
 /** \} */
@@ -3822,7 +3854,7 @@ static wmOperatorStatus image_sample_line_exec(bContext *C, wmOperator *op)
     return OPERATOR_CANCELLED;
   }
   /* If the image has tiles, shift the positions accordingly. */
-  int tile = BKE_image_get_tile_from_pos(ima, uv1, uv1, ofs);
+  int tile = BKE_image_tile_from_uv(ima, uv1, uv1, ofs);
   sub_v2_v2(uv2, ofs);
 
   void *lock;
@@ -3902,7 +3934,6 @@ void IMAGE_OT_curves_point_set(wmOperatorType *ot)
   static const EnumPropertyItem point_items[] = {
       {0, "BLACK_POINT", 0, "Black Point", ""},
       {1, "WHITE_POINT", 0, "White Point", ""},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
   /* identifiers */
@@ -3920,13 +3951,19 @@ void IMAGE_OT_curves_point_set(wmOperatorType *ot)
   ot->poll = space_image_main_area_not_uv_brush_poll;
 
   /* properties */
-  RNA_def_enum(
-      ot->srna, "point", point_items, 0, "Point", "Set black point or white point for curves");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_enum("point")
+      .label("Point")
+      .description("Set black point or white point for curves")
+      .items(point_items);
 
-  PropertyRNA *prop;
-  prop = RNA_def_int(ot->srna, "size", 1, 1, 128, "Sample Size", "", 1, 64);
-  RNA_def_property_subtype(prop, PROP_PIXEL);
-  RNA_def_property_flag(prop, PROP_SKIP_SAVE);
+  srna.add_int("size")
+      .label("Sample Size")
+      .default_value(1)
+      .range(1, 128)
+      .soft_range(1, 64)
+      .subtype(PROP_PIXEL)
+      .skip_save();
 }
 
 /** \} */
@@ -3935,30 +3972,33 @@ void IMAGE_OT_curves_point_set(wmOperatorType *ot)
 /** \name Cycle Render Slot Operator
  * \{ */
 
+/* Scene with the render slots of the render result in the context. */
+static Scene *render_slot_scene_from_context(bContext *C)
+{
+  const SpaceImage *sima = CTX_wm_space_image(C);
+  if (sima && (sima->flag & SI_RENDER_VIEWER) && sima->iuser_scene) {
+    return sima->iuser_scene;
+  }
+
+  Image *ima = image_from_context(C);
+  return (ima && ima->type == IMA_TYPE_R_RESULT) ? BKE_image_owner_scene(ima) : nullptr;
+}
+
 static bool image_cycle_render_slot_poll(bContext *C)
 {
-  Image *ima = image_from_context(C);
-
-  return (ima && ima->type == IMA_TYPE_R_RESULT);
+  return render_slot_scene_from_context(C) != nullptr;
 }
 
 static wmOperatorStatus image_cycle_render_slot_exec(bContext *C, wmOperator *op)
 {
-  Image *ima = image_from_context(C);
+  Scene *scene = render_slot_scene_from_context(C);
   const int direction = RNA_boolean_get(op->ptr, "reverse") ? -1 : 1;
 
-  if (!ED_image_slot_cycle(ima, direction)) {
+  if (!ED_image_slot_cycle(scene, direction)) {
     return OPERATOR_CANCELLED;
   }
 
   WM_event_add_notifier(C, NC_IMAGE | ND_DRAW, nullptr);
-
-  /* no undo push for browsing existing */
-  RenderSlot *slot = BKE_image_get_renderslot(ima, ima->render_slot);
-  if ((slot && slot->render) || ima->render_slot == ima->last_render_slot) {
-    return OPERATOR_CANCELLED;
-  }
-
   return OPERATOR_FINISHED;
 }
 
@@ -3967,7 +4007,7 @@ void IMAGE_OT_cycle_render_slot(wmOperatorType *ot)
   /* identifiers */
   ot->name = "Cycle Render Slot";
   ot->idname = "IMAGE_OT_cycle_render_slot";
-  ot->description = "Cycle through all non-void render slots";
+  ot->description = "Cycle through render slots with a render result";
 
   /* API callbacks. */
   ot->exec = image_cycle_render_slot_exec;
@@ -3976,7 +4016,8 @@ void IMAGE_OT_cycle_render_slot(wmOperatorType *ot)
   /* flags */
   ot->flag = OPTYPE_REGISTER;
 
-  RNA_def_boolean(ot->srna, "reverse", false, "Cycle in Reverse", "");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("reverse").label("Cycle in Reverse");
 }
 
 /** \} */
@@ -3987,10 +4028,9 @@ void IMAGE_OT_cycle_render_slot(wmOperatorType *ot)
 
 static wmOperatorStatus image_clear_render_slot_exec(bContext *C, wmOperator * /*op*/)
 {
-  Image *ima = image_from_context(C);
-  ImageUser *iuser = image_user_from_context(C);
+  Scene *scene = render_slot_scene_from_context(C);
 
-  if (!BKE_image_clear_renderslot(ima, iuser, ima->render_slot)) {
+  if (!BKE_render_slot_clear(scene, BKE_render_slot_active_index(scene))) {
     return OPERATOR_CANCELLED;
   }
 
@@ -4017,31 +4057,40 @@ void IMAGE_OT_clear_render_slot(wmOperatorType *ot)
 /** \} */
 
 /* -------------------------------------------------------------------- */
-/** \name Add Render Slot Operator
+/** \name Snapshot Render Slot Operator
  * \{ */
 
-static wmOperatorStatus image_add_render_slot_exec(bContext *C, wmOperator * /*op*/)
+static bool image_snapshot_render_slot_poll(bContext *C)
 {
-  Image *ima = image_from_context(C);
+  Scene *scene = render_slot_scene_from_context(C);
+  return scene && BKE_render_slot_can_snapshot(scene, BKE_render_slot_active_index(scene));
+}
 
-  RenderSlot *slot = BKE_image_add_renderslot(ima, nullptr);
-  ima->render_slot = BLI_findindex(&ima->renderslots, slot);
+static wmOperatorStatus image_snapshot_render_slot_exec(bContext *C, wmOperator * /*op*/)
+{
+  Scene *scene = render_slot_scene_from_context(C);
+
+  if (!BKE_render_slot_snapshot(scene, BKE_render_slot_active_index(scene))) {
+    return OPERATOR_CANCELLED;
+  }
 
   WM_event_add_notifier(C, NC_IMAGE | ND_DRAW, nullptr);
 
   return OPERATOR_FINISHED;
 }
 
-void IMAGE_OT_add_render_slot(wmOperatorType *ot)
+void IMAGE_OT_snapshot_render_slot(wmOperatorType *ot)
 {
   /* identifiers */
-  ot->name = "Add Render Slot";
-  ot->idname = "IMAGE_OT_add_render_slot";
-  ot->description = "Add a new render slot";
+  ot->name = "Save Snapshot";
+  ot->idname = "IMAGE_OT_snapshot_render_slot";
+  ot->description =
+      "Save the displayed render as snapshot for comparison with the last render. The snapshot is "
+      "removed when closing Blender or opening another blend file";
 
   /* API callbacks. */
-  ot->exec = image_add_render_slot_exec;
-  ot->poll = image_cycle_render_slot_poll;
+  ot->exec = image_snapshot_render_slot_exec;
+  ot->poll = image_snapshot_render_slot_poll;
 
   /* flags */
   ot->flag = OPTYPE_REGISTER;
@@ -4053,12 +4102,30 @@ void IMAGE_OT_add_render_slot(wmOperatorType *ot)
 /** \name Remove Render Slot Operator
  * \{ */
 
-static wmOperatorStatus image_remove_render_slot_exec(bContext *C, wmOperator * /*op*/)
+/* Render slot of the "index" property, or the displayed one if negative. */
+static int render_slot_index_from_op(Scene *scene, wmOperator *op)
 {
-  Image *ima = image_from_context(C);
-  ImageUser *iuser = image_user_from_context(C);
+  const int index = RNA_int_get(op->ptr, "index");
+  return (index >= 0) ? index : BKE_render_slot_active_index(scene);
+}
 
-  if (!BKE_image_remove_renderslot(ima, iuser, ima->render_slot)) {
+static void render_slot_index_prop_def(wmOperatorType *ot)
+{
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int("index")
+      .label("Index")
+      .description("Index of the render slot, or the displayed render slot if negative")
+      .default_value(-1)
+      .range(-1, INT_MAX)
+      .skip_save()
+      .hidden();
+}
+
+static wmOperatorStatus image_remove_render_slot_exec(bContext *C, wmOperator *op)
+{
+  Scene *scene = render_slot_scene_from_context(C);
+
+  if (!BKE_render_slot_remove(scene, render_slot_index_from_op(scene, op))) {
     return OPERATOR_CANCELLED;
   }
 
@@ -4072,7 +4139,7 @@ void IMAGE_OT_remove_render_slot(wmOperatorType *ot)
   /* identifiers */
   ot->name = "Remove Render Slot";
   ot->idname = "IMAGE_OT_remove_render_slot";
-  ot->description = "Remove the current render slot";
+  ot->description = "Remove a previous render or snapshot render slot";
 
   /* API callbacks. */
   ot->exec = image_remove_render_slot_exec;
@@ -4080,6 +4147,8 @@ void IMAGE_OT_remove_render_slot(wmOperatorType *ot)
 
   /* flags */
   ot->flag = OPTYPE_REGISTER;
+
+  render_slot_index_prop_def(ot);
 }
 
 /** \} */
@@ -4204,7 +4273,8 @@ void IMAGE_OT_change_frame(wmOperatorType *ot)
   ot->flag = OPTYPE_BLOCKING | OPTYPE_UNDO;
 
   /* rna */
-  RNA_def_int(ot->srna, "frame", 0, MINAFRAME, MAXFRAME, "Frame", "", MINAFRAME, MAXFRAME);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int("frame").label("Frame").range(MINAFRAME, MAXFRAME);
 }
 
 /* Reload cached render results... */
@@ -4216,8 +4286,8 @@ static wmOperatorStatus image_read_viewlayers_exec(bContext *C, wmOperator * /*o
   SpaceImage *sima = CTX_wm_space_image(C);
   Image *ima;
 
-  ima = BKE_image_ensure_viewer(bmain, IMA_TYPE_R_RESULT, "Render Result");
-  if (sima->image == nullptr) {
+  ima = BKE_image_scene_render_get(scene);
+  if (ED_space_image(sima) == nullptr) {
     ED_space_image_set(bmain, sima, ima, false);
   }
 
@@ -4378,7 +4448,7 @@ static bool do_fill_tile(PointerRNA *ptr, Image *ima, ImageTile *tile)
   tile->gen_flag = is_float ? IMA_GEN_FLOAT : eImage_GenFlag{};
   tile->gen_depth = RNA_boolean_get(ptr, "alpha") ? 32 : 24;
 
-  return BKE_image_fill_tile(ima, tile);
+  return BKE_image_tile_fill(ima, tile);
 }
 
 static void draw_fill_tile(PointerRNA *ptr, ui::Layout &layout)
@@ -4398,7 +4468,7 @@ static void draw_fill_tile(PointerRNA *ptr, ui::Layout &layout)
 static void tile_fill_init(PointerRNA *ptr, Image *ima, ImageTile *tile)
 {
   ImageUser iuser;
-  BKE_imageuser_default(&iuser);
+  BKE_image_user_default(&iuser);
   if (tile != nullptr) {
     iuser.tile = tile->tile_number;
   }
@@ -4422,29 +4492,43 @@ static void tile_fill_init(PointerRNA *ptr, Image *ima, ImageTile *tile)
   }
 }
 
-static void def_fill_tile(StructOrFunctionRNA *srna)
+static void def_fill_tile(rna::StructBuilder srna)
 {
-  PropertyRNA *prop;
   static const float default_color[4] = {0.0f, 0.0f, 0.0f, 1.0f};
-  prop = RNA_def_float_color(
-      srna, "color", 4, nullptr, 0.0f, FLT_MAX, "Color", "Default fill color", 0.0f, 1.0f);
-  RNA_def_property_subtype(prop, PROP_COLOR_GAMMA);
-  RNA_def_property_float_array_default(prop, default_color);
-  RNA_def_enum(srna,
-               "generated_type",
-               rna_enum_image_generated_type_items,
-               IMA_GENTYPE_BLANK,
-               "Generated Type",
-               "Fill the image with a grid for UV map testing");
-  prop = RNA_def_int(srna, "width", 1024, 1, INT_MAX, "Width", "Image width", 1, 16384);
-  RNA_def_property_subtype(prop, PROP_PIXEL);
-  prop = RNA_def_int(srna, "height", 1024, 1, INT_MAX, "Height", "Image height", 1, 16384);
-  RNA_def_property_subtype(prop, PROP_PIXEL);
+  srna.add_float_array("color", 4, PROP_COLOR)
+      .range(0.0f, FLT_MAX)
+      .label("Color")
+      .description("Default fill color")
+      .soft_range(0.0f, 1.0f)
+      .step(1)
+      .subtype(PROP_COLOR_GAMMA)
+      .default_value(default_color);
+  srna.add_enum("generated_type")
+      .items(rna_enum_image_generated_type_items)
+      .default_value(IMA_GENTYPE_BLANK)
+      .label("Generated Type")
+      .description("Fill the image with a grid for UV map testing");
+  srna.add_int("width")
+      .default_value(1024)
+      .range(1, INT_MAX)
+      .label("Width")
+      .description("Image width")
+      .soft_range(1, 16384)
+      .subtype(PROP_PIXEL);
+  srna.add_int("height")
+      .default_value(1024)
+      .range(1, INT_MAX)
+      .label("Height")
+      .description("Image height")
+      .soft_range(1, 16384)
+      .subtype(PROP_PIXEL);
 
   /* Only needed when filling the first tile. */
-  RNA_def_boolean(
-      srna, "float", false, "32-bit Float", "Create image with 32-bit floating-point bit depth");
-  RNA_def_boolean(srna, "alpha", true, "Alpha", "Create an image with an alpha channel");
+  srna.add_bool("float")
+      .label("32-bit Float")
+      .description("Create image with 32-bit floating-point bit depth");
+  srna.add_bool("alpha").default_value(true).label("Alpha").description(
+      "Create an image with an alpha channel");
 }
 
 static bool tile_add_poll(bContext *C)
@@ -4469,12 +4553,12 @@ static wmOperatorStatus tile_add_exec(bContext *C, wmOperator *op)
   bool fill_tile = RNA_boolean_get(op->ptr, "fill");
   std::string label = RNA_string_get(op->ptr, "label");
 
-  /* BKE_image_add_tile assumes a pre-sorted list of tiles. */
-  BKE_image_sort_tiles(ima);
+  /* BKE_image_tile_add assumes a pre-sorted list of tiles. */
+  BKE_image_tiles_sort(ima);
 
   ImageTile *last_tile_created = nullptr;
   for (int tile_number = start_tile; tile_number <= end_tile; tile_number++) {
-    ImageTile *tile = BKE_image_add_tile(ima, tile_number, label.c_str());
+    ImageTile *tile = BKE_image_tile_add(ima, tile_number, label.c_str());
 
     if (tile != nullptr) {
       if (fill_tile) {
@@ -4544,8 +4628,6 @@ static void tile_add_draw(bContext * /*C*/, wmOperator *op)
 
 void IMAGE_OT_tile_add(wmOperatorType *ot)
 {
-  PropertyRNA *prop;
-
   /* identifiers */
   ot->name = "Add Tile";
   ot->description = "Adds a tile to the image";
@@ -4560,19 +4642,25 @@ void IMAGE_OT_tile_add(wmOperatorType *ot)
   /* flags */
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  RNA_def_int(ot->srna,
-              "number",
-              1002,
-              1001,
-              IMA_UDIM_MAX,
-              "Number",
-              "UDIM number of the tile",
-              1001,
-              1099);
-  RNA_def_int(ot->srna, "count", 1, 1, INT_MAX, "Count", "How many tiles to add", 1, 1000);
-  RNA_def_string(ot->srna, "label", nullptr, 0, "Label", "Optional tile label");
-  prop = RNA_def_boolean(ot->srna, "fill", true, "Fill", "Fill new tile with a generated image");
-  RNA_def_property_translation_context(prop, BLT_I18NCONTEXT_ID_IMAGE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int("number")
+      .label("Number")
+      .description("UDIM number of the tile")
+      .default_value(1002)
+      .range(1001, IMA_UDIM_MAX)
+      .soft_range(1001, 1099);
+  srna.add_int("count")
+      .label("Count")
+      .description("How many tiles to add")
+      .default_value(1)
+      .range(1, INT_MAX)
+      .soft_range(1, 1000);
+  srna.add_string("label").label("Label").description("Optional tile label");
+  srna.add_bool("fill")
+      .label("Fill")
+      .description("Fill new tile with a generated image")
+      .default_value(true)
+      .translation_context(BLT_I18NCONTEXT_ID_IMAGE);
   def_fill_tile(ot->srna);
 }
 
@@ -4594,7 +4682,7 @@ static wmOperatorStatus tile_remove_exec(bContext *C, wmOperator * /*op*/)
   Image *ima = CTX_data_edit_image(C);
 
   ImageTile *tile = static_cast<ImageTile *>(BLI_findlink(&ima->tiles, ima->active_tile_index));
-  if (!BKE_image_remove_tile(ima, tile)) {
+  if (!BKE_image_tile_remove(ima, tile)) {
     return OPERATOR_CANCELLED;
   }
 

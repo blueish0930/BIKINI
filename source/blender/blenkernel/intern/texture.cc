@@ -62,7 +62,7 @@ static void texture_init_data(ID *id)
   Tex *texture = id_cast<Tex *>(id);
   INIT_DEFAULT_STRUCT_AFTER(texture, id);
 
-  BKE_imageuser_default(&texture->iuser);
+  BKE_image_user_default(&texture->iuser);
 }
 
 static void texture_copy_data(Main *bmain,
@@ -174,8 +174,6 @@ static void texture_blend_read_data(BlendDataReader *reader, ID *id)
 
   BLO_read_struct(reader, PreviewImage, &tex->preview);
   BKE_previewimg_blend_read(reader, tex->preview);
-
-  tex->iuser.scene = nullptr;
 
   tex->runtime.last_update = 0;
 }

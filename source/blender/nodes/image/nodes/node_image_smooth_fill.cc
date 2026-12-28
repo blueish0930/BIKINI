@@ -59,11 +59,11 @@ class SmoothFillOperation : public NodeOperation {
 
   Domain compute_domain() override
   {
-    const Result &img = this->get_input("Image");
+    const Result &img = this->get_input("Image"_ustr);
     if (!img.is_single_value()) {
       return img.domain();
     }
-    const Result &mask = this->get_input("Mask");
+    const Result &mask = this->get_input("Mask"_ustr);
     if (!mask.is_single_value()) {
       return mask.domain();
     }
@@ -114,13 +114,13 @@ class SmoothFillOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &output = this->get_result("Result");
-    if (!output.should_compute()) {
+    Result &output = this->get_result("Result"_ustr);
+    if (!this->is_result_needed("Result"_ustr)) {
       return;
     }
 
-    const Result &img = this->get_input("Image");
-    const Result &mask = this->get_input("Mask");
+    const Result &img = this->get_input("Image"_ustr);
+    const Result &mask = this->get_input("Mask"_ustr);
 
     if (img.is_single_value()) {
       output.share_data(img);
@@ -148,11 +148,11 @@ class SmoothFillOperation : public NodeOperation {
     const Domain domain = this->compute_domain();
     const int2 size = domain.data_size;
 
-    const Result &img_in = this->get_input("Image");
-    const Result &mask_in = this->get_input("Mask");
+    const Result &img_in = this->get_input("Image"_ustr);
+    const Result &mask_in = this->get_input("Mask"_ustr);
     const int iterations = math::clamp(
-        this->get_input("Iterations").get_single_value_default<int>(), 1, 1024);
-    const bool use_multigrid = this->get_input("Multigrid").get_single_value_default<bool>();
+        this->get_input("Iterations"_ustr).get_single_value_default<int>(), 1, 1024);
+    const bool use_multigrid = this->get_input("Multigrid"_ustr).get_single_value_default<bool>();
 
     Result dummy_mask = this->context().create_result(ResultType::Float);
     const Result *mask_tex = &mask_in;
@@ -207,10 +207,10 @@ class SmoothFillOperation : public NodeOperation {
 
         void release()
         {
-          col_a.release();
-          col_b.release();
-          valid_a.release();
-          valid_b.release();
+          col_a.reset();
+          col_b.reset();
+          valid_a.reset();
+          valid_b.reset();
         }
       };
 
@@ -288,15 +288,15 @@ class SmoothFillOperation : public NodeOperation {
           shader, size, size, 3, 2, omega, *u_b, valid_0, *u_b, *u_a, dummy_float_out);
     }
 
-    Result &output = this->get_result("Result");
+    Result &output = this->get_result("Result"_ustr);
     output.share_data(*u_a);
 
-    u_buf0.release();
-    u_buf1.release();
-    valid_0.release();
-    dummy_float_out.release();
+    u_buf0.reset();
+    u_buf1.reset();
+    valid_0.reset();
+    dummy_float_out.reset();
     if (mask_in.is_single_value()) {
-      dummy_mask.release();
+      dummy_mask.reset();
     }
   }
 
@@ -306,10 +306,10 @@ class SmoothFillOperation : public NodeOperation {
     const int2 size = domain.data_size;
     const int count = size.x * size.y;
 
-    const Result &img = this->get_input("Image");
-    const Result &mask = this->get_input("Mask");
+    const Result &img = this->get_input("Image"_ustr);
+    const Result &mask = this->get_input("Mask"_ustr);
     const int iterations = math::clamp(
-        this->get_input("Iterations").get_single_value_default<int>(), 1, 1024);
+        this->get_input("Iterations"_ustr).get_single_value_default<int>(), 1, 1024);
 
     std::vector<float4> u(count);
     std::vector<uint8_t> hole(count, 0);
@@ -361,7 +361,7 @@ class SmoothFillOperation : public NodeOperation {
       }
     }
 
-    Result &output = this->get_result("Result");
+    Result &output = this->get_result("Result"_ustr);
     output.allocate_texture(domain);
     parallel_for(size, [&](const int2 texel) {
       output.store_pixel(texel, Color(u[texel.y * size.x + texel.x]));

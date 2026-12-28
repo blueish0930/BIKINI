@@ -782,7 +782,14 @@ class XpbdSolverStep {
     /* Ensure the order is deterministic. */
     std::ranges::sort(paths);
     for (const StringRef path : paths) {
-      GeometrySet &geometry = *world_.lookup_path_for_write_ptr<GeometrySet>(path);
+      GeometrySet *geometry_ptr = world_.lookup_path_for_write_ptr<GeometrySet>(path);
+      if (!geometry_ptr) {
+        this->report(
+            NodeWarningType::Warning,
+            fmt::format(fmt::runtime(RPT_("Expected a single geometry at \"{}\"")), path));
+        continue;
+      }
+      GeometrySet &geometry = *geometry_ptr;
       Set<std::string> tags;
       if (geometry.has_bundle()) {
         const Bundle &bundle_in_geo = *geometry.bundle();
@@ -3832,7 +3839,7 @@ static xpbd_world::XpbdDomainStepResult step_xpbd_domain_impl(
   if (!opts.solver_path.empty()) {
     BundlePtr solver_data_ptr = Bundle::create();
     Bundle &solver_data = solver_data_ptr.ensure_mutable_inplace();
-    solver_data.add(Bundle::type_item_name, std::string(XPBDSolverDataBundle::name));
+    solver_data.add(Bundle::type_item_name(), std::string(XPBDSolverDataBundle::name));
     solver_data.add_path("residual_error", step.result().total_residual_error);
     world.add_path_override(opts.solver_path, std::move(solver_data_ptr));
   }

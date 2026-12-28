@@ -118,8 +118,8 @@ class CameraViewOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &out = this->get_result("Image");
-    if (!out.should_compute()) {
+    Result &out = this->get_result("Image"_ustr);
+    if (!this->is_result_needed("Image"_ustr)) {
       return;
     }
 
@@ -169,7 +169,7 @@ class CameraViewOperation : public NodeOperation {
     /* Prefer node.id (filtered camera picker), then Object socket, then scene camera. */
     Object *camera_ob = reinterpret_cast<Object *>(this->node().id);
     if (!camera_ob) {
-      camera_ob = this->get_input("Camera").get_single_value_default<Object *>();
+      camera_ob = this->get_input("Camera"_ustr).get_single_value_default<Object *>();
     }
     if (!camera_ob) {
       camera_ob = scene.camera;
@@ -383,7 +383,7 @@ class CameraViewOperation : public NodeOperation {
                   src,
                   size_t(size.x) * size_t(size.y) * 4 * sizeof(float));
       out.share_data(cpu_tmp);
-      cpu_tmp.release();
+      cpu_tmp.reset();
       return;
     }
 
@@ -440,12 +440,12 @@ class CameraViewOperation : public NodeOperation {
     if (this->context().use_gpu()) {
       Result gpu_result = cpu_tmp.upload_to_gpu(true);
       out.share_data(gpu_result);
-      gpu_result.release();
-      cpu_tmp.release();
+      gpu_result.reset();
+      cpu_tmp.reset();
     }
     else {
       out.share_data(cpu_tmp);
-      cpu_tmp.release();
+      cpu_tmp.reset();
     }
   }
 };

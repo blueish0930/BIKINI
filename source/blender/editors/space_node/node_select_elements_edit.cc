@@ -83,7 +83,7 @@
 #include "NOD_geometry_nodes_lazy_function.hh"
 
 #include "RNA_access.hh"
-#include "RNA_define.hh"
+#include "RNA_builder.hh"
 #include "RNA_prototypes.hh"
 
 #include <climits>
@@ -586,24 +586,29 @@ void NODE_OT_select_elements_set_indices(wmOperatorType *ot)
       {int(bke::AttrDomain::Face), "FACE", 0, "Face", ""},
       {int(bke::AttrDomain::Curve), "CURVE", 0, "Spline", ""},
       {int(bke::AttrDomain::Instance), "INSTANCE", 0, "Instance", ""},
-      {0, nullptr, 0, nullptr, nullptr},
   };
-  RNA_def_enum(ot->srna, "domain", domain_items, int(bke::AttrDomain::Point), "Domain", "");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_enum("domain")
+      .label("Domain")
+      .items(domain_items)
+      .default_value(int(bke::AttrDomain::Point));
   static const EnumPropertyItem component_items[] = {
       {int(bke::GeometryComponent::Type::Mesh), "MESH", 0, "Mesh", ""},
       {int(bke::GeometryComponent::Type::Curve), "CURVE", 0, "Curve", ""},
       {int(bke::GeometryComponent::Type::PointCloud), "POINTCLOUD", 0, "Point Cloud", ""},
       {int(bke::GeometryComponent::Type::Instance), "INSTANCES", 0, "Instances", ""},
-      {0, nullptr, 0, nullptr, nullptr},
   };
-  RNA_def_enum(ot->srna,
-               "component_type",
-               component_items,
-               int(bke::GeometryComponent::Type::Mesh),
-               "Component",
-               "Component the points are on, the other domains belong to one component only");
+  srna.add_enum("component_type")
+      .label("Component")
+      .description("Component the points are on, the other domains belong to one component only")
+      .items(component_items)
+      .default_value(int(bke::GeometryComponent::Type::Mesh));
   /* Non-empty default + positive maxlen avoids rna.define ERROR on empty string. */
-  RNA_def_string(ot->srna, "indices", " ", 1024, "Indices", "Comma-separated element indices");
+  srna.add_string("indices")
+      .label("Indices")
+      .description("Comma-separated element indices")
+      .maxlength(1024)
+      .default_value(" ");
 }
 
 /** \} */
@@ -673,16 +678,13 @@ void NODE_OT_select_elements_reset(wmOperatorType *ot)
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
   /* Written by node body UI so the button always targets its own node. */
-  PropertyRNA *prop = RNA_def_int(ot->srna,
-                                  "node_id",
-                                  0,
-                                  INT_MIN,
-                                  INT_MAX,
-                                  "Node",
-                                  "Select Elements node identifier (0 = use selection)",
-                                  INT_MIN,
-                                  INT_MAX);
-  RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int("node_id")
+      .label("Node")
+      .description("Select Elements node identifier (0 = use selection)")
+      .range(INT_MIN, INT_MAX)
+      .hidden()
+      .skip_save();
 }
 
 /** \} */

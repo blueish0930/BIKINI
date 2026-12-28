@@ -615,7 +615,7 @@ void ntreeExecGPUNodes(bNodeTreeExec *exec,
     }
 
     do_it = false;
-    /* for groups, only execute outputs for edited group */
+    /* Only execute the current output. */
     if (node->typeinfo->nclass == NODE_CLASS_OUTPUT) {
       if ((output_node != nullptr) && (node == output_node)) {
         do_it = true;
@@ -642,7 +642,20 @@ void ntreeExecGPUNodes(bNodeTreeExec *exec,
 
 void node_shader_gpu_bump_tex_coord(GPUMaterial *mat, bNode * /*node*/, GPUNodeLink **link)
 {
-  GPU_link(mat, "differentiate_texco", *link, link);
+  GPU_node_graph_link(GPU_material_node_graph(*mat), "differentiate_texco", {*link}, {link});
+}
+
+NodeDefaultInputType node_shader_texture_default_input(const nodes::NodeDeclarationBuilder &b,
+                                                       const NodeDefaultInputType shader_type)
+{
+  const bNodeTree *tree = b.tree_or_null();
+  if (tree && tree->type == NTREE_COMPOSIT) {
+    return NODE_DEFAULT_INPUT_UNIFORM_IMAGE_COORDINATES;
+  }
+  if (tree && tree->type == NTREE_SHADER) {
+    return shader_type;
+  }
+  return NODE_DEFAULT_INPUT_POSITION_FIELD;
 }
 
 void node_shader_gpu_default_tex_coord(GPUMaterial *mat, bNode *node, GPUNodeLink **link)
@@ -656,7 +669,8 @@ void node_shader_gpu_default_tex_coord(GPUMaterial *mat, bNode *node, GPUNodeLin
     GPUNodeStack stack{};
     stack.type = GPU_VEC3;
     stack.value = GPU_node_stack_default_value(GPU_VEC3);
-    GPU_link(mat, "set_float3", GPU_constant(stack), link);
+    GPU_node_graph_link(
+        GPU_material_node_graph(*mat), "set_float3", {GPU_constant(stack)}, {link});
     return;
   }
   *link = GPU_attribute(mat, CD_ORCO, "");
@@ -673,15 +687,14 @@ void node_shader_gpu_object_tex_coord(GPUMaterial *mat, bNode *node, GPUNodeLink
    * Same as node_tex_coord Object when inv_obmat[3][3]==0.
    * Prefer this over Generated/ORCO (node_shader_gpu_default_tex_coord). */
   GPUNodeLink *world_p = nullptr;
-  if (!GPU_link(mat, "node_tex_coord_position", GPU_shading_data(), &world_p)) {
+  GPUNodeGraph &graph = GPU_material_node_graph(*mat);
+  if (!GPU_node_graph_link(graph, "node_tex_coord_position", {GPU_shading_data()}, {&world_p})) {
     return;
   }
-  if (!GPU_link(mat,
-                "point_transform_world_to_object",
-                world_p,
-                GPU_kernel_globals(),
-                GPU_shading_data(),
-                link))
+  if (!GPU_node_graph_link(graph,
+                           "point_transform_world_to_object",
+                           {world_p, GPU_kernel_globals(), GPU_shading_data()},
+                           {link}))
   {
     return;
   }
@@ -699,21 +712,25 @@ void node_shader_gpu_tex_mapping(GPUMaterial *mat,
   float domax = (texmap->flag & TEXMAP_CLIP_MAX) != 0;
 
   if (domin || domax || !(texmap->flag & TEXMAP_UNIT_MATRIX)) {
-    static float max[3] = {FLT_MAX, FLT_MAX, FLT_MAX};
-    static float min[3] = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
+    const float3 max(FLT_MAX);
+    const float3 min(-FLT_MAX);
     GPUNodeLink *tmin, *tmax, *tmat0, *tmat1, *tmat2, *tmat3;
 
-    tmin = GPU_uniform((domin) ? texmap->min : min);
-    tmax = GPU_uniform((domax) ? texmap->max : max);
-    tmat0 = GPU_uniform(static_cast<float *>(texmap->mat[0]));
-    tmat1 = GPU_uniform(static_cast<float *>(texmap->mat[1]));
-    tmat2 = GPU_uniform(static_cast<float *>(texmap->mat[2]));
-    tmat3 = GPU_uniform(static_cast<float *>(texmap->mat[3]));
+    tmin = GPU_uniform((domin) ? float3(texmap->min) : min);
+    tmax = GPU_uniform((domax) ? float3(texmap->max) : max);
+    tmat0 = GPU_uniform(float4(texmap->mat[0]));
+    tmat1 = GPU_uniform(float4(texmap->mat[1]));
+    tmat2 = GPU_uniform(float4(texmap->mat[2]));
+    tmat3 = GPU_uniform(float4(texmap->mat[3]));
 
-    GPU_link(mat, "mapping_mat4", in[0].link, tmat0, tmat1, tmat2, tmat3, tmin, tmax, &in[0].link);
+    GPU_node_graph_link(GPU_material_node_graph(*mat),
+                        "mapping_mat4",
+                        {in[0].link, tmat0, tmat1, tmat2, tmat3, tmin, tmax},
+                        {&in[0].link});
 
     if (texmap->type == TEXMAP_TYPE_NORMAL) {
-      GPU_link(mat, "vector_normalize", in[0].link, &in[0].link);
+      GPU_node_graph_link(
+          GPU_material_node_graph(*mat), "vector_normalize", {in[0].link}, {&in[0].link});
     }
   }
 }

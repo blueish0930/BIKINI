@@ -416,8 +416,7 @@ static DownsampledImage downsample_to_level(Context &context,
     int2 next = math::min(level + int2(1), target_level);
     const int2 candidate = math::min(next + int2(1), target_level);
     const int2 delta = candidate - level;
-    const bool use_4x = candidate != next && (delta.x == 0 || delta.x == 2) &&
-                        (delta.y == 0 || delta.y == 2) &&
+    const bool use_4x = (candidate != next) && ELEM(delta.x, 0, 2) && ELEM(delta.y, 0, 2) &&
                         current.size ==
                             size_at_level(candidate) * int2(1 << delta.x, 1 << delta.y);
     if (use_4x) {
@@ -430,7 +429,6 @@ static DownsampledImage downsample_to_level(Context &context,
                                               math::min(next, int2(1)),
                                               use_4x,
                                               level == int2(0) ? input_padding : int2(0));
-    current.image.release();
     current = downsampled;
     level = next;
   }
@@ -505,10 +503,10 @@ static void do_blur(Context &context,
       input_padding);
   Result horizontal = gaussian_axis(
       context, working.image, working_sigma(sigma.x, working.size.x, size.x), 0);
-  working.image.release();
+  working.image.reset();
   Result filtered = gaussian_axis(
       context, horizontal, working_sigma(sigma.y, working.size.y, size.y), 1);
-  horizontal.release();
+  horizontal.reset();
   if (working.size == size) {
     output.share_data(filtered);
   }
@@ -518,7 +516,6 @@ static void do_blur(Context &context,
   else {
     upsample_cpu(output_domain, size, working, filtered, output);
   }
-  filtered.release();
 }
 
 void downsampled_gaussian_blur(Context &context,
@@ -547,7 +544,6 @@ void downsampled_gaussian_blur(Context &context,
   Result padded_input = context.create_result(input.type());
   pad(context, input, padded_input, padding, PaddingMethod::Zero);
   do_blur(context, padded_input, output, radius);
-  padded_input.release();
 }
 
 }  // namespace blender::compositor

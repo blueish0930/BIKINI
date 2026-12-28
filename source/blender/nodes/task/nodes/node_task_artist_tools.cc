@@ -27,7 +27,6 @@ static const EnumPropertyItem primitive_items[] = {
     {6, "TORUS", 0, "TORUS", "Create a torus with major and minor radii"},
     {7, "MONKEY", 0, "MONKEY", "Create the Suzanne monkey mesh"},
     {8, "GRID", 0, "GRID", "Create a subdivided rectangular grid"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 static const EnumPropertyItem curve_primitive_items[] = {
     {0, "LINE", 0, "LINE", "Create a straight curve segment"},
@@ -35,18 +34,15 @@ static const EnumPropertyItem curve_primitive_items[] = {
     {2, "BEZIER", 0, "BEZIER", "Create a Bezier segment with editable endpoint handles"},
     {3, "ARC", 0, "ARC", "Create a circular arc"},
     {4, "SPIRAL", 0, "SPIRAL", "Create a helical curve"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 static const EnumPropertyItem point_primitive_items[] = {
     {0, "GRID", 0, "GRID", "Create points on a regular three-dimensional grid"},
     {1, "SPHERE", 0, "SPHERE", "Distribute points evenly on a sphere"},
     {2, "RANDOM", 0, "RANDOM", "Create seeded random points inside a box"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 static const EnumPropertyItem data_mode_items[] = {
     {0, "REPLACE", 0, "REPLACE", "Replace the object's geometry data"},
     {1, "APPEND", 0, "APPEND", "Append geometry in object-local coordinates"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 static const EnumPropertyItem origin_items[] = {
     {0, "ORIGIN_TO_GEOMETRY", 0, "ORIGIN_TO_GEOMETRY", "Move the origin to the median of geometry"},
@@ -55,7 +51,6 @@ static const EnumPropertyItem origin_items[] = {
     {3, "ORIGIN_TO_CENTER_OF_MASS", 0, "ORIGIN_TO_CENTER_OF_MASS", "Move the origin to the surface center of mass"},
     {4, "ORIGIN_TO_CURSOR", 0, "ORIGIN_TO_CURSOR", "Move the origin to the scene 3D cursor"},
     {5, "GEOMETRY_TO_ORIGIN", 0, "GEOMETRY_TO_ORIGIN", "Move geometry to the current object origin"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 static const EnumPropertyItem cleanup_items[] = {
     {0, "PURGE_UNUSED_DATA", 0, "PURGE_UNUSED_DATA", "Recursively remove unused local datablocks, preserving fake users"},
@@ -64,14 +59,12 @@ static const EnumPropertyItem cleanup_items[] = {
     {3, "UNPACK_ALL_RESOURCES", 0, "UNPACK_ALL_RESOURCES", "Unpack packed resources beside the saved blend file"},
     {4, "MAKE_PATHS_RELATIVE", 0, "MAKE_PATHS_RELATIVE", "Make resource paths relative to the saved blend file"},
     {5, "MAKE_PATHS_ABSOLUTE", 0, "MAKE_PATHS_ABSOLUTE", "Make resource paths absolute"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 static const EnumPropertyItem data_items[] = {
     {0, "ALL", 0, "ALL", "All unused local datablock types"},
     {1, "MESHES", 0, "MESHES", "Unused mesh datablocks"},
     {2, "MATERIALS", 0, "MATERIALS", "Unused material datablocks"},
     {3, "IMAGES", 0, "IMAGES", "Unused image datablocks"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void declare_primitive(NodeDeclarationBuilder &b)
@@ -79,7 +72,10 @@ static void declare_primitive(NodeDeclarationBuilder &b)
   const bNode *node = b.node_or_null();
   const int data_type = node ? node->custom1 : 0;
   b.add_output<decl::Geometry>("Geometry"_ustr).description("Generated geometry data; does not create a scene object");
-  b.add_input<decl::Menu>("Primitive"_ustr).static_items(data_type == 1 ? curve_primitive_items : data_type == 2 ? point_primitive_items : primitive_items).default_value(MenuValue(0)).description("Primitive geometry to generate");
+  const Span<EnumPropertyItem> prim_items = data_type == 1 ? Span<EnumPropertyItem>(curve_primitive_items) :
+                                            data_type == 2 ? Span<EnumPropertyItem>(point_primitive_items) :
+                                                             Span<EnumPropertyItem>(primitive_items);
+  b.add_input<decl::Menu>("Primitive"_ustr).static_items(prim_items).default_value(MenuValue(0)).description("Primitive geometry to generate");
   b.add_input<decl::Float>("Size"_ustr).default_value(2.0f).min(0.0001f).description("Side length of the cube or plane");
   b.add_input<decl::Float>("Radius"_ustr).default_value(1.0f).min(0.0001f).description("Primitive radius, or the major radius of a torus");
   b.add_input<decl::Float>("Top Radius"_ustr).default_value(0.0f).min(0.0f).description("Radius of the cone top; zero creates a pointed cone");

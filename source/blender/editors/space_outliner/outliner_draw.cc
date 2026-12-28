@@ -39,6 +39,7 @@
 #include "BKE_grease_pencil.hh"
 #include "BKE_idtype.hh"
 #include "BKE_image.hh"
+#include "BKE_image_pack.hh"
 #include "BKE_key.hh"
 #include "BKE_layer.hh"
 #include "BKE_lib_id.hh"
@@ -1956,7 +1957,7 @@ static void outliner_draw_userbuts(ui::Block *block,
 
     const TreeStoreElem *tselem = TREESTORE(te);
 
-    if (tselem->type != TSE_SOME_ID && tselem->type != TSE_LAYER_COLLECTION) {
+    if (!ELEM(tselem->type, TSE_SOME_ID, TSE_LAYER_COLLECTION)) {
       return;
     }
 
@@ -2578,6 +2579,8 @@ static BIFIconID tree_element_get_icon_from_id(const ID *id)
   switch (short(GS(id->name))) {
     case ID_SCE:
       return ICON_SCENE_DATA;
+    case ID_OV:
+      return ICON_DYNAMIC_OVERRIDE_DATA;
     case ID_ME:
       return ICON_OUTLINER_DATA_MESH;
     case ID_CU_LEGACY: {

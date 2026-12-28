@@ -58,7 +58,7 @@ static void freeMetaElemlist(ListBaseT<MetaElem> *lb)
     return;
   }
 
-  while (MetaElem *ml = static_cast<MetaElem *>(BLI_pophead(lb))) {
+  while (MetaElem *ml = BLI_pophead(lb)) {
     MEM_delete(ml);
   }
 }
@@ -256,7 +256,7 @@ void ED_mball_undosys_type(UndoType *ut)
 
   ut->flags = UNDOTYPE_FLAG_NEED_CONTEXT_FOR_ENCODE | UNDOTYPE_FLAG_ENCODE_PRE_MEMFILE_SUPPORTED;
 
-  ut->step_size = sizeof(MBallUndoStep);
+  ut->set_step_type<MBallUndoStep>();
 }
 
 /** \} */

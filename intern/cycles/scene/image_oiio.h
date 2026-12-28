@@ -10,12 +10,13 @@
 #include "util/image.h"
 #include "util/progress.h"
 #include "util/string.h"
+#include "util/types_image.h"
 
 CCL_NAMESPACE_BEGIN
 
 class OIIOImageLoader : public ImageLoader {
  public:
-  OIIOImageLoader(const string &filepath);
+  OIIOImageLoader(const string &filepath, const string &subimage_name = "");
   ~OIIOImageLoader() override;
 
   bool load_metadata(ImageMetaData &metadata,
@@ -33,7 +34,8 @@ class OIIOImageLoader : public ImageLoader {
                         int64_t x_stride,
                         int64_t y_stride,
                         int64_t padding,
-                        ExtensionType extension,
+                        ExtensionType extension_s,
+                        ExtensionType extension_t,
                         uint8_t *pixels) override;
 
   string name() const override;
@@ -44,6 +46,7 @@ class OIIOImageLoader : public ImageLoader {
   const string &get_filepath() const;
 
   string original_filepath_;
+  string subimage_name_;
   string texture_cache_filepath_;
   CacheHandle<ImageInput> texture_cache_file_handle;
   bool texture_cache_file_handle_failed = false;

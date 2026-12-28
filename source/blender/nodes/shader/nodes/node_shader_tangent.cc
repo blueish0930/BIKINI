@@ -24,6 +24,8 @@ namespace blender {
 
 namespace nodes::node_shader_tangent_cc {
 
+NODE_STORAGE_FUNCS(NodeShaderTangent)
+
 static void node_declare(NodeDeclarationBuilder &b)
 {
   b.add_output<decl::Vector>("Tangent"_ustr);
@@ -71,24 +73,52 @@ static int node_shader_gpu_tangent(GPUMaterial *mat,
   NodeShaderTangent *attr = static_cast<NodeShaderTangent *>(node->storage);
 
   if (attr->direction_type == SHD_TANGENT_UVMAP) {
-    return GPU_stack_link(
-        mat, node, "node_tangentmap", in, out, GPU_attribute(mat, CD_TANGENT, attr->uv_map));
+    return GPU_node_graph_stack_link(GPU_material_node_graph(*mat),
+                                     node,
+                                     "node_tangentmap",
+                                     in,
+                                     out,
+                                     {GPU_attribute(mat, CD_TANGENT, attr->uv_map)});
   }
 
   GPUNodeLink *orco = GPU_attribute(mat, CD_ORCO, "");
 
   if (attr->axis == SHD_TANGENT_AXIS_X) {
-    GPU_link(mat, "tangent_orco_x", orco, &orco);
+    GPU_node_graph_link(GPU_material_node_graph(*mat), "tangent_orco_x", {orco}, {&orco});
   }
   else if (attr->axis == SHD_TANGENT_AXIS_Y) {
-    GPU_link(mat, "tangent_orco_y", orco, &orco);
+    GPU_node_graph_link(GPU_material_node_graph(*mat), "tangent_orco_y", {orco}, {&orco});
   }
   else {
-    GPU_link(mat, "tangent_orco_z", orco, &orco);
+    GPU_node_graph_link(GPU_material_node_graph(*mat), "tangent_orco_z", {orco}, {&orco});
   }
 
-  return GPU_stack_link(
-      mat, node, "node_tangent", in, out, orco, GPU_kernel_globals(), GPU_shading_data());
+  return GPU_node_graph_stack_link(GPU_material_node_graph(*mat),
+                                   node,
+                                   "node_tangent",
+                                   in,
+                                   out,
+                                   {orco, GPU_kernel_globals(), GPU_shading_data()});
+}
+
+static bool node_deduplicate_equal(const bNode &node_a, const bNode &node_b)
+{
+  if (!bke::node_equal_no_storage(node_a, node_b)) {
+    return false;
+  }
+  const NodeShaderTangent &storage_a = node_storage(node_a);
+  const NodeShaderTangent &storage_b = node_storage(node_b);
+  return storage_a.direction_type == storage_b.direction_type &&
+         storage_a.axis == storage_b.axis && STREQ(storage_a.uv_map, storage_b.uv_map);
+}
+
+static uint64_t node_deduplicate_hash(const bNode &node)
+{
+  const NodeShaderTangent &storage = node_storage(node);
+  return get_default_hash(bke::node_hash_no_storage(node),
+                          storage.direction_type,
+                          storage.axis,
+                          StringRef(storage.uv_map));
 }
 
 NODE_SHADER_MATERIALX_BEGIN
@@ -124,6 +154,8 @@ void register_node_type_sh_tangent()
                          node_free_standard_storage<NodeShaderTangent>,
                          node_copy_standard_storage<NodeShaderTangent>);
   ntype.materialx_fn = file_ns::node_shader_materialx;
+  ntype.deduplicate_equal = file_ns::node_deduplicate_equal;
+  ntype.deduplicate_hash = file_ns::node_deduplicate_hash;
 
   bke::node_register_type(ntype);
 }

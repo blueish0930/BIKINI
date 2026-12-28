@@ -548,8 +548,9 @@ static int node_shader_gpu_hlsl(GPUMaterial *mat,
     return 0;
   }
 
-  /* #GPU_stack_link skips GPU_NONE (Extend sockets) and matches remaining sockets to params. */
-  return GPU_stack_link(mat, node, stable_name, in, out) ? 1 : 0;
+  /* #GPU_node_graph_stack_link skips GPU_NONE (Extend sockets) and matches remaining sockets to params. */
+  return GPU_node_graph_stack_link(GPU_material_node_graph(*mat), node, stable_name, in, out) ? 1 :
+                                                                                                0;
 }
 
 /** \} */

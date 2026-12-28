@@ -27,7 +27,6 @@ static const EnumPropertyItem display_items[] = {
      0,
      "Wire and Solid",
      "Draw both faces and wires"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

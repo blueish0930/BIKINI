@@ -42,7 +42,12 @@ static int node_shader_gpu_blackbody(GPUMaterial *mat,
   float layer;
   GPUNodeLink *ramp_texture = GPU_color_band(mat, size, data, &layer);
 
-  return GPU_stack_link(mat, node, "node_blackbody", in, out, ramp_texture, GPU_constant(&layer));
+  return GPU_node_graph_stack_link(GPU_material_node_graph(*mat),
+                                   node,
+                                   "node_blackbody",
+                                   in,
+                                   out,
+                                   {ramp_texture, GPU_constant(layer)});
 }
 
 static void sh_node_blackbody_build_multi_function(nodes::NodeMultiFunctionBuilder &builder)
@@ -86,6 +91,8 @@ void register_node_type_sh_blackbody()
   ntype.gpu_fn = file_ns::node_shader_gpu_blackbody;
   ntype.build_multi_function = file_ns::sh_node_blackbody_build_multi_function;
   ntype.materialx_fn = file_ns::node_shader_materialx;
+  ntype.deduplicate_equal = bke::node_equal_common;
+  ntype.deduplicate_hash = bke::node_hash_common;
 
   bke::node_register_type(ntype);
 }

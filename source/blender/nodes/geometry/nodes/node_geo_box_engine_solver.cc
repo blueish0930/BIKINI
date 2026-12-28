@@ -86,7 +86,6 @@ enum class JointType { Distance = 0, Revolute = 1, Weld = 2, Prismatic = 3 };
 static const EnumPropertyItem engine_items[] = {
     {int(EngineKind::Box2D), "BOX2D", 0, N_("Box2D"), N_("2D rigid body engine")},
     {int(EngineKind::Box3D), "BOX3D", 0, N_("Box3D"), N_("3D rigid body engine")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 namespace attr {

@@ -42,7 +42,6 @@ static const EnumPropertyItem connectivity_items[] = {
      0,
      N_("8-Way"),
      N_("Flood fill including diagonal neighbors")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)
@@ -98,11 +97,11 @@ class FillConnectedOperation : public NodeOperation {
 
   Domain compute_domain() override
   {
-    const Result &img = this->get_input("Image");
+    const Result &img = this->get_input("Image"_ustr);
     if (!img.is_single_value()) {
       return img.domain();
     }
-    const Result &seed = this->get_input("Seed Mask");
+    const Result &seed = this->get_input("Seed Mask"_ustr);
     if (!seed.is_single_value()) {
       return seed.domain();
     }
@@ -117,21 +116,21 @@ class FillConnectedOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &mask_out = this->get_result("Mask");
-    Result &filled_out = this->get_result("Filled");
-    if (!mask_out.should_compute() && !filled_out.should_compute()) {
+    Result &mask_out = this->get_result("Mask"_ustr);
+    Result &filled_out = this->get_result("Filled"_ustr);
+    if (!this->is_result_needed("Mask"_ustr) && !this->is_result_needed("Filled"_ustr)) {
       return;
     }
 
-    const Result &img = this->get_input("Image");
-    const Result &seed = this->get_input("Seed Mask");
+    const Result &img = this->get_input("Image"_ustr);
+    const Result &seed = this->get_input("Seed Mask"_ustr);
 
     if (seed.is_single_value() && seed.get_single_value_default<float>() <= 0.5f) {
-      if (mask_out.should_compute()) {
+      if (this->is_result_needed("Mask"_ustr)) {
         mask_out.allocate_single_value();
         mask_out.set_single_value(0.0f);
       }
-      if (filled_out.should_compute()) {
+      if (this->is_result_needed("Filled"_ustr)) {
         filled_out.share_data(img);
       }
       return;
@@ -154,18 +153,18 @@ class FillConnectedOperation : public NodeOperation {
     const Domain domain = this->compute_domain();
     const int2 size = domain.data_size;
 
-    const Result &img_in = this->get_input("Image");
-    const Result &seed_in = this->get_input("Seed Mask");
+    const Result &img_in = this->get_input("Image"_ustr);
+    const Result &seed_in = this->get_input("Seed Mask"_ustr);
     const float tolerance = math::max(
-        this->get_input("Tolerance").get_single_value_default<float>(), 0.0f);
+        this->get_input("Tolerance"_ustr).get_single_value_default<float>(), 0.0f);
     const int iterations = math::clamp(
-        this->get_input("Iterations").get_single_value_default<int>(), 1, 1024);
-    const int conn8 = (this->get_input("Connectivity").get_single_value_default<MenuValue>().value ==
+        this->get_input("Iterations"_ustr).get_single_value_default<int>(), 1, 1024);
+    const int conn8 = (this->get_input("Connectivity"_ustr).get_single_value_default<MenuValue>().value ==
                        int(Connectivity::EightWay)) ?
                           1 :
                           0;
     const float4 fill_color = float4(
-        this->get_input("Fill Color").get_single_value_default<Color>());
+        this->get_input("Fill Color"_ustr).get_single_value_default<Color>());
 
     Result dummy_img = this->context().create_result(ResultType::Color);
     const Result *img_tex = &img_in;
@@ -237,14 +236,14 @@ class FillConnectedOperation : public NodeOperation {
     }
 
     /* Pass 2: Finalize outputs. */
-    Result &mask_out = this->get_result("Mask");
-    Result &filled_out = this->get_result("Filled");
+    Result &mask_out = this->get_result("Mask"_ustr);
+    Result &filled_out = this->get_result("Filled"_ustr);
     int write_mask = 0;
-    if (mask_out.should_compute()) {
+    if (this->is_result_needed("Mask"_ustr)) {
       mask_out.allocate_texture(domain);
       write_mask |= 1;
     }
-    if (filled_out.should_compute()) {
+    if (this->is_result_needed("Filled"_ustr)) {
       filled_out.allocate_texture(domain);
       write_mask |= 2;
     }
@@ -252,18 +251,18 @@ class FillConnectedOperation : public NodeOperation {
     dispatch(2,
              write_mask,
              *st_a,
-             filled_out.should_compute() ? filled_out : dummy_col_out,
-             mask_out.should_compute() ? mask_out : dummy_mask_out);
+             this->is_result_needed("Filled"_ustr) ? filled_out : dummy_col_out,
+             this->is_result_needed("Mask"_ustr) ? mask_out : dummy_mask_out);
 
-    st_buf0.release();
-    st_buf1.release();
-    dummy_mask_out.release();
-    dummy_col_out.release();
+    st_buf0.reset();
+    st_buf1.reset();
+    dummy_mask_out.reset();
+    dummy_col_out.reset();
     if (img_in.is_single_value()) {
-      dummy_img.release();
+      dummy_img.reset();
     }
     if (seed_in.is_single_value()) {
-      dummy_seed.release();
+      dummy_seed.reset();
     }
   }
 
@@ -273,17 +272,17 @@ class FillConnectedOperation : public NodeOperation {
     const int2 size = domain.data_size;
     const int count = size.x * size.y;
 
-    const Result &img_in = this->get_input("Image");
-    const Result &seed_in = this->get_input("Seed Mask");
+    const Result &img_in = this->get_input("Image"_ustr);
+    const Result &seed_in = this->get_input("Seed Mask"_ustr);
     const float tolerance = math::max(
-        this->get_input("Tolerance").get_single_value_default<float>(), 0.0f);
+        this->get_input("Tolerance"_ustr).get_single_value_default<float>(), 0.0f);
     const int iterations = math::clamp(
-        this->get_input("Iterations").get_single_value_default<int>(), 1, 1024);
+        this->get_input("Iterations"_ustr).get_single_value_default<int>(), 1, 1024);
     const bool conn8 =
-        (this->get_input("Connectivity").get_single_value_default<MenuValue>().value ==
+        (this->get_input("Connectivity"_ustr).get_single_value_default<MenuValue>().value ==
          int(Connectivity::EightWay));
     const float4 fill_color = float4(
-        this->get_input("Fill Color").get_single_value_default<Color>());
+        this->get_input("Fill Color"_ustr).get_single_value_default<Color>());
 
     std::vector<float4> img_buf(count);
     std::vector<float4> st_a(count, float4(0.0f)), st_b(count, float4(0.0f));
@@ -331,15 +330,15 @@ class FillConnectedOperation : public NodeOperation {
       std::swap(st_a, st_b);
     }
 
-    Result &mask_out = this->get_result("Mask");
-    Result &filled_out = this->get_result("Filled");
-    if (mask_out.should_compute()) {
+    Result &mask_out = this->get_result("Mask"_ustr);
+    Result &filled_out = this->get_result("Filled"_ustr);
+    if (this->is_result_needed("Mask"_ustr)) {
       mask_out.allocate_texture(domain);
       parallel_for(size, [&](const int2 p) {
         mask_out.store_pixel(p, st_a[p.y * size.x + p.x].w > 0.5f ? 1.0f : 0.0f);
       });
     }
-    if (filled_out.should_compute()) {
+    if (this->is_result_needed("Filled"_ustr)) {
       filled_out.allocate_texture(domain);
       parallel_for(size, [&](const int2 p) {
         const int idx = p.y * size.x + p.x;

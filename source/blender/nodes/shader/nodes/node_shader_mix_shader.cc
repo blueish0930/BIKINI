@@ -33,7 +33,8 @@ static int node_shader_gpu_mix_shader(GPUMaterial *mat,
                                       GPUNodeStack *in,
                                       GPUNodeStack *out)
 {
-  return GPU_stack_link(mat, node, "node_mix_shader", in, out);
+  return GPU_node_graph_stack_link(
+      GPU_material_node_graph(*mat), node, "node_mix_shader", in, out);
 }
 
 NODE_SHADER_MATERIALX_BEGIN
@@ -80,6 +81,8 @@ void register_node_type_sh_mix_shader()
   ntype.declare = file_ns::node_declare;
   ntype.gpu_fn = file_ns::node_shader_gpu_mix_shader;
   ntype.materialx_fn = file_ns::node_shader_materialx;
+  ntype.deduplicate_equal = bke::node_equal_common;
+  ntype.deduplicate_hash = bke::node_hash_common;
 
   bke::node_register_type(ntype);
 }

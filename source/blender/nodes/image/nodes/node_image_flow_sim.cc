@@ -76,7 +76,6 @@ static const EnumPropertyItem advect_method_items[] = {
      0,
      N_("Semi-Lagrangian"),
      N_("Unconditionally stable CFL-substepped RK2 bicubic semi-Lagrangian advection")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 enum class FlowBoundaryMode : int {
@@ -101,7 +100,6 @@ static const EnumPropertyItem boundary_items[] = {
      0,
      N_("Channel (Open X)"),
      N_("Wind-tunnel channel: open left/right inflow-outflow, closed top/bottom walls")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void declare_flow_zone_sockets(NodeDeclarationBuilder &b, const bool is_input_node)
@@ -293,7 +291,7 @@ class FlowSimOutputOperation : public NodeOperation {
     const char *candidates[] = {"Dye", "Velocity", "Obstacle Mask", "Obstacle Velocity"};
     for (const char *name : candidates) {
       if (this->has_input(name)) {
-        const Result &r = this->get_input(name);
+        const Result &r = this->get_input(UString(name));
         if (r.is_allocated() && !r.is_single_value()) {
           return r.domain();
         }
@@ -315,14 +313,14 @@ class FlowSimOutputOperation : public NodeOperation {
                                            this->context().get_compositing_domain().data_size))
     {
       if (!sim_zone::emit_cached_feedback_socket(*this, session_uid, output_id, "Dye") &&
-          this->has_result("Dye") && this->get_result("Dye").should_compute())
+          this->has_result("Dye") && this->is_result_needed("Dye"_ustr))
       {
-        sim_zone::allocate_zero_output(this->get_result("Dye"));
+        sim_zone::allocate_zero_output(this->get_result("Dye"_ustr));
       }
       if (!sim_zone::emit_cached_feedback_socket(*this, session_uid, output_id, "Velocity") &&
-          this->has_result("Velocity") && this->get_result("Velocity").should_compute())
+          this->has_result("Velocity") && this->is_result_needed("Velocity"_ustr))
       {
-        sim_zone::allocate_zero_output(this->get_result("Velocity"));
+        sim_zone::allocate_zero_output(this->get_result("Velocity"_ustr));
       }
       sim_zone::emit_external_input_socket(*this, "Obstacle Mask");
       sim_zone::emit_external_input_socket(*this, "Obstacle Velocity");
@@ -330,50 +328,50 @@ class FlowSimOutputOperation : public NodeOperation {
       return;
     }
 
-    Result &in_dye = this->get_input("Dye");
-    Result &in_vel = this->get_input("Velocity");
-    Result &in_obs_mask = this->get_input("Obstacle Mask");
-    Result &in_obs_vel = this->get_input("Obstacle Velocity");
-    const bool do_advect = this->get_input("Advect").get_single_value_default<bool>();
-    const float dt = math::max(this->get_input("Time Step").get_single_value_default<float>(),
+    const Result &in_dye = this->get_input("Dye"_ustr);
+    const Result &in_vel = this->get_input("Velocity"_ustr);
+    const Result &in_obs_mask = this->get_input("Obstacle Mask"_ustr);
+    const Result &in_obs_vel = this->get_input("Obstacle Velocity"_ustr);
+    const bool do_advect = this->get_input("Advect"_ustr).get_single_value_default<bool>();
+    const float dt = math::max(this->get_input("Time Step"_ustr).get_single_value_default<float>(),
                                0.0f);
     const int substeps =
         this->has_input("Substeps") ?
-            math::clamp(this->get_input("Substeps").get_single_value_default<int>(), 1, 8) :
+            math::clamp(this->get_input("Substeps"_ustr).get_single_value_default<int>(), 1, 8) :
             1;
     const FlowAdvectMethod advect_method =
         this->has_input("Method") ?
             FlowAdvectMethod(
-                this->get_input("Method").get_single_value_default<MenuValue>().value) :
+                this->get_input("Method"_ustr).get_single_value_default<MenuValue>().value) :
             FlowAdvectMethod::MacCormack;
     const bool use_reflection = (advect_method == FlowAdvectMethod::AdvectionReflection);
     const bool use_maccormack = (advect_method == FlowAdvectMethod::MacCormack || use_reflection);
     const float vel_diss = math::max(
-        this->get_input("Velocity Dissipation").get_single_value_default<float>(), 0.0f);
+        this->get_input("Velocity Dissipation"_ustr).get_single_value_default<float>(), 0.0f);
     const float dye_diss = math::max(
-        this->get_input("Dye Dissipation").get_single_value_default<float>(), 0.0f);
+        this->get_input("Dye Dissipation"_ustr).get_single_value_default<float>(), 0.0f);
     const float viscosity =
         this->has_input("Viscosity") ?
-            math::max(this->get_input("Viscosity").get_single_value_default<float>(), 0.0f) :
+            math::max(this->get_input("Viscosity"_ustr).get_single_value_default<float>(), 0.0f) :
             0.0f;
     const float sim_scale =
         this->has_input("Sim Scale") ?
-            math::clamp(this->get_input("Sim Scale").get_single_value_default<float>(), 0.25f, 1.0f) :
+            math::clamp(this->get_input("Sim Scale"_ustr).get_single_value_default<float>(), 0.25f, 1.0f) :
             0.5f;
     const bool do_project = this->has_input("Project") ?
-                                this->get_input("Project").get_single_value_default<bool>() :
+                                this->get_input("Project"_ustr).get_single_value_default<bool>() :
                                 true;
     const float vorticity =
         this->has_input("Vorticity") ?
-            math::max(this->get_input("Vorticity").get_single_value_default<float>(), 0.0f) :
+            math::max(this->get_input("Vorticity"_ustr).get_single_value_default<float>(), 0.0f) :
             1.2f;
     const int proj_iters =
         this->has_input("Iterations") ?
-            math::clamp(this->get_input("Iterations").get_single_value_default<int>(), 1, 64) :
+            math::clamp(this->get_input("Iterations"_ustr).get_single_value_default<int>(), 1, 64) :
             4;
     const int boundary_mode =
         this->has_input("Boundary") ?
-            this->get_input("Boundary").get_single_value_default<MenuValue>().value :
+            this->get_input("Boundary"_ustr).get_single_value_default<MenuValue>().value :
             int(FlowBoundaryMode::Open);
 
     const Domain domain = this->compute_domain();
@@ -419,49 +417,23 @@ class FlowSimOutputOperation : public NodeOperation {
     Result sim_vcolloc = this->context().create_result(ResultType::Float2);
     Result vref_next = this->context().create_result(ResultType::Float2);
 
-    vel_ping.set_reference_count(1);
-    vel_pong.set_reference_count(1);
-    dye_ping.set_reference_count(1);
-    dye_pong.set_reference_count(1);
-    u_ping.set_reference_count(1);
-    u_pong.set_reference_count(1);
-    v_ping.set_reference_count(1);
-    v_pong.set_reference_count(1);
-    ar_half_u.set_reference_count(1);
-    ar_half_v.set_reference_count(1);
-    ar_mid_u.set_reference_count(1);
-    ar_mid_v.set_reference_count(1);
-    ar_refl_u.set_reference_count(1);
-    ar_refl_v.set_reference_count(1);
-    p_ping.set_reference_count(1);
-    p_pong.set_reference_count(1);
-    prev_u.set_reference_count(1);
-    prev_v.set_reference_count(1);
-    prev_vref.set_reference_count(1);
-    prev_p.set_reference_count(1);
-    sim_vel_buf.set_reference_count(1);
-    sim_obs_buf.set_reference_count(1);
-    sim_ovel_buf.set_reference_count(1);
-    gpu_in_dye.set_reference_count(1);
-    gpu_in_vel.set_reference_count(1);
-    gpu_in_obs.set_reference_count(1);
-    gpu_in_ovel.set_reference_count(1);
-    sim_vcolloc.set_reference_count(1);
-    vref_next.set_reference_count(1);
 
-    Result *final_vel = &in_vel;
-    Result *final_dye = &in_dye;
+    const Result *final_vel = &in_vel;
+    const Result *final_dye = &in_dye;
     Result *final_u = nullptr;
     Result *final_v = nullptr;
     Result *final_p = nullptr;
-    Result *final_vref = nullptr;
+    const Result *final_vref = nullptr;
 
-    auto next_slot = [](Result *cur, Result &ping, Result &pong) -> Result & {
+    auto next_slot = [](const Result *cur, Result &ping, Result &pong) -> Result & {
       return (cur == &ping) ? pong : ping;
     };
-    auto commit_slot = [](Result *&cur, Result &ping, Result &pong, Result &fresh) {
-      if (cur == &ping || cur == &pong) {
-        cur->release();
+    auto commit_slot = [](auto *&cur, Result &ping, Result &pong, Result &fresh) {
+      if (cur == &ping) {
+        ping.reset();
+      }
+      else if (cur == &pong) {
+        pong.reset();
       }
       cur = &fresh;
     };
@@ -500,14 +472,14 @@ class FlowSimOutputOperation : public NodeOperation {
             final_p = &prev_p;
           }
           else if (prev_p.is_allocated()) {
-            prev_p.release();
+            prev_p.reset();
           }
         }
         else {
-          if (prev_u.is_allocated()) { prev_u.release(); }
-          if (prev_v.is_allocated()) { prev_v.release(); }
-          if (prev_vref.is_allocated()) { prev_vref.release(); }
-          if (prev_p.is_allocated()) { prev_p.release(); }
+          if (prev_u.is_allocated()) { prev_u.reset(); }
+          if (prev_v.is_allocated()) { prev_v.reset(); }
+          if (prev_vref.is_allocated()) { prev_vref.reset(); }
+          if (prev_p.is_allocated()) { prev_p.reset(); }
         }
       }
     }
@@ -516,7 +488,7 @@ class FlowSimOutputOperation : public NodeOperation {
     bool gpu_done = false;
 
     if (domain.data_size.x >= 1 && domain.data_size.y >= 1 && this->context().use_gpu()) {
-      auto ensure_gpu_input = [&](Result &src, Result &tmp) -> Result * {
+      auto ensure_gpu_input = [&](const Result &src, Result &tmp) -> const Result * {
         if (!src.is_allocated() || src.is_single_value() || src.is_stored_on_gpu()) {
           return &src;
         }
@@ -529,10 +501,10 @@ class FlowSimOutputOperation : public NodeOperation {
         return nullptr;
       };
 
-      Result *gpu_dye_src = ensure_gpu_input(in_dye, gpu_in_dye);
-      Result *gpu_vel_src = ensure_gpu_input(in_vel, gpu_in_vel);
-      Result *gpu_obs_src = ensure_gpu_input(in_obs_mask, gpu_in_obs);
-      Result *gpu_ovel_src = ensure_gpu_input(in_obs_vel, gpu_in_ovel);
+      const Result *gpu_dye_src = ensure_gpu_input(in_dye, gpu_in_dye);
+      const Result *gpu_vel_src = ensure_gpu_input(in_vel, gpu_in_vel);
+      const Result *gpu_obs_src = ensure_gpu_input(in_obs_mask, gpu_in_obs);
+      const Result *gpu_ovel_src = ensure_gpu_input(in_obs_vel, gpu_in_ovel);
       bool prep_ok = (gpu_dye_src != nullptr && gpu_vel_src != nullptr &&
                       gpu_obs_src != nullptr && gpu_ovel_src != nullptr);
       const Result *sim_vel_in = gpu_vel_src;
@@ -584,12 +556,12 @@ class FlowSimOutputOperation : public NodeOperation {
                * 5. Final project u^{n+1} = Project(u*).
                * 6. Midpoint 2nd-order Dye advection with strictly divergence-free u_mid. */
               const float half_dt = 0.5f * sub_dt;
-              if (ar_half_u.is_allocated()) { ar_half_u.release(); }
-              if (ar_half_v.is_allocated()) { ar_half_v.release(); }
-              if (ar_mid_u.is_allocated()) { ar_mid_u.release(); }
-              if (ar_mid_v.is_allocated()) { ar_mid_v.release(); }
-              if (ar_refl_u.is_allocated()) { ar_refl_u.release(); }
-              if (ar_refl_v.is_allocated()) { ar_refl_v.release(); }
+              if (ar_half_u.is_allocated()) { ar_half_u.reset(); }
+              if (ar_half_v.is_allocated()) { ar_half_v.reset(); }
+              if (ar_mid_u.is_allocated()) { ar_mid_u.reset(); }
+              if (ar_mid_v.is_allocated()) { ar_mid_v.reset(); }
+              if (ar_refl_u.is_allocated()) { ar_refl_u.reset(); }
+              if (ar_refl_v.is_allocated()) { ar_refl_v.reset(); }
 
               if (!sim_zone::advect_velocity_mac_gpu(this->context(),
                                                      sim_domain,
@@ -613,8 +585,8 @@ class FlowSimOutputOperation : public NodeOperation {
               if (vorticity > 1e-5f) {
                 Result &tmp_u = (half_u_cur == &ar_half_u) ? ar_refl_u : ar_half_u;
                 Result &tmp_v = (half_v_cur == &ar_half_v) ? ar_refl_v : ar_half_v;
-                if (tmp_u.is_allocated()) { tmp_u.release(); }
-                if (tmp_v.is_allocated()) { tmp_v.release(); }
+                if (tmp_u.is_allocated()) { tmp_u.reset(); }
+                if (tmp_v.is_allocated()) { tmp_v.reset(); }
                 if (sim_zone::apply_vorticity_mac_gpu(this->context(),
                                                       sim_domain,
                                                       *half_u_cur,
@@ -626,8 +598,8 @@ class FlowSimOutputOperation : public NodeOperation {
                                                       tmp_u,
                                                       tmp_v))
                 {
-                  half_u_cur->release();
-                  half_v_cur->release();
+                  half_u_cur->reset();
+                  half_v_cur->reset();
                   half_u_cur = &tmp_u;
                   half_v_cur = &tmp_v;
                 }
@@ -635,8 +607,8 @@ class FlowSimOutputOperation : public NodeOperation {
               if (viscosity > 1e-6f) {
                 Result &tmp_u = (half_u_cur == &ar_half_u) ? ar_refl_u : ar_half_u;
                 Result &tmp_v = (half_v_cur == &ar_half_v) ? ar_refl_v : ar_half_v;
-                if (tmp_u.is_allocated()) { tmp_u.release(); }
-                if (tmp_v.is_allocated()) { tmp_v.release(); }
+                if (tmp_u.is_allocated()) { tmp_u.reset(); }
+                if (tmp_v.is_allocated()) { tmp_v.reset(); }
                 if (sim_zone::apply_viscosity_mac_gpu(this->context(),
                                                       sim_domain,
                                                       *half_u_cur,
@@ -649,8 +621,8 @@ class FlowSimOutputOperation : public NodeOperation {
                                                       tmp_u,
                                                       tmp_v))
                 {
-                  half_u_cur->release();
-                  half_v_cur->release();
+                  half_u_cur->reset();
+                  half_v_cur->reset();
                   half_u_cur = &tmp_u;
                   half_v_cur = &tmp_v;
                 }
@@ -686,8 +658,8 @@ class FlowSimOutputOperation : public NodeOperation {
 
               Result &refl_dst_u = (half_u_cur == &ar_half_u) ? ar_refl_u : ar_half_u;
               Result &refl_dst_v = (half_v_cur == &ar_half_v) ? ar_refl_v : ar_half_v;
-              if (refl_dst_u.is_allocated()) { refl_dst_u.release(); }
-              if (refl_dst_v.is_allocated()) { refl_dst_v.release(); }
+              if (refl_dst_u.is_allocated()) { refl_dst_u.reset(); }
+              if (refl_dst_v.is_allocated()) { refl_dst_v.reset(); }
               if (!sim_zone::reflect_velocity_mac_gpu(this->context(),
                                                       sim_domain,
                                                       ar_mid_u,
@@ -702,8 +674,8 @@ class FlowSimOutputOperation : public NodeOperation {
                 all_ok = false;
                 break;
               }
-              half_u_cur->release();
-              half_v_cur->release();
+              half_u_cur->reset();
+              half_v_cur->reset();
 
               {
                 Result &dst_u = next_slot(final_u, u_ping, u_pong);
@@ -729,8 +701,8 @@ class FlowSimOutputOperation : public NodeOperation {
                 commit_slot(final_u, u_ping, u_pong, dst_u);
                 commit_slot(final_v, v_ping, v_pong, dst_v);
               }
-              refl_dst_u.release();
-              refl_dst_v.release();
+              refl_dst_u.reset();
+              refl_dst_v.reset();
 
               if (vorticity > 1e-5f) {
                 Result &dst_u = next_slot(final_u, u_ping, u_pong);
@@ -821,8 +793,8 @@ class FlowSimOutputOperation : public NodeOperation {
                 }
                 commit_slot(final_dye, dye_ping, dye_pong, dst_d);
               }
-              ar_mid_u.release();
-              ar_mid_v.release();
+              ar_mid_u.reset();
+              ar_mid_v.reset();
               continue;
             }
 
@@ -1035,25 +1007,25 @@ class FlowSimOutputOperation : public NodeOperation {
     }
 
     if (!gpu_done && domain.data_size.x >= 1 && domain.data_size.y >= 1) {
-      if (vel_ping.is_allocated()) { vel_ping.release(); }
-      if (vel_pong.is_allocated()) { vel_pong.release(); }
-      if (dye_ping.is_allocated()) { dye_ping.release(); }
-      if (dye_pong.is_allocated()) { dye_pong.release(); }
-      if (u_ping.is_allocated()) { u_ping.release(); }
-      if (u_pong.is_allocated()) { u_pong.release(); }
-      if (v_ping.is_allocated()) { v_ping.release(); }
-      if (v_pong.is_allocated()) { v_pong.release(); }
-      if (p_ping.is_allocated()) { p_ping.release(); }
-      if (p_pong.is_allocated()) { p_pong.release(); }
-      if (sim_vel_buf.is_allocated()) { sim_vel_buf.release(); }
-      if (sim_obs_buf.is_allocated()) { sim_obs_buf.release(); }
-      if (sim_ovel_buf.is_allocated()) { sim_ovel_buf.release(); }
-      if (gpu_in_dye.is_allocated()) { gpu_in_dye.release(); }
-      if (gpu_in_vel.is_allocated()) { gpu_in_vel.release(); }
-      if (gpu_in_obs.is_allocated()) { gpu_in_obs.release(); }
-      if (gpu_in_ovel.is_allocated()) { gpu_in_ovel.release(); }
-      if (sim_vcolloc.is_allocated()) { sim_vcolloc.release(); }
-      if (vref_next.is_allocated()) { vref_next.release(); }
+      if (vel_ping.is_allocated()) { vel_ping.reset(); }
+      if (vel_pong.is_allocated()) { vel_pong.reset(); }
+      if (dye_ping.is_allocated()) { dye_ping.reset(); }
+      if (dye_pong.is_allocated()) { dye_pong.reset(); }
+      if (u_ping.is_allocated()) { u_ping.reset(); }
+      if (u_pong.is_allocated()) { u_pong.reset(); }
+      if (v_ping.is_allocated()) { v_ping.reset(); }
+      if (v_pong.is_allocated()) { v_pong.reset(); }
+      if (p_ping.is_allocated()) { p_ping.reset(); }
+      if (p_pong.is_allocated()) { p_pong.reset(); }
+      if (sim_vel_buf.is_allocated()) { sim_vel_buf.reset(); }
+      if (sim_obs_buf.is_allocated()) { sim_obs_buf.reset(); }
+      if (sim_ovel_buf.is_allocated()) { sim_ovel_buf.reset(); }
+      if (gpu_in_dye.is_allocated()) { gpu_in_dye.reset(); }
+      if (gpu_in_vel.is_allocated()) { gpu_in_vel.reset(); }
+      if (gpu_in_obs.is_allocated()) { gpu_in_obs.reset(); }
+      if (gpu_in_ovel.is_allocated()) { gpu_in_ovel.reset(); }
+      if (sim_vcolloc.is_allocated()) { sim_vcolloc.reset(); }
+      if (vref_next.is_allocated()) { vref_next.reset(); }
       final_vel = &in_vel;
       final_dye = &in_dye;
       final_u = nullptr;
@@ -1265,7 +1237,7 @@ class FlowSimOutputOperation : public NodeOperation {
       {
         Result up = src.upload_to_gpu(false);
         dst.share_data(up);
-        up.release();
+        up.reset();
       }
       else {
         dst.share_data(src);
@@ -1273,8 +1245,8 @@ class FlowSimOutputOperation : public NodeOperation {
     };
 
     if (this->has_result("Dye")) {
-      Result &out_dye = this->get_result("Dye");
-      if (out_dye.should_compute()) {
+      Result &out_dye = this->get_result("Dye"_ustr);
+      if (this->is_result_needed("Dye"_ustr)) {
         if (final_dye->is_allocated() || final_dye->is_single_value()) {
           share_output(out_dye, *final_dye);
         }
@@ -1284,8 +1256,8 @@ class FlowSimOutputOperation : public NodeOperation {
       }
     }
     if (this->has_result("Velocity")) {
-      Result &out_vel = this->get_result("Velocity");
-      if (out_vel.should_compute()) {
+      Result &out_vel = this->get_result("Velocity"_ustr);
+      if (this->is_result_needed("Velocity"_ustr)) {
         if (final_vel->is_allocated() || final_vel->is_single_value()) {
           share_output(out_vel, *final_vel);
         }
@@ -1298,35 +1270,35 @@ class FlowSimOutputOperation : public NodeOperation {
     sim_zone::emit_external_input_socket(*this, "Obstacle Mask");
     sim_zone::emit_external_input_socket(*this, "Obstacle Velocity");
 
-    if (vel_ping.is_allocated()) { vel_ping.release(); }
-    if (vel_pong.is_allocated()) { vel_pong.release(); }
-    if (dye_ping.is_allocated()) { dye_ping.release(); }
-    if (dye_pong.is_allocated()) { dye_pong.release(); }
-    if (u_ping.is_allocated()) { u_ping.release(); }
-    if (u_pong.is_allocated()) { u_pong.release(); }
-    if (v_ping.is_allocated()) { v_ping.release(); }
-    if (v_pong.is_allocated()) { v_pong.release(); }
-    if (ar_half_u.is_allocated()) { ar_half_u.release(); }
-    if (ar_half_v.is_allocated()) { ar_half_v.release(); }
-    if (ar_mid_u.is_allocated()) { ar_mid_u.release(); }
-    if (ar_mid_v.is_allocated()) { ar_mid_v.release(); }
-    if (ar_refl_u.is_allocated()) { ar_refl_u.release(); }
-    if (ar_refl_v.is_allocated()) { ar_refl_v.release(); }
-    if (p_ping.is_allocated()) { p_ping.release(); }
-    if (p_pong.is_allocated()) { p_pong.release(); }
-    if (prev_u.is_allocated()) { prev_u.release(); }
-    if (prev_v.is_allocated()) { prev_v.release(); }
-    if (prev_vref.is_allocated()) { prev_vref.release(); }
-    if (prev_p.is_allocated()) { prev_p.release(); }
-    if (sim_vel_buf.is_allocated()) { sim_vel_buf.release(); }
-    if (sim_obs_buf.is_allocated()) { sim_obs_buf.release(); }
-    if (sim_ovel_buf.is_allocated()) { sim_ovel_buf.release(); }
-    if (gpu_in_dye.is_allocated()) { gpu_in_dye.release(); }
-    if (gpu_in_vel.is_allocated()) { gpu_in_vel.release(); }
-    if (gpu_in_obs.is_allocated()) { gpu_in_obs.release(); }
-    if (gpu_in_ovel.is_allocated()) { gpu_in_ovel.release(); }
-    if (sim_vcolloc.is_allocated()) { sim_vcolloc.release(); }
-    if (vref_next.is_allocated()) { vref_next.release(); }
+    if (vel_ping.is_allocated()) { vel_ping.reset(); }
+    if (vel_pong.is_allocated()) { vel_pong.reset(); }
+    if (dye_ping.is_allocated()) { dye_ping.reset(); }
+    if (dye_pong.is_allocated()) { dye_pong.reset(); }
+    if (u_ping.is_allocated()) { u_ping.reset(); }
+    if (u_pong.is_allocated()) { u_pong.reset(); }
+    if (v_ping.is_allocated()) { v_ping.reset(); }
+    if (v_pong.is_allocated()) { v_pong.reset(); }
+    if (ar_half_u.is_allocated()) { ar_half_u.reset(); }
+    if (ar_half_v.is_allocated()) { ar_half_v.reset(); }
+    if (ar_mid_u.is_allocated()) { ar_mid_u.reset(); }
+    if (ar_mid_v.is_allocated()) { ar_mid_v.reset(); }
+    if (ar_refl_u.is_allocated()) { ar_refl_u.reset(); }
+    if (ar_refl_v.is_allocated()) { ar_refl_v.reset(); }
+    if (p_ping.is_allocated()) { p_ping.reset(); }
+    if (p_pong.is_allocated()) { p_pong.reset(); }
+    if (prev_u.is_allocated()) { prev_u.reset(); }
+    if (prev_v.is_allocated()) { prev_v.reset(); }
+    if (prev_vref.is_allocated()) { prev_vref.reset(); }
+    if (prev_p.is_allocated()) { prev_p.reset(); }
+    if (sim_vel_buf.is_allocated()) { sim_vel_buf.reset(); }
+    if (sim_obs_buf.is_allocated()) { sim_obs_buf.reset(); }
+    if (sim_ovel_buf.is_allocated()) { sim_ovel_buf.reset(); }
+    if (gpu_in_dye.is_allocated()) { gpu_in_dye.reset(); }
+    if (gpu_in_vel.is_allocated()) { gpu_in_vel.reset(); }
+    if (gpu_in_obs.is_allocated()) { gpu_in_obs.reset(); }
+    if (gpu_in_ovel.is_allocated()) { gpu_in_ovel.reset(); }
+    if (sim_vcolloc.is_allocated()) { sim_vcolloc.reset(); }
+    if (vref_next.is_allocated()) { vref_next.reset(); }
 
     sim_zone::finish_output_frame(session_uid, output_id);
   }

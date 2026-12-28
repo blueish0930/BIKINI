@@ -59,7 +59,7 @@ static const EnumPropertyItem capture_items[] = {
      0,
      N_("Rigid Shell"),
      N_("Bind each connected mesh island rigidly (100% weight) to its single nearest bone")},
-    {0, nullptr, 0, nullptr, nullptr}};
+};
 
 static void node_declare(NodeDeclarationBuilder &b)
 {

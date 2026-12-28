@@ -89,6 +89,8 @@ struct FilmData {
   int diffuse_color_id;
   int specular_light_id;
   int specular_color_id;
+  int transmission_light_id;
+  int transmission_color_id;
   int volume_light_id;
   int emission_id;
   int environment_id;
@@ -106,7 +108,7 @@ struct FilmData {
   /** Id of the render-pass to be displayed. -1 for combined. */
   int display_id;
   /** Storage type of the render-pass to be displayed. */
-  enum ePassStorageType display_storage_type;
+  ePassStorageType display_storage_type;
   /** Start of AOVs and number of aov. */
   int aov_color_id;
   int aov_color_len;
@@ -135,7 +137,9 @@ struct FilmData {
   /** Sum of the weights of all samples in the sample table. */
   float samples_weight_total;
   int _pad0;
-  struct FilmSample samples[FILM_PRECOMP_SAMPLE_MAX];
+  int _pad1;
+  int _pad2;
+  FilmSample samples[FILM_PRECOMP_SAMPLE_MAX];
 };
 
 static inline float film_filter_weight(float filter_radius, float sample_distance_sqr)

@@ -36,7 +36,6 @@ static const EnumPropertyItem curl_mode_items[] = {
      0,
      N_("Vector to Scalar"),
      N_("Compute scalar vorticity (dVy/dx - dVx/dy) from a 2D vector field")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static CurlMode curl_mode_from_node(const bNode *node)
@@ -92,7 +91,7 @@ class CurlOperation : public NodeOperation {
 
   Domain compute_domain() override
   {
-    const Result &src = this->get_input("Input");
+    const Result &src = this->get_input("Input"_ustr);
     if (!src.is_single_value() && src.is_allocated()) {
       return src.domain();
     }
@@ -101,12 +100,12 @@ class CurlOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &output = this->get_result("Result");
-    if (!output.should_compute()) {
+    Result &output = this->get_result("Result"_ustr);
+    if (!this->is_result_needed("Result"_ustr)) {
       return;
     }
 
-    const Result &src = this->get_input("Input");
+    const Result &src = this->get_input("Input"_ustr);
     if (src.is_single_value()) {
       output.allocate_single_value();
       if (output.type() == ResultType::Float) {
@@ -128,20 +127,20 @@ class CurlOperation : public NodeOperation {
 
   void execute_gpu()
   {
-    Result &output = this->get_result("Result");
+    Result &output = this->get_result("Result"_ustr);
     const bool scalar_out = (output.type() == ResultType::Float);
     gpu::Shader *shader = this->context().get_shader(scalar_out ? "compositor_curl_scalar" :
                                                                   "compositor_curl");
     GPU_shader_bind(shader);
 
     const Domain domain = this->compute_domain();
-    const int mode = this->get_input("Mode").get_single_value_default<MenuValue>().value;
+    const int mode = this->get_input("Mode"_ustr).get_single_value_default<MenuValue>().value;
 
     GPU_shader_uniform_2iv(shader, "output_size", domain.data_size);
     GPU_shader_uniform_1i(shader, "curl_mode", mode);
     GPU_shader_uniform_1f(shader, "scale_val", 1.0f);
 
-    Result &src = this->get_input("Input");
+    const Result &src = this->get_input("Input"_ustr);
     src.bind_as_texture(shader, "field_tx");
 
     output.allocate_texture(domain);
@@ -158,10 +157,10 @@ class CurlOperation : public NodeOperation {
   {
     const Domain domain = this->compute_domain();
     const int2 size = domain.data_size;
-    Result &src = this->get_input("Input");
-    const int mode = this->get_input("Mode").get_single_value_default<MenuValue>().value;
+    const Result &src = this->get_input("Input"_ustr);
+    const int mode = this->get_input("Mode"_ustr).get_single_value_default<MenuValue>().value;
 
-    Result &output = this->get_result("Result");
+    Result &output = this->get_result("Result"_ustr);
     output.allocate_texture(domain);
     const bool scalar_in = (src.type() == ResultType::Float);
     const bool scalar_out = (output.type() == ResultType::Float);

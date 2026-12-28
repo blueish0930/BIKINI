@@ -65,7 +65,6 @@ static const EnumPropertyItem channel_items[] = {
      0,
      N_("Luma"),
      N_("Adjust luminance (affects RGB together)")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 NODE_STORAGE_FUNCS(NodeImageHistogram)
@@ -287,7 +286,7 @@ class HistogramOperation : public NodeOperation {
 
   Domain compute_domain() override
   {
-    const Result &input = this->get_input("Color");
+    const Result &input = this->get_input("Color"_ustr);
     if (!input.is_single_value()) {
       return input.domain();
     }
@@ -296,28 +295,28 @@ class HistogramOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &input = this->get_input("Color");
-    Result &output = this->get_result("Color");
+    const Result &input = this->get_input("Color"_ustr);
+    Result &output = this->get_result("Color"_ustr);
 
     NodeImageHistogram &storage = this->mutable_storage();
     storage.hist.flag = eHistogram_Flag(storage.hist.flag | HISTO_FLAG_LEVELS);
 
-    const bool use_auto = this->get_input("Auto").get_single_value_default<bool>();
+    const bool use_auto = this->get_input("Auto"_ustr).get_single_value_default<bool>();
     storage.use_auto = use_auto ? 1 : 0;
 
-    const float clip = this->get_input("Clip").get_single_value_default<float>();
+    const float clip = this->get_input("Clip"_ustr).get_single_value_default<float>();
     storage.auto_clip = clip;
 
     /* Black / white / gamma: histogram handles (+ RNA) are the source of truth. */
     float gamma = math::clamp(storage.hist.levels_gamma, 0.01f, 10.0f);
 
-    const float out_black = this->get_input("Output Black").get_single_value_default<float>();
-    const float out_white = this->get_input("Output White").get_single_value_default<float>();
+    const float out_black = this->get_input("Output Black"_ustr).get_single_value_default<float>();
+    const float out_white = this->get_input("Output White"_ustr).get_single_value_default<float>();
     storage.out_black = out_black;
     storage.out_white = out_white;
 
     const HistogramChannel channel = HistogramChannel(
-        this->get_input("Channel").get_single_value_default<MenuValue>().value);
+        this->get_input("Channel"_ustr).get_single_value_default<MenuValue>().value);
 
     float luma_coeff[3];
     IMB_colormanagement_get_luminance_coefficients(luma_coeff);
@@ -341,7 +340,7 @@ class HistogramOperation : public NodeOperation {
         storage.hist.levels_black = black;
         storage.hist.levels_white = white;
       }
-      if (output.should_compute()) {
+      if (this->is_result_needed("Color"_ustr)) {
         output.allocate_single_value();
         output.set_single_value(this->map_color(
             c, channel, black, white, gamma, out_black, out_white, luma));
@@ -398,9 +397,9 @@ class HistogramOperation : public NodeOperation {
     }
     storage.hist.levels_gamma = gamma;
 
-    if (!output.should_compute()) {
+    if (!this->is_result_needed("Color"_ustr)) {
       if (this->context().use_gpu()) {
-        input_cpu_storage.release();
+        input_cpu_storage.reset();
       }
       return;
     }
@@ -417,15 +416,15 @@ class HistogramOperation : public NodeOperation {
     if (this->context().use_gpu()) {
       Result output_gpu = output_cpu.upload_to_gpu(true);
       output.share_data(output_gpu);
-      output_gpu.release();
+      output_gpu.reset();
     }
     else {
       output.share_data(output_cpu);
     }
 
-    output_cpu.release();
+    output_cpu.reset();
     if (this->context().use_gpu()) {
-      input_cpu_storage.release();
+      input_cpu_storage.reset();
     }
   }
 
@@ -438,7 +437,7 @@ class HistogramOperation : public NodeOperation {
     return f;
   }
 
-  bool execute_gpu(Result &input,
+  bool execute_gpu(const Result &input,
                    Result &output,
                    const bool use_auto,
                    const float clip,
@@ -603,7 +602,7 @@ void main()
     }
     storage.hist.levels_gamma = gamma;
 
-    if (!output.should_compute()) {
+    if (!this->is_result_needed("Color"_ustr)) {
       return true;
     }
 
@@ -657,7 +656,7 @@ void main()
           reinterpret_cast<const GPUShaderCreateInfo *>(&info));
     });
     if (!map_sh) {
-      output.release();
+      output.reset();
       return false;
     }
 

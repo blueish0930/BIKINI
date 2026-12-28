@@ -7,9 +7,7 @@
 #include "BLI_compute_context.hh"
 #include "BLI_listbase.hh"
 #include "BLI_set.hh"
-#include "BLI_string_ref.hh"
 #include "BLI_vector.hh"
-#include "BLI_vector_set.hh"
 
 #include "DNA_node_types.h"
 
@@ -54,11 +52,8 @@ NodeTreeEvaluator::NodeTreeEvaluator(Context &context,
 
 void NodeTreeEvaluator::evaluate()
 {
-  this->compute_zone_external_input_reference_counts();
-
   for (const bNode *node : this->schedule().nodes) {
     if (this->context().is_canceled()) {
-      this->cancel_evaluation();
       break;
     }
 
@@ -87,26 +82,27 @@ void NodeTreeEvaluator::evaluate()
   }
 }
 
-Result &NodeTreeEvaluator::get_result_from_output_socket(const bNodeSocket &output)
+const Result &NodeTreeEvaluator::get_result_from_output_socket(const bNodeSocket &output) const
 {
   const bNode &node = output.owner_node();
   /* The output belongs to a node that was compiled into a standard node operation. */
   NodeOperation *node_operation = node_operations_.lookup_default(&node, nullptr);
   if (node_operation) {
-    return node_operation->get_result(output.identifier);
+    return node_operation->get_result(output.identifier_ustr());
   }
 
   /* The output belongs to a node that was compiled into a pixel operation. */
   PixelOperation *pixel_operation = pixel_operations_.lookup_default(&node, nullptr);
   if (pixel_operation) {
-    const StringRef identifier = pixel_operation->get_output_identifier_from_output_socket(output);
+    const UString identifier =
+        pixel_operation->get_output_sockets_to_output_identifiers_map().lookup(&output);
     return pixel_operation->get_result(identifier);
   }
 
   /* The output belongs to a zone output node that was compiled into a zone operation. */
   ZoneOperation *zone_operation = zone_operations_.lookup_default(&node, nullptr);
   if (zone_operation) {
-    return zone_operation->get_result(output.identifier);
+    return zone_operation->get_result(output.identifier_ustr());
   }
 
   /* If the output is in a different zone, then we retrieve the result from the ZoneTreeOperation
@@ -127,34 +123,9 @@ PixelCompileUnit &NodeTreeEvaluator::pixel_compile_unit()
   return pixel_compile_unit_;
 }
 
-const Schedule &NodeTreeEvaluator::schedule()
+const Schedule &NodeTreeEvaluator::schedule() const
 {
   return schedule_;
-}
-
-void NodeTreeEvaluator::compute_zone_external_input_reference_counts()
-{
-  /* Not evaluating a zone, nothing to do. */
-  if (!this->schedule().zone) {
-    return;
-  }
-
-  Set<const bNodeSocket *> outputs_already_considered;
-  for (const bNodeLink *link : this->schedule().zone->border_links) {
-    const bNodeSocket *output = get_output_linked_to_input(*link->tosock);
-    if (!output) {
-      continue;
-    }
-
-    if (outputs_already_considered.contains(output)) {
-      continue;
-    }
-    outputs_already_considered.add_new(output);
-
-    const int reference_count = compute_output_reference_count(*output, this->schedule());
-    Result &result = this->get_result_from_output_socket(*output);
-    result.set_reference_count(result.reference_count() + reference_count);
-  }
 }
 
 /* Identifies if the given node is a node tree input, this includes the Group Input and Zone Input
@@ -231,6 +202,36 @@ NodeOperation *NodeTreeEvaluator::create_node_operation(const bNode &node)
   return get_undefined_node_operation(this->context(), node);
 }
 
+void NodeTreeEvaluator::compute_node_operation_outputs_reference_counts(NodeOperation &operation)
+{
+  for (const bNodeSocket *output : operation.node().output_sockets()) {
+    if (!is_socket_available(output)) {
+      continue;
+    }
+
+    const int reference_count = compute_output_reference_count(*output, this->schedule());
+    outputs_reference_counts_.add_new(output, reference_count);
+    operation.set_is_result_needed(output->identifier_ustr(), reference_count != 0);
+  }
+}
+
+void NodeTreeEvaluator::release_node_operation_inputs(NodeOperation &operation)
+{
+  for (const bNodeSocket *input : operation.node().input_sockets()) {
+    if (!is_socket_available(input)) {
+      continue;
+    }
+
+    if (unlinked_inputs_operations_.contains(input)) {
+      unlinked_inputs_operations_.lookup(input)->get_result().reset();
+      continue;
+    }
+
+    const bNodeSocket *output = get_output_linked_to_input(*input);
+    this->release_output_value(*output);
+  }
+}
+
 void NodeTreeEvaluator::evaluate_node(const bNode &node)
 {
   NodeOperation *operation = this->create_node_operation(node);
@@ -269,12 +270,12 @@ void NodeTreeEvaluator::evaluate_node(const bNode &node)
 
   operations_stream_.append(std::unique_ptr<Operation>(operation));
 
-  operation->compute_results_reference_counts(this->schedule());
+  this->compute_node_operation_outputs_reference_counts(*operation);
 
   if (this->context().is_image_process() &&
       image_process_try_load_static_cache(this->context(), node, *operation))
   {
-    operation->release_mapped_inputs();
+    /* Loaded from static cache; skip evaluation. */
   }
   else {
     operation->evaluate();
@@ -282,6 +283,8 @@ void NodeTreeEvaluator::evaluate_node(const bNode &node)
       image_process_store_static_cache(this->context(), node, *operation);
     }
   }
+
+  this->release_node_operation_inputs(*operation);
 }
 
 void NodeTreeEvaluator::map_unlinked_input(const bNodeSocket &input, Operation *operation)
@@ -289,18 +292,20 @@ void NodeTreeEvaluator::map_unlinked_input(const bNodeSocket &input, Operation *
   const InputDescriptor input_descriptor = input_descriptor_from_input_socket(&input);
   if (!input_descriptor.implicit_input.has_value()) {
     SingleValueNodeInputOperation *input_operation = new SingleValueNodeInputOperation(
-        this->context(), input);
+        this->context(), input, compute_context_);
+    unlinked_inputs_operations_.add_new(&input, input_operation);
     operations_stream_.append(std::unique_ptr<SingleValueNodeInputOperation>(input_operation));
     input_operation->evaluate();
-    operation->map_input_to_result(input.identifier, &input_operation->get_result());
+    operation->map_input_to_result(input.identifier_ustr(), &input_operation->get_result());
     return;
   }
 
   ImplicitInputOperation *input_operation = new ImplicitInputOperation(
       this->context(), input_descriptor.implicit_input.value());
+  unlinked_inputs_operations_.add_new(&input, input_operation);
   operations_stream_.append(std::unique_ptr<ImplicitInputOperation>(input_operation));
   input_operation->evaluate();
-  operation->map_input_to_result(input.identifier, &input_operation->get_result());
+  operation->map_input_to_result(input.identifier_ustr(), &input_operation->get_result());
 }
 
 void NodeTreeEvaluator::map_node_operation_inputs_to_their_results(const bNode &node,
@@ -327,8 +332,8 @@ void NodeTreeEvaluator::map_node_operation_inputs_to_their_results(const bNode &
           const std::string slot_id = (slot == 0) ? std::string(input->identifier) :
                                                     (std::string(input->identifier) + "__" +
                                                      std::to_string(slot));
-          Result &result = this->get_result_from_output_socket(linked_output);
-          operation->map_input_to_result(slot_id, &result);
+          const Result &result = this->get_result_from_output_socket(linked_output);
+          operation->map_input_to_result(UString(slot_id), &result);
           slot++;
         });
       }
@@ -347,8 +352,8 @@ void NodeTreeEvaluator::map_node_operation_inputs_to_their_results(const bNode &
       continue;
     }
 
-    Result &result = this->get_result_from_output_socket(*output);
-    operation->map_input_to_result(input->identifier, &result);
+    const Result &result = this->get_result_from_output_socket(*output);
+    operation->map_input_to_result(input->identifier_ustr(), &result);
   }
 }
 
@@ -363,6 +368,53 @@ PixelOperation *NodeTreeEvaluator::create_pixel_operation()
   }
 
   return new ShaderOperation(this->context(), *this, compute_context_);
+}
+
+void NodeTreeEvaluator::compute_pixel_operation_outputs_reference_counts(PixelOperation &operation)
+{
+  for (const auto item : operation.get_output_sockets_to_output_identifiers_map().items()) {
+    const bNodeSocket &output = *item.key;
+    const UString identifier = item.value;
+
+    /* We ignore inputs that are part of the pixel compile unit, because they are internal and do
+     * not deal with the result directly. */
+    int reference_count = compute_output_reference_count(
+        output, this->schedule(), &this->pixel_compile_unit());
+
+    if (operation.get_preview_outputs().contains(&output)) {
+      reference_count++;
+    }
+
+    if (operation.get_logged_outputs().contains(&output)) {
+      reference_count++;
+    }
+
+    outputs_reference_counts_.add_new(&output, reference_count);
+    operation.set_is_result_needed(identifier, reference_count != 0);
+  }
+}
+
+void NodeTreeEvaluator::release_pixel_operation_inputs(PixelOperation &operation)
+{
+  for (const bNodeSocket *output : operation.get_inputs_to_linked_outputs_map().values()) {
+    this->release_output_value(*output);
+  }
+
+  for (const bNodeSocket *output : operation.get_single_value_source_outputs()) {
+    this->release_output_value(*output);
+  }
+
+  for (InputOperation *input_operation : pixel_operations_input_operations_.lookup(&operation)) {
+    input_operation->get_result().reset();
+  }
+
+  for (const bNodeSocket *output : operation.get_logged_outputs()) {
+    this->release_output_value(*output);
+  }
+
+  for (const bNodeSocket *output : operation.get_preview_outputs()) {
+    this->release_output_value(*output);
+  }
 }
 
 void NodeTreeEvaluator::evaluate_pixel_compile_unit()
@@ -406,9 +458,11 @@ void NodeTreeEvaluator::evaluate_pixel_compile_unit()
 
   operations_stream_.append(std::unique_ptr<Operation>(operation));
 
-  operation->compute_results_reference_counts(this->schedule());
+  this->compute_pixel_operation_outputs_reference_counts(*operation);
 
   operation->evaluate();
+
+  this->release_pixel_operation_inputs(*operation);
 
   this->reset_pixel_compile_unit();
 }
@@ -417,22 +471,25 @@ void NodeTreeEvaluator::map_pixel_operation_inputs_to_their_results(PixelOperati
 {
   for (const auto item : operation->get_inputs_to_linked_outputs_map().items()) {
     const bNodeSocket &output = *item.value;
-    const StringRef input_identifier = item.key;
+    const UString input_identifier = item.key;
 
-    Result *input_result = &this->get_result_from_output_socket(output);
+    const Result *input_result = &this->get_result_from_output_socket(output);
     operation->map_input_to_result(input_identifier, input_result);
 
-    /* Correct the reference count of the result in case multiple of the result's outgoing links
-     * corresponds to a single input in the pixel operation. See the description of the member
-     * inputs_to_reference_counts_map_ variable for more information. */
-    const int internal_reference_count = operation->get_internal_input_reference_count(
-        input_identifier);
-    input_result->decrement_reference_count(internal_reference_count - 1);
+    if (outputs_reference_counts_.contains(&output)) {
+      /* Correct the reference count of the output in case multiple of the output's outgoing links
+       * corresponds to a single input in the pixel operation. See the description of the member
+       * inputs_to_reference_counts_map_ variable for more information. */
+      const int internal_reference_count = operation->get_internal_input_reference_count(
+          input_identifier);
+      outputs_reference_counts_.lookup(&output) -= (internal_reference_count - 1);
+    }
   }
 
   for (const auto item : operation->get_implicit_inputs_to_input_identifiers_map().items()) {
     ImplicitInputOperation *input_operation = new ImplicitInputOperation(this->context(),
                                                                          item.key);
+    pixel_operations_input_operations_.add(operation, input_operation);
     operation->map_input_to_result(item.value, &input_operation->get_result());
 
     operations_stream_.append(std::unique_ptr<ImplicitInputOperation>(input_operation));
@@ -454,6 +511,51 @@ ZoneOperation *NodeTreeEvaluator::create_zone_operation(const bke::bNodeTreeZone
   return nullptr;
 }
 
+void NodeTreeEvaluator::compute_zone_operation_outputs_reference_counts(ZoneOperation &operation)
+{
+  for (const bNodeSocket *output : operation.zone().output_node()->output_sockets()) {
+    if (!is_socket_available(output)) {
+      continue;
+    }
+
+    const int reference_count = compute_output_reference_count(*output, this->schedule());
+    outputs_reference_counts_.add_new(output, reference_count);
+    operation.set_is_result_needed(output->identifier_ustr(), reference_count != 0);
+  }
+}
+
+void NodeTreeEvaluator::release_zone_operation_inputs(ZoneOperation &operation)
+{
+  for (const bNodeSocket *input : operation.zone().input_node()->input_sockets()) {
+    if (!is_socket_available(input)) {
+      continue;
+    }
+
+    if (unlinked_inputs_operations_.contains(input)) {
+      unlinked_inputs_operations_.lookup(input)->get_result().reset();
+      continue;
+    }
+
+    const bNodeSocket *output = get_output_linked_to_input(*input);
+    this->release_output_value(*output);
+  }
+
+  Set<const bNodeSocket *> outputs_already_considered;
+  for (const bNodeLink *link : operation.zone().border_links) {
+    const bNodeSocket *output = get_output_linked_to_input(*link->tosock);
+    if (!output) {
+      continue;
+    }
+
+    if (outputs_already_considered.contains(output)) {
+      continue;
+    }
+    outputs_already_considered.add_new(output);
+
+    this->release_output_value(*output);
+  }
+}
+
 void NodeTreeEvaluator::evaluate_zone(const bke::bNodeTreeZone &zone)
 {
   ZoneOperation *operation = this->create_zone_operation(zone);
@@ -464,9 +566,11 @@ void NodeTreeEvaluator::evaluate_zone(const bke::bNodeTreeZone &zone)
 
   operations_stream_.append(std::unique_ptr<Operation>(operation));
 
-  operation->compute_results_reference_counts(this->schedule());
+  this->compute_zone_operation_outputs_reference_counts(*operation);
 
   operation->evaluate();
+
+  this->release_zone_operation_inputs(*operation);
 }
 
 void NodeTreeEvaluator::map_zone_operation_inputs_to_their_results(ZoneOperation *operation)
@@ -482,8 +586,8 @@ void NodeTreeEvaluator::map_zone_operation_inputs_to_their_results(ZoneOperation
       continue;
     }
 
-    Result &input_result = this->get_result_from_output_socket(*output);
-    operation->map_input_to_result(input->identifier, &input_result);
+    const Result &input_result = this->get_result_from_output_socket(*output);
+    operation->map_input_to_result(input->identifier_ustr(), &input_result);
   }
 
   Set<const bNodeSocket *> outputs_already_considered;
@@ -498,9 +602,25 @@ void NodeTreeEvaluator::map_zone_operation_inputs_to_their_results(ZoneOperation
     }
     outputs_already_considered.add_new(output);
 
-    std::string input_identifier = ZoneTreeOperation::get_external_input_identifier(*output);
-    Result *input_result = &this->get_result_from_output_socket(*output);
+    const UString input_identifier = ZoneTreeOperation::get_external_input_identifier(*output);
+    const Result *input_result = &this->get_result_from_output_socket(*output);
     operation->map_input_to_result(input_identifier, input_result);
+  }
+}
+
+void NodeTreeEvaluator::release_output_value(const bNodeSocket &output)
+{
+  /* The output's reference count is not tracked by the evaluator, which means it is an external
+   * output like the source of zone border link, so they should not be released. */
+  if (!outputs_reference_counts_.contains(&output)) {
+    return;
+  }
+
+  int &reference_count = outputs_reference_counts_.lookup(&output);
+  reference_count--;
+  BLI_assert(reference_count >= 0);
+  if (reference_count == 0) {
+    const_cast<Result &>(this->get_result_from_output_socket(output)).reset();
   }
 }
 
@@ -821,19 +941,12 @@ bool NodeTreeEvaluator::pixel_compile_unit_has_too_many_inputs()
   return false;
 }
 
-void NodeTreeEvaluator::cancel_evaluation()
-{
-  for (const std::unique_ptr<Operation> &operation : operations_stream_) {
-    operation->free_results();
-  }
-}
-
-Context &NodeTreeEvaluator::context()
+Context &NodeTreeEvaluator::context() const
 {
   return context_;
 }
 
-Operation &NodeTreeEvaluator::operation()
+Operation &NodeTreeEvaluator::operation() const
 {
   return operation_;
 }

@@ -181,6 +181,16 @@ void object_xform_skip_child_container_item_ensure(XFormObjectSkipChild_Containe
 
 void object_xform_array_m4(Object **objects, uint objects_len, const float matrix[4][4]);
 
+/**
+ * Cancel any running light-probe bake job if the given objects include a volume light probe.
+ *
+ * Deleting a probe while its bake job runs results in use-after-free (#167738) as light-probe
+ * baking holds raw pointers to the baked probes.
+ */
+void object_delete_cancel_lightprobe_baking(bContext *C,
+                                            ReportList *reports,
+                                            const Span<Object *> objects);
+
 /* `object_ops.cc` */
 
 void operatortypes_object();
@@ -219,9 +229,9 @@ enum eObClearParentTypes {
 
 #ifdef __RNA_TYPES_H__
 /** Operator Property: `OBJECT_OT_parent_clear`. */
-extern const EnumPropertyItem prop_clear_parent_types[];
+extern const Span<EnumPropertyItem> prop_clear_parent_types;
 /** Operator Property: `OBJECT_OT_parent_set`. */
-extern const EnumPropertyItem prop_make_parent_types[];
+extern const Span<EnumPropertyItem> prop_make_parent_types;
 #endif
 
 /**

@@ -47,7 +47,6 @@ static void reg_node(const char *idname,
 static const EnumPropertyItem cutter_mode_items[] = {
     {0, "CURVE", 0, N_("Curve"), "Use projected 2D/3D curves to trim or split the surface"},
     {1, "SURFACE", 0, N_("Surface"), "Intersect with a cutter NURBS surface to trim or split"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 /* 53. GeometryNodeSurfaceTrimCurve (Merged Trim Surface: Curve or Surface cutter!) */
@@ -156,7 +155,6 @@ static void exec_split(GeoNodeExecParams params)
 static const EnumPropertyItem split_dir_items[] = {
     {0, "U", 0, N_("U"), "Split along a U isocurve"},
     {1, "V", 0, N_("V"), "Split along a V isocurve"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 static void dec_split_iso(NodeDeclarationBuilder &b)
 {

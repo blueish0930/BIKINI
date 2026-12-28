@@ -334,6 +334,7 @@ if(WITH_BLENDER)
       driver_rotational_difference
       driver_transform
       duplicate
+      dynamic_override_data
       edgesel
       edge_bevel
       edge_crease
@@ -797,6 +798,7 @@ if(WITH_BLENDER)
       renderlayers
       render_animation
       render_result
+      render_snapshot
       render_still
       render_swap_dimensions
       restrict_color_off

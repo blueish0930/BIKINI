@@ -448,7 +448,12 @@ static BaseSocketDeclarationBuilder &build_interface_socket_declaration(
         break;
       }
       case SOCK_CLOSURE: {
-        decl = &b.add_socket<decl::Closure>(name, identifier, in_out);
+        const auto &value = node_interface::get_socket_data_as<bNodeSocketValueClosure>(io_socket);
+        decl = &b.add_socket<decl::Closure>(name, identifier, in_out)
+                    .closure_type(ClosureSocketValueType(value.type))
+                    .always_expanded(io_socket.flag & NODE_INTERFACE_SOCKET_ALWAYS_EXPANDED)
+                    .default_curve_mapping(value.curve_mapping)
+                    .default_color_ramp(value.color_ramp);
         break;
       }
       case SOCK_COLOR_RAMP:
@@ -1039,8 +1044,8 @@ class ImplicitConversionOperation : public compositor::NodeOperation {
   void execute() override
   {
     using namespace compositor;
-    const Result &input = this->get_input("Value");
-    Result &output = this->get_result("Value");
+    const Result &input = this->get_input("Value"_ustr);
+    Result &output = this->get_result("Value"_ustr);
     output.share_data(input);
   }
 

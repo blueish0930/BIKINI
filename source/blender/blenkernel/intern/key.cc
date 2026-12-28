@@ -42,6 +42,7 @@
 #include "BKE_curve.hh"
 #include "BKE_customdata.hh"
 #include "BKE_deform.hh"
+#include "BKE_dynamic_override.hh"
 #include "BKE_editmesh.hh"
 #include "BKE_global.hh"
 #include "BKE_idtype.hh"
@@ -85,7 +86,7 @@ static void shapekey_copy_data(Main * /*bmain*/,
 static void shapekey_free_data(ID *id)
 {
   Key *key = id_cast<Key *>(id);
-  while (KeyBlock *kb = static_cast<KeyBlock *>(BLI_pophead(&key->block))) {
+  while (KeyBlock *kb = BLI_pophead(&key->block)) {
     MEM_delete(static_cast<float3 *>(kb->data));
     MEM_delete(kb);
   }
@@ -215,7 +216,7 @@ struct WeightsArrayCache {
 
 void BKE_key_free_nolib(Key *key)
 {
-  while (KeyBlock *kb = static_cast<KeyBlock *>(BLI_pophead(&key->block))) {
+  while (KeyBlock *kb = BLI_pophead(&key->block)) {
     MEM_delete(static_cast<float3 *>(kb->data));
     MEM_delete(kb);
   }
@@ -1505,7 +1506,7 @@ void BKE_keyblock_convert_from_lattice(const Lattice *lt, KeyBlock *kb)
 
   MEM_delete(static_cast<float3 *>(kb->data));
 
-  kb->data = MEM_new_array_uninitialized(size_t(tot), size_t(lt->key->elemsize), __func__);
+  kb->data = MEM_new_array_uninitialized<float3>(tot, __func__);
   kb->totelem = tot;
 
   BKE_keyblock_update_from_lattice(lt, kb);
@@ -1627,7 +1628,7 @@ void BKE_keyblock_convert_from_curve(const Curve *cu, KeyBlock *kb, const ListBa
 
   MEM_delete(static_cast<float3 *>(kb->data));
 
-  kb->data = MEM_new_array_uninitialized(size_t(tot), size_t(cu->key->elemsize), __func__);
+  kb->data = MEM_new_array_uninitialized<float>(size_t(tot) * KEYELEM_ELEM_SIZE_CURVE, __func__);
   kb->totelem = tot;
 
   BKE_keyblock_update_from_curve(cu, kb, nurb);
@@ -1694,7 +1695,7 @@ void BKE_keyblock_convert_from_mesh(const Mesh *mesh, const Key *key, KeyBlock *
 
   MEM_delete(static_cast<float3 *>(kb->data));
 
-  kb->data = MEM_new_array_uninitialized(size_t(len), size_t(key->elemsize), __func__);
+  kb->data = MEM_new_array_uninitialized<float3>(len, __func__);
   kb->totelem = len;
 
   BKE_keyblock_update_from_mesh(mesh, kb);
@@ -1936,12 +1937,23 @@ void BKE_keyblock_rename(Main &bmain, Key *key, KeyBlock *kb, const char *newnam
                  offsetof(KeyBlock, name),
                  sizeof(kb->name));
 
-  /* Fix all the animation data which may link to this. */
+  /* Fix all the animation data and dynoverrides which may link to this. */
+  const std::string old_infix = RNA_path_name_to_infix(oldname);
+  const std::string new_infix = RNA_path_name_to_infix(kb->name);
   BKE_animdata_fix_paths(key->id,
                          "key_blocks",
-                         RNA_path_name_to_infix(oldname),
-                         RNA_path_name_to_infix(kb->name),
+                         old_infix,
+                         new_infix,
                          /*verify_paths=*/true,
                          bmain);
+  bke::dynoverride::fix_rna_paths_rename(bmain,
+                                         key->id,
+                                         "key_blocks",
+                                         old_infix,
+                                         new_infix,
+                                         0,
+                                         0,
+                                         /*verify_paths=*/true,
+                                         /*infix_is_name=*/false);
 }
 }  // namespace blender

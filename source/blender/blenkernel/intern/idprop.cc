@@ -1312,8 +1312,27 @@ IDProperty *IDP_New(const char type,
         prop = MEM_new<IDProperty>("IDProperty array");
         prop->subtype = val->array.type;
         if (val->array.len) {
-          prop->data.pointer = MEM_new_array_zeroed(
-              size_t(val->array.len), idp_size_table[val->array.type], "id property array");
+          const size_t len = size_t(val->array.len);
+          switch (eIDPropertyType(val->array.type)) {
+            case IDP_INT:
+              prop->data.pointer = MEM_new_array_zeroed<int>(len, "id property array");
+              break;
+            case IDP_FLOAT:
+              prop->data.pointer = MEM_new_array_zeroed<float>(len, "id property array");
+              break;
+            case IDP_DOUBLE:
+              prop->data.pointer = MEM_new_array_zeroed<double>(len, "id property array");
+              break;
+            case IDP_BOOLEAN:
+              prop->data.pointer = MEM_new_array_zeroed<int8_t>(len, "id property array");
+              break;
+            case IDP_GROUP:
+              prop->data.pointer = MEM_new_array_zeroed<IDProperty *>(len, "id property array");
+              break;
+            default:
+              BLI_assert_unreachable();
+              break;
+          }
         }
         prop->len = prop->totallen = val->array.len;
         break;
@@ -1887,22 +1906,34 @@ static void read_ui_data(IDProperty *prop, BlendDataReader *reader)
   /* NOTE: null UI data can happen when opening more recent files with unknown types of
    * IDProperties. */
 
+  /* After calling BLO_read_struct(), prop->ui_data may become nullptr if before the load it
+   * referred to data that does not exist in the blend file. If that happens, the pointer has
+   * already been reset, and this function can just abort any further processing. */
   switch (IDP_ui_data_type(prop)) {
     case IDP_UI_DATA_TYPE_STRING: {
       BLO_read_struct(reader, IDPropertyUIDataString, &prop->ui_data);
-      if (prop->ui_data) {
-        IDPropertyUIDataString *ui_data_string = reinterpret_cast<IDPropertyUIDataString *>(
-            prop->ui_data);
-        BLO_read_string(reader, &ui_data_string->default_value);
+      if (!prop->ui_data) {
+        return;
       }
+
+      IDPropertyUIDataString *ui_data_string = reinterpret_cast<IDPropertyUIDataString *>(
+          prop->ui_data);
+      BLO_read_string(reader, &ui_data_string->default_value);
       break;
     }
     case IDP_UI_DATA_TYPE_ID: {
       BLO_read_struct(reader, IDPropertyUIDataID, &prop->ui_data);
+      if (!prop->ui_data) {
+        return;
+      }
       break;
     }
     case IDP_UI_DATA_TYPE_INT: {
       BLO_read_struct(reader, IDPropertyUIDataInt, &prop->ui_data);
+      if (!prop->ui_data) {
+        return;
+      }
+
       IDPropertyUIDataInt *ui_data_int = reinterpret_cast<IDPropertyUIDataInt *>(prop->ui_data);
       if (prop->type == IDP_ARRAY) {
         BLO_read_array_and_validate_size(
@@ -1924,6 +1955,10 @@ static void read_ui_data(IDProperty *prop, BlendDataReader *reader)
     }
     case IDP_UI_DATA_TYPE_BOOLEAN: {
       BLO_read_struct(reader, IDPropertyUIDataBool, &prop->ui_data);
+      if (!prop->ui_data) {
+        return;
+      }
+
       IDPropertyUIDataBool *ui_data_bool = reinterpret_cast<IDPropertyUIDataBool *>(prop->ui_data);
       if (prop->type == IDP_ARRAY) {
         BLO_read_array_and_validate_size(
@@ -1937,6 +1972,10 @@ static void read_ui_data(IDProperty *prop, BlendDataReader *reader)
     }
     case IDP_UI_DATA_TYPE_FLOAT: {
       BLO_read_struct(reader, IDPropertyUIDataFloat, &prop->ui_data);
+      if (!prop->ui_data) {
+        return;
+      }
+
       IDPropertyUIDataFloat *ui_data_float = reinterpret_cast<IDPropertyUIDataFloat *>(
           prop->ui_data);
       if (prop->type == IDP_ARRAY) {

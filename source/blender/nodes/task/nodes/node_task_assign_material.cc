@@ -12,7 +12,6 @@ static const EnumPropertyItem operation_items[] = {
     {0, "ASSIGN", 0, "ASSIGN", "Assign Material to a slot on each object"},
     {1, "REPLACE", 0, "REPLACE", "Replace Target Material with Material on matching slots"},
     {2, "CLEAR", 0, "CLEAR", "Clear all material slots from each object"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

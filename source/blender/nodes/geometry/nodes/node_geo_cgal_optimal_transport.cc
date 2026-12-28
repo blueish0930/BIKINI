@@ -63,7 +63,6 @@ static const EnumPropertyItem algorithm_items[] = {
      N_("Hungarian (Matrix)"),
      N_("Wikipedia matrix interpretation (Flood / Munkres) on the m×n cost matrix. "
         "Stops when min(people, tasks) zeros are starred. No square padding")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static Array<float3> target_positions_of(const GeometrySet &geometry)
@@ -444,8 +443,8 @@ class OptimalTransportFieldInput final : public bke::GeometryFieldInput {
   {
   }
 
-  GVArray get_varray_for_context(const bke::GeometryFieldContext &context,
-                                 const IndexMask & /*mask*/) const final
+  fn::FieldInputValues get_values_for_context(const bke::GeometryFieldContext &context,
+                                              const IndexMask & /*mask*/) const final
   {
     const std::optional<bke::AttributeAccessor> attributes = context.attributes();
     if (!attributes) {

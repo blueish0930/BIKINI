@@ -348,18 +348,17 @@ static void node_rna(StructRNA *srna)
        0,
        "Relative",
        "Evaluate the force field relative to the modified object's transform"},
-      {0, nullptr, 0, nullptr, nullptr},
   };
 
-  PropertyRNA *prop = RNA_def_node_enum(
+  RNA_def_node_enum(
       srna,
       "transform_space",
       "Transform Space",
       "The transformation space used for evaluating the force field",
       transform_space_items,
       NOD_inline_enum_accessors(custom1),
-      GEO_NODE_TRANSFORM_SPACE_RELATIVE);
-  RNA_def_property_update_runtime(prop, rna_Node_update_relations);
+      GEO_NODE_TRANSFORM_SPACE_RELATIVE)
+      .update(NC_NODE | NA_EDITED, rna_Node_update_relations);
 }
 
 static void node_register()

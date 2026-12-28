@@ -15,8 +15,8 @@ class BoneNameFieldInput final : public bke::ArmatureFieldInput {
  public:
   BoneNameFieldInput() : bke::ArmatureFieldInput(CPPType::get<std::string>(), "Bone Name") {}
 
-  GVArray get_varray_for_context(const bke::ArmatureGeometry &armature,
-                                 const IndexMask & /*mask*/) const final
+  fn::FieldInputValues get_values_for_context(const bke::ArmatureGeometry &armature,
+                                              const IndexMask & /*mask*/) const final
   {
     return VArray<std::string>::from_span(armature.names());
   }

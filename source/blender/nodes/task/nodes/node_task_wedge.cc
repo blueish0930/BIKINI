@@ -51,7 +51,6 @@ static const EnumPropertyItem execution_mode_items[] = {
      0,
      "PARALLEL_SUBPROCESS",
      "Snapshot the .blend and run wedge combinations across background Blender subprocesses"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem error_policy_items[] = {
@@ -61,7 +60,6 @@ static const EnumPropertyItem error_policy_items[] = {
      "CONTINUE",
      "Mark failed wedge combinations red and continue processing remaining combinations"},
     {1, "ABORT", 0, "ABORT", "Abort the loop immediately when any wedge combination fails"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem cache_mode_items[] = {
@@ -71,7 +69,6 @@ static const EnumPropertyItem cache_mode_items[] = {
      0,
      "HASH_OUTPUT",
      "Skip wedge combinations whose input hash and disk output match the cache"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

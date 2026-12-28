@@ -98,12 +98,10 @@ static void exec_deg(GeoNodeExecParams params)
 static const EnumPropertyItem srf_knot_mode_items[] = {
     {0, "INSERT", 0, N_("Insert"), "Insert an exact knot line at Parameter without changing surface shape (Boehm)"},
     {1, "REMOVE", 0, N_("Remove"), "Remove redundant knot lines within Tolerance (Tiller)"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 static const EnumPropertyItem uv_dir_items[] = {
     {0, "U", 0, N_("U"), "U parameter direction"},
     {1, "V", 0, N_("V"), "V parameter direction"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 static void dec_edit_knot(NodeDeclarationBuilder &b)
 {
@@ -141,7 +139,6 @@ static void exec_edit_knot(GeoNodeExecParams params)
 static const EnumPropertyItem reparam_mode_items[] = {
     {0, "DOMAIN", 0, N_("Custom Domain"), "Remap U and V knot domains to [Min, Max]"},
     {1, "ARC_LENGTH", 0, N_("Arc Length"), "Normalize U and V domains by physical arc length"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 static void dec_reparam(NodeDeclarationBuilder &b)
 {
@@ -264,14 +261,12 @@ static const EnumPropertyItem ext_items[] = {
     {int(ExtendMode::Linear), "LINEAR", 0, N_("Linear"), "Extend straight along boundary tangents"},
     {int(ExtendMode::Smooth), "SMOOTH", 0, N_("Smooth"), "Extend smoothly preserving boundary curvature"},
     {int(ExtendMode::Arc), "ARC", 0, N_("Arc"), "Extend along boundary osculating arcs"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 static const EnumPropertyItem side_items[] = {
     {0, "U_MIN", 0, N_("U Min"), "U = 0 boundary edge"},
     {1, "U_MAX", 0, N_("U Max"), "U = 1 boundary edge"},
     {2, "V_MIN", 0, N_("V Min"), "V = 0 boundary edge"},
     {3, "V_MAX", 0, N_("V Max"), "V = 1 boundary edge"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 static void dec_extend(NodeDeclarationBuilder &b)
 {

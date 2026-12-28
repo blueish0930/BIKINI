@@ -42,7 +42,7 @@
 #include "NOD_image_paint.hh"
 
 #include "RNA_access.hh"
-#include "RNA_define.hh"
+#include "RNA_builder.hh"
 
 #include "WM_api.hh"
 #include "WM_types.hh"
@@ -458,16 +458,13 @@ void NODE_OT_paint_edit(wmOperatorType *ot)
   /* No OPTYPE_UNDO: switching Space type mid-undo push is fragile and caused crashes. */
   ot->flag = OPTYPE_REGISTER;
 
-  PropertyRNA *prop = RNA_def_int(ot->srna,
-                                  "node_id",
-                                  0,
-                                  INT_MIN,
-                                  INT_MAX,
-                                  "Node",
-                                  "Paint node identifier (0 = use selection)",
-                                  INT_MIN,
-                                  INT_MAX);
-  RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int("node_id")
+      .label("Node")
+      .description("Paint node identifier (0 = use selection)")
+      .range(INT_MIN, INT_MAX)
+      .hidden()
+      .skip_save();
 }
 
 static bNode *find_paint_node_for_op(bNodeTree &ntree, const wmOperator *op)
@@ -513,16 +510,13 @@ void NODE_OT_paint_reset(wmOperatorType *ot)
   ot->poll = paint_edit_poll;
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  PropertyRNA *prop = RNA_def_int(ot->srna,
-                                  "node_id",
-                                  0,
-                                  INT_MIN,
-                                  INT_MAX,
-                                  "Node",
-                                  "Paint node identifier (0 = use selection)",
-                                  INT_MIN,
-                                  INT_MAX);
-  RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int("node_id")
+      .label("Node")
+      .description("Paint node identifier (0 = use selection)")
+      .range(INT_MIN, INT_MAX)
+      .hidden()
+      .skip_save();
 }
 
 }  // namespace blender::ed::space_node

@@ -32,7 +32,7 @@ enum class AlgorithmMode {
   RLF = 4,
 };
 
-static EnumPropertyItem algorithm_items[] = {
+static const EnumPropertyItem algorithm_items[] = {
     {int(AlgorithmMode::Greedy),
      "GREEDY",
      0,
@@ -58,7 +58,6 @@ static EnumPropertyItem algorithm_items[] = {
      0,
      N_("RLF"),
      N_("Recursive Largest First: build color classes as maximal independent sets")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

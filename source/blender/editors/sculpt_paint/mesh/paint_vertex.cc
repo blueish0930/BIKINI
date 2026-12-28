@@ -31,6 +31,7 @@
 #include "DNA_scene_types.h"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 
 #include "BKE_attribute.h"
@@ -532,28 +533,31 @@ static Color vpaint_blend_stroke(const VPaint &vp,
   return result;
 }
 
-static void paint_and_tex_color_alpha_intern(
-    const VPaint &vp, const ViewContext *vc, const float3 &co, const int thread_id, float4 &r_rgba)
+static float4 paint_and_tex_color_alpha_intern(const VPaint &vp,
+                                               const ViewContext *vc,
+                                               const float3 &co,
+                                               const int thread_id)
 {
   const Brush *brush = BKE_paint_brush_for_read(&vp.paint);
-  const MTex *mtex = BKE_brush_color_texture_get(brush, PaintMode::Vertex);
-  BLI_assert(mtex->tex != nullptr);
-  if (mtex->brush_map_mode == MTEX_MAP_MODE_3D) {
-    BKE_brush_sample_tex_3d(&vp.paint, brush, mtex, co, thread_id, nullptr, r_rgba);
+  const MTex &mtex = BKE_brush_color_texture_get(*brush, PaintMode::Vertex);
+  BLI_assert(mtex.tex != nullptr);
+  if (mtex.brush_map_mode == MTEX_MAP_MODE_3D) {
+    const TextureSampleResult result = BKE_brush_sample_tex_3d(
+        vp.paint, *brush, mtex, co, thread_id, nullptr);
+    return result.rgba;
   }
-  else {
-    float co_ss[2]; /* screenspace */
-    if (ED_view3d_project_float_object(
-            vc->region, co, co_ss, (V3D_PROJ_TEST_CLIP_BB | V3D_PROJ_TEST_CLIP_NEAR)) ==
-        V3D_PROJ_RET_OK)
-    {
-      const float co_ss_3d[3] = {co_ss[0], co_ss[1], 0.0f}; /* we need a 3rd empty value */
-      BKE_brush_sample_tex_3d(&vp.paint, brush, mtex, co_ss_3d, thread_id, nullptr, r_rgba);
-    }
-    else {
-      zero_v4(r_rgba);
-    }
+  float co_ss[2]; /* screenspace */
+  if (ED_view3d_project_float_object(
+          vc->region, co, co_ss, (V3D_PROJ_TEST_CLIP_BB | V3D_PROJ_TEST_CLIP_NEAR)) ==
+      V3D_PROJ_RET_OK)
+  {
+    const float co_ss_3d[3] = {co_ss[0], co_ss[1], 0.0f}; /* we need a 3rd empty value */
+    const TextureSampleResult result = BKE_brush_sample_tex_3d(
+        vp.paint, *brush, mtex, co_ss_3d, thread_id, nullptr);
+    return result.rgba;
   }
+
+  return float4(0.0f);
 }
 
 /** \} */
@@ -1462,8 +1466,7 @@ template<typename Color>
 static float paint_and_tex_color_alpha(
     const VPaint &vp, VPaintData &vpd, const float v_co[3], const int thread_id, Color *r_color)
 {
-  float4 rgba;
-  paint_and_tex_color_alpha_intern(vp, &vpd.vc, v_co, thread_id, rgba);
+  float4 rgba = paint_and_tex_color_alpha_intern(vp, &vpd.vc, v_co, thread_id);
 
   ColorPaint4f rgba_br = toFloat(vpd.paintcol);
   mul_v3_v3(rgba_br, rgba);
@@ -1857,14 +1860,14 @@ void PAINT_OT_vertex_paint(wmOperatorType *ot)
   ot->flag = OPTYPE_UNDO | OPTYPE_BLOCKING;
 
   paint_stroke_operator_properties(ot);
-  PropertyRNA *prop = RNA_def_boolean(
-      ot->srna,
-      "override_location",
-      false,
-      "Override Location",
-      "Override the given \"location\" array by recalculating object space positions from the "
-      "provided \"mouse_event\" positions");
-  RNA_def_property_flag(prop, PROP_HIDDEN | PROP_SKIP_SAVE);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("override_location")
+      .label("Override Location")
+      .description(
+          "Override the given \"location\" array by recalculating object space positions from the "
+          "provided \"mouse_event\" positions")
+      .hidden()
+      .skip_save();
 }
 
 /** \} */
@@ -2082,11 +2085,11 @@ void PAINT_OT_vertex_color_set(wmOperatorType *ot)
 
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  RNA_def_boolean(ot->srna,
-                  "use_alpha",
-                  true,
-                  "Affect Alpha",
-                  "Set color completely opaque instead of reusing existing alpha");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("use_alpha")
+      .label("Affect Alpha")
+      .description("Set color completely opaque instead of reusing existing alpha")
+      .default_value(true);
 }
 
 /** \} */

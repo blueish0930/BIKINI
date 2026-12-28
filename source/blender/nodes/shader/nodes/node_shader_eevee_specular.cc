@@ -32,7 +32,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .min(0.0f)
       .max(1.0f)
       .subtype(PROP_FACTOR);
-  b.add_input<decl::Vector>("Normal"_ustr).hide_value();
+  b.add_input<decl::Vector>("Normal"_ustr).default_input_type(NODE_DEFAULT_INPUT_AUTO);
   b.add_input<decl::Float>("Clear Coat"_ustr)
       .default_value(0.0f)
       .min(0.0f)
@@ -43,7 +43,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .min(0.0f)
       .max(1.0f)
       .subtype(PROP_FACTOR);
-  b.add_input<decl::Vector>("Clear Coat Normal"_ustr).hide_value();
+  b.add_input<decl::Vector>("Clear Coat Normal"_ustr).default_input_type(NODE_DEFAULT_INPUT_AUTO);
   b.add_input<decl::Float>("Weight"_ustr).available(is_gpu_internal);
   b.add_output<decl::Shader>("BSDF"_ustr);
 }
@@ -56,12 +56,14 @@ static int node_shader_gpu_eevee_specular(GPUMaterial *mat,
 {
   /* Normals */
   if (!in[5].link) {
-    GPU_link(mat, "world_normals_get", GPU_shading_data(), &in[5].link);
+    GPU_node_graph_link(
+        GPU_material_node_graph(*mat), "world_normals_get", {GPU_shading_data()}, {&in[5].link});
   }
 
   /* Coat Normals */
   if (!in[8].link) {
-    GPU_link(mat, "world_normals_get", GPU_shading_data(), &in[8].link);
+    GPU_node_graph_link(
+        GPU_material_node_graph(*mat), "world_normals_get", {GPU_shading_data()}, {&in[8].link});
   }
 
   bool use_transparency = in[4].socket_not_zero();
@@ -82,14 +84,13 @@ static int node_shader_gpu_eevee_specular(GPUMaterial *mat,
   GPU_material_flag_set(mat, flag);
 
   float use_coat_f = use_coat ? 1.0f : 0.0f;
-  return GPU_stack_link(mat,
-                        node,
-                        "node_eevee_specular",
-                        in,
-                        out,
-                        GPU_constant(&use_coat_f),
-                        GPU_kernel_globals(),
-                        GPU_shading_data());
+  return GPU_node_graph_stack_link(
+      GPU_material_node_graph(*mat),
+      node,
+      "node_eevee_specular",
+      in,
+      out,
+      {GPU_constant(use_coat_f), GPU_kernel_globals(), GPU_shading_data()});
 }
 
 }  // namespace nodes::node_shader_eevee_specular_cc

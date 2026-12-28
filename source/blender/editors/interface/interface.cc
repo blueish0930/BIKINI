@@ -18,6 +18,7 @@
 
 #include "MEM_guardedalloc.h"
 
+#include "DNA_dynamic_override_types.h"
 #include "DNA_listBase.h"
 #include "DNA_object_types.h"
 #include "DNA_scene_types.h"
@@ -35,6 +36,7 @@
 
 #include "BKE_animsys.hh"
 #include "BKE_context.hh"
+#include "BKE_dynamic_override.hh"
 #include "BKE_idprop.hh"
 #include "BKE_report.hh"
 #include "BKE_scene.hh"
@@ -857,7 +859,7 @@ static bool but_equals_old(const Button *but, const Button *oldbut)
 
   /* various properties are being compared here, hopefully sufficient
    * to catch all cases, but it is simple to add more checks later */
-  if (but->enum_value != oldbut->enum_value) {
+  if (but->retval != oldbut->retval) {
     return false;
   }
   if (!button_rna_equals(but, oldbut)) {
@@ -1039,6 +1041,10 @@ static void but_update_old_active_from_new(Button *oldbut, Button *but)
   oldbut->flag = (oldbut->flag & ~flag_copy) | (but->flag & flag_copy);
   oldbut->drawflag = (oldbut->drawflag & ~drawflag_copy) | (but->drawflag & drawflag_copy);
 
+  /* Override status is computed on the new button in #block_end_ex. */
+  oldbut->override_status = but->override_status;
+  oldbut->dynoverride_target = but->dynoverride_target;
+
   but_extra_icons_update_from_old_but(but, oldbut);
   std::swap(but->extra_op_icons, oldbut->extra_op_icons);
 
@@ -1114,6 +1120,18 @@ static void but_update_old_active_from_new(Button *oldbut, Button *but)
       ButtonText *text_newbut = static_cast<ButtonText *>(but);
       std::swap(text_oldbut->rename_func, text_newbut->rename_func);
       std::swap(text_oldbut->rename_full_func, text_newbut->rename_full_func);
+      break;
+    }
+    case ButtonType::ColorBand: {
+      ButtonColorBand *colorband_oldbut = static_cast<ButtonColorBand *>(oldbut);
+      ButtonColorBand *colorband_newbut = static_cast<ButtonColorBand *>(but);
+      std::swap(colorband_oldbut->preview_on_click, colorband_newbut->preview_on_click);
+      break;
+    }
+    case ButtonType::Curve: {
+      ButtonCurveMapping *cumap_oldbut = static_cast<ButtonCurveMapping *>(oldbut);
+      ButtonCurveMapping *cumap_newbut = static_cast<ButtonCurveMapping *>(but);
+      std::swap(cumap_oldbut->preview_on_click, cumap_newbut->preview_on_click);
       break;
     }
     default:
@@ -1630,7 +1648,7 @@ static std::optional<std::string> but_event_property_operator_string(const bCont
              def_but_rna__panel_type,
              def_but_rna__menu_type))
     {
-      prop_enum_value = but->enum_value;
+      prop_enum_value = but->retval;
       ptr = &but_parent->rnapoin;
       prop = but_parent->rnaprop;
       prop_enum_value_ok = true;
@@ -1710,9 +1728,9 @@ static std::optional<std::string> but_event_property_operator_string(const bCont
         IDP_AddToGroup(prop_path, bke::idprop::create("data_path", data_path).release());
       }
       if (prop_enum_value_ok) {
-        const EnumPropertyItem *item;
-        bool free;
-        RNA_property_enum_items(const_cast<bContext *>(C), ptr, prop, &item, nullptr, &free);
+        Vector<EnumPropertyItem> items_buffer;
+        const Span<EnumPropertyItem> item = RNA_property_enum_items(
+            const_cast<bContext *>(C), ptr, prop, items_buffer);
         const int index = RNA_enum_from_value(item, prop_enum_value);
         if (index != -1) {
           IDProperty *prop_value;
@@ -1727,9 +1745,6 @@ static std::optional<std::string> but_event_property_operator_string(const bCont
         }
         else {
           opnames_len = 0; /* Do nothing. */
-        }
-        if (free) {
-          MEM_delete(item);
         }
       }
 
@@ -1858,16 +1873,20 @@ static void menu_block_set_keymaps(const bContext *C, Block *block)
 /** \name Button Library Override Flag
  * \{ */
 
-void button_override_flag(Main *bmain, Button *but)
+void button_override_flag(Button &but)
 {
-  const eRNAOverrideStatus override_status = RNA_property_override_library_status(
-      bmain, &but->rnapoin, but->rnaprop, but->rnaindex);
-
-  if (flag_is_set(override_status, eRNAOverrideStatus::LibOverridden)) {
-    but->flag |= BUT_OVERRIDDEN;
+  if (flag_is_set(but.override_status.status, eRNAOverrideStatus::DynOverridden)) {
+    but.flag |= BUT_DYNAMIC_OVERRIDDEN;
   }
   else {
-    but->flag &= ~BUT_OVERRIDDEN;
+    but.flag &= ~BUT_DYNAMIC_OVERRIDDEN;
+  }
+
+  if (flag_is_set(but.override_status.status, eRNAOverrideStatus::LibOverridden)) {
+    but.flag |= BUT_OVERRIDDEN;
+  }
+  else {
+    but.flag &= ~BUT_OVERRIDDEN;
   }
 }
 
@@ -2200,6 +2219,77 @@ bool button_context_poll_operator(bContext *C, wmOperatorType *ot, const Button 
   return button_context_poll_operator_ex(C, but, &params);
 }
 
+static void button_swap_rna_data_for_dynoverride(Button &but,
+                                                 const RNAOverrideStatus &override_status)
+{
+  PointerRNA *rnapoin = &but.rnapoin;
+  PropertyRNA *rnaprop = but.rnaprop;
+  int rnaindex = but.rnaindex;
+
+  /* Decorator button RNA data also needs to match the 'main' Button RNA data. */
+  if (button_is_decorator(&but)) {
+    ButtonDecorator &decorator_but = static_cast<ButtonDecorator &>(but);
+    rnapoin = &decorator_but.decorated_rnapoin;
+    rnaprop = decorator_but.decorated_rnaprop;
+    rnaindex = decorator_but.decorated_rnaindex;
+  }
+
+  if (!rnapoin->data || !rnaprop) {
+    return;
+  }
+
+  DynamicOverride *dynoverride = override_status.dynoverride;
+  DynamicOverrideRuleIDData *dynoverride_rule = override_status.dynoverride_rule;
+  DynamicOverrideRuleProperty *dynoverride_rule_property =
+      override_status.dynoverride_rule_property;
+
+  if (!dynoverride || !dynoverride_rule || !dynoverride_rule_property) {
+    return;
+  }
+
+  PointerRNA dynoverride_rule_ptr = RNA_pointer_create_id_subdata(
+      dynoverride->id, RNA_DynamicOverrideRuleIDData, dynoverride_rule);
+  PointerRNA dynoverride_rule_data_ptr = RNA_pointer_create_with_parent(
+      dynoverride_rule_ptr,
+      bke::dynoverride::rule_get_runtime_override_values_rna_struct(*dynoverride_rule),
+      dynoverride_rule);
+  PropertyRNA *dynoverride_prop = RNA_struct_find_property(
+      &dynoverride_rule_data_ptr,
+      bke::dynoverride::rule_property_rna_identifier(*dynoverride_rule_property).c_str());
+  if (!dynoverride_prop) {
+    return;
+  }
+  but.dynoverride_target.rnapoin = *rnapoin;
+  but.dynoverride_target.rnaprop = rnaprop;
+  but.dynoverride_target.rnaindex = rnaindex;
+
+  if (button_is_decorator(&but)) {
+    /* Decorator buttons keep their 'main' rnapoin/rnaprop unset. */
+    ButtonDecorator &decorator_but = static_cast<ButtonDecorator &>(but);
+    decorator_but.decorated_rnapoin = dynoverride_rule_data_ptr;
+    decorator_but.decorated_rnaprop = dynoverride_prop;
+    decorator_but.decorated_rnaindex = rnaindex;
+  }
+  else {
+    but.rnapoin = dynoverride_rule_data_ptr;
+    but.rnaprop = dynoverride_prop;
+    but.rnaindex = rnaindex;
+  }
+
+  /* Only re-enable disabled buttons if their original data (the dynoverride target) was not
+   * editable. Otherwise, we'd also cancel disabling from other sources (like disabled layouts
+   * e.g.). */
+  if (!RNA_property_editable(&but.dynoverride_target.rnapoin, but.dynoverride_target.rnaprop)) {
+    button_flag_disable(&but, BUT_DISABLED);
+    const char *info;
+    if (!RNA_property_editable_info(&but.rnapoin, dynoverride_prop, &info)) {
+      button_disable(&but, info);
+    }
+  }
+
+  button_update(&but);
+}
+
 void block_post_layout_callbacks_exec(const bContext *C, ARegion *region, Block *block)
 {
   BLI_assert(region);
@@ -2230,6 +2320,25 @@ void block_end_ex(const bContext *C,
   /* Extend button data. This needs to be done before the block updating. */
   for (Button &but : block->buttons()) {
     but_predefined_extra_operator_icons_add(&but);
+
+    if (button_is_decorator(&but)) {
+      /* Decorator buttons keep their 'main' rnapoin/rnaprop unset. */
+      ButtonDecorator &decorator_but = static_cast<ButtonDecorator &>(but);
+      but.override_status = RNA_property_override_status(bmain,
+                                                         scene,
+                                                         &decorator_but.decorated_rnapoin,
+                                                         decorator_but.decorated_rnaprop,
+                                                         decorator_but.decorated_rnaindex);
+    }
+    else {
+      but.override_status = RNA_property_override_status(
+          bmain, scene, &but.rnapoin, but.rnaprop, but.rnaindex);
+    }
+    /* For dynamically overridden RNA data, the 'active' button RNA data is replaced by the
+     * matching one from the dynamic override. */
+    if (flag_is_set(but.override_status.status, eRNAOverrideStatus::DynOverridden)) {
+      button_swap_rna_data_for_dynoverride(but, but.override_status);
+    }
   }
 
   block_update_from_old(C, block);
@@ -2258,7 +2367,7 @@ void block_end_ex(const bContext *C,
     const AnimationEvalContext anim_eval_context = BKE_animsys_eval_context_construct(
         depsgraph, (scene) ? BKE_scene_frame_get(scene) : 0.0f);
     button_anim_flag(&but, &anim_eval_context);
-    button_override_flag(bmain, &but);
+    button_override_flag(but);
     if (button_is_decorator(&but)) {
       button_anim_decorate_update_from_flag(static_cast<ButtonDecorator *>(&but));
     }
@@ -3599,7 +3708,13 @@ bool button_string_set(bContext *C, Button *but, const char *str)
          * we are storing pointers... But keeping str search first for now,
          * to try to break as little as possible existing code. All this is band-aids anyway.
          * Fact remains, using `editstr` as main 'reference' over whole search button thingy
-         * is utterly weak and should be redesigned IMHO, but that's not a simple task. */
+         * is utterly weak and should be redesigned IMHO, but that's not a simple task.
+         *
+         * NOTE: This has unexpected side-effects though. E.g. for an ID selector, _local_ IDs will
+         * take the first branch, as their label in the search menu matches their names. _Linked_
+         * IDs however will go through the second branch, which leads to not-really-valid
+         * PointerRNA passed as value (since the data is an ID, but there is no owner id defined).
+         */
         if (search_but && search_but->rnasearchprop &&
             RNA_property_collection_lookup_string(
                 &search_but->rnasearchpoin, search_but->rnasearchprop, str, &rptr))
@@ -4058,7 +4173,7 @@ void blocklist_draw(const bContext *C, const ListBaseT<Block> *lb)
 void blocklist_free(const bContext *C, ARegion *region)
 {
   ListBaseT<Block> *lb = &region->runtime->uiblocks;
-  while (Block *block = static_cast<Block *>(BLI_pophead(lb))) {
+  while (Block *block = BLI_pophead(lb)) {
     block_free(C, block);
   }
   region->runtime->block_name_map.clear();
@@ -4643,7 +4758,7 @@ static Button *def_but(Block *block,
   but->bit = flag_is_set(but_and_ptr_type.pointer_type, ButPointerType::Bit);
   but->bitnr = but_and_ptr_type.bit_index;
 
-  but->enum_value = 0;
+  but->retval = 0;
 
   but->str = str;
 
@@ -4790,18 +4905,12 @@ static void def_but_rna__menu(bContext *C, Layout *layout, void *but_p)
   Button *but = static_cast<Button *>(but_p);
   const int current_value = RNA_property_enum_get(&but->rnapoin, but->rnaprop);
 
-  /* see comment in ui_item_enum_expand, re: `uiname`. */
-  const EnumPropertyItem *item_array;
-
   block_flag_enable(block, BLOCK_MOVEMOUSE_QUIT);
 
-  bool free;
-  RNA_property_enum_items_gettexted(static_cast<bContext *>(block->evil_C),
-                                    &but->rnapoin,
-                                    but->rnaprop,
-                                    &item_array,
-                                    nullptr,
-                                    &free);
+  /* see comment in ui_item_enum_expand, re: `uiname`. */
+  Vector<EnumPropertyItem> items_buffer;
+  const Span<EnumPropertyItem> item_array = RNA_property_enum_items_gettexted(
+      static_cast<bContext *>(block->evil_C), &but->rnapoin, but->rnaprop, items_buffer);
 
   /* We don't want nested rows, cols in menus. */
   block_layout_set_current(block, layout);
@@ -4824,7 +4933,8 @@ static void def_but_rna__menu(bContext *C, Layout *layout, void *but_p)
   int col_rows = 0;
   float col_width = 0.0f;
 
-  for (const EnumPropertyItem *item = item_array; item->identifier; item++, totitems++) {
+  for (; totitems < item_array.size(); totitems++) {
+    const EnumPropertyItem *item = &item_array[totitems];
     col_rows++;
     if (col_rows > 1 && (col_rows > max_rows || (!item->identifier[0] && item->name))) {
       columns++;
@@ -4893,7 +5003,7 @@ static void def_but_rna__menu(bContext *C, Layout *layout, void *but_p)
    *   Make an exception for menus as they aren't typically refreshed during animation
    *   playback or other situations where the overhead would be noticeable.
    */
-  const bool use_enum_copy_description = free &&
+  const bool use_enum_copy_description = !items_buffer.is_empty() &&
                                          ((RNA_property_is_idprop(but->rnaprop) == false) &&
                                           (RNA_property_py_data_get(but->rnaprop) != nullptr));
 
@@ -5022,10 +5132,6 @@ static void def_but_rna__menu(bContext *C, Layout *layout, void *but_p)
   }
 
   block_layout_set_current(block, layout);
-
-  if (free) {
-    MEM_delete(item_array);
-  }
 }
 
 static void def_but_rna__panel_type(bContext *C, Layout *layout, void *arg)
@@ -5135,10 +5241,9 @@ static Button *def_but_rna(Block *block,
   if ((proptype == PROP_ENUM) &&
       ELEM(type, ButtonType::Menu, ButtonType::Row, ButtonType::ListRow))
   {
-    bool free;
-    const EnumPropertyItem *item;
-    RNA_property_enum_items(
-        static_cast<bContext *>(block->evil_C), ptr, prop, &item, nullptr, &free);
+    Vector<EnumPropertyItem> items_buffer;
+    const Span<EnumPropertyItem> item = RNA_property_enum_items(
+        static_cast<bContext *>(block->evil_C), ptr, prop, items_buffer);
 
     int value;
     /* ButtonType::Menu is handled a little differently here */
@@ -5174,10 +5279,6 @@ static Button *def_but_rna(Block *block,
 
     if (type == ButtonType::Menu) {
       func = def_but_rna__menu;
-    }
-
-    if (free) {
-      MEM_delete(item);
     }
   }
   else {
@@ -5419,12 +5520,12 @@ Button *uiDefButAlert(Block *block, AlertIcon icon, int x, int y, short width, s
 
 void button_enum_prop_value_set(Button *but, int retval)
 {
-  but->enum_value = retval;
+  but->retval = retval;
 }
 
-void button_interaction_id_set(Button *but, int id)
+void button_retval_set(Button *but, int retval)
 {
-  but->enum_value = id;
+  but->retval = retval;
 }
 
 /** \} */
@@ -6001,6 +6102,11 @@ void button_type_set_menu_from_pulldown(Button *but)
   button_drawflag_enable(but, BUT_TEXT_LEFT);
 }
 
+int button_return_value_get(Button *but)
+{
+  return but->retval;
+}
+
 PointerRNA *button_operator_ptr_ensure(Button *but)
 {
   if (but->optype && !but->opptr) {
@@ -6251,7 +6357,7 @@ void button_func_pushed_state_set(Button *but, std::function<bool(const Button &
  * \{ */
 
 Button *uiDefBlockBut(Block *block,
-                      PopupBlockCreateFunc func,
+                      BlockCreateFunc func,
                       void *arg,
                       const StringRef str,
                       int x,
@@ -6267,7 +6373,7 @@ Button *uiDefBlockBut(Block *block,
 }
 
 Button *uiDefBlockButN(Block *block,
-                       PopupBlockCreateFunc func,
+                       BlockCreateFunc func,
                        void *argN,
                        const StringRef str,
                        int x,
@@ -6353,7 +6459,7 @@ Button *uiDefIconMenuBut(Block *block,
 }
 
 Button *uiDefIconBlockBut(Block *block,
-                          PopupBlockCreateFunc func,
+                          BlockCreateFunc func,
                           void *arg,
                           int icon,
                           int x,
@@ -6535,15 +6641,14 @@ static void operator_enum_search_update_fn(
     /* Will create it if needed! */
     PointerRNA *ptr = button_operator_ptr_ensure(static_cast<Button *>(but));
 
-    bool do_free;
-    const EnumPropertyItem *all_items;
-    RNA_property_enum_items_gettexted(
-        const_cast<bContext *>(C), ptr, prop, &all_items, nullptr, &do_free);
+    Vector<EnumPropertyItem> items_buffer;
+    const Span<EnumPropertyItem> all_items = RNA_property_enum_items_gettexted(
+        const_cast<bContext *>(C), ptr, prop, items_buffer);
 
     string_search::StringSearch<const EnumPropertyItem> search;
 
-    for (const EnumPropertyItem *item = all_items; item->identifier; item++) {
-      search.add(item->name, item);
+    for (const EnumPropertyItem &item : all_items) {
+      search.add(item.name, &item);
     }
 
     const Vector<const EnumPropertyItem *> filtered_items = search.query(str);
@@ -6553,10 +6658,6 @@ static void operator_enum_search_update_fn(
       if (!search_item_add(items, item->name, POINTER_FROM_INT(item->value), item->icon, 0, 0)) {
         break;
       }
-    }
-
-    if (do_free) {
-      MEM_delete(all_items);
     }
   }
 }
@@ -6995,7 +7096,8 @@ void init()
 
 void init_userdef()
 {
-  /* Initialize UI variables from values set in the preferences.
+  /* Initialize UI variables from values set in the preferences. Fonts may
+   * have been reloaded, so cached layouts using them are invalidated.
    *
    * Must rebind the active theme pointer after #BKE_blender_userdef_data_set:
    * preference reload frees the previous #U.themes list, leaving
@@ -7010,6 +7112,7 @@ void init_userdef()
     theme::theme_set(0, 0);
   }
   style_init();
+  label_markdown_layout_invalidate();
 }
 
 void reinit_font()

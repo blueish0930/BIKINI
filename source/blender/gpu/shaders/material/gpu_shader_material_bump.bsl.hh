@@ -4,7 +4,7 @@
 
 #pragma once
 
-#include "gpu_shader_codegen_lib.glsl"
+#include "gpu_shader_codegen_lib.bsl.hh"
 #include "gpu_shader_material_interface.bsl.hh"
 
 [[node]]
@@ -14,9 +14,9 @@ void differentiate_texco(float3 v, float3 &df)
   df = v + dF_impl(v);
 }
 
-/* Overload for UVs which are loaded as generic attributes. */
+/* Variant for UVs which are loaded as generic attributes. */
 [[node]]
-void differentiate_texco(float4 v, float3 &df)
+void differentiate_texco_float4(float4 v, float3 &df)
 {
   /* Implementation defined. */
   df = v.xyz + dF_impl(v.xyz);

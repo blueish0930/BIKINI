@@ -95,9 +95,27 @@ static void set_nr_error(const char *msg)
 
 static std::wstring utf8_to_wstring(const char *src)
 {
-  wchar_t dst[1024];
-  BLI_strncpy_wchar_from_utf8(dst, src ? src : "", 1024);
-  return std::wstring(dst);
+  if (src == nullptr || src[0] == '\0') {
+    return {};
+  }
+#  ifdef _WIN32
+  const int len = MultiByteToWideChar(CP_UTF8, 0, src, -1, nullptr, 0);
+  if (len <= 1) {
+    return {};
+  }
+  std::wstring dst(size_t(len - 1), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, src, -1, dst.data(), len);
+  return dst;
+#  else
+  std::wstring dst;
+  size_t index = 0;
+  const size_t src_len = strlen(src);
+  while (index < src_len) {
+    const unsigned int cp = BLI_str_utf8_as_unicode_step_safe(src, src_len, &index);
+    dst.push_back(wchar_t(cp));
+  }
+  return dst;
+#  endif
 }
 
 static uint16_t float_to_half(const float value)

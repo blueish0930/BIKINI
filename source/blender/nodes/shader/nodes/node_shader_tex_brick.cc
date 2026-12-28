@@ -29,12 +29,10 @@ static void sh_node_tex_brick_declare(NodeDeclarationBuilder &b)
 {
   b.is_function_node();
 
-  const eNodeTree_Type tree_type = b.tree_or_null() ? eNodeTree_Type(b.tree_or_null()->type) :
-                                                      NTREE_UNDEFINED;
   const NodeDefaultInputType default_input_type =
-      tree_type == NTREE_IMAGE ? NODE_DEFAULT_INPUT_NORMALIZED_IMAGE_COORDINATES :
-      tree_type == NTREE_COMPOSIT ? NODE_DEFAULT_INPUT_UNIFORM_IMAGE_COORDINATES :
-                                    NODE_DEFAULT_INPUT_POSITION_FIELD;
+      (b.tree_or_null() && b.tree_or_null()->type == NTREE_IMAGE) ?
+          NODE_DEFAULT_INPUT_NORMALIZED_IMAGE_COORDINATES :
+          node_shader_texture_default_input(b);
   b.add_input<decl::Vector>("Vector"_ustr)
       .min(-10000.0f)
       .max(10000.0f)
@@ -139,15 +137,15 @@ static int node_shader_gpu_tex_brick(GPUMaterial *mat,
   NodeTexBrick *tex = static_cast<NodeTexBrick *>(node->storage);
   float offset_freq = tex->offset_freq;
   float squash_freq = tex->squash_freq;
-  return GPU_stack_link(mat,
-                        node,
-                        "node_tex_brick",
-                        in,
-                        out,
-                        GPU_uniform(&tex->offset),
-                        GPU_constant(&offset_freq),
-                        GPU_uniform(&tex->squash),
-                        GPU_constant(&squash_freq));
+  return GPU_node_graph_stack_link(GPU_material_node_graph(*mat),
+                                   node,
+                                   "node_tex_brick",
+                                   in,
+                                   out,
+                                   {GPU_uniform(tex->offset),
+                                    GPU_constant(offset_freq),
+                                    GPU_uniform(tex->squash),
+                                    GPU_constant(squash_freq)});
 }
 
 class BrickFunction : public mf::MultiFunction {

@@ -205,7 +205,6 @@ static void exec_geo(GeoNodeExecParams params)
 static const EnumPropertyItem uv_crv_mode_items[] = {
     {0, "EXTRACT", 0, N_("Extract 2D UV"), "Flatten surface borders and trim loops into XY 2D curves"},
     {1, "APPLY", 0, N_("Apply 2D to Surface"), "Map 2D XY curves into 3D space on the surface"},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 static void dec_uvcrv(NodeDeclarationBuilder &b)
 {

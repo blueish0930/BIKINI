@@ -20,7 +20,6 @@ static void declare_ColorRenderSetup(NodeDeclarationBuilder &b) {
        "Create a named light group in the view layer."},
       {5, "ASSIGN_LIGHT_GROUP", 0, "ASSIGN_LIGHT_GROUP",
        "Assign the selected objects to the named light group."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Operation", operation_items,
        "Choose which render settings to change.");
@@ -54,13 +53,11 @@ static void declare_ColorRenderSetup(NodeDeclarationBuilder &b) {
       {0, "CYCLES", 0, "CYCLES", "Use the Cycles path-tracing renderer."},
       {1, "BLENDER_EEVEE", 0, "BLENDER_EEVEE",
        "Use the EEVEE rasterization-based renderer."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Engine", engine_items, "Render engine for the scene.");
   static const EnumPropertyItem device_items[] = {
       {0, "CPU", 0, "CPU", "Run Cycles on the processor."},
       {1, "GPU", 0, "GPU", "Run Cycles on the configured GPU devices."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Device", device_items, "Compute device for Cycles.");
   b.add_input<decl::Int>("Samples"_ustr)
@@ -81,7 +78,6 @@ static void declare_ColorRenderSetup(NodeDeclarationBuilder &b) {
       {0, "COLOR", 0, "COLOR", "Use a color with alpha."},
       {1, "VALUE", 0, "VALUE",
        "Output a single scalar per pixel in this pass."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "AOV Type", aov_type_items, "Choose a color or scalar render pass.");
   b.add_input<decl::Object>("Objects"_ustr)
@@ -125,7 +121,6 @@ static void declare_VSESequencer(NodeDeclarationBuilder &b) {
        "Remove every strip from the current sequencer timeline."},
       {8, "RENDER_TIMELINE", 0, "RENDER_TIMELINE",
        "Render the scene's frame range using the sequencer output."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Operation", operation_items, "Choose the sequencer edit.");
   searchable_string(b, "Strip Name"_ustr, "Name of the new strip.");
@@ -216,7 +211,6 @@ static void declare_GreasePencil(NodeDeclarationBuilder &b) {
        "Generate strokes with a Line Art modifier on the selected object."},
       {2, "MANAGE_LAYER", 0, "MANAGE_LAYER",
        "Add, remove, or configure a drawing layer."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Operation", operation_items, "Choose a Grease Pencil operation.");
   b.add_input<decl::String>("Name"_ustr)
@@ -235,7 +229,6 @@ static void declare_GreasePencil(NodeDeclarationBuilder &b) {
        "Use the selected collection as the source or owner."},
       {2, "OBJECT", 0, "OBJECT",
        "Use the selected object as the source or owner."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Source Type", source_type_items,
        "Choose where Line Art reads geometry.");
@@ -276,7 +269,6 @@ static void declare_GreasePencil(NodeDeclarationBuilder &b) {
        "Delete the named drawing layer and its drawings."},
       {2, "CONFIGURE", 0, "CONFIGURE",
        "Set opacity, visibility, and editing lock for the layer."},
-      {0, nullptr, 0, nullptr, nullptr},
   };
   menu(b, "Layer Action", layer_action_items,
        "Choose how to edit the drawing layer.");

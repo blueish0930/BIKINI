@@ -44,7 +44,6 @@ static const EnumPropertyItem method_items[] = {
      0,
      N_("Laplacian"),
      N_("Second-order Laplacian curvature approximation")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)
@@ -92,7 +91,7 @@ class CurvatureOperation : public NodeOperation {
 
   Domain compute_domain() override
   {
-    const Result &h = this->get_input("Height");
+    const Result &h = this->get_input("Height"_ustr);
     if (!h.is_single_value()) {
       return h.domain();
     }
@@ -101,24 +100,24 @@ class CurvatureOperation : public NodeOperation {
 
   void execute() override
   {
-    Result &curv_out = this->get_result("Curvature");
-    Result &conv_out = this->get_result("Convexity");
-    Result &conc_out = this->get_result("Concavity");
-    if (!curv_out.should_compute() && !conv_out.should_compute() && !conc_out.should_compute()) {
+    Result &curv_out = this->get_result("Curvature"_ustr);
+    Result &conv_out = this->get_result("Convexity"_ustr);
+    Result &conc_out = this->get_result("Concavity"_ustr);
+    if (!this->is_result_needed("Curvature"_ustr) && !this->is_result_needed("Convexity"_ustr) && !this->is_result_needed("Concavity"_ustr)) {
       return;
     }
 
-    const Result &h = this->get_input("Height");
+    const Result &h = this->get_input("Height"_ustr);
     if (h.is_single_value()) {
-      if (curv_out.should_compute()) {
+      if (this->is_result_needed("Curvature"_ustr)) {
         curv_out.allocate_single_value();
         curv_out.set_single_value(0.0f);
       }
-      if (conv_out.should_compute()) {
+      if (this->is_result_needed("Convexity"_ustr)) {
         conv_out.allocate_single_value();
         conv_out.set_single_value(0.0f);
       }
-      if (conc_out.should_compute()) {
+      if (this->is_result_needed("Concavity"_ustr)) {
         conc_out.allocate_single_value();
         conc_out.set_single_value(0.0f);
       }
@@ -142,34 +141,34 @@ class CurvatureOperation : public NodeOperation {
     const Domain domain = this->compute_domain();
     const int2 size = domain.data_size;
 
-    const Result &h_in = this->get_input("Height");
+    const Result &h_in = this->get_input("Height"_ustr);
     const float scale = math::max(
-        this->get_input("Scale").get_single_value_default<float>(), 0.0f);
+        this->get_input("Scale"_ustr).get_single_value_default<float>(), 0.0f);
     const float radius = math::clamp(
-        this->get_input("Radius").get_single_value_default<float>(), 0.5f, 32.0f);
-    const int method = this->get_input("Method").get_single_value_default<MenuValue>().value;
+        this->get_input("Radius"_ustr).get_single_value_default<float>(), 0.5f, 32.0f);
+    const int method = this->get_input("Method"_ustr).get_single_value_default<MenuValue>().value;
 
-    Result &curv_out = this->get_result("Curvature");
-    Result &conv_out = this->get_result("Convexity");
-    Result &conc_out = this->get_result("Concavity");
+    Result &curv_out = this->get_result("Curvature"_ustr);
+    Result &conv_out = this->get_result("Convexity"_ustr);
+    Result &conc_out = this->get_result("Concavity"_ustr);
 
     Result dummy = this->context().create_result(ResultType::Float);
-    const bool need_dummy = !curv_out.should_compute() || !conv_out.should_compute() ||
-                            !conc_out.should_compute();
+    const bool need_dummy = !this->is_result_needed("Curvature"_ustr) || !this->is_result_needed("Convexity"_ustr) ||
+                            !this->is_result_needed("Concavity"_ustr);
     if (need_dummy) {
       dummy.allocate_texture(Domain(int2(1)));
     }
 
     int write_mask = 0;
-    if (curv_out.should_compute()) {
+    if (this->is_result_needed("Curvature"_ustr)) {
       curv_out.allocate_texture(domain);
       write_mask |= 1;
     }
-    if (conv_out.should_compute()) {
+    if (this->is_result_needed("Convexity"_ustr)) {
       conv_out.allocate_texture(domain);
       write_mask |= 2;
     }
-    if (conc_out.should_compute()) {
+    if (this->is_result_needed("Concavity"_ustr)) {
       conc_out.allocate_texture(domain);
       write_mask |= 4;
     }
@@ -182,9 +181,9 @@ class CurvatureOperation : public NodeOperation {
     GPU_shader_uniform_1f(shader, "radius", radius);
 
     h_in.bind_as_texture(shader, "height_tx");
-    Result &curv_dst = curv_out.should_compute() ? curv_out : dummy;
-    Result &conv_dst = conv_out.should_compute() ? conv_out : dummy;
-    Result &conc_dst = conc_out.should_compute() ? conc_out : dummy;
+    Result &curv_dst = this->is_result_needed("Curvature"_ustr) ? curv_out : dummy;
+    Result &conv_dst = this->is_result_needed("Convexity"_ustr) ? conv_out : dummy;
+    Result &conc_dst = this->is_result_needed("Concavity"_ustr) ? conc_out : dummy;
     curv_dst.bind_as_image(shader, "curvature_img");
     conv_dst.bind_as_image(shader, "convexity_img");
     conc_dst.bind_as_image(shader, "concavity_img");
@@ -198,7 +197,7 @@ class CurvatureOperation : public NodeOperation {
     GPU_shader_unbind();
 
     if (need_dummy) {
-      dummy.release();
+      dummy.reset();
     }
   }
 
@@ -206,23 +205,23 @@ class CurvatureOperation : public NodeOperation {
   {
     const Domain domain = this->compute_domain();
     const int2 size = domain.data_size;
-    const Result &h_in = this->get_input("Height");
+    const Result &h_in = this->get_input("Height"_ustr);
     const float scale = math::max(
-        this->get_input("Scale").get_single_value_default<float>(), 0.0f);
+        this->get_input("Scale"_ustr).get_single_value_default<float>(), 0.0f);
     const float r = math::clamp(
-        this->get_input("Radius").get_single_value_default<float>(), 0.5f, 32.0f);
-    const int method = this->get_input("Method").get_single_value_default<MenuValue>().value;
+        this->get_input("Radius"_ustr).get_single_value_default<float>(), 0.5f, 32.0f);
+    const int method = this->get_input("Method"_ustr).get_single_value_default<MenuValue>().value;
 
-    Result &curv_out = this->get_result("Curvature");
-    Result &conv_out = this->get_result("Convexity");
-    Result &conc_out = this->get_result("Concavity");
-    if (curv_out.should_compute()) {
+    Result &curv_out = this->get_result("Curvature"_ustr);
+    Result &conv_out = this->get_result("Convexity"_ustr);
+    Result &conc_out = this->get_result("Concavity"_ustr);
+    if (this->is_result_needed("Curvature"_ustr)) {
       curv_out.allocate_texture(domain);
     }
-    if (conv_out.should_compute()) {
+    if (this->is_result_needed("Convexity"_ustr)) {
       conv_out.allocate_texture(domain);
     }
-    if (conc_out.should_compute()) {
+    if (this->is_result_needed("Concavity"_ustr)) {
       conc_out.allocate_texture(domain);
     }
 
@@ -281,13 +280,13 @@ class CurvatureOperation : public NodeOperation {
         curv = -(hxx + hyy);
       }
 
-      if (curv_out.should_compute()) {
+      if (this->is_result_needed("Curvature"_ustr)) {
         curv_out.store_pixel(p, curv);
       }
-      if (conv_out.should_compute()) {
+      if (this->is_result_needed("Convexity"_ustr)) {
         conv_out.store_pixel(p, math::max(curv, 0.0f));
       }
-      if (conc_out.should_compute()) {
+      if (this->is_result_needed("Concavity"_ustr)) {
         conc_out.store_pixel(p, math::max(-curv, 0.0f));
       }
     });

@@ -25,7 +25,6 @@ static const EnumPropertyItem channel_items[] = {
      0,
      N_("Scale"),
      N_("Map scale values")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem mix_items[] = {
@@ -44,7 +43,6 @@ static const EnumPropertyItem mix_items[] = {
      0,
      N_("Multiply"),
      N_("Multiply the bone's original transform channel by the mapped values")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)

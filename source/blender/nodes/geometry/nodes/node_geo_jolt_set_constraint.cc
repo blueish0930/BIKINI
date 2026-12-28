@@ -94,14 +94,12 @@ static const EnumPropertyItem joint_type_items[] = {
      N_("Pulley"),
      N_("Rope from Anchor (on A) over Anchor + Axis and Anchor 2 + Axis down to Anchor 2 "
         "(on B). Max Limit = rope length (0 = current)")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static const EnumPropertyItem motor_items[] = {
     {int(MotorState::Off), "OFF", 0, N_("Off"), N_("No motor")},
     {int(MotorState::Velocity), "VELOCITY", 0, N_("Velocity"), N_("Drive to a target speed")},
     {int(MotorState::Position), "POSITION", 0, N_("Position"), N_("Drive to a target angle / offset")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 namespace attr {

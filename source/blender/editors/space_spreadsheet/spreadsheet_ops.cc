@@ -42,6 +42,7 @@
 #include "GPU_state.hh"
 
 #include "RNA_access.hh"
+#include "RNA_builder.hh"
 #include "RNA_define.hh"
 
 #include "UI_interface.hh"
@@ -194,7 +195,8 @@ static void SPREADSHEET_OT_remove_row_filter_rule(wmOperatorType *ot)
 
   ot->flag = OPTYPE_REGISTER | OPTYPE_UNDO;
 
-  RNA_def_int(ot->srna, "index", 0, 0, INT_MAX, "Index", "", 0, INT_MAX);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int("index").label("Index").range(0, INT_MAX);
 }
 
 static wmOperatorStatus select_component_domain_invoke(bContext *C,
@@ -223,16 +225,9 @@ static void SPREADSHEET_OT_change_spreadsheet_data_source(wmOperatorType *ot)
   ot->invoke = select_component_domain_invoke;
   ot->poll = ED_operator_spreadsheet_active;
 
-  RNA_def_int(ot->srna, "component_type", 0, 0, INT16_MAX, "Component Type", "", 0, INT16_MAX);
-  RNA_def_int(ot->srna,
-              "attribute_domain_type",
-              0,
-              0,
-              INT16_MAX,
-              "Attribute Domain Type",
-              "",
-              0,
-              INT16_MAX);
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int("component_type").label("Component Type").range(0, INT16_MAX);
+  srna.add_int("attribute_domain_type").label("Attribute Domain Type").range(0, INT16_MAX);
 
   ot->flag = OPTYPE_INTERNAL;
 }
@@ -776,12 +771,15 @@ static void SPREADSHEET_OT_select(wmOperatorType *ot)
   ot->poll = ED_operator_spreadsheet_active;
   ot->flag = OPTYPE_INTERNAL;
 
-  RNA_def_boolean(ot->srna, "extend", false, "Extend", "Extend the existing selection");
-  RNA_def_boolean(ot->srna,
-                  "extend_range",
-                  false,
-                  "Extend Range",
-                  "Select a range from the last selected row");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_bool("extend")
+      .label("Extend")
+      .description("Extend the existing selection")
+      .default_value(false);
+  srna.add_bool("extend_range")
+      .label("Extend Range")
+      .description("Select a range from the last selected row")
+      .default_value(false);
 }
 
 static wmOperatorStatus select_all_exec(bContext *C, wmOperator *op)
@@ -1495,8 +1493,17 @@ static void SPREADSHEET_OT_inspect(wmOperatorType *ot)
   ot->poll = ED_operator_spreadsheet_active;
   ot->flag = OPTYPE_REGISTER;
 
-  RNA_def_int(ot->srna, "row", -1, -1, INT_MAX, "Row", "Domain index of the cell", -1, INT_MAX);
-  RNA_def_string(ot->srna, "column", nullptr, 256, "Column", "Column identifier");
+  rna::StructBuilder srna = ot->srna;
+  srna.add_int("row")
+      .label("Row")
+      .description("Domain index of the cell")
+      .range(-1, INT_MAX)
+      .default_value(-1);
+  srna.add_string("column")
+      .label("Column")
+      .description("Column identifier")
+      .maxlength(256)
+      .default_value(nullptr);
 }
 
 static wmOperatorStatus inspect_menu_invoke(bContext *C, wmOperator * /*op*/, const wmEvent *event)

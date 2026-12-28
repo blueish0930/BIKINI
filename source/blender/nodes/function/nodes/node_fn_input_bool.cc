@@ -79,11 +79,12 @@ static int gpu_shader_bool(GPUMaterial *mat,
                            GPUNodeStack *out)
 {
   if (input_is_live_linked(*node) && in && in[0].link) {
-    return GPU_stack_link(mat, node, "set_bool", in, out);
+    return GPU_node_graph_stack_link(GPU_material_node_graph(*mat), node, "set_bool", in, out);
   }
   NodeInputBool *node_storage = static_cast<NodeInputBool *>(node->storage);
   bool value = node_storage->boolean;
-  return GPU_link(mat, "set_bool", GPU_uniform(&value), &out->link);
+  return GPU_node_graph_link(
+      GPU_material_node_graph(*mat), "set_bool", {GPU_uniform(value)}, {&out->link});
 }
 
 static void node_build_multi_function(NodeMultiFunctionBuilder &builder)

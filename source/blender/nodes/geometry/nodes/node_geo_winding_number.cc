@@ -28,7 +28,6 @@ static const EnumPropertyItem method_items[] = {
      0,
      N_("Exact"),
      N_("Sum the solid angle of every triangle. Slow on large meshes.")},
-    {0, nullptr, 0, nullptr, nullptr},
 };
 
 static void node_declare(NodeDeclarationBuilder &b)
