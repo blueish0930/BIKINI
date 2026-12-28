@@ -66,8 +66,9 @@ void NodeTreeEvaluator::evaluate()
       continue;
     }
 
-    const bke::bNodeTreeZones &zones = *node->owner_tree().zones();
-    const bke::bNodeTreeZone *node_zone = zones.get_zone_by_node(node->identifier);
+    const bke::bNodeTreeZones *zones = node->owner_tree().zones();
+    const bke::bNodeTreeZone *node_zone = zones ? zones->get_zone_by_node(node->identifier) :
+                                                  nullptr;
     if (!this->context().is_image_process() && node_zone && node_zone != this->schedule().zone) {
       BLI_assert(node == node_zone->output_node());
       this->evaluate_zone(*node_zone);
@@ -227,8 +228,14 @@ void NodeTreeEvaluator::release_node_operation_inputs(NodeOperation &operation)
       continue;
     }
 
-    const bNodeSocket *output = get_output_linked_to_input(*input);
-    this->release_output_value(*output);
+    if (input->is_multi_input()) {
+      foreach_output_linked_to_input(*input, [&](const bNodeSocket &output) {
+        this->release_output_value(output);
+      });
+    }
+    else if (const bNodeSocket *output = get_output_linked_to_input(*input)) {
+      this->release_output_value(*output);
+    }
   }
 }
 

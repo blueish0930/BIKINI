@@ -652,6 +652,9 @@ NodeDefaultInputType node_shader_texture_default_input(const nodes::NodeDeclarat
   if (tree && tree->type == NTREE_COMPOSIT) {
     return NODE_DEFAULT_INPUT_UNIFORM_IMAGE_COORDINATES;
   }
+  if (tree && tree->type == NTREE_IMAGE) {
+    return NODE_DEFAULT_INPUT_NORMALIZED_IMAGE_COORDINATES;
+  }
   if (tree && tree->type == NTREE_SHADER) {
     return shader_type;
   }

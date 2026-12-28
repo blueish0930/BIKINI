@@ -104,7 +104,7 @@ void vert_main([[resource_table]] const Resources &srt,
   color.a *= srt.opacity;
 
   v_out.final_color = color;
-  v_out.view_pos = view.point_world_to_view(world_pos);
+  v_out.view_pos = view.point_world_to_view(P);
 
   out_pos = view.point_world_to_homogenous(P);
 
