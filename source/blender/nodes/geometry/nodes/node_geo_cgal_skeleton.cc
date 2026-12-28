@@ -12,13 +12,11 @@ namespace blender::nodes::node_geo_cgal_skeleton_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Mesh"_ustr)
       .only_realized_data()
       .supported_type(GeometryComponent::Type::Mesh)
       .description("Closed mesh (solid-like).");
-  b.add_output<decl::Geometry>("Curve"_ustr).propagate_all_geometry().align_with_previous()
+  b.add_output<decl::Geometry>("Curve"_ustr).propagate_all_geometry()
       .description("Curve skeleton of the closed mesh.");
 }
 
@@ -48,7 +46,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalSkeleton"_ustr, GEO_NODE_CGAL_SKELETON);
-  ntype.ui_name = "Skeleton";
+  ntype.ui_name = "CGAL Skeleton";
   ntype.ui_description =
       "Mean-curvature-flow curve skeleton of a closed mesh (medial-axis-like stick figure as a curve).";
   ntype.enum_name_legacy = "CGAL_SKELETON";

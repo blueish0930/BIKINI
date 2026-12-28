@@ -15,8 +15,6 @@ namespace blender::nodes::node_geo_cgal_do_intersect_2_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Mesh A"_ustr)
       .only_realized_data()
       .supported_type(GeometryComponent::Type::Mesh)
@@ -52,7 +50,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalDoIntersect2"_ustr, GEO_NODE_CGAL_DO_INTERSECT_2);
-  ntype.ui_name = "Do Intersect 2D";
+  ntype.ui_name = "CGAL Do Intersect 2D";
   ntype.ui_description =
       "True if two XY polygons overlap — either their edges cross, or one "
       "contains the other. How to use: plug two 2D Meshes → read Intersect. "

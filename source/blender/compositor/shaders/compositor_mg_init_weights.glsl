@@ -35,10 +35,17 @@ void main()
 
   bool open_x = (boundary_mode == 0 || boundary_mode == 2);
   bool open_y = (boundary_mode == 0);
+  /* Pure-Neumann Closed domains have a constant pressure nullspace (A*1 = 0) which destabilizes
+   * MG-PCG dot products when discrete obstacle/divergence rounding is non-zero. Pinning corner
+   * gauge weights (p=0) keeps the Galerkin hierarchy strictly SPD across all levels while
+   * compositor_mac_grad still enforces zero normal velocity on all 4 closed domain walls. */
+  bool closed_pin_corner = (!open_x && !open_y) &&
+                           ((texel.x == 0 || texel.x == size.x - 1) &&
+                            (texel.y == 0 || texel.y == size.y - 1));
 
   float wL = 0.0f;
   if (texel.x == 0) {
-    wL = open_x ? clamp(1.0f - sC, 0.0f, 1.0f) : 0.0f;
+    wL = (open_x || closed_pin_corner) ? clamp(1.0f - sC, 0.0f, 1.0f) : 0.0f;
   }
   else {
     float sL = clamp(texture_load(obstacle_tx, int2(texel.x - 1, texel.y)).x, 0.0f, 1.0f);
@@ -47,7 +54,7 @@ void main()
 
   float wR = 0.0f;
   if (texel.x == size.x - 1) {
-    wR = open_x ? clamp(1.0f - sC, 0.0f, 1.0f) : 0.0f;
+    wR = (open_x || closed_pin_corner) ? clamp(1.0f - sC, 0.0f, 1.0f) : 0.0f;
   }
   else {
     float sR = clamp(texture_load(obstacle_tx, int2(texel.x + 1, texel.y)).x, 0.0f, 1.0f);

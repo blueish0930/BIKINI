@@ -64,7 +64,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalGraphcutSegment"_ustr, GEO_NODE_CGAL_GRAPHCUT_SEGMENT);
-  ntype.ui_name = "Graphcut Segment";
+  ntype.ui_name = "CGAL Graphcut Segment";
   ntype.ui_description =
       "Split a mesh into feature patches: region-grow faces while the dihedral angle is below "
       "Angle, so planar areas stay together and cuts fall on sharp edges. Not a world-axis split. "

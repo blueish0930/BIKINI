@@ -29,15 +29,12 @@ static Span<float3> positions_from_geometry(const GeometrySet &geometry)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("Sites (point cloud or mesh verts).");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Disk of the largest circle that contains no input sites.");
   b.add_output<decl::Vector>("Center"_ustr)
       .description("Center of the largest empty circle (inside the convex hull).");
@@ -90,7 +87,7 @@ static void node_register()
   geo_node_type_base(&ntype,
                      "GeometryNodeCgalLargestEmptyCircle2"_ustr,
                      GEO_NODE_CGAL_LARGEST_EMPTY_CIRCLE_2);
-  ntype.ui_name = "Largest Empty Circle 2D";
+  ntype.ui_name = "CGAL Largest Empty Circle 2D";
   ntype.ui_description =
       "Largest XY circle that contains no input sites, center inside the convex hull "
       "(Voronoi vertex or Voronoi∩hull). Use a point cloud of scattered sites — "

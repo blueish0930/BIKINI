@@ -56,7 +56,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalSphereArrangement"_ustr, GEO_NODE_CGAL_SPHERE_ARRANGEMENT);
-  ntype.ui_name = "Sphere Arrangement";
+  ntype.ui_name = "CGAL Sphere Arrangement";
   ntype.ui_description = "Great circles of face planes on the unit sphere around Origin.";
   ntype.enum_name_legacy = "CGAL_SPHERE_ARRANGEMENT";
   ntype.nclass = NODE_CLASS_GEOMETRY;

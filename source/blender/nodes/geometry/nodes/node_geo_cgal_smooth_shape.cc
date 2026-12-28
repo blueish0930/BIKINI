@@ -94,7 +94,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalSmoothShape"_ustr, GEO_NODE_CGAL_SMOOTH_SHAPE);
-  ntype.ui_name = "Smooth Shape";
+  ntype.ui_name = "CGAL Smooth Shape";
   ntype.ui_description =
       "Mean-curvature flow smoothing (PMP smooth_shape). Mesh is temporarily unit-normalized so Time is scale-stable; enable Preserve Scale to restore size.";
   ntype.enum_name_legacy = "CGAL_SMOOTH_SHAPE";

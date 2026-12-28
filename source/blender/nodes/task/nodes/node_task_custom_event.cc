@@ -193,13 +193,9 @@ static const bNode *find_target_custom_event(const bNodeTree *tree, const bNode 
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
-
-  add_exec_input(b, "Exec"_ustr);
   add_exec_output(b, "Then"_ustr)
-      .align_with_previous()
       .description("Execution flow continued after the called Custom Event finishes");
+  add_exec_input(b, "Exec"_ustr);
 
   b.add_input<decl::String>("Event Name"_ustr)
       .default_value("CustomEvent")

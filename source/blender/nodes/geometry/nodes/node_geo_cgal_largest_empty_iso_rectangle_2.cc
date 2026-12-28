@@ -29,15 +29,12 @@ static Span<float3> positions_from_geometry(const GeometrySet &geometry)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("Obstacle points (point cloud or mesh verts).");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Largest empty axis-aligned rectangle (quad).");
   b.add_output<decl::Vector>("Center"_ustr)
       .description("Center of the largest empty axis-aligned rectangle.");
@@ -84,7 +81,7 @@ static void node_register()
   geo_node_type_base(&ntype,
                      "GeometryNodeCgalLargestEmptyIsoRectangle2"_ustr,
                      GEO_NODE_CGAL_LARGEST_EMPTY_ISO_RECTANGLE_2);
-  ntype.ui_name = "Largest Empty Iso Rectangle 2D";
+  ntype.ui_name = "CGAL Largest Empty Iso Rectangle 2D";
   ntype.ui_description =
       "Largest empty axis-aligned rectangle inside the padded bbox of points "
       "(CGAL Largest_empty_iso_rectangle_2).";

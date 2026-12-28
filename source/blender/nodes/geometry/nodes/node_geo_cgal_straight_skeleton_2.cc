@@ -60,7 +60,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalStraightSkeleton2"_ustr, GEO_NODE_CGAL_STRAIGHT_SKELETON_2);
-  ntype.ui_name = "Straight Skeleton 2D";
+  ntype.ui_name = "CGAL Straight Skeleton 2D";
   ntype.ui_description =
       "Complete interior straight skeleton on XY: every island, holes kept, "
       "including spokes to the boundary. Face meshes, closed edge rings, or "

@@ -17,15 +17,12 @@ namespace blender::nodes::node_geo_cgal_refine_isolevel_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Mesh"_ustr)
       .only_realized_data()
       .supported_type(GeometryComponent::Type::Mesh)
       .description("Triangle surface to refine.");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Mesh with edges split at the isoline and new isoline edges.");
   b.add_output<decl::Bool>("Isoline"_ustr)
       .anonymous_attribute_output()
@@ -90,7 +87,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalRefineIsolevel"_ustr, GEO_NODE_CGAL_REFINE_ISOLEVEL);
-  ntype.ui_name = "Refine at Isolevel";
+  ntype.ui_name = "CGAL Refine at Isolevel";
   ntype.ui_description =
       "Split edges where a vertex scalar field crosses Isovalue and insert contour edges "
       "(CGAL refine_mesh_at_isolevel). Use Isoline edges for selection / store.";

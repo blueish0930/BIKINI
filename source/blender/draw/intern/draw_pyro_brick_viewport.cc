@@ -136,6 +136,7 @@ struct SharedViewportTarget {
   int h = 0;
   gpu::Texture *color_tx = nullptr;
   gpu::Texture *depth_tx = nullptr;
+  gpu::FrameBuffer *comp_fb = nullptr;
   void *cuda_color = nullptr;
   void *cuda_depth = nullptr;
   uint64_t external_timeline = 0;
@@ -166,6 +167,12 @@ struct SharedViewportTarget {
         api->unmap_gl_image(cuda_color);
         cuda_color = nullptr;
       }
+    }
+    if (comp_fb) {
+      if (has_ctx) {
+        GPU_framebuffer_free(comp_fb);
+      }
+      comp_fb = nullptr;
     }
     if (color_tx) {
       if (has_ctx) {
@@ -711,8 +718,11 @@ void pyro_brick_viewport_composite(const Span<PyroBrickViewportEntry> entries,
   float3 sun_world, sun_color, ambient_color;
   extract_scene_lighting(scene, sun_world, sun_color, ambient_color);
 
-  /* Framebuffer targeting the viewport's color buffer. */
-  gpu::FrameBuffer *comp_fb = GPU_framebuffer_create("PyroBrickCompFB");
+  /* Persistent framebuffer targeting the viewport's color buffer (avoids per-draw alloc/free). */
+  if (target.comp_fb == nullptr) {
+    target.comp_fb = GPU_framebuffer_create("PyroBrickCompFB");
+  }
+  gpu::FrameBuffer *comp_fb = target.comp_fb;
   GPUAttachment comp_cfg[2] = {GPU_ATTACHMENT_NONE, GPU_ATTACHMENT_TEXTURE(target_color_tx)};
   GPU_framebuffer_config_array(comp_fb, comp_cfg, 2);
 
@@ -884,7 +894,8 @@ void pyro_brick_viewport_composite(const Span<PyroBrickViewportEntry> entries,
     }
   }
 
-  GPU_framebuffer_free(comp_fb);
+  GPUAttachment clear_cfg[2] = {GPU_ATTACHMENT_NONE, GPU_ATTACHMENT_NONE};
+  GPU_framebuffer_config_array(comp_fb, clear_cfg, 2);
   if (prev_fb) {
     GPU_framebuffer_bind(prev_fb);
   }

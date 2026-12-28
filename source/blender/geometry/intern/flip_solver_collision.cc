@@ -529,6 +529,7 @@ FlipColliderSample FlipColliderQuery::sample(const float3 &position) const
   result.velocity = prepared_->vertex_velocities[tri.x] * barycentric[0] +
                     prepared_->vertex_velocities[tri.y] * barycentric[1] +
                     prepared_->vertex_velocities[tri.z] * barycentric[2];
+  result.thickness = local_thickness;
   result.friction = (!prepared_->tri_friction.is_empty()) ? prepared_->tri_friction[tri_idx] :
                                                             prepared_->friction;
   result.bounce = (!prepared_->tri_bounce.is_empty()) ? prepared_->tri_bounce[tri_idx] :
@@ -835,7 +836,8 @@ bool FlipMultiColliderSystem::prepare(const FlipColliderInput *collider,
                                       const float frame_dt,
                                       const float voxel_size,
                                       FlipSolverStats *stats,
-                                      std::string &r_error)
+                                      std::string &r_error,
+                                      const bool build_cpu_bvh)
 {
   mesh_collider_ = PreparedFlipCollider();
   collision_volume_ = nullptr;
@@ -894,15 +896,23 @@ bool FlipMultiColliderSystem::prepare(const FlipColliderInput *collider,
     return true;
   }
 
-  /* Pre-build static mesh BVH immediately so sample()/cache_key() are ready before substep 0. */
-  if (has_mesh_ && !mesh_collider_.animated) {
+  /* Pre-build static mesh BVH only when CPU path needs it; CUDA builds/caches its own GPU BVH. */
+  if (has_mesh_ && !mesh_collider_.animated && build_cpu_bvh) {
     if (!update_substep(1.0f, r_error)) {
       return false;
     }
   }
   else {
-    /* Compute static volume cache key if volume-only. */
     uint64_t key = 14695981039346656037ULL;
+    if (has_mesh_) {
+      const int64_t nv = mesh_collider_.current_positions.size();
+      const int64_t nt = mesh_collider_.triangles.size();
+      key = fnv1a_bytes(key, &nv, sizeof(nv));
+      key = fnv1a_bytes(key, &nt, sizeof(nt));
+      key = fnv1a_bytes(key, &mesh_collider_.bounds_min, sizeof(float3));
+      key = fnv1a_bytes(key, &mesh_collider_.bounds_max, sizeof(float3));
+      key = fnv1a_bytes(key, &mesh_collider_.thickness, sizeof(float));
+    }
     const uintptr_t vol_ptr = reinterpret_cast<uintptr_t>(collision_volume_);
     key = fnv1a_bytes(key, &vol_ptr, sizeof(vol_ptr));
     key = fnv1a_bytes(key, &voxel_size_, sizeof(voxel_size_));
@@ -1237,7 +1247,8 @@ FlipContactResult FlipMultiColliderSystem::resolve_particle_contact(
         }
 
         if (crossed_or_hit) {
-          if (start_s.valid && start_s.phi > safe_margin) {
+          if (start_s.valid && start_s.phi > -0.5f * std::max(start_s.thickness, 0.05f * grid.dx))
+          {
             float lo = 0.0f;
             float hi = hit_t;
             for (int iter = 0; iter < 8; ++iter) {
@@ -1268,14 +1279,29 @@ FlipContactResult FlipMultiColliderSystem::resolve_particle_contact(
                 n = start_s.normal;
               }
               n = safe_normalize(n);
+              const bool is_thin_cloth = (cs.thickness > 1.0e-6f && cs.collider_id < 0);
               const float pen = std::max(0.0f, safe_margin - cs.phi);
+              float3 col_vel = cs.velocity;
+              float push = std::max(0.0f, safe_margin - cs.phi) + push_eps;
+              if (is_thin_cloth) {
+                const float vlen = math::length(col_vel);
+                if (vlen > 2.5f) {
+                  col_vel *= (2.5f / vlen);
+                }
+                push = std::min(push, 0.4f * grid.dx);
+              }
+              const float pen_clamp = push;
               const float3 rem = (1.0f - lo) * seg;
               const float3 rem_t = rem - std::min(0.0f, math::dot(rem, n)) * n;
               const float slip = (1.0f - std::clamp(cs.stick, 0.0f, 1.0f)) *
                                  (1.0f - std::clamp(cs.friction, 0.0f, 1.0f));
-              pos = contact_p + (pen + push_eps) * n + slip * rem_t;
-              vel = apply_contact_velocity_response(
-                  vel, cs.velocity, n, cs.friction, cs.bounce, cs.stick);
+              pos = contact_p + pen_clamp * n + slip * rem_t;
+              vel = apply_contact_velocity_response(vel,
+                                                    col_vel,
+                                                    n,
+                                                    cs.friction,
+                                                    is_thin_cloth ? 0.0f : cs.bounce,
+                                                    cs.stick);
               last_normal = n;
               any_hit = true;
               ray_hit_handled = true;
@@ -1287,7 +1313,10 @@ FlipContactResult FlipMultiColliderSystem::resolve_particle_contact(
       /* 2. Direct endpoint mesh SDF push-out (handles moving collider sweeping into particle). */
       if (!ray_hit_handled) {
         const FlipColliderSample ms = mesh_query_.sample(pos);
-        if (ms.valid && ms.phi < safe_margin) {
+        const float target_m = (ms.valid && ms.phi < 0.0f) ?
+                                   std::max(safe_margin, 0.25f * grid.dx) :
+                                   safe_margin;
+        if (ms.valid && ms.phi < target_m) {
           if (ms.kill) {
             result.collided = true;
             result.killed = true;
@@ -1295,10 +1324,20 @@ FlipContactResult FlipMultiColliderSystem::resolve_particle_contact(
             result.normal = ms.normal;
             return result;
           }
+          const bool is_thin_cloth = (ms.thickness > 1.0e-6f && ms.collider_id < 0);
           const float3 n = safe_normalize(ms.normal);
-          pos += (safe_margin - ms.phi + push_eps) * n;
+          float3 col_vel = ms.velocity;
+          float push = target_m - ms.phi + push_eps;
+          if (is_thin_cloth) {
+            const float vlen = math::length(col_vel);
+            if (vlen > 2.5f) {
+              col_vel *= (2.5f / vlen);
+            }
+            push = std::min(push, 0.4f * grid.dx);
+          }
+          pos += push * n;
           vel = apply_contact_velocity_response(
-              vel, ms.velocity, n, ms.friction, ms.bounce, ms.stick);
+              vel, col_vel, n, ms.friction, is_thin_cloth ? 0.0f : ms.bounce, ms.stick);
           last_normal = n;
           any_hit = true;
         }
@@ -1306,13 +1345,14 @@ FlipContactResult FlipMultiColliderSystem::resolve_particle_contact(
     }
   }
 
-  /* Phase B: Volume / Grid SDF `movetoiso` Newton push-out (up to 3 iterations).
-   * Handles Volume-only colliders, MoveOutsideSDF mode, and post-mesh residual penetration. */
+  /* Phase B: Volume / Grid SDF `movetoiso` Newton push-out (up to 6 iterations).
+   * Strictly projects any particle with solid SDF < 0 out to >= 0.25*dx along grad(phi_s). */
   if (!grid.phi_solid.is_empty() && grid.num_tiles > 0) {
     const float bg_phi = std::max(6.0f * grid.dx, 1.0f);
-    for (int iter = 0; iter < 3; ++iter) {
+    for (int iter = 0; iter < 6; ++iter) {
       const float phi = grid.sample_cell_scalar(grid.phi_solid, pos, bg_phi);
-      if (!std::isfinite(phi) || phi >= safe_margin) {
+      const float target_m = (phi < 0.0f) ? std::max(safe_margin, 0.25f * grid.dx) : safe_margin;
+      if (!std::isfinite(phi) || phi >= target_m) {
         break;
       }
 
@@ -1333,7 +1373,7 @@ FlipContactResult FlipMultiColliderSystem::resolve_particle_contact(
       /* If mesh surface is present, query per-face interaction parameters at contact point. */
       if (has_surface_mesh() && mesh_query_.is_built()) {
         const FlipColliderSample ms = mesh_query_.sample(pos);
-        if (ms.valid && ms.phi < safe_margin + grid.dx) {
+        if (ms.valid && ms.phi < target_m + grid.dx) {
           if (ms.kill) {
             result.collided = true;
             result.killed = true;
@@ -1353,7 +1393,7 @@ FlipContactResult FlipMultiColliderSystem::resolve_particle_contact(
         }
       }
 
-      pos += (safe_margin - phi + push_eps) * n;
+      pos += (target_m - phi + push_eps) * n;
       vel = apply_contact_velocity_response(vel, u_solid, n, friction, bounce, stick);
       last_normal = n;
       any_hit = true;

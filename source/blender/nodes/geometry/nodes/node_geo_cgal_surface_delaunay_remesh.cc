@@ -91,7 +91,7 @@ static void node_register()
   geo_node_type_base(&ntype,
                      "GeometryNodeCgalSurfaceDelaunayRemesh"_ustr,
                      GEO_NODE_CGAL_SURFACE_DELAUNAY_REMESH);
-  ntype.ui_name = "Surface Delaunay Remesh";
+  ntype.ui_name = "CGAL Surface Delaunay Remesh";
   ntype.ui_description =
       "Remesh a triangle surface with CGAL surface_Delaunay_remeshing (Mesh_3 criteria). "
       "Heavy; input should be free of self-intersections.";

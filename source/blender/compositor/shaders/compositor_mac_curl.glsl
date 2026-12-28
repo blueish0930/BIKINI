@@ -35,7 +35,9 @@ void main()
   }
 
   float sC = clamp(texture_load(obstacle_tx, texel).x, 0.0f, 1.0f);
-  float mask = 1.0f - smoothstep(0.05f, 0.55f, sC);
+  /* Preserve real boundary-layer vorticity right outside solid walls; only zero strictly inside
+   * solid cells so wall-shed eddies can detach and roll up cleanly. */
+  float mask = 1.0f - smoothstep(0.65f, 0.90f, sC);
 
   float vL = sample_cell_v(texel.x - 1, texel.y, size);
   float vR = sample_cell_v(texel.x + 1, texel.y, size);

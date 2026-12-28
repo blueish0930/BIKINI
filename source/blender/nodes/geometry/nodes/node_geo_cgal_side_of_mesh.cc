@@ -56,8 +56,6 @@ static void write_inside_on_query(GeometrySet &geometry, const Span<bool> inside
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Mesh"_ustr)
       .only_realized_data()
       .supported_type(GeometryComponent::Type::Mesh)
@@ -70,7 +68,6 @@ static void node_declare(NodeDeclarationBuilder &b)
           "on points / vertices.");
   b.add_output<decl::Geometry>("Points"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description(
           "Same query geometry with boolean attribute \"Inside\" (true = bounded side). "
           "Mesh queries stay meshes.");
@@ -102,7 +99,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalSideOfMesh"_ustr, GEO_NODE_CGAL_SIDE_OF_MESH);
-  ntype.ui_name = "Side Of Mesh";
+  ntype.ui_name = "CGAL Side Of Mesh";
   ntype.ui_description =
       "For each query position, test inside/outside a closed triangle mesh. Writes boolean "
       "attribute \"Inside\" on the query geometry (mesh verts or points). Does not convert a "

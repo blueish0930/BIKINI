@@ -627,8 +627,18 @@ static bool node_update_basis_socket_row(TreeDrawContext &tree_draw_ctx,
   if (!visible_inputs.is_empty()) {
     row->alignment_set(ui::LayoutAlign::Expand);
     ui::Layout *inputs_row = is_joined_multi ? &row->row(true) : row;
+    const float second_factor =
+        (is_joined_multi && visible_inputs.size() == 2 && visible_inputs[1]->runtime->declaration) ?
+            visible_inputs[1]->runtime->declaration->align_width_factor :
+            0.0f;
+    ui::Layout *split_layout =
+        (second_factor > 0.05f && second_factor < 0.95f) ?
+            &inputs_row->split(1.0f - second_factor, true) :
+            nullptr;
     for (bNodeSocket *input_socket : visible_inputs) {
-      ui::Layout *cell = is_joined_multi ? &inputs_row->row(true) : inputs_row;
+      ui::Layout *cell = split_layout    ? &split_layout->row(true) :
+                         is_joined_multi ? &inputs_row->row(true) :
+                                           inputs_row;
       PointerRNA sockptr = RNA_pointer_create_discrete(&ntree.id, RNA_NodeSocket, input_socket);
       cell->context_ptr_set("socket", &sockptr);
       draw_socket_layout(

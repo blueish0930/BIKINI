@@ -49,24 +49,12 @@ struct ClippedCurves {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   static const EnumPropertyItem mode_items[] = {
       {int(Mode::Above), "ABOVE", 0, N_("Above"), N_("Keep the side pointed to by the plane normal")},
       {int(Mode::Below), "BELOW", 0, N_("Below"), N_("Keep the side opposite the plane normal")},
       {int(Mode::Both), "BOTH", 0, N_("Both"), N_("Output both clipped sides separately")},
       {0, nullptr, 0, nullptr, nullptr},
   };
-  b.add_input<decl::Menu>("Mode"_ustr)
-      .static_items(mode_items)
-      .default_value(MenuValue(Mode::Above))
-      .optional_label()
-      .description("Which side of the plane to keep, or both as separate outputs");
-  b.add_input<decl::Geometry>("Geometry"_ustr)
-      .only_realized_data()
-      .supported_type({GeometryComponent::Type::Mesh, GeometryComponent::Type::Curve})
-      .is_default_link_socket()
-      .description("Mesh and curve geometry to clip");
   b.add_output<decl::Geometry>("Geometry"_ustr)
       .propagate_all_geometry()
       .description("Clipped geometry for Above or Below mode")
@@ -89,6 +77,16 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_output<decl::Bool>("Clip Boundary"_ustr)
       .anonymous_attribute_output()
       .description("Point selection of vertices/curve points that lie on the clip plane");
+  b.add_input<decl::Menu>("Mode"_ustr)
+      .static_items(mode_items)
+      .default_value(MenuValue(Mode::Above))
+      .optional_label()
+      .description("Which side of the plane to keep, or both as separate outputs");
+  b.add_input<decl::Geometry>("Geometry"_ustr)
+      .only_realized_data()
+      .supported_type({GeometryComponent::Type::Mesh, GeometryComponent::Type::Curve})
+      .is_default_link_socket()
+      .description("Mesh and curve geometry to clip");
   b.add_input<decl::Vector>("Plane Position"_ustr)
       .description("A point on the clipping plane");
   b.add_input<decl::Vector>("Plane Normal"_ustr)

@@ -17,15 +17,12 @@ namespace blender::nodes::node_geo_cgal_region_growing_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Mesh"_ustr)
       .only_realized_data()
       .supported_type(GeometryComponent::Type::Mesh)
       .description("Surface mesh to segment into planar patches.");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Same mesh with Face int \"Region\" (planar patch id).");
   b.add_output<decl::Int>("Region Count"_ustr)
       .description("Number of planar regions found.");
@@ -79,7 +76,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalRegionGrowing"_ustr, GEO_NODE_CGAL_REGION_GROWING);
-  ntype.ui_name = "Region Growing";
+  ntype.ui_name = "CGAL Region Growing";
   ntype.ui_description =
       "Grow planar face regions. Writes Face int \"Region\" (0,1,2...; -1 unassigned). Topology unchanged — label only. Color by Named Attribute on Face domain.";
   ntype.enum_name_legacy = "CGAL_REGION_GROWING";

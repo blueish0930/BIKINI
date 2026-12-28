@@ -25,13 +25,11 @@ static Span<float3> positions_from_geometry(const GeometrySet &geometry)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("Points or mesh verts.");
-  b.add_output<decl::Geometry>("Mesh"_ustr).propagate_all_geometry().align_with_previous()
+  b.add_output<decl::Geometry>("Mesh"_ustr).propagate_all_geometry()
       .description("Tessellated min-volume enclosing ellipsoid.");
   b.add_input<decl::Int>("Segments"_ustr).default_value(24).min(8).max(64)
       .description("Tessellation density of the ellipsoid mesh.");
@@ -65,7 +63,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalMinEllipsoid"_ustr, GEO_NODE_CGAL_MIN_ELLIPSOID);
-  ntype.ui_name = "Min Ellipsoid";
+  ntype.ui_name = "CGAL Min Ellipsoid";
   ntype.ui_description =
       "Approximate minimum-volume enclosing ellipsoid of points, as a tessellated ellipsoid mesh.";
   ntype.enum_name_legacy = "CGAL_MIN_ELLIPSOID";

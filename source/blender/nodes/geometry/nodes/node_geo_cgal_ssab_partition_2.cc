@@ -57,7 +57,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalSsabPartition2"_ustr, GEO_NODE_CGAL_SSAB_PARTITION_2);
-  ntype.ui_name = "SSAB Partition 2D";
+  ntype.ui_name = "CGAL SSAB Partition 2D";
   ntype.ui_description =
       "Decompose a simple XY polygon into convex pieces with the small-side "
       "angle-bisector strategy (CGAL Small_side_angle_bisector_decomposition_2). "

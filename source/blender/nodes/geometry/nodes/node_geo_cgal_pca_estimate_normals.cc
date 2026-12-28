@@ -65,7 +65,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalPcaEstimateNormals"_ustr, GEO_NODE_CGAL_PCA_ESTIMATE_NORMALS);
-  ntype.ui_name = "PCA Estimate Normals";
+  ntype.ui_name = "CGAL PCA Estimate Normals";
   ntype.ui_description =
       "Estimate normals by local PCA (plane fit on k neighbors), then MST orient. Fast baseline; weaker on sharp features than VCM.";
   ntype.enum_name_legacy = "CGAL_PCA_ESTIMATE_NORMALS";

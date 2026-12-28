@@ -52,15 +52,12 @@ static Curves *polylines_to_curves(const Span<Vector<float3>> polylines)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Mesh"_ustr)
       .only_realized_data()
       .supported_type(GeometryComponent::Type::Mesh)
       .description("Triangle mesh to contour.");
   b.add_output<decl::Geometry>("Curves"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Slice polylines from every plane in the stack.");
   b.add_input<decl::Vector>("Origin"_ustr)
       .default_value(float3(0.0f))
@@ -116,7 +113,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalContourStack"_ustr, GEO_NODE_CGAL_CONTOUR_STACK);
-  ntype.ui_name = "Contour Stack";
+  ntype.ui_name = "CGAL Contour Stack";
   ntype.ui_description =
       "Slice a triangle mesh with a stack of parallel planes "
       "(CGAL Polygon_mesh_slicer). Mesh Slicer is a single plane. "

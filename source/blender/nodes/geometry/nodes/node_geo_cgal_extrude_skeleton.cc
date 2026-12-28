@@ -65,7 +65,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalExtrudeSkeleton"_ustr, GEO_NODE_CGAL_EXTRUDE_SKELETON);
-  ntype.ui_name = "Extrude Skeleton";
+  ntype.ui_name = "CGAL Extrude Skeleton";
   ntype.ui_description =
       "Raise an XY polygon into a hip-roof solid by extruding its straight skeleton "
       "(CGAL extrude_skeleton). How to use: plug a 2D island Mesh (holes allowed) → "

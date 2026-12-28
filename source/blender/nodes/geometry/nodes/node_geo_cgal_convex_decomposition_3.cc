@@ -24,15 +24,12 @@ namespace blender::nodes::node_geo_cgal_convex_decomposition_3_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Mesh"_ustr)
       .only_realized_data()
       .supported_type(GeometryComponent::Type::Mesh)
       .description("Mesh to approximate with a set of convex hulls");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Joined convex hulls. Face attribute convex_piece stores the hull id");
   b.add_output<decl::Geometry>("Instances"_ustr)
       .description("One instance per convex hull");
@@ -108,7 +105,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalConvexDecomposition3"_ustr, GEO_NODE_CGAL_CONVEX_DECOMPOSITION_3);
-  ntype.ui_name = "Convex Decomposition 3D";
+  ntype.ui_name = "CGAL Convex Decomposition 3D";
   ntype.ui_description =
       "Approximate a mesh with a user-specified number of convex hulls "
       "(UE Geometry Script style). Fast PCA/AABB splits, not exact Nef partition. "

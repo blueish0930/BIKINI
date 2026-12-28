@@ -25,15 +25,12 @@ static Span<float3> positions_from_geometry(const GeometrySet &geometry)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("Point cloud: Delaunay then MST. Mesh: MST on existing edges, no Delaunay.");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Minimum spanning tree as a wire.");
 }
 
@@ -73,7 +70,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalEuclideanMst3"_ustr, GEO_NODE_CGAL_EUCLIDEAN_MST_3);
-  ntype.ui_name = "Euclidean MST 3D";
+  ntype.ui_name = "CGAL Euclidean MST 3D";
   ntype.ui_description =
       "Minimum spanning tree. Point cloud: Borůvka on the 3D Delaunay. "
       "Mesh: Borůvka on existing edges (Delaunay skipped). Output is a wire.";

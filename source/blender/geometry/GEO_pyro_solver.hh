@@ -19,6 +19,8 @@
 #include "BLI_span.hh"
 #include "BLI_vector.hh"
 
+#include "GEO_multi_physics_coupling.hh"
+
 namespace blender {
 struct Mesh;
 struct PointCloud;
@@ -225,6 +227,7 @@ struct PyroSolverSettings {
   bool use_persistent_cache = true;
   uint64_t cache_key = 0;
   bool reset_cache = false;
+  bool force_upload_from_volume = false;
   float simulation_time = 0.0f;
 
   bool export_vel_grid = true;
@@ -394,6 +397,16 @@ bool pyro_brick_pool_step(const PyroSolverSettings &settings,
                           Volume *out_state_vol,
                           PyroSolverStats &r_stats);
 
+/**
+ * Extract host-resident 8x8x8 sparse `MultiCudaFieldView` and/or RBD blast/drag wrenches
+ * from the active `PyroBrickPoolDisplaySource` on `out_state_vol` (readback occurs only when
+ * `want_field_view` or `num_rbd_bodies > 0`).
+ */
+bool pyro_brick_pool_extract_coupling_outputs(const Volume &out_state_vol,
+                                              const PyroSolverSettings &settings,
+                                              const PyroCouplingInputs *coupling_in,
+                                              PyroCouplingOutputs *coupling_out);
+
 /** Discard persistent brick-pool session associated with `cache_key`. */
 void pyro_brick_pool_reset_cache_key(uint64_t cache_key);
 
@@ -410,6 +423,25 @@ bool pyro_solver_step(const PyroSolverSettings &settings,
                       Span<PyroColliderInput> colliders,
                       Volume *out_state_vol,
                       PyroSolverStats &r_stats);
+
+/**
+ * Step modular GN Pyro simulation with optional 2-way multi-physics coupling
+ * (GPU-to-GPU FLIP liquid boundary, Vellum/FLIP thermal deposits, Pyro -> RBD blast/drag
+ * wrenches, and zero-copy GPU `MultiCudaFieldView` export). Routes to the shared CUDA
+ * `pyro_solver_step` path whenever coupling is active so `gte_pyro_pool.dll` stays untouched.
+ */
+bool pyro_step_coupled(const PyroSolverSettings &settings,
+                       float delta_time,
+                       int frame_index,
+                       const Volume *in_state_vol,
+                       Span<PyroSourceInput> sources,
+                       const PyroCombustionSettings *combustion,
+                       Span<PyroShapingSettings> shapings,
+                       Span<PyroColliderInput> colliders,
+                       Volume *out_state_vol,
+                       const PyroCouplingInputs *coupling_in,
+                       PyroCouplingOutputs *coupling_out,
+                       PyroSolverStats &r_stats);
 
 /** Execute a GTE 3D Pyro micro-op or full step on the shared sparse CUDA/CPU backend. */
 bool pyro_gte_execute_op(uint64_t session_key,

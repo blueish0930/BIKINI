@@ -1575,17 +1575,19 @@ bool flip_append_collider(const FlipCollideParams &params,
       }
     }
 
-    /* Triangulate polygons so solver BVH sees exact triangles matching face attributes. */
-    const IndexMask all_faces(tagged_mesh->faces_num);
-    if (std::optional<Mesh *> tri_mesh = mesh_triangulate(
-            *tagged_mesh,
-            all_faces,
-            TriangulateNGonMode::Beauty,
-            TriangulateQuadMode::ShortEdge,
-            bke::AttributeFilter::default_filter()))
-    {
-      BKE_id_free(nullptr, tagged_mesh);
-      tagged_mesh = *tri_mesh;
+    /* Triangulate polygons only when non-triangle faces exist so solver BVH sees exact triangles. */
+    if (tagged_mesh->faces_num * 3 != tagged_mesh->corners_num) {
+      const IndexMask all_faces(tagged_mesh->faces_num);
+      if (std::optional<Mesh *> tri_mesh = mesh_triangulate(
+              *tagged_mesh,
+              all_faces,
+              TriangulateNGonMode::Beauty,
+              TriangulateQuadMode::ShortEdge,
+              bke::AttributeFilter::default_filter()))
+      {
+        BKE_id_free(nullptr, tagged_mesh);
+        tagged_mesh = *tri_mesh;
+      }
     }
 
     bke::MutableAttributeAccessor mattrs = tagged_mesh->attributes_for_write();
@@ -1971,6 +1973,114 @@ bool flip_reconstruct_particle_surface(const FlipSurfaceMeshParams &params,
       }
     }
 
+    struct GpuExtraFloatReq {
+      std::string dst_name;
+      std::string res_name;
+      bke::AttributeReader<float> reader;
+      VArraySpan<float> span;
+    };
+    Vector<GpuExtraFloatReq> gpu_extra_reqs;
+    Vector<cuda::FlipSurfaceCudaExtraFloatAttr> gpu_extra_descs;
+    if (params.transfer_attributes && has_particles) {
+      if (has_host_particles) {
+        const bke::AttributeAccessor src_attrs = pc->attributes();
+        for (const std::string &attr_name : requested) {
+          if (attr_name.empty() || attr_name == "position" || attr_name == "velocity" ||
+              attr_name == "v")
+          {
+            continue;
+          }
+          StringRef read_name = attr_name;
+          if (!src_attrs.contains(read_name)) {
+            if (attr_name == "radius" && src_attrs.contains(flip_names::attr_pscale_houdini)) {
+              read_name = flip_names::attr_pscale_houdini;
+            }
+            else if (attr_name == "density" &&
+                     src_attrs.contains(flip_names::attr_massdensity_houdini))
+            {
+              read_name = flip_names::attr_massdensity_houdini;
+            }
+            else {
+              continue;
+            }
+          }
+          const auto meta = src_attrs.lookup_meta_data(read_name);
+          if (meta && meta->domain == bke::AttrDomain::Point &&
+              meta->data_type == bke::AttrType::Float)
+          {
+            if (auto r = src_attrs.lookup<float>(read_name, bke::AttrDomain::Point)) {
+              GpuExtraFloatReq req;
+              req.dst_name = attr_name;
+              req.reader = std::move(r);
+              req.span = VArraySpan<float>(req.reader.varray);
+              if (req.span.size() == pc->totpoint) {
+                gpu_extra_reqs.append(std::move(req));
+              }
+            }
+          }
+        }
+        for (const GpuExtraFloatReq &req : gpu_extra_reqs) {
+          cuda::FlipSurfaceCudaExtraFloatAttr desc{};
+          desc.resident_attr_name = nullptr;
+          desc.host_src = req.span.data();
+          gpu_extra_descs.append(desc);
+        }
+      }
+      else if (use_res_pt && res_info.has_value()) {
+        for (const std::string &attr_name : requested) {
+          if (attr_name.empty() || attr_name == "position" || attr_name == "velocity" ||
+              attr_name == "v")
+          {
+            continue;
+          }
+          const char *res_nm = nullptr;
+          if ((attr_name == "radius" || attr_name == "pscale") && res_info->has_custom_radius) {
+            res_nm = "radius";
+          }
+          else if (attr_name == "vorticity" && res_info->has_vorticity) {
+            res_nm = "vorticity";
+          }
+          else if (attr_name == "viscosity" && res_info->has_viscosity) {
+            res_nm = "viscosity";
+          }
+          else if ((attr_name == "density" || attr_name == "massdensity") && res_info->has_density)
+          {
+            res_nm = "density";
+          }
+          else if (attr_name == "age" && res_info->has_age_life) {
+            res_nm = "age";
+          }
+          else if (attr_name == "life" && res_info->has_age_life) {
+            res_nm = "life";
+          }
+          else if (attr_name == "droplet" && res_info->has_droplet) {
+            res_nm = "droplet";
+          }
+          else if (attr_name == "divergence" && res_info->has_divergence) {
+            res_nm = "divergence";
+          }
+          else if (attr_name == "underresolved" && res_info->has_underresolved) {
+            res_nm = "underresolved";
+          }
+          else if (attr_name == "ballistic" && res_info->has_ballistic) {
+            res_nm = "ballistic";
+          }
+          if (res_nm != nullptr) {
+            GpuExtraFloatReq req;
+            req.dst_name = attr_name;
+            req.res_name = res_nm;
+            gpu_extra_reqs.append(std::move(req));
+          }
+        }
+        for (const GpuExtraFloatReq &req : gpu_extra_reqs) {
+          cuda::FlipSurfaceCudaExtraFloatAttr desc{};
+          desc.resident_attr_name = req.res_name.c_str();
+          desc.host_src = nullptr;
+          gpu_extra_descs.append(desc);
+        }
+      }
+    }
+
     struct DirectMeshTarget {
       Mesh *mesh = nullptr;
       int32_t nv = 0;
@@ -1978,7 +2088,10 @@ bool flip_reconstruct_particle_surface(const FlipSurfaceMeshParams &params,
       int32_t nq = 0;
       bke::SpanAttributeWriter<float3> vel_writer;
       std::string first_vel_name;
+      const Vector<GpuExtraFloatReq> *extra_reqs = nullptr;
+      Vector<bke::SpanAttributeWriter<float>> extra_writers;
     } target;
+    target.extra_reqs = &gpu_extra_reqs;
     if (want_gpu_vel) {
       for (const std::string &attr_name : requested) {
         if (attr_name == "velocity" || attr_name == "v") {
@@ -1989,6 +2102,28 @@ bool flip_reconstruct_particle_surface(const FlipSurfaceMeshParams &params,
     }
     cuda::FlipSurfaceCudaDirectBuffers direct_cb{};
     direct_cb.user_data = &target;
+    direct_cb.extra_float_count = int32_t(gpu_extra_descs.size());
+    direct_cb.extra_floats = gpu_extra_descs.is_empty() ? nullptr : gpu_extra_descs.data();
+    direct_cb.allocate_extra_float = [](void *user,
+                                        const int32_t attr_idx,
+                                        const int32_t nv) -> float * {
+      DirectMeshTarget *t = static_cast<DirectMeshTarget *>(user);
+      if (t->mesh == nullptr || t->extra_reqs == nullptr || attr_idx < 0 ||
+          attr_idx >= t->extra_reqs->size() || nv <= 0)
+      {
+        return nullptr;
+      }
+      if (t->extra_writers.size() < t->extra_reqs->size()) {
+        t->extra_writers.resize(t->extra_reqs->size());
+      }
+      t->extra_writers[attr_idx] =
+          t->mesh->attributes_for_write().lookup_or_add_for_write_span<float>(
+              (*t->extra_reqs)[attr_idx].dst_name, bke::AttrDomain::Point);
+      if (t->extra_writers[attr_idx]) {
+        return t->extra_writers[attr_idx].span.data();
+      }
+      return nullptr;
+    };
     direct_cb.allocate = [](void *user,
                             const int32_t nv,
                             const int32_t ne,
@@ -2085,14 +2220,27 @@ bool flip_reconstruct_particle_surface(const FlipSurfaceMeshParams &params,
         else if (target.vel_writer) {
           target.vel_writer.finish();
         }
+        for (bke::SpanAttributeWriter<float> &ew : target.extra_writers) {
+          if (ew) {
+            ew.finish();
+          }
+        }
+        auto handled_on_gpu = [&](const StringRef attr_name) -> bool {
+          for (const GpuExtraFloatReq &r : gpu_extra_reqs) {
+            if (r.dst_name == attr_name) {
+              return true;
+            }
+          }
+          return false;
+        };
 
-        /* Only build CPU KDTree if extra non-velocity attributes are requested AND present. */
+        /* Only build CPU KDTree if extra non-velocity, non-GPU-transferred attributes exist. */
         if (has_host_particles) {
           const bke::AttributeAccessor src_attrs = pc->attributes();
           bool need_cpu_extra = false;
           for (const std::string &attr_name : requested) {
             if (attr_name.empty() || attr_name == "position" || attr_name == "velocity" ||
-                attr_name == "v")
+                attr_name == "v" || handled_on_gpu(attr_name))
             {
               continue;
             }
@@ -2123,7 +2271,7 @@ bool flip_reconstruct_particle_surface(const FlipSurfaceMeshParams &params,
             const Span<float3> mesh_verts = out_mesh->vert_positions();
             for (const std::string &attr_name : requested) {
               if (attr_name.empty() || attr_name == "position" || attr_name == "velocity" ||
-                  attr_name == "v")
+                  attr_name == "v" || handled_on_gpu(attr_name))
               {
                 continue;
               }
@@ -2177,8 +2325,16 @@ bool flip_reconstruct_particle_surface(const FlipSurfaceMeshParams &params,
           Vector<ExtraAttrReq> extra_reqs;
           for (const std::string &attr_name : requested) {
             if (attr_name.empty() || attr_name == "position" || attr_name == "velocity" ||
-                attr_name == "v")
+                attr_name == "v" || handled_on_gpu(attr_name))
             {
+              continue;
+            }
+            if ((attr_name == "radius" || attr_name == "pscale") && !res_info->has_custom_radius) {
+              /* Uniform constant particle radius: write directly without CPU KDTree! */
+              dst_attrs.add_override(attr_name,
+                                     bke::AttrDomain::Point,
+                                     bke::AttrType::Float,
+                                     bke::AttributeInitValue(uniform_rp));
               continue;
             }
             if (attr_name == "radius" || attr_name == "pscale") {

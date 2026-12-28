@@ -56,6 +56,7 @@ namespace sim_zone = blender::nodes::image_sim_zone;
 enum class FlowAdvectMethod : int {
   MacCormack = 0,
   SemiLagrangian = 1,
+  AdvectionReflection = 2,
 };
 
 static const EnumPropertyItem advect_method_items[] = {
@@ -63,12 +64,18 @@ static const EnumPropertyItem advect_method_items[] = {
      "MACCORMACK",
      0,
      N_("MacCormack"),
-     N_("Second-order limited MacCormack advection for sharp vortices and volume preservation")},
+     N_("Second-order bicubic MacCormack advection for sharp vortices and volume preservation")},
+    {int(FlowAdvectMethod::AdvectionReflection),
+     "ADVECTION_REFLECTION",
+     0,
+     N_("Advection-Reflection"),
+     N_("Second-order energy-preserving Advection-Reflection with bicubic interpolation for "
+        "near-zero vorticity dissipation and crisp shear sheets")},
     {int(FlowAdvectMethod::SemiLagrangian),
      "SEMI_LAGRANGIAN",
      0,
      N_("Semi-Lagrangian"),
-     N_("Unconditionally stable CFL-substepped RK2 semi-Lagrangian advection")},
+     N_("Unconditionally stable CFL-substepped RK2 bicubic semi-Lagrangian advection")},
     {0, nullptr, 0, nullptr, nullptr},
 };
 
@@ -334,11 +341,13 @@ class FlowSimOutputOperation : public NodeOperation {
         this->has_input("Substeps") ?
             math::clamp(this->get_input("Substeps").get_single_value_default<int>(), 1, 8) :
             1;
-    const bool use_maccormack =
+    const FlowAdvectMethod advect_method =
         this->has_input("Method") ?
-            (this->get_input("Method").get_single_value_default<MenuValue>().value ==
-             int(FlowAdvectMethod::MacCormack)) :
-            true;
+            FlowAdvectMethod(
+                this->get_input("Method").get_single_value_default<MenuValue>().value) :
+            FlowAdvectMethod::MacCormack;
+    const bool use_reflection = (advect_method == FlowAdvectMethod::AdvectionReflection);
+    const bool use_maccormack = (advect_method == FlowAdvectMethod::MacCormack || use_reflection);
     const float vel_diss = math::max(
         this->get_input("Velocity Dissipation").get_single_value_default<float>(), 0.0f);
     const float dye_diss = math::max(
@@ -388,6 +397,12 @@ class FlowSimOutputOperation : public NodeOperation {
     Result u_pong = this->context().create_result(ResultType::Float);
     Result v_ping = this->context().create_result(ResultType::Float);
     Result v_pong = this->context().create_result(ResultType::Float);
+    Result ar_half_u = this->context().create_result(ResultType::Float);
+    Result ar_half_v = this->context().create_result(ResultType::Float);
+    Result ar_mid_u = this->context().create_result(ResultType::Float);
+    Result ar_mid_v = this->context().create_result(ResultType::Float);
+    Result ar_refl_u = this->context().create_result(ResultType::Float);
+    Result ar_refl_v = this->context().create_result(ResultType::Float);
     Result p_ping = this->context().create_result(ResultType::Float);
     Result p_pong = this->context().create_result(ResultType::Float);
     Result prev_u = this->context().create_result(ResultType::Float);
@@ -412,6 +427,12 @@ class FlowSimOutputOperation : public NodeOperation {
     u_pong.set_reference_count(1);
     v_ping.set_reference_count(1);
     v_pong.set_reference_count(1);
+    ar_half_u.set_reference_count(1);
+    ar_half_v.set_reference_count(1);
+    ar_mid_u.set_reference_count(1);
+    ar_mid_v.set_reference_count(1);
+    ar_refl_u.set_reference_count(1);
+    ar_refl_v.set_reference_count(1);
     p_ping.set_reference_count(1);
     p_pong.set_reference_count(1);
     prev_u.set_reference_count(1);
@@ -554,6 +575,257 @@ class FlowSimOutputOperation : public NodeOperation {
           const float sub_dt = dt / float(substeps);
           bool all_ok = true;
           for (int s = 0; s < substeps; s++) {
+            if (use_reflection && need_project) {
+              /* 2nd-order Energy-Preserving Advection-Reflection (Zehnder et al., SIGGRAPH 2018):
+               * 1. Half-step advect u_half = Advect(u^n, dt/2) (+ optional half-step vort/visc).
+               * 2. Midpoint project u_mid = Project(u_half).
+               * 3. Reflect u_refl = 2 * u_mid - u_half.
+               * 4. Second half-step advect u* = Advect(u_refl, vel=u_mid, dt/2) (+ vort/visc).
+               * 5. Final project u^{n+1} = Project(u*).
+               * 6. Midpoint 2nd-order Dye advection with strictly divergence-free u_mid. */
+              const float half_dt = 0.5f * sub_dt;
+              if (ar_half_u.is_allocated()) { ar_half_u.release(); }
+              if (ar_half_v.is_allocated()) { ar_half_v.release(); }
+              if (ar_mid_u.is_allocated()) { ar_mid_u.release(); }
+              if (ar_mid_v.is_allocated()) { ar_mid_v.release(); }
+              if (ar_refl_u.is_allocated()) { ar_refl_u.release(); }
+              if (ar_refl_v.is_allocated()) { ar_refl_v.release(); }
+
+              if (!sim_zone::advect_velocity_mac_gpu(this->context(),
+                                                     sim_domain,
+                                                     *final_u,
+                                                     *final_v,
+                                                     half_dt,
+                                                     vel_diss,
+                                                     true,
+                                                     boundary_mode,
+                                                     ar_half_u,
+                                                     ar_half_v,
+                                                     sim_obs_in,
+                                                     sim_ovel_in))
+              {
+                all_ok = false;
+                break;
+              }
+
+              Result *half_u_cur = &ar_half_u;
+              Result *half_v_cur = &ar_half_v;
+              if (vorticity > 1e-5f) {
+                Result &tmp_u = (half_u_cur == &ar_half_u) ? ar_refl_u : ar_half_u;
+                Result &tmp_v = (half_v_cur == &ar_half_v) ? ar_refl_v : ar_half_v;
+                if (tmp_u.is_allocated()) { tmp_u.release(); }
+                if (tmp_v.is_allocated()) { tmp_v.release(); }
+                if (sim_zone::apply_vorticity_mac_gpu(this->context(),
+                                                      sim_domain,
+                                                      *half_u_cur,
+                                                      *half_v_cur,
+                                                      vorticity,
+                                                      half_dt,
+                                                      boundary_mode,
+                                                      sim_obs_in,
+                                                      tmp_u,
+                                                      tmp_v))
+                {
+                  half_u_cur->release();
+                  half_v_cur->release();
+                  half_u_cur = &tmp_u;
+                  half_v_cur = &tmp_v;
+                }
+              }
+              if (viscosity > 1e-6f) {
+                Result &tmp_u = (half_u_cur == &ar_half_u) ? ar_refl_u : ar_half_u;
+                Result &tmp_v = (half_v_cur == &ar_half_v) ? ar_refl_v : ar_half_v;
+                if (tmp_u.is_allocated()) { tmp_u.release(); }
+                if (tmp_v.is_allocated()) { tmp_v.release(); }
+                if (sim_zone::apply_viscosity_mac_gpu(this->context(),
+                                                      sim_domain,
+                                                      *half_u_cur,
+                                                      *half_v_cur,
+                                                      viscosity,
+                                                      half_dt,
+                                                      boundary_mode,
+                                                      sim_obs_in,
+                                                      sim_ovel_in,
+                                                      tmp_u,
+                                                      tmp_v))
+                {
+                  half_u_cur->release();
+                  half_v_cur->release();
+                  half_u_cur = &tmp_u;
+                  half_v_cur = &tmp_v;
+                }
+              }
+
+              {
+                Result &dst_p = next_slot(final_p, p_ping, p_pong);
+                if (!sim_zone::project_velocity_mac_gpu(this->context(),
+                                                        sim_domain,
+                                                        *half_u_cur,
+                                                        *half_v_cur,
+                                                        nullptr,
+                                                        sim_obs_in,
+                                                        sim_ovel_in,
+                                                        proj_iters,
+                                                        boundary_mode,
+                                                        ar_mid_u,
+                                                        ar_mid_v,
+                                                        0.0f,
+                                                        0.5f,
+                                                        final_p,
+                                                        &dst_p,
+                                                        mg_key,
+                                                        s > 0))
+                {
+                  all_ok = false;
+                  break;
+                }
+                if (dst_p.is_allocated()) {
+                  commit_slot(final_p, p_ping, p_pong, dst_p);
+                }
+              }
+
+              Result &refl_dst_u = (half_u_cur == &ar_half_u) ? ar_refl_u : ar_half_u;
+              Result &refl_dst_v = (half_v_cur == &ar_half_v) ? ar_refl_v : ar_half_v;
+              if (refl_dst_u.is_allocated()) { refl_dst_u.release(); }
+              if (refl_dst_v.is_allocated()) { refl_dst_v.release(); }
+              if (!sim_zone::reflect_velocity_mac_gpu(this->context(),
+                                                      sim_domain,
+                                                      ar_mid_u,
+                                                      ar_mid_v,
+                                                      *half_u_cur,
+                                                      *half_v_cur,
+                                                      boundary_mode,
+                                                      sim_obs_in,
+                                                      refl_dst_u,
+                                                      refl_dst_v))
+              {
+                all_ok = false;
+                break;
+              }
+              half_u_cur->release();
+              half_v_cur->release();
+
+              {
+                Result &dst_u = next_slot(final_u, u_ping, u_pong);
+                Result &dst_v = next_slot(final_v, v_ping, v_pong);
+                if (!sim_zone::advect_velocity_mac_gpu(this->context(),
+                                                       sim_domain,
+                                                       refl_dst_u,
+                                                       refl_dst_v,
+                                                       half_dt,
+                                                       vel_diss,
+                                                       true,
+                                                       boundary_mode,
+                                                       dst_u,
+                                                       dst_v,
+                                                       sim_obs_in,
+                                                       sim_ovel_in,
+                                                       &ar_mid_u,
+                                                       &ar_mid_v))
+                {
+                  all_ok = false;
+                  break;
+                }
+                commit_slot(final_u, u_ping, u_pong, dst_u);
+                commit_slot(final_v, v_ping, v_pong, dst_v);
+              }
+              refl_dst_u.release();
+              refl_dst_v.release();
+
+              if (vorticity > 1e-5f) {
+                Result &dst_u = next_slot(final_u, u_ping, u_pong);
+                Result &dst_v = next_slot(final_v, v_ping, v_pong);
+                if (sim_zone::apply_vorticity_mac_gpu(this->context(),
+                                                      sim_domain,
+                                                      *final_u,
+                                                      *final_v,
+                                                      vorticity,
+                                                      half_dt,
+                                                      boundary_mode,
+                                                      sim_obs_in,
+                                                      dst_u,
+                                                      dst_v))
+                {
+                  commit_slot(final_u, u_ping, u_pong, dst_u);
+                  commit_slot(final_v, v_ping, v_pong, dst_v);
+                }
+              }
+              if (viscosity > 1e-6f) {
+                Result &dst_u = next_slot(final_u, u_ping, u_pong);
+                Result &dst_v = next_slot(final_v, v_ping, v_pong);
+                if (sim_zone::apply_viscosity_mac_gpu(this->context(),
+                                                      sim_domain,
+                                                      *final_u,
+                                                      *final_v,
+                                                      viscosity,
+                                                      half_dt,
+                                                      boundary_mode,
+                                                      sim_obs_in,
+                                                      sim_ovel_in,
+                                                      dst_u,
+                                                      dst_v))
+                {
+                  commit_slot(final_u, u_ping, u_pong, dst_u);
+                  commit_slot(final_v, v_ping, v_pong, dst_v);
+                }
+              }
+
+              {
+                Result &dst_u = next_slot(final_u, u_ping, u_pong);
+                Result &dst_v = next_slot(final_v, v_ping, v_pong);
+                Result &dst_p = next_slot(final_p, p_ping, p_pong);
+                if (!sim_zone::project_velocity_mac_gpu(this->context(),
+                                                        sim_domain,
+                                                        *final_u,
+                                                        *final_v,
+                                                        nullptr,
+                                                        sim_obs_in,
+                                                        sim_ovel_in,
+                                                        proj_iters,
+                                                        boundary_mode,
+                                                        dst_u,
+                                                        dst_v,
+                                                        0.0f,
+                                                        0.5f,
+                                                        final_p,
+                                                        &dst_p,
+                                                        mg_key,
+                                                        true))
+                {
+                  all_ok = false;
+                  break;
+                }
+                commit_slot(final_u, u_ping, u_pong, dst_u);
+                commit_slot(final_v, v_ping, v_pong, dst_v);
+                if (dst_p.is_allocated()) {
+                  commit_slot(final_p, p_ping, p_pong, dst_p);
+                }
+              }
+
+              {
+                Result &dst_d = next_slot(final_dye, dye_ping, dye_pong);
+                if (!sim_zone::advect_field_mac_gpu(this->context(),
+                                                    domain,
+                                                    *final_dye,
+                                                    ar_mid_u,
+                                                    ar_mid_v,
+                                                    sub_dt,
+                                                    dye_diss,
+                                                    true,
+                                                    dst_d,
+                                                    boundary_mode,
+                                                    gpu_obs_src))
+                {
+                  all_ok = false;
+                  break;
+                }
+                commit_slot(final_dye, dye_ping, dye_pong, dst_d);
+              }
+              ar_mid_u.release();
+              ar_mid_v.release();
+              continue;
+            }
+
             /* Exact Divergence-Free Helmholtz-Hodge step order (1 MG-PCG projection per substep):
              * 1. Self-advect staggered MAC velocity (TVD MacCormack / RK2). */
             {
@@ -568,7 +840,9 @@ class FlowSimOutputOperation : public NodeOperation {
                                                      use_maccormack,
                                                      boundary_mode,
                                                      dst_u,
-                                                     dst_v))
+                                                     dst_v,
+                                                     sim_obs_in,
+                                                     sim_ovel_in))
               {
                 all_ok = false;
                 break;
@@ -664,7 +938,8 @@ class FlowSimOutputOperation : public NodeOperation {
                                                   dye_diss,
                                                   use_maccormack,
                                                   dst_d,
-                                                  boundary_mode))
+                                                  boundary_mode,
+                                                  gpu_obs_src))
               {
                 all_ok = false;
                 break;
@@ -1031,6 +1306,12 @@ class FlowSimOutputOperation : public NodeOperation {
     if (u_pong.is_allocated()) { u_pong.release(); }
     if (v_ping.is_allocated()) { v_ping.release(); }
     if (v_pong.is_allocated()) { v_pong.release(); }
+    if (ar_half_u.is_allocated()) { ar_half_u.release(); }
+    if (ar_half_v.is_allocated()) { ar_half_v.release(); }
+    if (ar_mid_u.is_allocated()) { ar_mid_u.release(); }
+    if (ar_mid_v.is_allocated()) { ar_mid_v.release(); }
+    if (ar_refl_u.is_allocated()) { ar_refl_u.release(); }
+    if (ar_refl_v.is_allocated()) { ar_refl_v.release(); }
     if (p_ping.is_allocated()) { p_ping.release(); }
     if (p_pong.is_allocated()) { p_pong.release(); }
     if (prev_u.is_allocated()) { prev_u.release(); }

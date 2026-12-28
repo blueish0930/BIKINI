@@ -95,12 +95,17 @@ static std::string unique_portal_name(const bNodeTree &tree,
 
 static void node_declare_store_named_portal(NodeDeclarationBuilder &b)
 {
+  b.use_custom_socket_order();
+  b.allow_any_socket_order();
+  b.add_default_layout();
+
   b.add_input<decl::Geometry>("Geometry"_ustr)
       .structure_type(StructureType::Single)
       .description("Geometry stored under this portal name");
   b.add_output<decl::Geometry>("Geometry"_ustr)
       .structure_type(StructureType::Single)
       .propagate_all({0})
+      .align_with_previous()
       .description("Same geometry passed through");
 }
 

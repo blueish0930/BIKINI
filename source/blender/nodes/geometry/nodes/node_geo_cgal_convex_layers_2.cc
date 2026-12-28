@@ -25,15 +25,12 @@ static Span<float3> positions_from_geometry(const GeometrySet &geometry)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("XY sites.");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Nested convex hulls (onion peeling). Face attribute layer_id.");
 }
 
@@ -65,7 +62,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalConvexLayers2"_ustr, GEO_NODE_CGAL_CONVEX_LAYERS_2);
-  ntype.ui_name = "Convex Layers 2D";
+  ntype.ui_name = "CGAL Convex Layers 2D";
   ntype.ui_description =
       "Onion peeling: repeatedly take the XY convex hull (CGAL convex_hull_2) "
       "and peel it off. Each layer is an isolated n-gon with face attribute layer_id.";

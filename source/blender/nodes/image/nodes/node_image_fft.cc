@@ -943,11 +943,18 @@ static const EnumPropertyItem resolution_mode_items[] = {
 
 static void resolution_declare(NodeDeclarationBuilder &b)
 {
+  b.use_custom_socket_order();
+  b.allow_any_socket_order();
+
   b.add_input<decl::Color>("Image"_ustr)
       .hide_value()
       .compositor_realization_mode(CompositorInputRealizationMode::None)
       .structure_type(StructureType::Dynamic)
       .description("Input image to resize or zero-pad");
+  b.add_output<decl::Color>("Image"_ustr)
+      .structure_type(StructureType::Dynamic)
+      .align_with_previous()
+      .description("Image at the requested pixel resolution");
   b.add_input<decl::Int>("Width"_ustr)
       .default_value(512)
       .min(1)
@@ -965,9 +972,6 @@ static void resolution_declare(NodeDeclarationBuilder &b)
   b.add_input<decl::Bool>("Nearest"_ustr)
       .default_value(false)
       .description("Use nearest rather than bilinear interpolation when resizing");
-  b.add_output<decl::Color>("Image"_ustr)
-      .structure_type(StructureType::Dynamic)
-      .description("Image at the requested pixel resolution");
 }
 
 class SetResolutionOperation : public NodeOperation {
@@ -1066,11 +1070,18 @@ static const EnumPropertyItem tiling_mode_items[] = {
 
 static void tiling_declare(NodeDeclarationBuilder &b)
 {
+  b.use_custom_socket_order();
+  b.allow_any_socket_order();
+
   b.add_input<decl::Color>("Image"_ustr)
       .hide_value()
       .compositor_realization_mode(CompositorInputRealizationMode::None)
       .structure_type(StructureType::Dynamic)
       .description("Input image to tile or extend across the output raster");
+  b.add_output<decl::Color>("Image"_ustr)
+      .structure_type(StructureType::Dynamic)
+      .align_with_previous()
+      .description("Tiled or edge-extended output image");
   b.add_input<decl::Int>("Width"_ustr).default_value(0).min(0).max(16384)
       .description("Output width; zero uses the editor width");
   b.add_input<decl::Int>("Height"_ustr).default_value(0).min(0).max(16384)
@@ -1079,9 +1090,6 @@ static void tiling_declare(NodeDeclarationBuilder &b)
       .default_value(MenuValue(3))
       .static_items(tiling_mode_items)
       .description("Tiling pattern used outside the source raster bounds");
-  b.add_output<decl::Color>("Image"_ustr)
-      .structure_type(StructureType::Dynamic)
-      .description("Tiled or edge-extended output image");
 }
 
 static void resolution_register()

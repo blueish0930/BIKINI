@@ -63,17 +63,16 @@ static EnumPropertyItem algorithm_items[] = {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
+  b.add_output<decl::Geometry>("Mesh"_ustr)
+      .propagate_all_geometry()
+      .description("Mesh with a point integer attribute of color IDs");
+  b.add_output<decl::Int>("Color Count"_ustr)
+      .description("Number of distinct colors produced by the heuristic");
 
   b.add_input<decl::Geometry>("Mesh"_ustr)
       .supported_type(GeometryComponent::Type::Mesh)
       .is_default_link_socket()
       .description("Mesh whose edge-adjacency (1-ring) graph will be colored");
-  b.add_output<decl::Geometry>("Mesh"_ustr)
-      .propagate_all_geometry()
-      .align_with_previous()
-      .description("Mesh with a point integer attribute of color IDs");
 
   b.add_input<decl::String>("Name"_ustr)
       .default_value("color")
@@ -91,9 +90,6 @@ static void node_declare(NodeDeclarationBuilder &b)
       .min(0)
       .description("Random seed for Greedy Random vertex ordering")
       .usage_by_single_menu(int(AlgorithmMode::GreedyRandom));
-
-  b.add_output<decl::Int>("Color Count"_ustr)
-      .description("Number of distinct colors produced by the heuristic");
 }
 
 static geometry::GraphColoringAlgorithm to_algorithm(const AlgorithmMode mode)

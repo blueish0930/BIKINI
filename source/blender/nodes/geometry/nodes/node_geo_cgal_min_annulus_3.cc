@@ -29,15 +29,12 @@ static Span<float3> positions_from_geometry(const GeometrySet &geometry)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("Points to enclose (point cloud or mesh verts).");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Outer UV sphere plus inner UV sphere (spherical shell).");
   b.add_output<decl::Vector>("Center"_ustr).description("Common center of both spheres.");
   b.add_output<decl::Float>("Outer Radius"_ustr).description("Radius of the enclosing sphere.");
@@ -91,7 +88,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalMinAnnulus3"_ustr, GEO_NODE_CGAL_MIN_ANNULUS_3);
-  ntype.ui_name = "Min Annulus 3D";
+  ntype.ui_name = "CGAL Min Annulus 3D";
   ntype.ui_description =
       "Smallest spherical shell enclosing the points "
       "(CGAL Min_annulus_d in 3D). Preview is two concentric UV spheres. "

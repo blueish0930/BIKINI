@@ -79,8 +79,6 @@ namespace get_variable {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   eNodeSocketDatatype socket_type = SOCK_FLOAT;
   PropertySubType subtype = PROP_NONE;
   resolve_variable_socket_type(b.tree_or_null(), b.node_or_null(), socket_type, subtype);
@@ -117,14 +115,21 @@ namespace set_variable {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   eNodeSocketDatatype socket_type = SOCK_FLOAT;
   PropertySubType subtype = PROP_NONE;
   resolve_variable_socket_type(b.tree_or_null(), b.node_or_null(), socket_type, subtype);
 
+  add_exec_output(b, "Then"_ustr);
+  if (socket_type == SOCK_STRING && subtype == PROP_FILEPATH) {
+    b.add_output<decl::String>("Value"_ustr).subtype(PROP_FILEPATH).structure_type(variable_structure(b))
+        .description("Updated local variable value passed through for downstream nodes");
+  }
+  else {
+    b.add_output(socket_type, "Value"_ustr).structure_type(variable_structure(b))
+        .description("Updated local variable value passed through for downstream nodes");
+  }
+
   add_exec_input(b, "Exec"_ustr).custom_draw(draw_variable_selector);
-  add_exec_output(b, "Then"_ustr).align_with_previous().custom_draw([](CustomSocketDrawParams &) {});
   if (socket_type == SOCK_STRING && subtype == PROP_FILEPATH) {
     b.add_input<decl::String>("Value"_ustr).subtype(PROP_FILEPATH).structure_type(variable_structure(b)).optional_label()
         .description("New value assigned to the selected Local Variable");
@@ -132,15 +137,6 @@ static void node_declare(NodeDeclarationBuilder &b)
   else {
     b.add_input(socket_type, "Value"_ustr).structure_type(variable_structure(b)).optional_label()
         .description("New value assigned to the selected Local Variable");
-  }
-
-  if (socket_type == SOCK_STRING && subtype == PROP_FILEPATH) {
-    b.add_output<decl::String>("Value"_ustr).subtype(PROP_FILEPATH).structure_type(variable_structure(b)).align_with_previous().custom_draw([](CustomSocketDrawParams &) {})
-        .description("Updated local variable value passed through for downstream nodes");
-  }
-  else {
-    b.add_output(socket_type, "Value"_ustr).structure_type(variable_structure(b)).align_with_previous().custom_draw([](CustomSocketDrawParams &) {})
-        .description("Updated local variable value passed through for downstream nodes");
   }
 }
 

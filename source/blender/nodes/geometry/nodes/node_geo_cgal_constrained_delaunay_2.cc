@@ -82,7 +82,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalConstrainedDelaunay2"_ustr, GEO_NODE_CGAL_CONSTRAINED_DELAUNAY_2);
-  ntype.ui_name = "Constrained Delaunay 2D";
+  ntype.ui_name = "CGAL Constrained Delaunay 2D";
   ntype.ui_description =
       "Constrained Delaunay of the input vertices and edges. Wires use Fill Curve winding. "
       "2D faces use overlapping-face winding. A 3D mesh (front and back in XY) is filled "

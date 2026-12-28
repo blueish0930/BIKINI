@@ -153,16 +153,22 @@ static void node_declare(NodeDeclarationBuilder &b)
     auto &shred = b.add_panel("Shredding & Detail"_ustr)
                       .default_closed(true)
                       .description("Flame-driven tangential tearing and procedural micro-detail");
+    shred.add_input<decl::Bool>("Enable Shredding"_ustr)
+        .default_value(true)
+        .panel_toggle()
+        .description("Enable flame-driven tangential shredding and procedural micro-detail");
     shred.add_input<decl::Float>("Shredding"_ustr)
         .default_value(0.0f)
         .min(0.0f)
         .max(25.0f)
-        .description("Flame-driven tangential tearing along smoke density gradients");
+        .description("Flame-driven tangential tearing along smoke density gradients")
+        .usage_by_panel_toggle();
     shred.add_input<decl::Float>("Micro Detail"_ustr)
         .default_value(1.0f)
         .min(0.0f)
         .max(4.0f)
-        .description("High-frequency procedural detail multiplier for wispy surface curls");
+        .description("High-frequency procedural detail multiplier for wispy surface curls")
+        .usage_by_panel_toggle();
   }
 
   {
@@ -295,10 +301,17 @@ static void node_geo_exec(GeoNodeExecParams params)
       inner, "Rotate Only", SOCK_BOOLEAN, params.extract_input<bool>("Rotate Only"_ustr));
   pyro_world::bundle_set_val<bool>(
       inner, "Density Edge", SOCK_BOOLEAN, params.extract_input<bool>("Density Edge"_ustr));
+  const bool enable_shredding = params.extract_input<bool>("Enable Shredding"_ustr);
   pyro_world::bundle_set_val<float>(
-      inner, "Shredding", SOCK_FLOAT, params.extract_input<float>("Shredding"_ustr));
+      inner,
+      "Shredding",
+      SOCK_FLOAT,
+      enable_shredding ? params.extract_input<float>("Shredding"_ustr) : 0.0f);
   pyro_world::bundle_set_val<float>(
-      inner, "Micro Detail", SOCK_FLOAT, params.extract_input<float>("Micro Detail"_ustr));
+      inner,
+      "Micro Detail",
+      SOCK_FLOAT,
+      enable_shredding ? params.extract_input<float>("Micro Detail"_ustr) : 0.0f);
 
   pyro_world::bundle_set_val<bool>(
       inner,

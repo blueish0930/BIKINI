@@ -29,15 +29,12 @@ static Span<float3> positions_from_geometry(const GeometrySet &geometry)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("3D sites. They are projected onto their bounding sphere.");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Spherical Delaunay triangles on the bounding sphere.");
 }
 
@@ -70,7 +67,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalDelaunayOnSphere"_ustr, GEO_NODE_CGAL_DELAUNAY_ON_SPHERE);
-  ntype.ui_name = "Delaunay on Sphere";
+  ntype.ui_name = "CGAL Delaunay on Sphere";
   ntype.ui_description =
       "Delaunay triangulation of points projected onto their bounding sphere "
       "(CGAL Delaunay_triangulation_on_sphere_2). Use for globe / spherical meshes.";

@@ -25,9 +25,9 @@ struct FlipFluidViewportEntry {
   std::shared_ptr<const bke::PointCloudGpuDisplaySource> source;
   float4x4 ob_to_world = float4x4::identity();
   bool has_material_override = false;
-  float3 base_color = float3(0.14f, 0.52f, 0.88f);
-  float roughness = 0.08f;
-  float transmission = 0.85f;
+  float3 base_color = float3(0.10f, 0.58f, 0.82f);
+  float roughness = 0.06f;
+  float transmission = 0.88f;
   float ior = 1.333f;
   bool smooth_surface = true;
 };

@@ -30,9 +30,6 @@ namespace nodes::node_geo_enable_input_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
-
   b.add_default_layout();
   b.add_input<decl::Bool>("Enable"_ustr)
       .default_value(false)
@@ -50,7 +47,6 @@ static void node_declare(NodeDeclarationBuilder &b)
       .structure_type(StructureType::Dynamic)
       .description("Group input value used when Enable is true");
   b.add_output(data_type, "Value"_ustr)
-      .align_with_previous()
       .inferred_structure_type()
       .propagate_all()
       .description("Input value when enabled, or the group interface default when disabled");

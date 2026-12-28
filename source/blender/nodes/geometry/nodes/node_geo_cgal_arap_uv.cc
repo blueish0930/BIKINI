@@ -163,7 +163,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalArapUV"_ustr, GEO_NODE_CGAL_ARAP_UV);
-  ntype.ui_name = "ARAP UV";
+  ntype.ui_name = "CGAL ARAP UV";
   ntype.ui_description =
       "As-Rigid-As-Possible UV parameterization (CGAL ARAP_parameterizer_3). Field node: Seam + "
       "Selection + Normalize. Output Corner UV for UVMap.";

@@ -29,15 +29,12 @@ static Span<float3> positions_from_geometry(const GeometrySet &geometry)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("Scattered samples. The k-gon is inscribed in their XY convex hull.");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Maximum-perimeter inscribed k-gon.");
   b.add_input<decl::Int>("K"_ustr).default_value(4).min(3).max(64).description(
       "Number of vertices (>= 3).");
@@ -73,7 +70,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalMaxPerimeterKGon2"_ustr, GEO_NODE_CGAL_MAX_PERIMETER_K_GON_2);
-  ntype.ui_name = "Max Perimeter K-gon 2D";
+  ntype.ui_name = "CGAL Max Perimeter K-gon 2D";
   ntype.ui_description =
       "Maximum-perimeter k-gon inscribed in the XY convex hull "
       "(CGAL maximum_perimeter_inscribed_k_gon_2). Distinct from Max Area K-gon 2D.";

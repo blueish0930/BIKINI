@@ -57,7 +57,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalTetRemesh"_ustr, GEO_NODE_CGAL_TET_REMESH);
-  ntype.ui_name = "Tet Remesh";
+  ntype.ui_name = "CGAL Tet Remesh";
   ntype.ui_description =
       "Tetrahedral remesh of a closed solid: Steiner points on an interior grid, keeping "
       "Delaunay tets whose circumcenter is inside. Target Edge controls spacing.";

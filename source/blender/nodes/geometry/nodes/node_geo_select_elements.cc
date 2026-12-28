@@ -238,11 +238,18 @@ namespace nodes::node_geo_select_elements_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   /* Required so draw_buttons (Reset / component / domain) appear on the node body. */
   b.add_default_layout();
 
+  b.add_output<decl::Geometry>("Geometry"_ustr)
+      .propagate_all_geometry()
+      .description("The input geometry with the selection stored on it");
+  b.add_output<decl::Bool>("Selection"_ustr)
+      .anonymous_attribute_output()
+      .description(
+          "The interactively selected elements, stored as an attribute on the geometry so that it "
+          "follows the elements through later nodes. Press Enter with only this node selected to "
+          "edit the selection in the 3D Viewport; Esc confirms and exits");
   b.add_input<decl::Geometry>("Geometry"_ustr)
       .supported_type({GeometryComponent::Type::Mesh,
                        GeometryComponent::Type::Curve,
@@ -253,16 +260,6 @@ static void node_declare(NodeDeclarationBuilder &b)
           "Geometry to select on. Processes a single geometry component at a time in priority "
           "order: Mesh, Curve, Armature, Point Cloud")
       .is_default_link_socket();
-  b.add_output<decl::Geometry>("Geometry"_ustr)
-      .propagate_all_geometry()
-      .align_with_previous()
-      .description("The input geometry with the selection stored on it");
-  b.add_output<decl::Bool>("Selection"_ustr)
-      .anonymous_attribute_output()
-      .description(
-          "The interactively selected elements, stored as an attribute on the geometry so that it "
-          "follows the elements through later nodes. Press Enter with only this node selected to "
-          "edit the selection in the 3D Viewport; Esc confirms and exits");
 }
 
 static void node_init(bNodeTree * /*tree*/, bNode *node)

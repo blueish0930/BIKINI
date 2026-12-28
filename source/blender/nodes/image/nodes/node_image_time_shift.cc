@@ -96,20 +96,24 @@ static TimeShiftMode timeshift_mode_from_node(const bNode *node, bool *r_linked 
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
+  b.use_custom_socket_order();
+  b.allow_any_socket_order();
+
   bool mode_linked = false;
   const TimeShiftMode mode = timeshift_mode_from_node(b.node_or_null(), &mode_linked);
   const bool use_range = mode_linked || mode == TimeShiftMode::Clamp ||
                          mode == TimeShiftMode::Loop;
-
-  b.add_output<decl::Color>("Image"_ustr)
-      .structure_type(StructureType::Dynamic)
-      .description("Image evaluated at the target frame");
 
   b.add_input<decl::Color>("Image"_ustr)
       .default_value({0.0f, 0.0f, 0.0f, 1.0f})
       .hide_value()
       .structure_type(StructureType::Dynamic)
       .description("Upstream image graph to evaluate at the shifted frame");
+
+  b.add_output<decl::Color>("Image"_ustr)
+      .structure_type(StructureType::Dynamic)
+      .align_with_previous()
+      .description("Image evaluated at the target frame");
 
   b.add_input<decl::Menu>("Mode"_ustr)
       .default_value(TimeShiftMode::Offset)

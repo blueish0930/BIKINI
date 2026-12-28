@@ -362,7 +362,16 @@ static void node_declare(NodeDeclarationBuilder &b)
   const bNode *node = b.node_or_null();
 
   b.use_custom_socket_order();
-  b.allow_any_socket_order();
+
+  if (node != nullptr) {
+    const eCustomDataType data_type = eCustomDataType(node->custom1);
+    b.add_output(data_type, "Value"_ustr)
+        .structure_type(StructureType::Field)
+        .propagate_references()
+        .description(
+            "Kernel-weighted sum of neighbors at the sample position. Distance falloff is kept");
+  }
+
   b.add_default_layout();
 
   b.add_input<decl::Geometry>("Geometry"_ustr)
@@ -376,12 +385,6 @@ static void node_declare(NodeDeclarationBuilder &b)
         .hide_value()
         .evaluated_geometry_field()
         .description("Point-domain field on the target geometry");
-    b.add_output(data_type, "Value"_ustr)
-        .structure_type(StructureType::Field)
-        .propagate_references()
-        .align_with_previous()
-        .description(
-            "Kernel-weighted sum of neighbors at the sample position. Distance falloff is kept");
   }
 
   b.add_input<decl::Vector>("Sample Position"_ustr)

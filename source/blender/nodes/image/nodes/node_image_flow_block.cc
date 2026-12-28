@@ -41,12 +41,20 @@ static const EnumPropertyItem mode_items[] = {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
+  b.use_custom_socket_order();
+  b.allow_any_socket_order();
+
   b.add_input<decl::Vector>("Velocity"_ustr)
       .default_value(float2(0.0f, 0.0f))
       .dimensions(2)
       .subtype(PROP_XYZ)
       .structure_type(StructureType::Dynamic)
       .description("2D flow velocity field");
+  b.add_output<decl::Vector>("Velocity"_ustr)
+      .dimensions(2)
+      .structure_type(StructureType::Dynamic)
+      .align_with_previous()
+      .description("Velocity with obstacle boundary conditions enforced");
   b.add_input<decl::Float>("Collision Mask"_ustr)
       .default_value(0.0f)
       .min(0.0f)
@@ -64,11 +72,6 @@ static void node_declare(NodeDeclarationBuilder &b)
       .static_items(mode_items)
       .structure_type(StructureType::Single)
       .description("Wall boundary condition");
-
-  b.add_output<decl::Vector>("Velocity"_ustr)
-      .dimensions(2)
-      .structure_type(StructureType::Dynamic)
-      .description("Velocity with obstacle boundary conditions enforced");
 }
 
 using namespace blender::compositor;

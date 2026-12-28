@@ -29,15 +29,12 @@ static Span<float3> positions_from_geometry(const GeometrySet &geometry)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("Points whose XY convex hull is measured (point cloud or mesh verts).");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Preview quad spanning the two parallel supporting lines.");
   b.add_output<decl::Float>("Width"_ustr)
       .description("Minimal caliper width (distance between the two supporting lines).");
@@ -85,7 +82,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalMinWidth2"_ustr, GEO_NODE_CGAL_MIN_WIDTH_2);
-  ntype.ui_name = "Min Width 2D";
+  ntype.ui_name = "CGAL Min Width 2D";
   ntype.ui_description =
       "Minimal caliper width of the XY convex hull (rotating calipers): "
       "the smallest gap between two parallel supporting lines. "

@@ -54,15 +54,12 @@ static Curves *polylines_to_curves(const Span<Vector<float3>> polylines)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Mesh"_ustr)
       .only_realized_data()
       .supported_type(GeometryComponent::Type::Mesh)
       .description("Triangle surface that may cross itself.");
   b.add_output<decl::Geometry>("Curves"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Self-intersection polylines as poly curves.");
 }
 
@@ -97,7 +94,7 @@ static void node_register()
   geo_node_type_base(&ntype,
                      "GeometryNodeCgalSelfIntersectionCurves"_ustr,
                      GEO_NODE_CGAL_SELF_INTERSECTION_CURVES);
-  ntype.ui_name = "Self Intersection Curves";
+  ntype.ui_name = "CGAL Self Intersection Curves";
   ntype.ui_description =
       "Emit the self-intersection polylines of one triangle mesh "
       "(CGAL PMP::self_intersections + triangle-triangle intersection). "

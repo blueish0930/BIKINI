@@ -28,15 +28,12 @@ static Span<float3> positions_from_geometry(const GeometrySet &geometry)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("Point cloud (or mesh verts) to cluster.");
   b.add_output<decl::Geometry>("Points"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Same points with int attribute \"Cluster\" (0,1,2...).");
   b.add_output<decl::Int>("Cluster Count"_ustr)
       .description("How many connected clusters were found.");
@@ -76,7 +73,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalClusterPointSet"_ustr, GEO_NODE_CGAL_CLUSTER_POINT_SET);
-  ntype.ui_name = "Cluster Point Set";
+  ntype.ui_name = "CGAL Cluster Point Set";
   ntype.ui_description =
       "Spatial clustering: link points closer than Neighbor Radius and label each connected component with int attribute \"Cluster\" (0,1,2...). Does not move or delete points. Use Named Attribute + Separate Geometry to split groups.";
   ntype.enum_name_legacy = "CGAL_CLUSTER_POINT_SET";

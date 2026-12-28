@@ -57,7 +57,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalSkeletonSpokes"_ustr, GEO_NODE_CGAL_SKELETON_SPOKES);
-  ntype.ui_name = "Skeleton Spokes";
+  ntype.ui_name = "CGAL Skeleton Spokes";
   ntype.ui_description =
       "Mean-curvature-flow skeleton plus a spoke from each node to the "
       "surface vertices that contracted into it (CGAL "

@@ -15,8 +15,6 @@ namespace blender::nodes::node_geo_cgal_do_intersect_3_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Mesh A"_ustr)
       .only_realized_data()
       .supported_type(GeometryComponent::Type::Mesh)
@@ -52,7 +50,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalDoIntersect3"_ustr, GEO_NODE_CGAL_DO_INTERSECT_3);
-  ntype.ui_name = "Do Intersect 3D";
+  ntype.ui_name = "CGAL Do Intersect 3D";
   ntype.ui_description =
       "Test whether two triangle meshes intersect (CGAL PMP::do_intersect). "
       "Different from Does Self Intersect (one mesh) and Mesh Intersection (curves).";

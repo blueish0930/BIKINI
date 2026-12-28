@@ -60,7 +60,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalMedialAxis2"_ustr, GEO_NODE_CGAL_MEDIAL_AXIS_2);
-  ntype.ui_name = "Medial Axis 2D";
+  ntype.ui_name = "CGAL Medial Axis 2D";
   ntype.ui_description =
       "2D medial axis (MAT) of an XY polygon: discrete Voronoi of the boundary "
       "(parabolic branches approximated as polylines). "

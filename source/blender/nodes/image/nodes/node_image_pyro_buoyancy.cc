@@ -18,8 +18,14 @@ namespace blender::nodes::node_image_pyro_buoyancy_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
+  b.use_custom_socket_order();
+  b.allow_any_socket_order();
+
   b.add_input<decl::Bundle>("Volume"_ustr)
       .description("Input 3D Pyro Volume bundle");
+  b.add_output<decl::Bundle>("Volume"_ustr)
+      .align_with_previous()
+      .description("Output 3D Pyro Volume bundle with buoyancy velocity");
   b.add_input<decl::Float>("Buoyancy"_ustr)
       .default_value(0.38f)
       .min(-50.0f)
@@ -51,9 +57,6 @@ static void node_declare(NodeDeclarationBuilder &b)
       .max(10.0f)
       .structure_type(StructureType::Single)
       .description("Force integration time step in seconds");
-
-  b.add_output<decl::Bundle>("Volume"_ustr)
-      .description("Output 3D Pyro Volume bundle with buoyancy velocity");
 }
 
 using namespace blender::compositor;

@@ -159,7 +159,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalPrincipalCurvature"_ustr, GEO_NODE_CGAL_PRINCIPAL_CURVATURE);
-  ntype.ui_name = "Principal Curvature";
+  ntype.ui_name = "CGAL Principal Curvature";
   ntype.ui_description =
       "Field node: principal curvatures k_min/k_max and their tangent directions on the context mesh.";
   ntype.enum_name_legacy = "CGAL_PRINCIPAL_CURVATURE";

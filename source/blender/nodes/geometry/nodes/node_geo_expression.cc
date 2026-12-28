@@ -562,7 +562,6 @@ static void draw_expression_string_socket(CustomSocketDrawParams &params)
 static void node_declare(NodeDeclarationBuilder &b)
 {
   b.use_custom_socket_order();
-  b.allow_any_socket_order();
 
   const bNode *node = b.node_or_null();
   const bNodeTree *tree = b.tree_or_null();
@@ -576,6 +575,19 @@ static void node_declare(NodeDeclarationBuilder &b)
     const eNodeSocketDatatype socket_type = eNodeSocketDatatype(item.socket_type);
     const UString identifier{ExpressionItemsAccessor::socket_identifier_for_item(item)};
     const UString name{item.name};
+    b.add_output(socket_type, name, identifier)
+        .propagate_all()
+        .structure_type(StructureType::Dynamic)
+        .description("Result evaluated from the corresponding expression");
+  }
+  b.add_output<decl::Extend>(""_ustr, "__extend__expression_output"_ustr)
+      .structure_type(StructureType::Dynamic)
+      .description("Add a new expression output item");
+
+  for (const int i : IndexRange(storage.expression_items.items_num)) {
+    const NodeExpressionItem &item = storage.expression_items.items[i];
+    const UString identifier{ExpressionItemsAccessor::socket_identifier_for_item(item)};
+    const UString name{item.name};
     b.add_input<decl::String>(name, identifier)
         .optional_label()
         .description("Expression to be evaluated (Tab / type for autocomplete)")
@@ -583,20 +595,11 @@ static void node_declare(NodeDeclarationBuilder &b)
           socket_items::ui::draw_item_socket_with_remove<ExpressionItemsAccessor>(
               params, i, socket_items::ui::ItemRemoveButtonSide::Right, draw_expression_string_socket);
         });
-    b.add_output(socket_type, name, identifier)
-        .align_with_previous()
-        .propagate_all()
-        .structure_type(StructureType::Dynamic)
-        .description("Result evaluated from the corresponding expression");
   }
   b.add_input<decl::Extend>(""_ustr, "__extend__expression_input"_ustr)
       .structure_type(StructureType::Dynamic)
       .description("Add a new expression output item")
       .custom_draw(socket_items::ui::draw_extend_socket_fn<ExpressionItemsAccessor>());
-  b.add_output<decl::Extend>(""_ustr, "__extend__expression_output"_ustr)
-      .structure_type(StructureType::Dynamic)
-      .align_with_previous()
-      .description("Add a new expression output item");
 
   auto &inputs_panel = b.add_panel("Inputs"_ustr)
                            .description("Input sockets exposed as variables in expressions");

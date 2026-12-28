@@ -29,15 +29,12 @@ static Span<float3> positions_from_geometry(const GeometrySet &geometry)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("Input points (point cloud or mesh verts).");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Tetrahedra of the alpha complex as triangle shells. Face attr alpha_tet.");
   b.add_output<decl::Float>("Alpha Used"_ustr).description("Actual alpha value used.");
   b.add_output<decl::Int>("Tets"_ustr).description("Number of tetrahedra in the complex.");
@@ -94,7 +91,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalAlphaComplex3"_ustr, GEO_NODE_CGAL_ALPHA_COMPLEX_3);
-  ntype.ui_name = "Alpha Complex 3D";
+  ntype.ui_name = "CGAL Alpha Complex 3D";
   ntype.ui_description =
       "3D alpha complex as tetrahedron shells (CGAL Alpha_shape_3 cells). "
       "Unlike Alpha Shape (surface only) this exports the volume tets. Face attribute alpha_tet.";

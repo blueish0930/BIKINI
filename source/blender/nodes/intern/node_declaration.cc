@@ -998,6 +998,12 @@ BaseSocketDeclarationBuilder &BaseSocketDeclarationBuilder::align_with_previous(
   return *this;
 }
 
+BaseSocketDeclarationBuilder &BaseSocketDeclarationBuilder::align_width_factor(const float factor)
+{
+  decl_base_->align_width_factor = factor;
+  return *this;
+}
+
 BaseSocketDeclarationBuilder &BaseSocketDeclarationBuilder::structure_type(
     const StructureType structure_type)
 {

@@ -61,7 +61,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalCollapseShortEdges"_ustr, GEO_NODE_CGAL_COLLAPSE_SHORT_EDGES);
-  ntype.ui_name = "Collapse Short Edges";
+  ntype.ui_name = "CGAL Collapse Short Edges";
   ntype.ui_description =
       "Collapse edges shorter than Max Length, shortest first, placing the new "
       "vertex at the midpoint (CGAL Surface_mesh_simplification Edge_length_cost). "

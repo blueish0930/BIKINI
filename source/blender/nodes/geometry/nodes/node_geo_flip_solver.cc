@@ -13,6 +13,7 @@
 #include "BKE_attribute.hh"
 #include "BKE_attribute_filters.hh"
 #include "BKE_bake_geometry_nodes_modifier.hh"
+#include "BKE_global.hh"
 #include "BKE_lib_id.hh"
 #include "BKE_mesh.hh"
 #include "BKE_node_legacy_types.hh"
@@ -41,10 +42,13 @@
 #include "BKE_geometry_fields.hh"
 #include "FN_field_evaluation.hh"
 #include "MOD_nodes.hh"
+#include "NOD_geometry_nodes_bundle.hh"
 #include "NOD_geometry_nodes_flip_bundles.hh"
 
 #include "node_geo_flip_common.hh"
 #include "node_geo_flip_world.hh"
+#include "node_geo_multi_physics_world.hh"
+#include "node_geo_solver_stepping.hh"
 #include "node_geometry_util.hh"
 
 namespace blender::nodes::node_geo_flip_solver_cc {
@@ -76,6 +80,12 @@ static void node_declare(NodeDeclarationBuilder &b)
       .pass_through_input_index(0)
       .align_with_previous()
       .description("Updated FLIP World bundle containing advanced fluid state and collider history");
+
+  b.add_input<decl::Bundle>("Effectors"_ustr)
+      .multi_input()
+      .description(
+          "Universal Physics Force, Physics Collider, Physics Property, Physics Custom Effector, "
+          "or dynamic FLIP Source bundles");
 
   b.add_input<decl::Float>("Delta Time"_ustr)
       .default_value(1.0f / 24.0f)
@@ -145,9 +155,82 @@ static bool settings_are_valid(const geometry::FlipSolverSettings &settings,
          settings.domain_max.z > settings.domain_min.z;
 }
 
+/**
+ * Apply universal `MultiPhysicsForce` bundles (broadcast by the Multi-Physics Solver as nested
+ * `multi_physics_force_N` bundles; keys `mode`, `strength`, `vector`, ...) onto uniform FLIP
+ * settings. Gravity replaces/adds to the base acceleration, Wind adds a directional acceleration,
+ * Drag adds linear damping and Turbulence adds vorticity confinement (organic swirl). Spatial
+ * Vortex/Radial fields are applied by domains that sample per-element positions (Vellum, Pyro).
+ */
+static void apply_multi_physics_forces(const Bundle *world,
+                                       const bool has_flip_force_nodes,
+                                       geometry::FlipSolverSettings &s)
+{
+  if (world == nullptr) {
+    return;
+  }
+  float3 gravity_sum(0.0f);
+  bool has_gravity_force = false;
+  float3 wind_accel(0.0f);
+  float extra_drag = 0.0f;
+  float extra_vort = 0.0f;
+
+  auto read_force = [&](const Bundle &b) {
+    const std::optional<StringRef> bt = b.type();
+    if (!bt.has_value() || *bt != "MultiPhysicsForce") {
+      return;
+    }
+    const int mode = flip_world::bundle_get_val<int>(b, "mode", 0);
+    const float strength = flip_world::bundle_get_val<float>(b, "strength", 1.0f);
+    const float3 vec = flip_world::bundle_get_val<float3>(
+        b, "vector", float3(0.0f, 0.0f, -9.81f));
+    if (!std::isfinite(strength) || !flip_node_common::finite_float3(vec)) {
+      return;
+    }
+    switch (mode) {
+      case 0: /* Gravity */
+        gravity_sum += vec * strength;
+        has_gravity_force = true;
+        break;
+      case 1: /* Wind */
+        wind_accel += vec * strength * 0.5f;
+        break;
+      case 2: /* Drag */
+        extra_drag += std::max(0.0f, strength);
+        break;
+      case 3: /* Turbulence */
+        extra_vort += 0.1f * std::max(0.0f, strength);
+        break;
+      default:
+        break;
+    }
+  };
+
+  if (world->type().has_value()) {
+    read_force(*world);
+  }
+  foreach_nested_bundle_item(
+      *world, [&](const Span<BundleKey> /*path*/, const BundleItemValue &value) {
+        if (const BundlePtr *child_ptr = value.as_pointer<BundlePtr>()) {
+          if (*child_ptr) {
+            read_force(**child_ptr);
+          }
+        }
+      });
+
+  if (has_gravity_force) {
+    s.gravity = has_flip_force_nodes ? (s.gravity + gravity_sum) : gravity_sum;
+  }
+  s.gravity += wind_accel;
+  s.drag += extra_drag;
+  s.vorticity_confinement += extra_vort;
+  s.enable_vorticity = (s.export_internal_attributes || s.vorticity_confinement > 0.0f);
+}
+
 static geometry::FlipSolverSettings extract_settings(
     GeoNodeExecParams &params,
     const flip_world::FlipWorldExtracted &world_ext,
+    const flip_world::FlipDomainStepOptions &opts,
     float &r_delta_time)
 {
   geometry::FlipSolverSettings s;
@@ -188,21 +271,19 @@ static geometry::FlipSolverSettings extract_settings(
   s.dynamic_resize = true;
   s.boundary_padding = 0.01f;
 
-  /* Core solver parameters. */
-  r_delta_time = std::max(0.0f, params.extract_input<float>("Delta Time"_ustr));
-  s.time_scale = std::max(0.0f, params.extract_input<float>("Time Scale"_ustr));
-  s.velocity_transfer = params.extract_input<geometry::FlipVelocityTransfer>(
-      "Velocity Transfer"_ustr);
+  /* Core solver parameters from FlipDomainStepOptions. */
+  r_delta_time = std::max(0.0f, opts.delta_time);
+  s.time_scale = std::max(0.0f, opts.time_scale);
+  s.velocity_transfer = opts.velocity_transfer;
   s.transfer_kernel = geometry::FlipTransferKernel::QuadraticBSpline;
-  s.flip_ratio = std::clamp(params.extract_input<float>("FLIP Ratio"_ustr), 0.0f, 1.0f);
-  s.min_substeps = std::clamp(params.extract_input<int>("Min Substeps"_ustr), 1, 64);
-  s.max_substeps = std::clamp(params.extract_input<int>("Max Substeps"_ustr), s.min_substeps, 64);
+  s.flip_ratio = std::clamp(opts.flip_ratio, 0.0f, 1.0f);
+  s.min_substeps = std::clamp(opts.min_substeps, 1, 64);
+  s.max_substeps = std::clamp(opts.max_substeps, s.min_substeps, 64);
   s.adaptive_substeps = (s.max_substeps > s.min_substeps);
-  s.cfl_number = std::clamp(params.extract_input<float>("CFL Number"_ustr), 0.05f, 10.0f);
+  s.cfl_number = std::clamp(opts.cfl_number, 0.05f, 10.0f);
   s.particle_cfl = std::max(0.5f, s.cfl_number * 0.75f);
 
-  s.pressure_max_iterations = std::clamp(
-      params.extract_input<int>("Pressure Iterations"_ustr), 1, 2000);
+  s.pressure_max_iterations = std::clamp(opts.pressure_iterations, 1, 2000);
   s.pressure_tolerance = 1.0e-4f;
   s.use_multigrid_preconditioner = true;
 
@@ -276,6 +357,13 @@ static geometry::FlipSolverSettings extract_settings(
     s.output_velocity_vdb = s.enable_narrow_band;
   }
 
+  for (const flip_world::FlipSourceData &src : world_ext.sources) {
+    if (src.override_density) {
+      s.varying_density = true;
+      break;
+    }
+  }
+
   /* Persistent solver instance cache key & current depsgraph frame for VRAM persistence. */
   if (const Depsgraph *depsgraph = params.depsgraph()) {
     s.sim_frame = DEG_get_ctime(depsgraph);
@@ -340,15 +428,19 @@ static bool flip_surface_node_is_gpu_compatible(const bNode &surf_node)
   if (surf_node.is_muted()) {
     return false;
   }
-  const bNodeSocket *s_gpu = surf_node.input_by_identifier("Use GPU"_ustr);
   const bNodeSocket *s_filt = surf_node.input_by_identifier("Filtering"_ustr);
   const bNodeSocket *s_mode = surf_node.input_by_identifier("Output Mode"_ustr);
   const bNodeSocket *s_adapt = surf_node.input_by_identifier("Adaptivity"_ustr);
 
-  if (s_gpu == nullptr || s_gpu->is_directly_linked() ||
-      s_gpu->default_value_typed<bNodeSocketValueBoolean>()->value == 0)
-  {
-    return false;
+  /* `FLIP Surface` always executes its CUDA GPU Surface Nets path when Filtering is disabled,
+   * Output Mode is SurfaceMesh, and Adaptivity is 0 (`node_geo_flip_surface.cc` has no Use GPU
+   * toggle). Checking for a legacy "Use GPU" socket forced CPU PointCloud downloads every frame. */
+  if (const bNodeSocket *s_gpu = surf_node.input_by_identifier("Use GPU"_ustr)) {
+    if (s_gpu->is_directly_linked() ||
+        s_gpu->default_value_typed<bNodeSocketValueBoolean>()->value == 0)
+    {
+      return false;
+    }
   }
   if (s_filt == nullptr || s_filt->is_directly_linked() ||
       s_filt->default_value_typed<bNodeSocketValueBoolean>()->value != 0)
@@ -384,7 +476,9 @@ static DownstreamCpuNeeds analyze_downstream_requirements(const GeoNodeExecParam
     return res;
   }
 
-  if (has_active_modifier_bake(params)) {
+  if (has_active_modifier_bake(params) ||
+      (G.background && std::getenv("BLENDER_ALLOW_BG_GPU_PROXY") == nullptr))
+  {
     res.need_cpu_pointcloud = true;
     res.need_cpu_volume =
         s.output_pressure_vdb || s.enable_narrow_band || s.output_surface_vdb ||
@@ -393,6 +487,15 @@ static DownstreamCpuNeeds analyze_downstream_requirements(const GeoNodeExecParam
   }
 
   const bNode &solver_node = params.node();
+  if (solver_node.type_legacy != GEO_NODE_FLIP_SOLVER) {
+    /* Coupled invocation from Multi-Physics Solver: stay zero-copy GPU-resident for live playback
+     * (disk bake materializes full PointCloud attributes via `bake_values.cc`). */
+    const bool force_cpu = (std::getenv("BLENDER_FLIP_FORCE_CPU_OUTPUT") != nullptr) ||
+                           (std::getenv("BLENDER_FLIP_DISABLE_DIRECT_VIEWPORT") != nullptr);
+    res.need_cpu_pointcloud = force_cpu;
+    res.need_cpu_volume = s.output_pressure_vdb;
+    return res;
+  }
   const bNodeTree &ntree = solver_node.owner_tree();
   if (!bke::node_tree_runtime::topology_cache_is_available(ntree)) {
     res.need_cpu_pointcloud = true;
@@ -486,6 +589,12 @@ static DownstreamCpuNeeds analyze_downstream_requirements(const GeoNodeExecParam
       if (dst.type_legacy == GEO_NODE_FLIP_EXTRACT_FLUID) {
         if (cur.is_world && in_sock->index() == 0) {
           enqueue(dst.output_by_identifier("Fluid"_ustr), false);
+        }
+        continue;
+      }
+      if (dst.is_type("GeometryNodeMultiPhysicsExtract"_ustr)) {
+        if (cur.is_world && in_sock->index() == 0) {
+          enqueue(dst.output_by_identifier("Geometry"_ustr), false);
         }
         continue;
       }
@@ -1172,6 +1281,26 @@ static void report_profile_if_requested(const geometry::FlipSolverStats &stats)
                time.gpu_ms);
 }
 
+static bool mesh_has_open_boundary_edges(const Mesh &mesh)
+{
+  if (mesh.edges_num <= 0 || mesh.faces_num <= 0) {
+    return true;
+  }
+  const Span<int> corner_edges = mesh.corner_edges();
+  Array<uint8_t> edge_face_counts(mesh.edges_num, 0);
+  for (const int ei : corner_edges) {
+    if (ei >= 0 && ei < mesh.edges_num && edge_face_counts[ei] < 2) {
+      edge_face_counts[ei]++;
+    }
+  }
+  for (const uint8_t cnt : edge_face_counts) {
+    if (cnt == 1) {
+      return true;
+    }
+  }
+  return false;
+}
+
 static bool mesh_positions_identical(const Mesh *a, const Mesh *b)
 {
   if (a == b) {
@@ -1188,16 +1317,189 @@ static bool mesh_positions_identical(const Mesh *a, const Mesh *b)
   return std::memcmp(pa.data(), pb.data(), size_t(a->verts_num) * sizeof(float3)) == 0;
 }
 
-static void node_geo_exec(GeoNodeExecParams params)
+static flip_world::FlipDomainStepResult step_flip_domain_impl(
+    GeoNodeExecParams &params,
+    BundlePtr world_in,
+    const flip_world::FlipDomainStepOptions &opts,
+    const Span<SharedColliderProxy> extra_colliders,
+    const geometry::FlipCouplingInputs *coupling_in,
+    geometry::FlipCouplingOutputs *coupling_out,
+    const Span<BundlePtr> effector_bundles = {})
 {
-  BundlePtr world_in = params.extract_input<BundlePtr>("World"_ustr);
+  const timeit::TimePoint domain_t0 = timeit::Clock::now();
+  flip_world::FlipDomainStepResult step_result;
   bke::GeometrySet direct_fluid;
+
+  /* Collect unified effectors from `Effectors` multi-input, deferred `__deferred_effector_*`
+   * keys, and any universal effectors embedded in `world_in`. */
+  multi_physics_world::UnifiedEffectors eff;
+  if (world_in) {
+    if (const std::optional<StringRef> bt = world_in->type()) {
+      const StringRef t = *bt;
+      if (t == multi_physics_world::force_bundle_type_name ||
+          t == multi_physics_world::collider_bundle_type_name ||
+          t == multi_physics_world::property_bundle_type_name ||
+          t == multi_physics_world::custom_effector_bundle_type_name || t == "Blender.Force" ||
+          t == "Blender.Collider.Mesh")
+      {
+        multi_physics_world::collect_unified_effectors(
+            Span<BundlePtr>(&world_in, 1), multi_physics_world::MULTI_DOMAIN_FLIP, eff);
+        BundlePtr untyped = Bundle::create();
+        Bundle &ub = untyped.ensure_mutable_inplace();
+        for (const auto &item : world_in->items()) {
+          if (StringRef(item.key.ustr().c_str()) == "Type") {
+            continue;
+          }
+          ub.add_override(item.key, item.value);
+        }
+        ub.ensure_owns_direct_data();
+        world_in = std::move(untyped);
+      }
+    }
+  }
+  {
+    Vector<BundlePtr> explicit_effs;
+    for (const BundlePtr &b : effector_bundles) {
+      if (b) {
+        explicit_effs.append(b);
+      }
+    }
+    if (world_in) {
+      for (const auto &item : world_in->items()) {
+        if (StringRef(item.key.ustr().c_str()).startswith("__deferred_effector_")) {
+          if (const BundlePtr *bp = item.value.as_pointer<BundlePtr>()) {
+            if (*bp) {
+              explicit_effs.append(*bp);
+            }
+          }
+        }
+      }
+    }
+    if (!explicit_effs.is_empty()) {
+      multi_physics_world::collect_unified_effectors(
+          explicit_effs, multi_physics_world::MULTI_DOMAIN_FLIP, eff);
+    }
+    if (world_in) {
+      multi_physics_world::UnifiedEffectors world_eff;
+      multi_physics_world::collect_unified_effectors(
+          Span<BundlePtr>(&world_in, 1), multi_physics_world::MULTI_DOMAIN_FLIP, world_eff);
+      eff.colliders.extend(world_eff.colliders);
+      eff.forces.extend(world_eff.forces);
+      eff.properties.extend(world_eff.properties);
+      eff.custom_effectors.extend(world_eff.custom_effectors);
+    }
+  }
+
+  /* Pre-Solve World Custom Effectors (type == 1, stage == 0). */
+  if (world_in) {
+    const float pre_time = 0.0f;
+    multi_physics_world::evaluate_physics_world_custom_effectors(
+        params, eff.custom_effectors, 0, world_in, pre_time, std::max(0.0f, opts.delta_time));
+  }
 
   flip_world::FlipWorldExtracted world_ext = flip_world::extract_flip_world(world_in.get());
 
+  /* Merge dynamic FLIP bundles passed via `Effectors` (e.g. dynamic FLIP Sources). */
+  for (const BundlePtr &pt_bundle : eff.domain_passthrough_bundles) {
+    flip_world::FlipWorldExtracted pt_ext = flip_world::extract_flip_world(pt_bundle.get());
+    world_ext.sources.extend(pt_ext.sources);
+    world_ext.boundaries.extend(pt_ext.boundaries);
+    world_ext.colliders.extend(pt_ext.colliders);
+    world_ext.forces.extend(pt_ext.forces);
+  }
+
+  /* Convert universal `PhysicsCollider` bundles into `FlipColliderData` with key-based
+   * previous-frame tracking inside `world_ext.previous_colliders`. */
+  for (int ci = 0; ci < eff.colliders.size(); ++ci) {
+    const multi_physics_world::PhysicsColliderData &pc = eff.colliders[ci];
+    if (!pc.enable || pc.geometry.is_empty()) {
+      continue;
+    }
+    flip_world::FlipColliderData fc;
+    fc.collider_key = pc.collider_key.empty() ? fmt::format("physics_col_{}", ci) :
+                                                pc.collider_key;
+    fc.geometry = pc.geometry;
+    fc.enable = true;
+    fc.motion_mode = pc.motion_mode;
+    fc.friction = pc.friction;
+    fc.bounce = pc.bounce;
+    fc.stick = pc.sticky;
+    fc.solid_offset = pc.thickness;
+    fc.kill_particles = pc.kill_particles;
+    fc.volume_collide = pc.geometry.has_volume();
+    fc.voxel_size = 0.05f;
+    world_ext.colliders.append(std::move(fc));
+  }
+
   float delta_time = 0.0f;
-  geometry::FlipSolverSettings settings = extract_settings(params, world_ext, delta_time);
-  const float effective_dt = delta_time * settings.time_scale;
+  geometry::FlipSolverSettings settings = extract_settings(params, world_ext, opts, delta_time);
+  apply_multi_physics_forces(world_in.get(), !world_ext.forces.is_empty(), settings);
+
+  /* Apply universal `PhysicsForce` (analytic modes 0..3) and `PhysicsProperty` overrides. */
+  bool freeze_sim = false;
+  bool need_unified_particle_forces = false;
+  {
+    float3 grav_override(0.0f);
+    bool has_grav_override = false;
+    for (const multi_physics_world::PhysicsForceData &f : eff.forces) {
+      if (!f.enable) {
+        continue;
+      }
+      switch (f.mode) {
+        case 0: /* Gravity */
+          grav_override += f.vector * f.strength;
+          has_grav_override = true;
+          break;
+        case 1: /* Wind */
+          settings.gravity += f.vector * f.strength * 0.5f;
+          break;
+        case 2: /* Drag */
+          settings.drag += std::max(0.0f, f.strength);
+          break;
+        case 3: /* Turbulence */
+          settings.vorticity_confinement += 0.1f * std::max(0.0f, f.strength);
+          settings.enable_vorticity = true;
+          break;
+        case 4: /* Vortex */
+        case 5: /* Radial */
+        case 6: /* CustomField */
+          need_unified_particle_forces = true;
+          break;
+        default:
+          break;
+      }
+    }
+    if (has_grav_override) {
+      settings.gravity = world_ext.forces.is_empty() ? grav_override :
+                                                       (settings.gravity + grav_override);
+    }
+    for (const multi_physics_world::PhysicsPropertyData &p : eff.properties) {
+      if (!p.enable) {
+        continue;
+      }
+      if (p.set_velocity_damping) {
+        settings.drag += std::max(0.0f, p.velocity_damping);
+      }
+      if (p.set_gravity_scale) {
+        settings.gravity *= p.gravity_scale;
+      }
+      if (p.set_freeze && p.freeze) {
+        freeze_sim = true;
+      }
+      if (p.set_viscosity) {
+        settings.viscosity = std::max(0.0f, p.viscosity);
+        settings.varying_viscosity = false;
+      }
+      if (p.set_surface_tension) {
+        settings.surface_tension = std::max(0.0f, p.surface_tension);
+      }
+      if (p.set_density) {
+        settings.density = std::max(1.0f, p.density);
+      }
+    }
+  }
+
+  const float effective_dt = freeze_sim ? 0.0f : (delta_time * settings.time_scale);
   const DownstreamCpuNeeds cpu_needs = analyze_downstream_requirements(params, settings);
   settings.export_cpu_pointcloud = cpu_needs.need_cpu_pointcloud;
   if (!cpu_needs.need_cpu_volume) {
@@ -1227,7 +1529,16 @@ static void node_geo_exec(GeoNodeExecParams params)
   flip_node_common::read_state_bundle(fluid_geo, state_meta);
 
   flip_world::FlipWorldStateData world_state = world_ext.state;
-  if (!state_meta.initialized && effective_dt <= 0.0f) {
+  if (opts.reset) {
+    fluid_geo.clear();
+    active_resident.reset();
+    state_meta = flip_node_common::FlipStateMetadata{};
+    world_state.step_index = 0;
+    world_state.last_time = 0.0f;
+    world_state.total_substeps = 0;
+    world_state.seeded_sources.clear();
+  }
+  else if (!state_meta.initialized && effective_dt <= 0.0f) {
     world_state.step_index = 0;
     world_state.seeded_sources.clear();
   }
@@ -1331,6 +1642,94 @@ static void node_geo_exec(GeoNodeExecParams params)
       prev_col_geos.append(std::move(pg));
     }
   }
+
+  /* Ingest cross-solver coupled collider proxies (RBD rigid bodies, Vellum/XPBD deformables),
+   * encoding `rbd_body_id >= 0` as `100000 + rbd_body_id` in face attribute `collider_id`
+   * so GPU & CPU wrench reduction maps every solid contact back to its exact RBD body index. */
+  constexpr int FLIP_RBD_COLLIDER_ID_OFFSET = 100000;
+  Vector<bke::GeometrySet> synth_vel_geos;
+  for (const SharedColliderProxy &proxy : extra_colliders) {
+    if (proxy.curr_geo.is_empty() || !proxy.curr_geo.has_mesh()) {
+      continue;
+    }
+    const Mesh *cur_m = proxy.curr_geo.get_mesh();
+    if (cur_m == nullptr || cur_m->verts_num <= 0 || cur_m->faces_num <= 0) {
+      continue;
+    }
+    const bke::GeometrySet *prev_ptr =
+        (!proxy.prev_geo.is_empty() && proxy.prev_geo.has_mesh()) ? &proxy.prev_geo : nullptr;
+    const Mesh *prv_m = prev_ptr ? prev_ptr->get_mesh() : nullptr;
+    const bool has_vel_attr = cur_m->attributes().contains("velocity");
+    const bool has_proxy_vel = math::length_squared(proxy.lin_vel) > 1.0e-6f ||
+                               math::length_squared(proxy.ang_vel) > 1.0e-6f;
+    const bool is_anim = (prv_m != nullptr && !mesh_positions_identical(cur_m, prv_m)) ||
+                         has_vel_attr || has_proxy_vel;
+    if (is_anim) {
+      any_collider_animated = true;
+    }
+    any_collider_mesh = true;
+
+    const bke::GeometrySet *curr_geo_ptr = &proxy.curr_geo;
+    if (prev_ptr == nullptr && !has_vel_attr && has_proxy_vel) {
+      Mesh *vel_mesh = BKE_mesh_copy_for_eval(*cur_m);
+      if (vel_mesh != nullptr) {
+        bke::MutableAttributeAccessor mattrs = vel_mesh->attributes_for_write();
+        if (auto vw = mattrs.lookup_or_add_for_write_span<float3>(
+                geometry::flip_names::attr_velocity, bke::AttrDomain::Point))
+        {
+          const Span<float3> pos = vel_mesh->vert_positions();
+          for (int vi = 0; vi < vel_mesh->verts_num; ++vi) {
+            vw.span[vi] = proxy.lin_vel + math::cross(proxy.ang_vel, pos[vi] - proxy.com);
+          }
+          vw.finish();
+        }
+        synth_vel_geos.append(bke::GeometrySet::from_mesh(vel_mesh));
+        curr_geo_ptr = &synth_vel_geos.last();
+      }
+    }
+
+    const bool is_thin_deformable = (proxy.rbd_body_id < 0);
+    const bool is_open_rbd = (!is_thin_deformable && mesh_has_open_boundary_edges(*cur_m));
+    /* Apply per-triangle shell thickness for thin deformables and open/non-watertight RBD
+     * meshes (e.g. PigHead neck hole, Suzanne eye sockets) without inflating
+     * col_thickness_fallback for closed RBD bodies (preserves high-res GPU FPS). */
+    const float col_thick =
+        is_thin_deformable ? (0.75f * settings.effective_cell_size()) :
+                             (is_open_rbd ? (0.55f * settings.effective_cell_size()) : 0.0f);
+
+    geometry::FlipCollideParams cp;
+    cp.enable = true;
+    cp.collider_id = (proxy.rbd_body_id >= 0) ? (FLIP_RBD_COLLIDER_ID_OFFSET + proxy.rbd_body_id) :
+                                                0;
+    cp.motion_mode = is_anim ? geometry::FlipCollisionMode::Animated :
+                               geometry::FlipCollisionMode::Static;
+    cp.motion_source = (prev_ptr != nullptr) ?
+                           geometry::FlipColliderMotionSource::PreviousGeometry :
+                           geometry::FlipColliderMotionSource::VelocityAttribute;
+    cp.delta_time = std::max(1.0e-5f, effective_dt > 0.0f ? effective_dt : 1.0f / 24.0f);
+    cp.volume_collide = false;
+    cp.surface_collide = true;
+    cp.thickness = col_thick;
+    cp.friction = is_thin_deformable ? 0.1f : 0.05f;
+    cp.bounce = 0.0f;
+    cp.stick = 0.0f;
+    cp.kill_particles = false;
+
+    std::string col_err;
+    if (!geometry::flip_append_collider(cp, *curr_geo_ptr, prev_ptr, colliders_geo, col_err)) {
+      if (!col_err.empty()) {
+        params.error_message_add(NodeWarningType::Warning, col_err.c_str());
+      }
+    }
+    const bool use_prev = (prev_ptr != nullptr && prev_ptr->has_mesh());
+    bke::GeometrySet pg = use_prev ? *prev_ptr : *curr_geo_ptr;
+    pg.keep_only({bke::GeometryComponent::Type::Mesh});
+    if (use_prev) {
+      any_prev_geo = true;
+    }
+    prev_col_geos.append(std::move(pg));
+  }
+
   bke::GeometrySet combined_prev_geo;
   if (any_prev_geo && !prev_col_geos.is_empty()) {
     combined_prev_geo = (prev_col_geos.size() == 1) ?
@@ -1342,7 +1741,9 @@ static void node_geo_exec(GeoNodeExecParams params)
   /* Assemble Sources (Initial Fill / Water Tank / Continuous Emitter / Drain) & legacy Boundaries. */
   Vector<bke::GeometrySet> emitter_geos = world_ext.boundaries;
   int64_t next_id_cursor = std::max<int64_t>(state_meta.next_id, 1);
-  if (const PointCloud *existing_pc = fluid_geo.get_pointcloud()) {
+  if (const PointCloud *existing_pc = fluid_geo.get_pointcloud();
+      existing_pc != nullptr && existing_pc->totpoint > 0)
+  {
     next_id_cursor = std::max<int64_t>(next_id_cursor, existing_pc->totpoint + 1);
   }
   else if (active_resident != nullptr) {
@@ -1350,8 +1751,13 @@ static void node_geo_exec(GeoNodeExecParams params)
         next_id_cursor, geometry::flip_resident_fluid_get_info(*active_resident).next_id);
   }
 
+  auto fluid_pc_is_missing_or_proxy = [&]() -> bool {
+    const PointCloud *pc = fluid_geo.get_pointcloud();
+    return (pc == nullptr) || (pc->totpoint == 0);
+  };
+
   auto ensure_fluid_pc_for_source = [&]() {
-    if (active_resident != nullptr && fluid_geo.get_pointcloud() == nullptr) {
+    if (active_resident != nullptr && fluid_pc_is_missing_or_proxy()) {
       geometry::FlipParticleData mat_pd;
       std::string mat_err;
       if (geometry::flip_resident_fluid_materialize_particles(
@@ -1365,6 +1771,10 @@ static void node_geo_exec(GeoNodeExecParams params)
     }
   };
 
+  /* Delta-emitted particles accumulated when appending continuously onto GPU-resident fluid
+   * without downloading existing millions of particles to host. */
+  bke::GeometrySet delta_emitted_geo;
+
   Volume *tmp_emitter_vol = BKE_id_new_nomain<Volume>("FLIP Emitters Volume");
   auto merge_source_into_bnd_vol = [&](const geometry::FlipBoundaryParams &bp,
                                        const bke::GeometrySet &src_geo) {
@@ -1373,6 +1783,50 @@ static void node_geo_exec(GeoNodeExecParams params)
       params.error_message_add(NodeWarningType::Warning, berr.c_str());
     }
   };
+
+  auto stamp_emitted_source_density = [&](bke::GeometrySet &geo,
+                                          const int prev_count,
+                                          const float source_density) {
+    PointCloud *pc = geo.get_pointcloud_for_write();
+    if (pc == nullptr || pc->totpoint <= prev_count) {
+      return;
+    }
+    bke::MutableAttributeAccessor attrs = pc->attributes_for_write();
+    const bool had_density = attrs.contains(geometry::flip_names::attr_density);
+    if (auto dw = attrs.lookup_or_add_for_write_span<float>(geometry::flip_names::attr_density,
+                                                            bke::AttrDomain::Point))
+    {
+      if (!had_density && prev_count > 0) {
+        dw.span.slice(0, prev_count).fill(settings.density);
+      }
+      dw.span.slice(prev_count, pc->totpoint - prev_count).fill(source_density);
+      dw.finish();
+    }
+    settings.varying_density = true;
+  };
+
+  /* Pre-Solve Geometry Custom Effectors (`type == 0, stage == 0`): materialize GPU proxy
+   * if needed so user node graphs can edit positions, velocities, attributes, or delete/add
+   * particles before the solver step. */
+  bool has_pre_geo_effector = false;
+  bool has_post_geo_effector = false;
+  for (const multi_physics_world::PhysicsCustomEffectorData &ce : eff.custom_effectors) {
+    if (ce.enable && ce.type == 0 && ce.closure) {
+      if (ce.stage == 0) {
+        has_pre_geo_effector = true;
+      }
+      else if (ce.stage == 1) {
+        has_post_geo_effector = true;
+      }
+    }
+  }
+  if (has_pre_geo_effector) {
+    ensure_fluid_pc_for_source();
+    multi_physics_world::evaluate_physics_custom_effectors(
+        params, eff.custom_effectors, 0, fluid_geo, nullptr, world_state.last_time, effective_dt);
+    active_resident.reset();
+    flip_node_common::write_resident_fluid_bundle(fluid_geo, nullptr);
+  }
 
   for (int si = 0; si < world_ext.sources.size(); ++si) {
     const flip_world::FlipSourceData &src = world_ext.sources[si];
@@ -1413,6 +1867,8 @@ static void node_geo_exec(GeoNodeExecParams params)
 
         bke::GeometrySet seeded_out;
         std::string src_err;
+        const PointCloud *prev_pc = fluid_geo.get_pointcloud();
+        const int prev_count = (prev_pc != nullptr) ? prev_pc->totpoint : 0;
         if (geometry::flip_build_source_geometry(
                 sp,
                 (fluid_geo.is_empty() && active_resident == nullptr) ? nullptr : &fluid_geo,
@@ -1424,6 +1880,9 @@ static void node_geo_exec(GeoNodeExecParams params)
                 src_err))
         {
           fluid_geo = std::move(seeded_out);
+          if (src.override_density) {
+            stamp_emitted_source_density(fluid_geo, prev_count, src.density);
+          }
           active_resident = flip_node_common::read_resident_fluid_bundle(fluid_geo);
           world_state.seeded_sources.insert(src_tag);
         }
@@ -1439,7 +1898,11 @@ static void node_geo_exec(GeoNodeExecParams params)
     else if (is_continuous && !src.geometry.is_empty()) {
       /* Continuous particle seeding on active simulation steps (dt > 0). */
       if (effective_dt > 0.0f) {
-        ensure_fluid_pc_for_source();
+        const bool gpu_resident_delta_append = (active_resident != nullptr && settings.use_gpu &&
+                                                fluid_pc_is_missing_or_proxy());
+        if (!gpu_resident_delta_append) {
+          ensure_fluid_pc_for_source();
+        }
         geometry::FlipSourceParams sp;
         sp.mode = geometry::FlipSourceMode::Geometry;
         sp.packing = geometry::FlipPackingMode(src.packing);
@@ -1463,21 +1926,50 @@ static void node_geo_exec(GeoNodeExecParams params)
 
         bke::GeometrySet seeded_out;
         std::string src_err;
-        if (geometry::flip_build_source_geometry(
-                sp,
-                (fluid_geo.is_empty() && active_resident == nullptr) ? nullptr : &fluid_geo,
-                &src.geometry,
-                nullptr,
-                colliders_geo.get_volume(),
-                next_id_cursor,
-                seeded_out,
-                src_err))
-        {
-          fluid_geo = std::move(seeded_out);
-          active_resident = flip_node_common::read_resident_fluid_bundle(fluid_geo);
+        if (gpu_resident_delta_append) {
+          const PointCloud *prev_delta_pc = delta_emitted_geo.get_pointcloud();
+          const int prev_delta_count = (prev_delta_pc != nullptr) ? prev_delta_pc->totpoint : 0;
+          if (geometry::flip_build_source_geometry(
+                  sp,
+                  delta_emitted_geo.is_empty() ? nullptr : &delta_emitted_geo,
+                  &src.geometry,
+                  nullptr,
+                  colliders_geo.get_volume(),
+                  next_id_cursor,
+                  seeded_out,
+                  src_err))
+          {
+            delta_emitted_geo = std::move(seeded_out);
+            if (src.override_density) {
+              stamp_emitted_source_density(delta_emitted_geo, prev_delta_count, src.density);
+            }
+          }
+          else if (!src_err.empty()) {
+            params.error_message_add(NodeWarningType::Warning, src_err.c_str());
+          }
         }
-        else if (!src_err.empty()) {
-          params.error_message_add(NodeWarningType::Warning, src_err.c_str());
+        else {
+          const PointCloud *prev_pc = fluid_geo.get_pointcloud();
+          const int prev_count = (prev_pc != nullptr) ? prev_pc->totpoint : 0;
+          if (geometry::flip_build_source_geometry(
+                  sp,
+                  (fluid_geo.is_empty() && active_resident == nullptr) ? nullptr : &fluid_geo,
+                  &src.geometry,
+                  nullptr,
+                  colliders_geo.get_volume(),
+                  next_id_cursor,
+                  seeded_out,
+                  src_err))
+          {
+            fluid_geo = std::move(seeded_out);
+            if (src.override_density) {
+              stamp_emitted_source_density(fluid_geo, prev_count, src.density);
+            }
+            active_resident = flip_node_common::read_resident_fluid_bundle(fluid_geo);
+          }
+          else if (!src_err.empty()) {
+            params.error_message_add(NodeWarningType::Warning, src_err.c_str());
+          }
         }
       }
       if (src.boundary_type != 0) {
@@ -1527,9 +2019,12 @@ static void node_geo_exec(GeoNodeExecParams params)
           std::optional<geometry::FlipResidentFluidInfo>(
               geometry::flip_resident_fluid_get_info(*active_resident)) :
           std::nullopt;
+  const PointCloud *delta_emitted_pc = delta_emitted_geo.get_pointcloud();
+  const bool has_delta_emitted_pt = (delta_emitted_pc != nullptr && delta_emitted_pc->totpoint > 0);
   const bool has_resident_pt = (res_info.has_value() && res_info->particle_count > 0);
   const bool has_resident_nb = (res_info.has_value() && res_info->has_nb_surface);
-  const bool has_points = (source_pc != nullptr && source_pc->totpoint > 0) || has_resident_pt;
+  const bool has_points = (source_pc != nullptr && source_pc->totpoint > 0) || has_resident_pt ||
+                          has_delta_emitted_pt;
   const bool has_state_vol =
       (state_vol != nullptr && BKE_volume_num_grids(state_vol) > 0) || has_resident_nb;
 
@@ -1578,58 +2073,62 @@ static void node_geo_exec(GeoNodeExecParams params)
     }
   }
 
-  auto finish_outputs = [&]() {
+  auto finish_outputs = [&]() -> flip_world::FlipDomainStepResult {
     if (tmp_emitter_vol != nullptr) {
       BKE_id_free(nullptr, tmp_emitter_vol);
     }
     if (tmp_force_vol != nullptr) {
       BKE_id_free(nullptr, tmp_force_vol);
     }
-    if (params.output_is_required("World"_ustr)) {
-      /* Store only persistent simulation state at top level of World output so live per-frame
-       * nodes (Domain, Sources, Colliders, Forces, Viscosity, Particle Control) joined inside a
-       * Simulation Zone never emit Duplicate keys warnings or get shadowed by stale Frame-1 keys.
-       * Carry forward prior config under flip_carried_world as fallback for downstream extractors
-       * and graphs wired before Simulation Input. */
-      BundlePtr carried_ptr = Bundle::create();
-      Bundle &carried = carried_ptr.ensure_mutable_inplace();
-      if (world_in) {
-        if (const std::optional<BundleKey> kcw = BundleKey::from_str(
-                flip_world::key_carried_world))
-        {
-          if (const std::optional<BundlePtr> prev_carried = world_in->lookup<BundlePtr>(*kcw)) {
-            if (*prev_carried) {
-              for (const auto item : (*prev_carried)->items()) {
-                carried.add_override(item.key, item.value);
-              }
+    /* Store only persistent simulation state at top level of World output so live per-frame
+     * nodes (Domain, Sources, Colliders, Forces, Viscosity, Particle Control) joined inside a
+     * Simulation Zone never emit Duplicate keys warnings or get shadowed by stale Frame-1 keys.
+     * Carry forward prior config under flip_carried_world as fallback for downstream extractors
+     * and graphs wired before Simulation Input. */
+    BundlePtr carried_ptr = Bundle::create();
+    Bundle &carried = carried_ptr.ensure_mutable_inplace();
+    if (world_in) {
+      if (const std::optional<BundleKey> kcw = BundleKey::from_str(
+              flip_world::key_carried_world))
+      {
+        if (const std::optional<BundlePtr> prev_carried = world_in->lookup<BundlePtr>(*kcw)) {
+          if (*prev_carried) {
+            for (const auto item : (*prev_carried)->items()) {
+              carried.add_override(item.key, item.value);
             }
           }
         }
-        for (const auto item : world_in->items()) {
-          const StringRef k(item.key.ustr().c_str());
-          if (k == flip_world::key_fluid || k == flip_world::key_state ||
-              k == flip_world::key_previous_colliders || k == flip_world::key_carried_world)
-          {
-            continue;
-          }
-          carried.add_override(item.key, item.value);
-        }
       }
-      carried.ensure_owns_direct_data();
-
-      BundlePtr world_out_ptr = Bundle::create();
-      Bundle &w = world_out_ptr.ensure_mutable_inplace();
-      flip_world::bundle_set_val<bke::GeometrySet>(
-          w, flip_world::key_fluid, SOCK_GEOMETRY, fluid_geo);
-      flip_world::write_flip_state_to_bundle(w, world_state);
-      flip_world::bundle_set_nested(
-          w, flip_world::key_previous_colliders, std::move(out_prev_cols_ptr));
-      flip_world::bundle_set_nested(
-          w, flip_world::key_carried_world, std::move(carried_ptr));
-      w.ensure_owns_direct_data();
-      params.set_output("World"_ustr, std::move(world_out_ptr));
+      for (const auto item : world_in->items()) {
+        const StringRef k(item.key.ustr().c_str());
+        if (k == flip_world::key_fluid || k == flip_world::key_state ||
+            k == flip_world::key_previous_colliders || k == flip_world::key_carried_world)
+        {
+          continue;
+        }
+        carried.add_override(item.key, item.value);
+      }
     }
-    (void)fluid_geo;
+    carried.ensure_owns_direct_data();
+
+    BundlePtr world_out_ptr = Bundle::create();
+    Bundle &w = world_out_ptr.ensure_mutable_inplace();
+    flip_world::bundle_set_val<bke::GeometrySet>(
+        w, flip_world::key_fluid, SOCK_GEOMETRY, fluid_geo);
+    flip_world::write_flip_state_to_bundle(w, world_state);
+    flip_world::bundle_set_nested(
+        w, flip_world::key_previous_colliders, std::move(out_prev_cols_ptr));
+    flip_world::bundle_set_nested(
+        w, flip_world::key_carried_world, std::move(carried_ptr));
+    w.ensure_owns_direct_data();
+
+    step_result.world_out = std::move(world_out_ptr);
+    multi_physics_world::evaluate_physics_world_custom_effectors(
+        params, eff.custom_effectors, 1, step_result.world_out, world_state.last_time, effective_dt);
+    step_result.fluid_geo = std::move(fluid_geo);
+    step_result.step_ms = float(
+        std::chrono::duration<double, std::milli>(timeit::Clock::now() - domain_t0).count());
+    return step_result;
   };
 
   if (!has_points && !has_state_vol && !has_boundary_vol && !settings.enable_waterline) {
@@ -1639,15 +2138,13 @@ static void node_geo_exec(GeoNodeExecParams params)
       params.error_message_add(NodeWarningType::Warning,
                                TIP_("FLIP Solver requires particles or a FLIP Source in World"));
     }
-    finish_outputs();
-    return;
+    return finish_outputs();
   }
 
   if (!settings_are_valid(settings, delta_time)) {
     params.error_message_add(NodeWarningType::Warning,
                              TIP_("FLIP Solver has an invalid numeric parameter or domain"));
-    finish_outputs();
-    return;
+    return finish_outputs();
   }
 
   geometry::FlipColliderInput collider_input;
@@ -1692,6 +2189,9 @@ static void node_geo_exec(GeoNodeExecParams params)
         break;
       }
     }
+    if (need_unified_particle_forces) {
+      need_field_eval_on_pc = true;
+    }
   }
   if (settings.varying_viscosity && world_ext.viscosity.present && world_ext.viscosity.enable &&
       world_ext.viscosity.has_viscosity && world_ext.viscosity.viscosity.is_field())
@@ -1711,6 +2211,13 @@ static void node_geo_exec(GeoNodeExecParams params)
     {
       PointCloud *mpc = build_output_pointcloud(nullptr, mat_pd, settings);
       fluid_geo.replace_pointcloud(mpc);
+      if (has_delta_emitted_pt) {
+        Vector<bke::GeometrySet> to_join;
+        to_join.append(std::move(fluid_geo));
+        to_join.append(std::move(delta_emitted_geo));
+        fluid_geo = geometry::join_geometries(to_join, {});
+        delta_emitted_pc = nullptr;
+      }
       source_pc = fluid_geo.get_pointcloud();
     }
   }
@@ -1783,11 +2290,17 @@ static void node_geo_exec(GeoNodeExecParams params)
   if (pc_matches_resident && settings.use_gpu && active_resident != nullptr &&
       effective_dt > 1.0e-9f)
   {
-    particles.next_id = res_info->next_id;
-    particles.sim_frame = state_meta.sim_frame;
-    particles.rest_ratio = state_meta.rest_ratio;
-    particles.rest2_ratio = state_meta.rest2_ratio;
-    particles.initialized = state_meta.initialized;
+    if (delta_emitted_pc != nullptr && delta_emitted_pc->totpoint > 0) {
+      particles = extract_particles(delta_emitted_pc, settings, state_meta);
+      particles.next_id = std::max(particles.next_id, res_info->next_id);
+    }
+    else {
+      particles.next_id = res_info->next_id;
+      particles.sim_frame = state_meta.sim_frame;
+      particles.rest_ratio = state_meta.rest_ratio;
+      particles.rest2_ratio = state_meta.rest2_ratio;
+      particles.initialized = state_meta.initialized;
+    }
     particles.resident_handle = active_resident;
     particles.input_pc_matches_resident = true;
   }
@@ -1849,13 +2362,133 @@ static void node_geo_exec(GeoNodeExecParams params)
         v = std::max(0.0f, v);
       }
     }
+
+    if (effective_dt > 0.0f && need_unified_particle_forces) {
+      const int n_pts = source_pc->totpoint;
+      for (const multi_physics_world::PhysicsForceData &f : eff.forces) {
+        if (!f.enable) {
+          continue;
+        }
+        if (f.mode == 4 || f.mode == 5) {
+          /* Vortex (4) or Radial (5). */
+          if (particles.custom_forces.is_empty()) {
+            particles.custom_forces.resize(n_pts, float3(0.0f));
+          }
+          const float3 axis = (math::length_squared(f.vector) > 1.0e-8f) ?
+                                  math::normalize(f.vector) :
+                                  float3(0.0f, 0.0f, 1.0f);
+          for (int i = 0; i < n_pts; ++i) {
+            const float3 rel = particles.positions[i] - f.position;
+            const float d = math::length(rel);
+            float w = 1.0f;
+            if (f.radius > 1.0e-6f) {
+              w = std::max(0.0f, 1.0f - d / f.radius);
+              if (w <= 0.0f) {
+                continue;
+              }
+            }
+            if (f.mode == 5 && d > 1.0e-5f) {
+              particles.custom_forces[i] += (rel / d) * (f.strength * w);
+            }
+            else if (f.mode == 4) {
+              const float3 tang = math::cross(axis, rel);
+              const float tl = math::length(tang);
+              if (tl > 1.0e-5f) {
+                particles.custom_forces[i] += (tang / tl) * (f.strength * w);
+              }
+            }
+          }
+        }
+        else if (f.mode == 6) {
+          /* Custom Field: evaluate Field<float3> & optional Field<bool> selection. */
+          Array<bool> sel_vals(n_pts, true);
+          if (f.selection_field.is_single()) {
+            bke::SocketValueVariant sc = f.selection_field;
+            sel_vals.fill(sc.ensure_type<bool>());
+          }
+          else if (f.selection_field.is_field()) {
+            bke::SocketValueVariant sc = f.selection_field;
+            const Field<bool> sel_f = sc.ensure_type<Field<bool>>();
+            bke::GeometryFieldContext fctx{*source_pc};
+            FieldEvaluator eval(fctx, n_pts);
+            eval.add_with_destination(sel_f, sel_vals.as_mutable_span());
+            eval.evaluate();
+          }
+
+          Array<float3> field_vals(n_pts, float3(0.0f));
+          if (f.custom_field.is_single()) {
+            bke::SocketValueVariant fc = f.custom_field;
+            field_vals.fill(fc.ensure_type<float3>());
+          }
+          else if (f.custom_field.is_field()) {
+            bke::SocketValueVariant fc = f.custom_field;
+            const Field<float3> vec_f = fc.ensure_type<Field<float3>>();
+            bke::GeometryFieldContext fctx{*source_pc};
+            FieldEvaluator eval(fctx, n_pts);
+            eval.add_with_destination(vec_f, field_vals.as_mutable_span());
+            eval.evaluate();
+          }
+
+          if (f.apply_mode == 0 || f.apply_mode == 1) {
+            if (particles.custom_forces.is_empty()) {
+              particles.custom_forces.resize(n_pts, float3(0.0f));
+            }
+            for (int i = 0; i < n_pts; ++i) {
+              if (!sel_vals[i]) {
+                continue;
+              }
+              const float inv_rho =
+                  (f.apply_mode == 1) ?
+                      (1.0f / std::max((!particles.densities.is_empty()) ? particles.densities[i] :
+                                                                           settings.density,
+                                       1.0f)) :
+                      1.0f;
+              particles.custom_forces[i] += field_vals[i] * (f.strength * inv_rho);
+            }
+          }
+          else {
+            /* VelOverride (2) or VelBlend (3). */
+            const float bf = std::clamp(f.blend_factor, 0.0f, 1.0f);
+            bool modified_vel = false;
+            for (int i = 0; i < n_pts && i < particles.velocities.size(); ++i) {
+              if (!sel_vals[i]) {
+                continue;
+              }
+              const float3 target_v = field_vals[i] * f.strength;
+              particles.velocities[i] = (f.apply_mode == 2) ?
+                                            target_v :
+                                            math::interpolate(particles.velocities[i], target_v, bf);
+              modified_vel = true;
+            }
+            if (modified_vel) {
+              particles.input_pc_matches_resident = false;
+              particles.resident_handle.reset();
+            }
+          }
+        }
+      }
+    }
   }
+
+  const auto state_vol_has_boundary_grids = [](const Volume *vol) -> bool {
+    if (vol == nullptr || BKE_volume_num_grids(vol) == 0) {
+      return false;
+    }
+    return BKE_volume_grid_find(vol, geometry::flip_names::grid_source) != nullptr ||
+           BKE_volume_grid_find(vol, geometry::flip_names::grid_sink) != nullptr ||
+           BKE_volume_grid_find(vol, geometry::flip_names::grid_vel_surface) != nullptr ||
+           BKE_volume_grid_find(vol, geometry::flip_names::grid_guiding_surface) != nullptr ||
+           BKE_volume_grid_find(vol, geometry::flip_names::grid_pressure_surface) != nullptr ||
+           BKE_volume_grid_find(vol, geometry::flip_names::grid_boundary_vel) != nullptr ||
+           BKE_volume_grid_find(vol, geometry::flip_names::grid_boundary_pressure) != nullptr;
+  };
 
   geometry::FlipVolumeInputs volumes_in;
   volumes_in.domain_volume = world_ext.domain.present ? world_ext.domain.geometry.get_volume() :
                                                         nullptr;
   volumes_in.state_volume = state_vol;
-  volumes_in.boundary_volume = has_boundary_vol ? boundary_vol : state_vol;
+  volumes_in.boundary_volume =
+      has_boundary_vol ? boundary_vol : (state_vol_has_boundary_grids(state_vol) ? state_vol : nullptr);
   volumes_in.force_volume = world_force_vol;
 
   const bool want_output_volume =
@@ -1874,6 +2507,8 @@ static void node_geo_exec(GeoNodeExecParams params)
                                              use_collider ? &collider_input : nullptr,
                                              &volumes_in,
                                              want_output_volume ? &volumes_out : nullptr,
+                                             coupling_in,
+                                             coupling_out,
                                              &stats,
                                              error);
   if (!ok) {
@@ -1886,8 +2521,7 @@ static void node_geo_exec(GeoNodeExecParams params)
     }
     params.error_message_add(NodeWarningType::Warning,
                              error.empty() ? TIP_("FLIP solve failed") : error.c_str());
-    finish_outputs();
-    return;
+    return finish_outputs();
   }
 
   if (!(effective_dt <= 1.0e-9f && pc_matches_resident)) {
@@ -1976,7 +2610,94 @@ static void node_geo_exec(GeoNodeExecParams params)
     params.error_message_add(NodeWarningType::Warning, error.c_str());
   }
 
-  finish_outputs();
+  if (has_post_geo_effector) {
+    if (const PointCloud *post_pc = fluid_geo.get_pointcloud();
+        post_pc != nullptr && post_pc->totpoint == 0 && post_pc->runtime != nullptr &&
+        post_pc->runtime->gpu_display_source != nullptr)
+    {
+      const std::shared_ptr<const bke::PointCloudGpuDisplaySource> disp =
+          post_pc->runtime->gpu_display_source;
+      if (PointCloud *pc_mut = fluid_geo.get_pointcloud_for_write()) {
+        if (disp->materialize_into_pointcloud(*pc_mut) && pc_mut->runtime != nullptr) {
+          pc_mut->runtime->gpu_display_source.reset();
+        }
+      }
+    }
+    multi_physics_world::evaluate_physics_custom_effectors(
+        params, eff.custom_effectors, 1, fluid_geo, nullptr, world_state.last_time, effective_dt);
+    flip_node_common::write_resident_fluid_bundle(fluid_geo, nullptr);
+  }
+
+  return finish_outputs();
+}
+
+static flip_world::FlipDomainStepOptions extract_flip_step_options(
+    GeoNodeExecParams &params)
+{
+  flip_world::FlipDomainStepOptions opts;
+  opts.delta_time = std::max(0.0f, params.extract_input<float>("Delta Time"_ustr));
+  opts.time_scale = std::max(0.0f, params.extract_input<float>("Time Scale"_ustr));
+  opts.velocity_transfer = params.extract_input<geometry::FlipVelocityTransfer>(
+      "Velocity Transfer"_ustr);
+  opts.flip_ratio = std::clamp(params.extract_input<float>("FLIP Ratio"_ustr), 0.0f, 1.0f);
+  opts.min_substeps = std::clamp(params.extract_input<int>("Min Substeps"_ustr), 1, 64);
+  opts.max_substeps = std::clamp(
+      params.extract_input<int>("Max Substeps"_ustr), opts.min_substeps, 64);
+  opts.cfl_number = std::clamp(params.extract_input<float>("CFL Number"_ustr), 0.05f, 10.0f);
+  opts.pressure_iterations = std::clamp(
+      params.extract_input<int>("Pressure Iterations"_ustr), 1, 2000);
+  return opts;
+}
+
+static void node_geo_exec(GeoNodeExecParams params)
+{
+  BundlePtr world_in = params.extract_input<BundlePtr>("World"_ustr);
+  List<BundlePtr> eff_list = params.extract_input<List<BundlePtr>>("Effectors"_ustr);
+  Vector<BundlePtr> eff_bundles;
+  if (!eff_list.is_empty()) {
+    for (const BundlePtr &eb : eff_list.ensure_span_for_write()) {
+      if (eb) {
+        eff_bundles.append(eb);
+      }
+    }
+  }
+  const flip_world::FlipDomainStepOptions opts = extract_flip_step_options(params);
+
+  if (multi_physics_world::is_world_output_deferred_to_multi_solver(params.node())) {
+    if (world_in) {
+      if (const std::optional<StringRef> bt = world_in->type();
+          bt && *bt == multi_physics_world::world_bundle_type_name)
+      {
+        world_in = world_in->lookup_path<BundlePtr>(multi_physics_world::key_flip).value_or(nullptr);
+      }
+      else if (const std::optional<BundlePtr> sub = world_in->lookup_path<BundlePtr>(
+                   multi_physics_world::key_flip);
+               sub && *sub)
+      {
+        world_in = *sub;
+      }
+    }
+    if (params.output_is_required("World"_ustr)) {
+      BundlePtr deferred = multi_physics_world::make_deferred_flip_world(std::move(world_in), opts);
+      if (!eff_bundles.is_empty() && deferred) {
+        Bundle &db = deferred.ensure_mutable_inplace();
+        for (const int i : eff_bundles.index_range()) {
+          BundlePtr copy = eff_bundles[i]->copy();
+          copy.ensure_mutable_inplace().ensure_owns_direct_data();
+          multi_physics_world::bundle_set_nested(
+              db, fmt::format("__deferred_effector_{}", i), std::move(copy));
+        }
+      }
+      params.set_output("World"_ustr, std::move(deferred));
+    }
+    return;
+  }
+
+  flip_world::FlipDomainStepResult result = step_flip_domain_impl(
+      params, std::move(world_in), opts, {}, nullptr, nullptr, eff_bundles);
+  if (params.output_is_required("World"_ustr)) {
+    params.set_output("World"_ustr, std::move(result.world_out));
+  }
 }
 
 static void node_register()
@@ -1995,3 +2716,18 @@ static void node_register()
 NOD_REGISTER_NODE(node_register)
 
 }  // namespace blender::nodes::node_geo_flip_solver_cc
+
+namespace blender::nodes::flip_world {
+
+FlipDomainStepResult step_flip_domain(GeoNodeExecParams &params,
+                                      BundlePtr world_in,
+                                      const FlipDomainStepOptions &opts,
+                                      const Span<SharedColliderProxy> extra_colliders,
+                                      const geometry::FlipCouplingInputs *coupling_in,
+                                      geometry::FlipCouplingOutputs *coupling_out)
+{
+  return node_geo_flip_solver_cc::step_flip_domain_impl(
+      params, std::move(world_in), opts, extra_colliders, coupling_in, coupling_out);
+}
+
+}  // namespace blender::nodes::flip_world

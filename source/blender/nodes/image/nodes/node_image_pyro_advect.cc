@@ -40,8 +40,14 @@ static const EnumPropertyItem boundary_items[] = {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
+  b.use_custom_socket_order();
+  b.allow_any_socket_order();
+
   b.add_input<decl::Bundle>("Volume"_ustr)
       .description("Input 3D Pyro Volume bundle");
+  b.add_output<decl::Bundle>("Volume"_ustr)
+      .align_with_previous()
+      .description("Output 3D Pyro Volume bundle with advected field(s)");
   b.add_input<decl::Menu>("Target Field"_ustr)
       .default_value(MenuValue(0))
       .static_items(target_field_items)
@@ -70,9 +76,6 @@ static void node_declare(NodeDeclarationBuilder &b)
       .max(10.0f)
       .structure_type(StructureType::Single)
       .description("Exponential damping rate applied during advection");
-
-  b.add_output<decl::Bundle>("Volume"_ustr)
-      .description("Output 3D Pyro Volume bundle with advected field(s)");
 }
 
 using namespace blender::compositor;

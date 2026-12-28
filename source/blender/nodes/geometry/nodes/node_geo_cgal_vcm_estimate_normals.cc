@@ -74,7 +74,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalVcmEstimateNormals"_ustr, GEO_NODE_CGAL_VCM_ESTIMATE_NORMALS);
-  ntype.ui_name = "VCM Estimate Normals";
+  ntype.ui_name = "CGAL VCM Estimate Normals";
   ntype.ui_description =
       "Estimate normals with Voronoi Covariance Measure (feature-aware), then MST orient. Often better than Jet near sharp edges. Radii are absolute scene units.";
   ntype.enum_name_legacy = "CGAL_VCM_ESTIMATE_NORMALS";

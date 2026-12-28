@@ -32,10 +32,17 @@ using namespace blender::compositor;
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
+  b.use_custom_socket_order();
+  b.allow_any_socket_order();
+
   b.add_input<decl::Color>("Image"_ustr)
       .default_value({0.0f, 0.0f, 0.0f, 1.0f})
       .structure_type(StructureType::Dynamic)
       .description("Image or attribute layer to blur across UV seams");
+  b.add_output<decl::Color>("Image"_ustr)
+      .structure_type(StructureType::Dynamic)
+      .align_with_previous()
+      .description("Seam-aware blurred image");
 
   b.add_input<decl::Bundle>("Adjacency"_ustr)
       .structure_type(StructureType::Single)
@@ -60,10 +67,6 @@ static void node_declare(NodeDeclarationBuilder &b)
       .max(64)
       .structure_type(StructureType::Single)
       .description("Filter sample count per pass when Radius > 0");
-
-  b.add_output<decl::Color>("Image"_ustr)
-      .structure_type(StructureType::Dynamic)
-      .description("Seam-aware blurred image");
 }
 
 static std::optional<Result> lookup_bundle_result(Context &ctx,

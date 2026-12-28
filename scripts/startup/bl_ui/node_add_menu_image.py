@@ -19,6 +19,9 @@ class NODE_MT_image_node_input_base(node_add_menu.NodeMenu):
         self.draw_menu(layout, path="Input/Constant")
         layout.separator()
         self.node_operator(layout, "CompositorNodeImage")
+        self.node_operator(layout, "CompositorNodeBlankImage")
+        self.node_operator(layout, "CompositorNodeMask")
+        self.node_operator(layout, "CompositorNodeStringToImage")
         self.node_operator(layout, "ImageNodePaint")
         self.node_operator(layout, "ImageNodeFont")
         self.node_operator(layout, "ImageNodeRasterizeSetup")
@@ -28,6 +31,7 @@ class NODE_MT_image_node_input_base(node_add_menu.NodeMenu):
         self.node_operator(layout, "ImageNodeGeoToAdjacency")
         self.node_operator(layout, "ImageNodeCameraView")
         self.node_operator(layout, "ImageNodeImportGeo")
+        self.node_operator(layout, "ImageNodeImportPoints")
         self.node_operator(layout, "ImageNodePointsFromBlobs")
         self.node_operator(layout, "CompositorNodeBokehImage")
         self.node_operator(layout, "CompositorNodeRGB")
@@ -141,6 +145,8 @@ class NODE_MT_image_node_filter_base(node_add_menu.NodeMenu):
         self.node_operator(layout, "CompositorNodeConvolve")
         self.node_operator(layout, "CompositorNodeDespeckle")
         self.node_operator(layout, "CompositorNodeKuwahara")
+        self.node_operator(layout, "CompositorNodePixelate")
+        self.node_operator(layout, "CompositorNodePosterize")
         layout.separator()
         self.node_operator(layout, "CompositorNodeDilateErode")
         self.node_operator(layout, "CompositorNodeInpaint")
@@ -296,6 +302,48 @@ class NODE_MT_image_node_transform_base(node_add_menu.NodeMenu):
         self.draw_assets_for_catalog(layout, self.bl_label)
 
 
+class NODE_MT_image_node_mask_base(node_add_menu.NodeMenu):
+    bl_label = "Mask"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.node_operator(layout, "CompositorNodeMask")
+        layout.separator()
+        self.node_operator(layout, "CompositorNodeBoxMask")
+        self.node_operator(layout, "CompositorNodeEllipseMask")
+        layout.separator()
+        self.node_operator(layout, "CompositorNodeDoubleEdgeMask")
+        self.node_operator(layout, "CompositorNodeIDMask")
+        self.node_operator(layout, "CompositorNodeMaskToSDF")
+        self.draw_assets_for_catalog(layout, self.bl_label)
+
+
+class NODE_MT_image_node_keying_base(node_add_menu.NodeMenu):
+    bl_label = "Keying"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.node_operator(layout, "CompositorNodeChannelMatte")
+        self.node_operator(layout, "CompositorNodeChromaMatte")
+        self.node_operator(layout, "CompositorNodeColorMatte")
+        self.node_operator(layout, "CompositorNodeColorSpill")
+        self.node_operator(layout, "CompositorNodeDiffMatte")
+        self.node_operator(layout, "CompositorNodeDistanceMatte")
+        self.node_operator(layout, "CompositorNodeKeying")
+        self.node_operator(layout, "CompositorNodeKeyingScreen")
+        self.node_operator(layout, "CompositorNodeLumaMatte")
+        self.draw_assets_for_catalog(layout, self.bl_label)
+
+
+def _add_image_sim_zone(menu, layout, label, input_node_type, output_node_type):
+    props = layout.operator(menu.zone_operator_id, text=label)
+    props.input_node_type = input_node_type
+    props.output_node_type = output_node_type
+    if hasattr(props, "use_transform"):
+        props.use_transform = menu.use_transform
+    return props
+
+
 class NODE_MT_image_node_simulation_base(node_add_menu.NodeMenu):
     bl_label = "Simulation"
 
@@ -304,15 +352,19 @@ class NODE_MT_image_node_simulation_base(node_add_menu.NodeMenu):
         self.draw_menu(layout, path="Simulation/Pyro")
         self.draw_menu(layout, path="Simulation/Ocean")
         layout.separator()
-        props = layout.operator(self.zone_operator_id, text="Flow Simulation")
-        props.input_node_type = "ImageNodeFlowSimInput"
-        props.output_node_type = "ImageNodeFlowSimOutput"
-        props = layout.operator(self.zone_operator_id, text="Reaction Diffusion Simulation")
-        props.input_node_type = "ImageNodeReactionDiffusionInput"
-        props.output_node_type = "ImageNodeReactionDiffusionOutput"
-        props = layout.operator(self.zone_operator_id, text="Ripple Simulation")
-        props.input_node_type = "ImageNodeRippleInput"
-        props.output_node_type = "ImageNodeRippleOutput"
+        _add_image_sim_zone(
+            self, layout, "Flow Simulation", "ImageNodeFlowSimInput", "ImageNodeFlowSimOutput"
+        )
+        _add_image_sim_zone(
+            self,
+            layout,
+            "Reaction Diffusion Simulation",
+            "ImageNodeReactionDiffusionInput",
+            "ImageNodeReactionDiffusionOutput",
+        )
+        _add_image_sim_zone(
+            self, layout, "Ripple Simulation", "ImageNodeRippleInput", "ImageNodeRippleOutput"
+        )
         layout.separator()
         self.node_operator(layout, "ImageNodeFlowBlock")
         self.node_operator(layout, "ImageNodeNonDivergent")
@@ -325,9 +377,9 @@ class NODE_MT_image_node_simulation_pyro_base(node_add_menu.NodeMenu):
 
     def draw(self, _context):
         layout = self.layout
-        props = layout.operator(self.zone_operator_id, text="Pyro Simulation")
-        props.input_node_type = "ImageNodePyroSimInput"
-        props.output_node_type = "ImageNodePyroSimOutput"
+        _add_image_sim_zone(
+            self, layout, "Pyro Simulation", "ImageNodePyroSimInput", "ImageNodePyroSimOutput"
+        )
         layout.separator()
         self.node_operator(layout, "ImageNodePyroEmit")
         self.node_operator(layout, "ImageNodePyroBurstSource")
@@ -484,6 +536,7 @@ class NODE_MT_image_node_vector_base(node_add_menu.NodeMenu):
         ops.name = "data_type"
         ops.value = "'VECTOR'"
         self.node_operator(layout, "ShaderNodeSeparateXYZ")
+        self.node_operator(layout, "CompositorNodeNormal")
         layout.separator()
         self.node_operator(layout, "ShaderNodeRadialTiling")
         self.node_operator(layout, "ShaderNodeVectorCurve")
@@ -565,6 +618,8 @@ class NODE_MT_image_node_all_base(node_add_menu.NodeMenu):
         layout.separator()
         self.draw_menu(layout, "Color")
         self.draw_menu(layout, "Filter")
+        self.draw_menu(layout, "Keying")
+        self.draw_menu(layout, "Mask")
         self.draw_menu(layout, "Texture")
         self.draw_menu(layout, "Transform")
         self.draw_menu(layout, "Simulation")
@@ -586,6 +641,8 @@ add_menus = {
     "NODE_MT_category_image_filter_solvers": NODE_MT_image_node_filter_solvers_base,
     "NODE_MT_category_image_filter_height": NODE_MT_image_node_filter_height_base,
     "NODE_MT_category_image_filter_adjacency": NODE_MT_image_node_filter_adjacency_base,
+    "NODE_MT_category_image_keying": NODE_MT_image_node_keying_base,
+    "NODE_MT_category_image_mask": NODE_MT_image_node_mask_base,
     "NODE_MT_category_image_texture": NODE_MT_image_node_texture_base,
     "NODE_MT_category_image_transform": NODE_MT_image_node_transform_base,
     "NODE_MT_category_image_simulation": NODE_MT_image_node_simulation_base,
@@ -620,6 +677,8 @@ swap_menus = {
     "NODE_MT_image_node_filter_solvers_swap": NODE_MT_image_node_filter_solvers_base,
     "NODE_MT_image_node_filter_height_swap": NODE_MT_image_node_filter_height_base,
     "NODE_MT_image_node_filter_adjacency_swap": NODE_MT_image_node_filter_adjacency_base,
+    "NODE_MT_image_node_keying_swap": NODE_MT_image_node_keying_base,
+    "NODE_MT_image_node_mask_swap": NODE_MT_image_node_mask_base,
     "NODE_MT_image_node_texture_swap": NODE_MT_image_node_texture_base,
     "NODE_MT_image_node_transform_swap": NODE_MT_image_node_transform_base,
     "NODE_MT_image_node_simulation_swap": NODE_MT_image_node_simulation_base,

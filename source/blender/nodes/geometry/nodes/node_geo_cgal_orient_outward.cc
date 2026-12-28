@@ -50,7 +50,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalOrientOutward"_ustr, GEO_NODE_CGAL_ORIENT_OUTWARD);
-  ntype.ui_name = "Orient Outward";
+  ntype.ui_name = "CGAL Orient Outward";
   ntype.ui_description =
       "Reorient face winding so normals point consistently outward (closed solid) or consistently for open shells.";
   ntype.enum_name_legacy = "CGAL_ORIENT_OUTWARD";

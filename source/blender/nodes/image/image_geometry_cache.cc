@@ -727,6 +727,7 @@ uint64_t compute_geometry_hash(const bke::GeometrySet &geometry)
   if (const bke::Instances *instances = geometry.get_instances()) {
     h = hash_combine_u64(h, 0x494E5354ULL);
     h = hash_span_sampled(h, instances->transforms());
+    h = hash_attribute_values_sampled(h, instances->attributes());
   }
   return h;
 }
@@ -1329,12 +1330,25 @@ GeoSDFCacheEntry::~GeoSDFCacheEntry()
 
 void GeoSDFCacheEntry::release_gpu_resources()
 {
+  const bool gpu_alive = GPU_context_active_get() != nullptr;
   if (fill_ndc_vbo) {
-    if (GPU_context_active_get() != nullptr) {
+    if (gpu_alive) {
       GPU_vertbuf_discard(fill_ndc_vbo);
     }
     fill_ndc_vbo = nullptr;
   }
+  auto drop_ssbo = [&](gpu::StorageBuf *&ssbo) {
+    if (ssbo) {
+      if (gpu_alive) {
+        GPU_storagebuf_free(ssbo);
+      }
+      ssbo = nullptr;
+    }
+  };
+  drop_ssbo(tri_bvh_ssbo);
+  drop_ssbo(tri_vert_ssbo);
+  drop_ssbo(pt_bvh_ssbo);
+  drop_ssbo(pt_sphere_ssbo);
 }
 
 gpu::VertBuf *GeoSDFCacheEntry::ensure_fill_ndc_vbo()
@@ -1358,6 +1372,32 @@ gpu::VertBuf *GeoSDFCacheEntry::ensure_fill_ndc_vbo()
   GPU_vertbuf_attr_fill(fill_ndc_vbo, a_ndc, ndc.data());
   GPU_vertbuf_use(fill_ndc_vbo);
   return fill_ndc_vbo;
+}
+
+bool GeoSDFCacheEntry::ensure_3d_ssbos()
+{
+  if (GPU_context_active_get() == nullptr) {
+    return false;
+  }
+  const float4 zero_vec(0.0f);
+  auto ensure_buf = [&](gpu::StorageBuf *&ssbo, const Span<float4> data, const char *name) {
+    if (ssbo) {
+      return;
+    }
+    if (!data.is_empty()) {
+      ssbo = GPU_storagebuf_create_ex(
+          size_t(data.size()) * sizeof(float4), data.data(), GPU_USAGE_STATIC, name);
+    }
+    else {
+      ssbo = GPU_storagebuf_create_ex(sizeof(float4), &zero_vec.x, GPU_USAGE_STATIC, name);
+    }
+  };
+
+  ensure_buf(tri_bvh_ssbo, tri_bvh_nodes.as_span(), "gte_geo_sdf_tri_bvh");
+  ensure_buf(tri_vert_ssbo, tri_verts.as_span(), "gte_geo_sdf_tri_verts");
+  ensure_buf(pt_bvh_ssbo, pt_bvh_nodes.as_span(), "gte_geo_sdf_pt_bvh");
+  ensure_buf(pt_sphere_ssbo, pt_spheres.as_span(), "gte_geo_sdf_pt_spheres");
+  return tri_bvh_ssbo && tri_vert_ssbo && pt_bvh_ssbo && pt_sphere_ssbo;
 }
 
 std::shared_ptr<GeoSDFCacheEntry> lookup_geo_sdf_cache(const uint64_t geometry_hash)

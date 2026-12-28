@@ -20,6 +20,8 @@
 #include <string>
 #include <vector>
 
+#include "../GEO_multi_physics_coupling.hh"
+
 namespace blender::geometry::cuda {
 
 struct FlipCudaResidentFluidHandle;
@@ -214,6 +216,7 @@ struct FlipCudaSolverConfig {
   bool export_internal_attributes = false;
   bool export_cpu_pointcloud = true;
   bool export_source_indices = false;
+  bool store_coupling_grid = false;
   const FlipCudaResidentFluidHandle *input_resident_handle = nullptr;
   bool input_pc_matches_resident = false;
 };
@@ -355,6 +358,8 @@ struct FlipCudaMeshColliderIO {
   std::vector<float> tri_stick;
   std::vector<float> tri_thickness;
   std::vector<uint8_t> tri_kill;
+  /** Optional per-triangle RBD body index (`[0..num_bodies-1]`, or `-1` for non-RBD colliders). */
+  std::vector<int32_t> tri_collider_id;
 };
 
 /**
@@ -501,6 +506,14 @@ struct FlipSurfaceCudaNbInput {
   size_t num_neg_boxes = 0;
 };
 
+struct FlipSurfaceCudaExtraFloatAttr {
+  /** Resident attribute name ("vorticity", "viscosity", "age", "life", "density", "droplet",
+   * "radius", "divergence", "underresolved", "ballistic") when reading directly from VRAM. */
+  const char *resident_attr_name = nullptr;
+  /** Optional host source pointer (`particle_count` floats) when input is host PointCloud. */
+  const float *host_src = nullptr;
+};
+
 struct FlipSurfaceCudaDirectBuffers {
   void *user_data = nullptr;
   bool (*allocate)(void *user_data,
@@ -513,6 +526,9 @@ struct FlipSurfaceCudaDirectBuffers {
                    int32_t **r_corner_verts,
                    int32_t **r_corner_edges,
                    FlipCudaVec3 **r_vel) = nullptr;
+  int32_t extra_float_count = 0;
+  const FlipSurfaceCudaExtraFloatAttr *extra_floats = nullptr;
+  float *(*allocate_extra_float)(void *user_data, int32_t attr_idx, int32_t num_verts) = nullptr;
 };
 
 struct FlipSurfaceCudaMeshOutput {
@@ -591,6 +607,9 @@ bool flip_cuda_resident_materialize_tiles(const FlipCudaResidentFluidHandle &han
                                           bool want_pressure,
                                           std::string &r_error);
 
+bool flip_cuda_resident_acquire_field_view(const FlipCudaResidentFluidHandle &handle,
+                                           coupling::MultiCudaFieldView &r_view);
+
 /**
  * Reset or evict a single solver persistent GPU state (e.g. on Frame 1 `dt == 0` reset or when
  * Persistent GPU Cache is disabled).
@@ -618,7 +637,9 @@ bool flip_solver_cuda_step(const FlipCudaSolverConfig &config,
                            const FlipCudaMeshColliderIO *mesh_collider,
                            FlipCudaSparseTilesIO *r_output_tiles,
                            FlipCudaStepStats *r_stats,
-                           std::string &r_error);
+                           std::string &r_error,
+                           const FlipCouplingInputs *coupling_in = nullptr,
+                           FlipCouplingOutputs *coupling_out = nullptr);
 
 struct FlipCudaViewportCamera {
   int32_t w = 0;

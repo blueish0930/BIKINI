@@ -25,15 +25,12 @@ static Span<float3> positions_from_geometry(const GeometrySet &geometry)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("XY point set (point cloud or mesh verts). Z is ignored.");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Filled 2D alpha-shape triangles of the point set.");
   b.add_output<decl::Float>("Alpha Used"_ustr)
       .description("Actual alpha used (manual Alpha, or the auto-picked value when Optimal is on).");
@@ -81,7 +78,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalAlphaShape2"_ustr, GEO_NODE_CGAL_ALPHA_SHAPE_2);
-  ntype.ui_name = "Alpha Shape 2D";
+  ntype.ui_name = "CGAL Alpha Shape 2D";
   ntype.ui_description =
       "2D alpha shape of XY points (CGAL Alpha_shape_2): the region you can cover "
       "with disks of radius Alpha that contain no other sample. "

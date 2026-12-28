@@ -33,18 +33,15 @@ static const EnumPropertyItem method_items[] = {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
+  auto &winding = b.add_output<decl::Float>("Winding"_ustr)
+                      .description(
+                          "Generalized winding number at Sample Position. Closed oriented solids "
+                          "are ~1 inside and ~0 outside.");
   b.add_input<decl::Geometry>("Mesh"_ustr)
       .only_realized_data()
       .supported_type(GeometryComponent::Type::Mesh)
       .description(
           "Triangle mesh used as the solid. May be open, self-intersecting, or non-manifold.");
-  auto &winding = b.add_output<decl::Float>("Winding"_ustr)
-                      .align_with_previous()
-                      .description(
-                          "Generalized winding number at Sample Position. Closed oriented solids "
-                          "are ~1 inside and ~0 outside.");
   b.add_input<decl::Menu>("Method"_ustr)
       .static_items(method_items)
       .default_value(Method::Fast)

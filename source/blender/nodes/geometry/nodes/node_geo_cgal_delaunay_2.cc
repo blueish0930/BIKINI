@@ -53,15 +53,12 @@ static void node_declare(NodeDeclarationBuilder &b)
 {
   const bool show_domain = show_periodic_domain(b.node_or_null());
 
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("Sites on the XY plane (point cloud or mesh verts). Z is ignored.");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Delaunay triangulation as a triangle mesh on XY.");
   b.add_input<decl::Bool>("Periodic"_ustr)
       .default_value(false)
@@ -120,7 +117,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalDelaunay2"_ustr, GEO_NODE_CGAL_DELAUNAY_2);
-  ntype.ui_name = "Delaunay 2D";
+  ntype.ui_name = "CGAL Delaunay 2D";
   ntype.ui_description =
       "Delaunay triangulation of XY points (CGAL Delaunay_triangulation_2). "
       "How to use: plug a Point Cloud → get a triangle mesh that connects every "

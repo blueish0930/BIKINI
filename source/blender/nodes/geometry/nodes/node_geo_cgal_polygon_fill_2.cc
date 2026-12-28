@@ -55,7 +55,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalPolygonFill2"_ustr, GEO_NODE_CGAL_POLYGON_FILL_2);
-  ntype.ui_name = "Polygon Fill 2D";
+  ntype.ui_name = "CGAL Polygon Fill 2D";
   ntype.ui_description =
       "Fill XY polygon islands with a constrained Delaunay triangulation "
       "(holes stay empty). How to use: plug a Mesh of face borders or closed "

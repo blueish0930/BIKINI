@@ -253,12 +253,35 @@ std::shared_ptr<GPUMeshCacheEntry> get_or_create_gpu_mesh(const Mesh &mesh,
 
 struct GeoSDFCacheEntry {
   uint64_t geometry_hash = 0;
+
+  /* 2D XY mode cached primitives + VBO (built lazily on first 2D XY use). */
+  bool has_2d_prims = false;
   Vector<float2> fill_tris; /* UV [0, 1] triplets */
   Vector<float2> segs;      /* UV [0, 1] pairs */
   Vector<float2> points;    /* UV [0, 1] points */
 
   /** Persistent NDC [-1, 1] VBO for `fill_tris` (resolution-independent). */
   gpu::VertBuf *fill_ndc_vbo = nullptr;
+
+  /* 3D Position mode cached flat BVH2 + primitives + SSBOs (built lazily on first 3D use). */
+  bool has_3d_bvh = false;
+  /** Packed triangle BVH2 nodes: 2 float4s per node (bmin + left/first, bmax + count). */
+  Vector<float4> tri_bvh_nodes;
+  /** Triangle vertices in leaf order: 3 float4s per triangle (v0, v1, v2). */
+  Vector<float4> tri_verts;
+  int tri_count = 0;
+
+  /** Packed sphere BVH2 nodes: 2 float4s per node
+   *  (bmin + packed(count[31:27], has_fallback[26], idx/first[25:0]), bmax + max_attr_r). */
+  Vector<float4> pt_bvh_nodes;
+  /** Sphere primitives in leaf order: float4(cx, cy, cz, attr_radius or -1.0f for fallback). */
+  Vector<float4> pt_spheres;
+  int pt_count = 0;
+
+  gpu::StorageBuf *tri_bvh_ssbo = nullptr;
+  gpu::StorageBuf *tri_vert_ssbo = nullptr;
+  gpu::StorageBuf *pt_bvh_ssbo = nullptr;
+  gpu::StorageBuf *pt_sphere_ssbo = nullptr;
 
   GeoSDFCacheEntry() = default;
   ~GeoSDFCacheEntry();
@@ -268,6 +291,7 @@ struct GeoSDFCacheEntry {
 
   void release_gpu_resources();
   gpu::VertBuf *ensure_fill_ndc_vbo();
+  bool ensure_3d_ssbos();
 };
 
 std::shared_ptr<GeoSDFCacheEntry> lookup_geo_sdf_cache(uint64_t geometry_hash);

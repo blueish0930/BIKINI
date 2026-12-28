@@ -137,7 +137,7 @@ static void node_register()
   geo_node_type_base(&ntype,
                      "GeometryNodeCgalRegularizeOpenContour2"_ustr,
                      GEO_NODE_CGAL_REGULARIZE_OPEN_CONTOUR_2);
-  ntype.ui_name = "Regularize Open Contour 2D";
+  ntype.ui_name = "CGAL Regularize Open Contour 2D";
   ntype.ui_description =
       "Snap open XY polylines to their longest direction and its orthogonal "
       "(CGAL regularize_open_contour). Unlike Regularize Contour 2D this keeps curves, "

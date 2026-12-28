@@ -348,59 +348,57 @@ static void apply_preset_params(const int preset,
                                 bke::volume_grid::VolumeGpuShadingParams &sh)
 {
   if (preset == 1) {
-    /* Fire: crisp translucent golden-orange open flame with light wispy smoke. */
+    /* Fire: vivid luminous bright golden-orange campfire/wood flame with incandescent yellow-white
+     * heart, crisp cool blue-violet outer reaction sheath, and subtle clean dark smoke wisps. */
     sh.enable_smoke = true;
-    sh.smoke_color[0] = 0.24f;
-    sh.smoke_color[1] = 0.23f;
-    sh.smoke_color[2] = 0.23f;
-    sh.density_scale = 0.22f * 16.0f;
-    sh.shadow_density = 0.22f * 0.65f * 32.0f;
-    sh.density_min = 0.01f;
+    sh.smoke_color[0] = 0.12f;
+    sh.smoke_color[1] = 0.118f;
+    sh.smoke_color[2] = 0.115f;
+    sh.density_scale = 0.065f * 16.0f;
+    sh.shadow_density = 0.065f * 0.50f * 32.0f;
+    sh.density_min = 0.05f;
     sh.density_max = 1.0f;
     sh.enable_fire = true;
-    sh.fire_source = 0; /* Flame */
-    sh.fire_color_mode = 0; /* Blackbody */
-    sh.fire_intensity = 1.60f;
-    sh.fire_temp_scale = 1420.0f / 1450.0f;
-    sh.fire_range_min = 0.18f;
-    sh.fire_range_max = 0.18f + 1.65f;
-    sh.fire_sharpness = 1.45f;
+    sh.fire_source = 0; /* Flame (with automatic cool blue-violet outer reaction rim) */
+    sh.fire_color_mode = 0; /* Calibrated HDR Blackbody */
+    sh.fire_intensity = 4.20f;
+    sh.fire_temp_scale = 1620.0f / 1450.0f;
+    sh.fire_range_min = 0.14f;
+    sh.fire_range_max = 0.14f + 1.05f;
+    sh.fire_sharpness = 1.25f;
     sh.enable_scatter = true;
     sh.scatter_intensity = 0.65f;
     sh.scatter_color[0] = 1.0f;
-    sh.scatter_color[1] = 0.28f;
-    sh.scatter_color[2] = 0.03f;
-    sh.scatter_radius = 0.12f;
+    sh.scatter_color[1] = 0.25f;
+    sh.scatter_color[2] = 0.01f;
+    sh.scatter_radius = 0.14f;
   }
   else if (preset == 2) {
-    /* Explosion: thick jet-black oily soot exterior with churning volcanic magma/lava core. */
+    /* Explosion: very thick, heavy, opaque billowing charcoal-black soot clouds with blazing
+     * incandescent golden-yellow & vivid orange fire erupting violently out of the interior core
+     * and deep crevices. */
     sh.enable_smoke = true;
-    sh.smoke_color[0] = 0.048f;
-    sh.smoke_color[1] = 0.045f;
-    sh.smoke_color[2] = 0.043f;
-    sh.density_scale = 3.20f * 16.0f;
-    sh.shadow_density = 3.20f * 1.65f * 32.0f;
-    sh.density_min = 0.0f;
+    sh.smoke_color[0] = 0.095f;
+    sh.smoke_color[1] = 0.090f;
+    sh.smoke_color[2] = 0.088f;
+    sh.density_scale = 5.40f * 16.0f;
+    sh.shadow_density = 5.40f * 1.35f * 32.0f;
+    sh.density_min = 0.018f;
     sh.density_max = 1.0f;
     sh.enable_fire = true;
-    sh.fire_source = 2; /* Combustion (shadowed fissures + active flame + pulsing veins) */
-    sh.fire_color_mode = 1; /* Volcanic magma HDR ramp: crimson cracks -> lava orange -> incandescent core */
-    sh.fire_intensity = 5.20f;
-    sh.fire_temp_scale = 1.0f;
-    sh.fire_range_min = 0.22f;
-    sh.fire_range_max = 0.22f + 1.60f;
-    sh.fire_sharpness = 1.35f;
-    fill_ramp_lut(sh.fire_ramp_rgb,
-                  float3(0.85f, 0.022f, 0.001f),
-                  float3(1.00f, 0.19f, 0.004f),
-                  float3(1.00f, 0.86f, 0.26f),
-                  0.58f);
+    sh.fire_source = 2; /* Combustion (thick opaque black outer soot + blazing core fissures) */
+    sh.fire_color_mode = 0; /* Calibrated HDR Blackbody (vivid orange -> blazing yellow-white) */
+    sh.fire_intensity = 4.40f;
+    sh.fire_temp_scale = 1780.0f / 1450.0f;
+    sh.fire_range_min = 0.48f;
+    sh.fire_range_max = 0.48f + 1.15f;
+    sh.fire_sharpness = 1.65f;
     sh.enable_scatter = true;
-    sh.scatter_intensity = 2.20f;
+    sh.scatter_intensity = 0.90f;
     sh.scatter_color[0] = 1.0f;
-    sh.scatter_color[1] = 0.11f;
-    sh.scatter_color[2] = 0.004f;
-    sh.scatter_radius = 0.20f;
+    sh.scatter_color[1] = 0.24f;
+    sh.scatter_color[2] = 0.012f;
+    sh.scatter_radius = 0.16f;
   }
   else if (preset == 3) {
     /* Fine Smoke: delicate translucent silky cigarette / incense wisps, pure smoke without fire. */

@@ -86,7 +86,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalConstrainedSimplify"_ustr, GEO_NODE_CGAL_CONSTRAINED_SIMPLIFY);
-  ntype.ui_name = "QEM Simplify";
+  ntype.ui_name = "CGAL QEM Simplify";
   ntype.ui_description =
       "Garland–Heckbert QEM edge-collapse (CGAL Constrained_placement). "
       "Keep Ratio is the fraction of unconstrained edges to keep. "

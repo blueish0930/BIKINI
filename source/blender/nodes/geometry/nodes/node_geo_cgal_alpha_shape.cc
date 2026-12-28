@@ -16,8 +16,6 @@ namespace blender::nodes::node_geo_cgal_alpha_shape_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
 
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
@@ -25,7 +23,6 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description("Input points to wrap with an alpha shape.");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Triangle mesh of the alpha-shape surface.");
   b.add_output<decl::Float>("Alpha Used"_ustr)
       .description("Actual alpha value used (manual or auto-chosen).");
@@ -97,7 +94,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalAlphaShape"_ustr, GEO_NODE_CGAL_ALPHA_SHAPE);
-  ntype.ui_name = "Alpha Shape";
+  ntype.ui_name = "CGAL Alpha Shape";
   ntype.ui_description =
       "Build a 3D alpha-shape surface from points (Delaunay filtration). Smaller Alpha keeps denser parts; Optimal Alpha auto-picks a solid component threshold.";
   ntype.enum_name_legacy = "CGAL_ALPHA_SHAPE";

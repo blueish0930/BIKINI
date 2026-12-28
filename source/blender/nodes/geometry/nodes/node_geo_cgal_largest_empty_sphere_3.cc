@@ -29,15 +29,12 @@ static Span<float3> positions_from_geometry(const GeometrySet &geometry)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("Sites (point cloud or mesh verts).");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("UV sphere of the largest empty ball whose center is inside the convex hull.");
   b.add_output<decl::Vector>("Center"_ustr).description("Center of that empty sphere.");
   b.add_output<decl::Float>("Radius"_ustr).description("Radius of that empty sphere.");
@@ -87,7 +84,7 @@ static void node_register()
   geo_node_type_base(&ntype,
                      "GeometryNodeCgalLargestEmptySphere3"_ustr,
                      GEO_NODE_CGAL_LARGEST_EMPTY_SPHERE_3);
-  ntype.ui_name = "Largest Empty Sphere 3D";
+  ntype.ui_name = "CGAL Largest Empty Sphere 3D";
   ntype.ui_description =
       "Largest sphere that contains no input sites, with its center inside the convex hull "
       "(CGAL Delaunay_triangulation_3 circumcenter). The 3D analog of Largest Empty Circle 2D. "

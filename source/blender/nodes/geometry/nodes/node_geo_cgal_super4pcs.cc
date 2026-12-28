@@ -16,8 +16,6 @@ namespace blender::nodes::node_geo_cgal_super4pcs_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Source"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
@@ -28,7 +26,6 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description("Fixed cloud.");
   b.add_output<decl::Geometry>("Points"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description(
           "Source after global 4-point alignment + ICP refine. Source point attributes are kept.");
   b.add_input<decl::Int>("Samples"_ustr)
@@ -78,7 +75,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalSuper4pcs"_ustr, GEO_NODE_CGAL_SUPER4PCS);
-  ntype.ui_name = "4-Point Congruent Sets";
+  ntype.ui_name = "CGAL 4-Point Congruent Sets";
   ntype.ui_description =
       "Global rigid registration (Super4PCS-style): sample congruent 4-point bases on Source and "
       "Target, pick the transform with most inliers, then refine with ICP. Handles large rotations "

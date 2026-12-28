@@ -41,7 +41,6 @@ set(SRC
   nodes/node_geo_attribute_statistic.cc
   nodes/node_geo_attribute_transfer.cc
   nodes/node_geo_bake.cc
-  nodes/node_geo_make_it_stand.cc
   nodes/node_geo_resting_bodies.cc
   nodes/node_geo_winding_number.cc
   nodes/node_geo_blur_attribute.cc
@@ -333,18 +332,29 @@ set(SRC
   nodes/node_geo_field_variance.cc
   nodes/node_geo_filter_list.cc
   nodes/node_geo_flip_boundary.cc
-  nodes/node_geo_flip_collide.cc
   nodes/node_geo_flip_common.hh
   nodes/node_geo_flip_solver.cc
+  nodes/node_geo_vellum_constraint_properties.cc
+  nodes/node_geo_vellum_constraints.cc
+  nodes/node_geo_vellum_post_process.cc
+  nodes/node_geo_vellum_reference_frame.cc
+  nodes/node_geo_vellum_rest_blend.cc
+  nodes/node_geo_vellum_solver.cc
+  nodes/node_geo_vellum_transform_pieces.cc
+  nodes/node_geo_vellum_world.hh
   nodes/node_geo_flip_source.cc
   nodes/node_geo_flip_domain.cc
   nodes/node_geo_flip_extract_fluid.cc
-  nodes/node_geo_flip_force.cc
   nodes/node_geo_flip_particle_control.cc
   nodes/node_geo_flip_surface.cc
+  nodes/node_geo_mpm_world.hh
+  nodes/node_geo_mpm_container.cc
+  nodes/node_geo_mpm_extract.cc
+  nodes/node_geo_mpm_material.cc
+  nodes/node_geo_mpm_solver.cc
+  nodes/node_geo_mpm_source.cc
   nodes/node_geo_pyro_buoyancy.cc
   nodes/node_geo_pyro_burst_source.cc
-  nodes/node_geo_pyro_collider.cc
   nodes/node_geo_pyro_combustion.cc
   nodes/node_geo_pyro_dissipation.cc
   nodes/node_geo_pyro_disturbance.cc
@@ -523,7 +533,6 @@ set(SRC
   nodes/node_geo_points_to_vertices.cc
   nodes/node_geo_points_to_volume.cc
   nodes/node_geo_proximity.cc
-  nodes/node_geo_python.cc
   nodes/node_geo_rasterize_points.cc
   nodes/node_geo_raycast.cc
   nodes/node_geo_realize_instances.cc
@@ -617,12 +626,17 @@ set(SRC
   nodes/node_geo_wrangle.cc
   nodes/node_geo_xpbd_solver.cc
   nodes/node_geo_box_engine_solver.cc
-  nodes/node_geo_box_engine_set_rigid_body.cc
-  nodes/node_geo_box_engine_set_constraint.cc
-  nodes/node_geo_jolt_follow_animation.cc
   nodes/node_geo_jolt_solver.cc
   nodes/node_geo_jolt_set_rigid_body.cc
   nodes/node_geo_jolt_set_constraint.cc
+  nodes/node_geo_multi_physics_world.hh
+  nodes/node_geo_solver_stepping.hh
+  nodes/node_geo_multi_physics_solver.cc
+  nodes/node_geo_multi_physics_force.cc
+  nodes/node_geo_multi_physics_extract.cc
+  nodes/node_geo_physics_collider.cc
+  nodes/node_geo_physics_property.cc
+  nodes/node_geo_physics_custom_effector.cc
   intern/deformable_solver_shared.hh
 
   include/NOD_geo_bake.hh

@@ -66,8 +66,6 @@ static void node_declare(NodeDeclarationBuilder &b)
 {
   const bNode *node = b.node_or_null();
 
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_default_layout();
 
   b.add_input<decl::Geometry>("Mesh"_ustr)
@@ -83,7 +81,6 @@ static void node_declare(NodeDeclarationBuilder &b)
         .evaluated_geometry_field()
         .description("Attribute / field on the target Mesh points");
     value_out = &b.add_output(data_type, "Value"_ustr)
-                     .align_with_previous()
                      .description("Sibson natural-neighbor interpolation at Sample Position");
   }
 
@@ -342,7 +339,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalNaturalNeighbor2"_ustr, GEO_NODE_CGAL_NATURAL_NEIGHBOR_2);
-  ntype.ui_name = "Natural Neighbor 2D";
+  ntype.ui_name = "CGAL Natural Neighbor 2D";
   ntype.ui_description =
       "Sibson natural-neighbor interpolation of a mesh attribute on the XY Delaunay of its "
       "vertices. Evaluated at the context Position (or Sample Position). Outside the hull "

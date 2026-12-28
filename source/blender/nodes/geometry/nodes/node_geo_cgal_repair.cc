@@ -40,7 +40,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalRepair"_ustr, GEO_NODE_CGAL_REPAIR);
-  ntype.ui_name = "Repair";
+  ntype.ui_name = "CGAL Repair";
   ntype.ui_description =
       "Basic mesh repair: remove degenerates, isolated vertices, and stitch nearby border edges where possible.";
   ntype.enum_name_legacy = "CGAL_REPAIR";

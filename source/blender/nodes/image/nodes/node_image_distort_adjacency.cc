@@ -30,10 +30,17 @@ using namespace blender::compositor;
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
+  b.use_custom_socket_order();
+  b.allow_any_socket_order();
+
   b.add_input<decl::Color>("Image"_ustr)
       .default_value({0.0f, 0.0f, 0.0f, 1.0f})
       .structure_type(StructureType::Dynamic)
       .description("Image to distort across UV seams");
+  b.add_output<decl::Color>("Image"_ustr)
+      .structure_type(StructureType::Dynamic)
+      .align_with_previous()
+      .description("Seam-aware distorted image");
 
   b.add_input<decl::Bundle>("Adjacency"_ustr)
       .structure_type(StructureType::Single)
@@ -56,10 +63,6 @@ static void node_declare(NodeDeclarationBuilder &b)
       .max(32)
       .structure_type(StructureType::Single)
       .description("Number of advection substeps for smooth seam crossing");
-
-  b.add_output<decl::Color>("Image"_ustr)
-      .structure_type(StructureType::Dynamic)
-      .description("Seam-aware distorted image");
 }
 
 static std::optional<Result> lookup_bundle_result(Context &ctx,

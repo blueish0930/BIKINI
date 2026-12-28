@@ -24,15 +24,12 @@ namespace blender::nodes::node_geo_cgal_convex_partition_2_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Mesh"_ustr)
       .only_realized_data()
       .supported_type(GeometryComponent::Type::Mesh)
       .description("XY polygon or mesh. Vertices are clustered into convex hulls");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Joined convex n-gon hulls. Face attribute convex_piece stores the hull id");
   b.add_output<decl::Geometry>("Instances"_ustr)
       .description("One instance per convex hull");
@@ -107,7 +104,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalConvexPartition2"_ustr, GEO_NODE_CGAL_CONVEX_PARTITION_2);
-  ntype.ui_name = "Convex Partition 2D";
+  ntype.ui_name = "CGAL Convex Partition 2D";
   ntype.ui_description =
       "Approximate an XY shape with a user-specified number of convex hulls. "
       "Much faster than CGAL polygon partition; each piece is a convex n-gon.";

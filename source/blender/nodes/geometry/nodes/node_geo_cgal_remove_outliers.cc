@@ -69,7 +69,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalRemoveOutliers"_ustr, GEO_NODE_CGAL_REMOVE_OUTLIERS);
-  ntype.ui_name = "Remove Outliers";
+  ntype.ui_name = "CGAL Remove Outliers";
   ntype.ui_description =
       "Remove the farthest percent of points by average k-neighbor distance "
       "(CGAL remove_outliers). Useful before reconstruction.";

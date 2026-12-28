@@ -2145,6 +2145,24 @@ void append_positions_to_mesh(Mesh &mesh, const Span<float3> extra)
   mesh.verts_num += int(extra.size());
   CustomData_realloc(&mesh.vert_data, old_num, mesh.verts_num);
   mesh.attribute_storage.wrap().resize(bke::AttrDomain::Point, mesh.verts_num);
+  /* AttributeStorage::resize leaves newly grown POD elements uninitialized; default-initialize
+   * all non-position point attributes on the appended vertices so addpoint() never exposes
+   * uninitialized heap garbage to downstream nodes. */
+  bke::MutableAttributeAccessor attrs = mesh.attributes_for_write();
+  Vector<std::string> attr_names;
+  attrs.foreach_attribute([&](const bke::AttributeIter &iter) {
+    if (iter.domain == bke::AttrDomain::Point && iter.name != "position") {
+      attr_names.append(std::string(iter.name));
+    }
+  });
+  for (const std::string &name : attr_names) {
+    bke::GSpanAttributeWriter writer = attrs.lookup_for_write_span(name);
+    if (writer && writer.span.size() >= old_num + int(extra.size())) {
+      GMutableSpan tail = writer.span.slice(old_num, extra.size());
+      tail.type().fill_assign_n(tail.type().default_value(), tail.data(), tail.size());
+      writer.finish();
+    }
+  }
   MutableSpan<float3> pos = mesh.vert_positions_for_write();
   pos.slice(old_num, extra.size()).copy_from(extra);
   mesh.tag_positions_changed();

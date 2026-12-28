@@ -31,11 +31,17 @@ struct Resources {
   [[compilation_constant]] const int object_type;
 
   [[push_constant]] float opacity;
+  [[push_constant]] bool use_shading;
 
   [[sampler(2), condition(object_type == CURVES)]] samplerBuffer color_tx;
   [[push_constant, condition(object_type == CURVES)]] bool is_point_domain;
 
   [[sampler(3), condition(object_type == POINTCLOUD)]] samplerBuffer attribute_tx;
+};
+
+struct VertOut {
+  [[smooth]] float4 final_color;
+  [[smooth]] float3 view_pos;
 };
 
 [[vertex]]
@@ -55,7 +61,7 @@ void vert_main([[resource_table]] const Resources &srt,
                [[vertex_id]] const int vert_id,
                [[clip_distance, condition(use_clipping)]] float (&clip_distances)[6],
                [[out, condition(selectable)]] draw::SelectOut &sel_out,
-               [[out]] VertOutSmooth &v_out,
+               [[out]] VertOut &v_out,
                [[position]] float4 &out_pos)
 {
   uint resource_id;
@@ -99,7 +105,7 @@ void vert_main([[resource_table]] const Resources &srt,
   color.a *= srt.opacity;
 
   v_out.final_color = color;
-  v_out.edge_start = v_out.edge_pos = float2(0.0f);
+  v_out.view_pos = view.point_world_to_view(world_pos);
 
   out_pos = view.point_world_to_homogenous(world_pos);
 
@@ -114,15 +120,55 @@ void vert_main([[resource_table]] const Resources &srt,
   }
 }
 
+[[fragment]]
+void frag_main([[resource_table]] const Resources &srt,
+               [[resource_table, condition(selectable)]] draw::Select &sel,
+               [[frag_coord]] const float4 frag_co,
+               [[front_facing]] const bool front_face,
+               [[in]] const VertOut &v_out,
+               [[in, condition(selectable)]] const draw::SelectOut &sel_out,
+               [[out]] FragOut &frag_out)
+{
+  frag_out.line_output = float4(0.0f);
+  float4 color = v_out.final_color;
+  if (srt.object_type == MESH) [[static_branch]] {
+    if (srt.use_shading) {
+      float3 N = cross(gpu_dfdx(v_out.view_pos), gpu_dfdy(v_out.view_pos));
+      float n_len = length(N);
+      if (n_len > 1e-12f) {
+        N /= n_len;
+        if (!front_face) {
+          N = -N;
+        }
+        /* Clean studio 3-point view-space shading so geometry folds and depth remain legible. */
+        float3 L_key = normalize(float3(-0.35f, 0.55f, 0.75f));
+        float3 L_fill = normalize(float3(0.65f, -0.20f, 0.50f));
+        float3 V = float3(0.0f, 0.0f, 1.0f);
+        float ndl_key = max(dot(N, L_key), 0.0f);
+        float ndl_fill = max(dot(N, L_fill), 0.0f);
+        float hemi = 0.5f + 0.5f * N.y;
+        float3 H = normalize(L_key + V);
+        float spec = pow(max(dot(N, H), 0.0f), 28.0f) * 0.14f;
+        float shade = mix(0.22f, 0.38f, hemi) + 0.62f * ndl_key + 0.20f * ndl_fill;
+        color.rgb = color.rgb * shade + float3(spec);
+      }
+    }
+  }
+  frag_out.color = color;
+  if (sel.consts.selectable) [[static_branch]] {
+    sel.select_id_output(sel_out.select_id, frag_co);
+  }
+}
+
 /* clang-format off */
-PipelineGraphic mesh(        vert_main, wire_frag_smooth_no_aa, Resources{.object_type = MESH}, ClippingConstant{.use_clipping = false}, draw::SelectConstant{.selectable = false});
-PipelineGraphic mesh_clipped(vert_main, wire_frag_smooth_no_aa, Resources{.object_type = MESH}, ClippingConstant{.use_clipping = true }, draw::SelectConstant{.selectable = false});
+PipelineGraphic mesh(        vert_main, frag_main, Resources{.object_type = MESH}, ClippingConstant{.use_clipping = false}, draw::SelectConstant{.selectable = false});
+PipelineGraphic mesh_clipped(vert_main, frag_main, Resources{.object_type = MESH}, ClippingConstant{.use_clipping = true }, draw::SelectConstant{.selectable = false});
 
-PipelineGraphic pointcloud(        vert_main, wire_frag_smooth_no_aa, Resources{.object_type = POINTCLOUD}, ClippingConstant{.use_clipping = false}, draw::SelectConstant{.selectable = false});
-PipelineGraphic pointcloud_clipped(vert_main, wire_frag_smooth_no_aa, Resources{.object_type = POINTCLOUD}, ClippingConstant{.use_clipping = true }, draw::SelectConstant{.selectable = false});
+PipelineGraphic pointcloud(        vert_main, frag_main, Resources{.object_type = POINTCLOUD}, ClippingConstant{.use_clipping = false}, draw::SelectConstant{.selectable = false});
+PipelineGraphic pointcloud_clipped(vert_main, frag_main, Resources{.object_type = POINTCLOUD}, ClippingConstant{.use_clipping = true }, draw::SelectConstant{.selectable = false});
 
-PipelineGraphic curves(        vert_main, wire_frag_smooth_no_aa, Resources{.object_type = CURVES}, ClippingConstant{.use_clipping = false}, draw::SelectConstant{.selectable = false});
-PipelineGraphic curves_clipped(vert_main, wire_frag_smooth_no_aa, Resources{.object_type = CURVES}, ClippingConstant{.use_clipping = true }, draw::SelectConstant{.selectable = false});
+PipelineGraphic curves(        vert_main, frag_main, Resources{.object_type = CURVES}, ClippingConstant{.use_clipping = false}, draw::SelectConstant{.selectable = false});
+PipelineGraphic curves_clipped(vert_main, frag_main, Resources{.object_type = CURVES}, ClippingConstant{.use_clipping = true }, draw::SelectConstant{.selectable = false});
 /* clang-format on */
 
 }  // namespace overlay::viewer_attribute

@@ -295,6 +295,8 @@ static SharedFlipViewportTarget &get_shared_flip_target()
 static gpu::Shader *g_flip_comp_sh = nullptr;
 static gpu::Shader *g_flip_dcopy_sh = nullptr;
 static gpu::Batch *g_flip_fs_batch = nullptr;
+static gpu::FrameBuffer *g_flip_comp_fb = nullptr;
+static gpu::Texture *g_flip_comp_fb_tx = nullptr;
 
 static gpu::Shader *get_flip_composite_shader()
 {
@@ -338,13 +340,18 @@ static void extract_flip_scene_lighting(const Scene *scene,
   const DRWContext *draw_ctx = DRW_context_get();
   Depsgraph *dg = draw_ctx ? draw_ctx->depsgraph : nullptr;
   if (dg != nullptr) {
+    bool found_sun = false;
+    float best_energy = 0.0f;
     DEGObjectIterSettings deg_iter_settings{};
     deg_iter_settings.depsgraph = dg;
     deg_iter_settings.flags = DEG_ITER_OBJECT_FLAG_LINKED_DIRECTLY | DEG_ITER_OBJECT_FLAG_VISIBLE;
     DEG_OBJECT_ITER_BEGIN (&deg_iter_settings, ob) {
       if (ob->type == OB_LAMP && ob->data != nullptr) {
         const Light *la = id_cast<const Light *>(ob->data);
-        if (la->type == LA_SUN && la->energy > 1.0e-4f) {
+        if (la->energy <= 1.0e-4f) {
+          continue;
+        }
+        if (la->type == LA_SUN) {
           const float4x4 &m = ob->object_to_world();
           float3 to_sun = float3(m[2][0], m[2][1], m[2][2]);
           const float l = math::length(to_sun);
@@ -353,7 +360,20 @@ static void extract_flip_scene_lighting(const Scene *scene,
           }
           const float intensity = std::clamp(la->energy * 0.45f, 0.5f, 3.0f);
           r_sun_color = float3(la->r, la->g, la->b) * intensity;
+          found_sun = true;
           break;
+        }
+        if (!found_sun && ELEM(la->type, LA_AREA, LA_SPOT, LA_LOCAL) && la->energy > best_energy) {
+          const float4x4 &m = ob->object_to_world();
+          float3 dir = (la->type == LA_LOCAL) ? float3(m[3][0], m[3][1], m[3][2]) :
+                                                float3(m[2][0], m[2][1], m[2][2]);
+          const float l = math::length(dir);
+          if (l > 1.0e-5f) {
+            r_sun_dir_world = dir / l;
+            const float intensity = std::clamp(la->energy * 0.03f, 0.6f, 2.5f);
+            r_sun_color = float3(la->r, la->g, la->b) * intensity;
+            best_energy = la->energy;
+          }
         }
       }
     }
@@ -553,9 +573,16 @@ void flip_fluid_viewport_composite(const Span<FlipFluidViewportEntry> entries,
   extract_flip_scene_lighting(scene, sun_world, sun_color, ambient_color);
   const float3 sun_view = math::normalize(math::transform_direction(view.viewmat(), sun_world));
 
-  gpu::FrameBuffer *comp_fb = GPU_framebuffer_create("FlipFluidCompFB");
-  GPUAttachment comp_cfg[2] = {GPU_ATTACHMENT_NONE, GPU_ATTACHMENT_TEXTURE(target_color_tx)};
-  GPU_framebuffer_config_array(comp_fb, comp_cfg, 2);
+  if (!g_flip_comp_fb) {
+    g_flip_comp_fb = GPU_framebuffer_create("FlipFluidCompFB");
+    g_flip_comp_fb_tx = nullptr;
+  }
+  if (g_flip_comp_fb_tx != target_color_tx) {
+    GPUAttachment comp_cfg[2] = {GPU_ATTACHMENT_NONE, GPU_ATTACHMENT_TEXTURE(target_color_tx)};
+    GPU_framebuffer_config_array(g_flip_comp_fb, comp_cfg, 2);
+    g_flip_comp_fb_tx = target_color_tx;
+  }
+  gpu::FrameBuffer *comp_fb = g_flip_comp_fb;
 
   std::vector<float> cpu_rgba;
 
@@ -653,7 +680,6 @@ void flip_fluid_viewport_composite(const Span<FlipFluidViewportEntry> entries,
     }
   }
 
-  GPU_framebuffer_free(comp_fb);
   if (prev_fb) {
     GPU_framebuffer_bind(prev_fb);
   }
@@ -662,6 +688,11 @@ void flip_fluid_viewport_composite(const Span<FlipFluidViewportEntry> entries,
 void flip_fluid_viewport_free()
 {
   get_shared_flip_target().release();
+  if (g_flip_comp_fb) {
+    GPU_framebuffer_free(g_flip_comp_fb);
+    g_flip_comp_fb = nullptr;
+    g_flip_comp_fb_tx = nullptr;
+  }
   if (g_flip_fs_batch) {
     GPU_batch_discard(g_flip_fs_batch);
     g_flip_fs_batch = nullptr;

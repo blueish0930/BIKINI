@@ -20,13 +20,11 @@ static Span<float3> positions_from_geometry(const GeometrySet &geometry)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Geometry"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::Mesh, GeometryComponent::Type::PointCloud})
       .description("Mesh or points to wrap.");
-  b.add_output<decl::Geometry>("Mesh"_ustr).propagate_all_geometry().align_with_previous()
+  b.add_output<decl::Geometry>("Mesh"_ustr).propagate_all_geometry()
       .description("Watertight wrap mesh around the input.");
   b.add_input<decl::Float>("Alpha"_ustr).default_value(0.1f).min(0.0f).subtype(PROP_DISTANCE)
       .description("Feature size / wrap resolution (scene units). Smaller tracks detail more closely but is slower.");
@@ -66,7 +64,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalAlphaWrap"_ustr, GEO_NODE_CGAL_ALPHA_WRAP);
-  ntype.ui_name = "Alpha Wrap";
+  ntype.ui_name = "CGAL Alpha Wrap";
   ntype.ui_description =
       "Offset/wrap geometry with a watertight alpha-wrap envelope (CGAL alpha_wrap_3). Useful to close holes and get a robust outer shell.";
   ntype.enum_name_legacy = "CGAL_ALPHA_WRAP";

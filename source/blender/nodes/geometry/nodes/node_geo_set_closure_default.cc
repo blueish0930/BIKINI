@@ -11,15 +11,19 @@ namespace blender::nodes::node_geo_set_closure_default_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
+  b.use_custom_socket_order();
+  b.allow_any_socket_order();
+
   b.add_input<decl::Closure>("Closure"_ustr).description("Main closure. Empty falls back to Default Closure");
+  b.add_output<decl::Closure>("Closure"_ustr)
+      .pass_through_input_index(0)
+      .propagate_all()
+      .align_with_previous()
+      .description("The main closure, or Default Closure when the main input is empty");
   b.add_input<decl::Closure>("Default Closure"_ustr)
       .description(
           "Closure used when the main Closure is empty, and copied as the template for new "
           "Closure Zones");
-  b.add_output<decl::Closure>("Closure"_ustr)
-      .pass_through_input_index(0)
-      .propagate_all()
-      .description("The main closure, or Default Closure when the main input is empty");
 }
 
 static void node_geo_exec(GeoNodeExecParams params)

@@ -16,8 +16,6 @@ namespace blender::nodes::node_geo_cgal_register_icp_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Source"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
@@ -28,7 +26,6 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description("Fixed cloud that Source is aligned onto.");
   b.add_output<decl::Geometry>("Points"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Source points after the rigid ICP transform. Source point attributes are kept.");
   b.add_input<decl::Int>("Iterations"_ustr)
       .default_value(20)
@@ -71,7 +68,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalRegisterIcp"_ustr, GEO_NODE_CGAL_REGISTER_ICP);
-  ntype.ui_name = "Iterative Closest Point";
+  ntype.ui_name = "CGAL Iterative Closest Point";
   ntype.ui_description =
       "Iterative Closest Point (ICP): rigid-align Source onto Target by repeatedly pairing each "
       "source point to its nearest target neighbor and solving a Kabsch rotation+translation. "

@@ -25,15 +25,12 @@ static Span<float3> positions_from_geometry(const GeometrySet &geometry)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("XY samples of a curve (dense enough that the crust is unique).");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Reconstructed polyline as a wire. Mesh to Curve to see it.");
 }
 
@@ -64,7 +61,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalCrust2"_ustr, GEO_NODE_CGAL_CRUST_2);
-  ntype.ui_name = "Crust 2D";
+  ntype.ui_name = "CGAL Crust 2D";
   ntype.ui_description =
       "Amenta–Bern–Eppstein crust: Delaunay of the XY samples union their Voronoi vertices, "
       "then keep edges that join two original samples. Reconstructs a curve from a dense "

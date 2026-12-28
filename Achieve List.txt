@@ -7,11 +7,10 @@ String属性；
 设置默认闭包；
 loop细分；
 nearest neighbours；
-//viewport camera；
-模拟区Cache Limit；
+模拟区的Cache Limit；
 debug节点；     
 enable input/output优化；
-timeshift（模拟区要回到第一帧重置cache，这是原生问题）；
+timeshift；
 Sparse Matrix Math、Linear Solver、Mesh Laplace；
 Object info Seed;
 Repeat Zone的break；
@@ -25,7 +24,6 @@ tangent field；
 gradient，divergence；
 curve intersection；
 expression，自动补全语法；
-// python节点
 write at index；
 rbf interpolate；
 
@@ -76,7 +74,7 @@ shadertoy
 着色器：支持portal功能；
 字符串节点；
 
-GN：Box2D/3D(WIP)；jolt solver(WIP)；
+GN：
 移植CGAL几何库153个新节点；
 set group input default，guide geo；
 attribute transfer；
@@ -101,7 +99,6 @@ GN:curvature节点新增total curvature输出;
 wrangle节点,vex语言，array数组属性，高效的编译效率；
 补上了sdf shape，fractal节点；
 modal tool模态工具；
-flip solver(WIP);
 Curve, Ramp新接口类型；
 
 着色器：parallax occlusion节点；
@@ -130,7 +127,6 @@ angled node link style；
 
 ---V4:
 GN:节点组支持递归+递归树可视化+每一层的debug预览；
-Flip Solver性能优化20x以上；
 vex支持cht插入代码,支持array(chi('pts'))的constant list input
 vex支持chramp，chcurve接口，优化代码风格
 UV Distortion节点优化了输出结果；
@@ -146,7 +142,7 @@ uv unwrap新增bijective，arap；
 Flip,Pyro Dynamics System.
 3个new gizmo 节点；
 78个NURBS节点；
-Flip，Pyro，Box，Jolt Solver按照Cloth Solver的declarative system重新设计，同时采用GPU加速计算；
+Flip、Pyro、RBD、Vellum、MPM Solver与Multi-Solver耦合等一系列Dynamics相关节点
 
 GTE：flow，pyro，reaction diffusion， ripple simulation等等
 adjacency相关节点，许多工具类节点等等

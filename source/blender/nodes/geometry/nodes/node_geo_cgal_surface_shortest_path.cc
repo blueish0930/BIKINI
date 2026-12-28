@@ -17,11 +17,9 @@ namespace blender::nodes::node_geo_cgal_surface_shortest_path_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Mesh"_ustr).only_realized_data().supported_type(GeometryComponent::Type::Mesh)
       .description("Surface to travel on.");
-  b.add_output<decl::Geometry>("Path"_ustr).propagate_all_geometry().align_with_previous()
+  b.add_output<decl::Geometry>("Path"_ustr).propagate_all_geometry()
       .description("Wire mesh of the geodesic shortest path.");
   b.add_input<decl::Vector>("Source"_ustr).default_value({0, 0, 0}).subtype(PROP_TRANSLATION)
       .description("Start position (snapped to nearest surface location).");
@@ -57,7 +55,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalSurfaceShortestPath"_ustr, GEO_NODE_CGAL_SURFACE_SHORTEST_PATH);
-  ntype.ui_name = "Surface Shortest Path";
+  ntype.ui_name = "CGAL Surface Shortest Path";
   ntype.ui_description =
       "Geodesic (surface) shortest path between Source and Target, snapped to the mesh. Output is a wire/path mesh along the surface.";
   ntype.enum_name_legacy = "CGAL_SURFACE_SHORTEST_PATH";

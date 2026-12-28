@@ -77,11 +77,12 @@ void main()
     s_face = max(load_obs_clamped(i, j - 1, c_sz), load_obs_clamped(i, j, c_sz));
   }
 
-  force *= (1.0f - smoothstep(0.15f, 0.70f, s_face));
+  force *= (1.0f - smoothstep(0.55f, 0.90f, s_face));
   float edge_dist = float(
       min(min(texel.x, out_sz.x - 1 - texel.x), min(texel.y, out_sz.y - 1 - texel.y)));
   force *= smoothstep(0.0f, 3.0f, edge_dist);
 
-  float val = clamp(texture_load(face_tx, texel).x + force * timestep, -80.0f, 80.0f);
+  float dv = clamp(force * timestep, -2.5f, 2.5f);
+  float val = clamp(texture_load(face_tx, texel).x + dv, -80.0f, 80.0f);
   imageStore(out_face_img, texel, float4(val, 0.0f, 0.0f, 1.0f));
 }

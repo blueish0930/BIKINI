@@ -121,7 +121,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalEdgeAwareUpsample"_ustr, GEO_NODE_CGAL_EDGE_AWARE_UPSAMPLE);
-  ntype.ui_name = "Edge Aware Upsample";
+  ntype.ui_name = "CGAL Edge Aware Upsample";
   ntype.ui_description =
       "Densify a point set: output = originals + new samples. Number of Points is the target TOTAL count. Edge Sensitivity concentrates samples on creases. Needs good normals.";
   ntype.enum_name_legacy = "CGAL_EDGE_AWARE_UPSAMPLE";

@@ -168,6 +168,12 @@ class AttributeViewer : Overlay {
                  bke::AttrType::String);
   }
 
+  static bool mesh_debug_shaded(const Mesh &mesh)
+  {
+    const bke::AttributeReader<bool> attr = mesh.attributes().lookup<bool>(".debug_shaded");
+    return attr && !attr.varray.is_empty() && attr.varray[0];
+  }
+
   static bool object_has_debug_color(const ObjectRef &ob_ref)
   {
     Object &object = *ob_ref.object;
@@ -320,6 +326,7 @@ class AttributeViewer : Overlay {
             Batch *batch = DRW_cache_mesh_surface_viewer_attribute_get(&object);
             auto &sub = *mesh_sub_;
             sub.push_constant("opacity", opacity);
+            sub.push_constant("use_shading", false);
             sub.draw(batch, manager.unique_handle(ob_ref));
           }
         }
@@ -340,6 +347,9 @@ class AttributeViewer : Overlay {
                                                                         *pointcloud_sub_;
               Batch *batch = pointcloud_sub_pass_setup(sub, ob_ref, res_handle, nullptr);
               sub.push_constant("opacity", opacity);
+              if (pointcloud.type != PointCloudType::GSplat) {
+                sub.push_constant("use_shading", false);
+              }
               sub.bind_texture("attribute_tx", vertbuf);
               sub.draw(batch, res_handle);
             }
@@ -358,6 +368,7 @@ class AttributeViewer : Overlay {
               Batch *batch = DRW_cache_curve_edge_wire_viewer_attribute_get(&object);
               auto &sub = *curve_sub_;
               sub.push_constant("opacity", opacity);
+              sub.push_constant("use_shading", false);
               ResourceHandleRange res_handle = manager.unique_handle(ob_ref);
               sub.draw(batch, res_handle);
             }
@@ -381,6 +392,7 @@ class AttributeViewer : Overlay {
               const char *error = nullptr;
               Batch *batch = curves_sub_pass_setup(sub, state.scene, ob_ref.object, error);
               sub.push_constant("opacity", opacity);
+              sub.push_constant("use_shading", false);
               sub.push_constant("is_point_domain", is_point_domain);
               sub.bind_texture("color_tx", texture);
               sub.draw(batch, manager.unique_handle(ob_ref));
@@ -407,6 +419,7 @@ class AttributeViewer : Overlay {
           Batch *batch = DRW_cache_mesh_surface_viewer_attribute_get(&object);
           auto &sub = *mesh_sub_;
           sub.push_constant("opacity", opacity);
+          sub.push_constant("use_shading", mesh_debug_shaded(mesh));
           sub.draw(batch, manager.unique_handle(ob_ref));
         }
         break;
@@ -420,6 +433,7 @@ class AttributeViewer : Overlay {
             Batch *batch = pointcloud_sub_pass_setup(
                 sub, ob_ref, manager.unique_handle(ob_ref), nullptr);
             sub.push_constant("opacity", opacity);
+            sub.push_constant("use_shading", false);
             sub.bind_texture("attribute_tx", vertbuf);
             sub.draw(batch, manager.unique_handle(ob_ref));
           }
@@ -434,6 +448,7 @@ class AttributeViewer : Overlay {
             Batch *batch = DRW_cache_curve_edge_wire_viewer_attribute_get(&object);
             auto &sub = *curve_sub_;
             sub.push_constant("opacity", opacity);
+            sub.push_constant("use_shading", false);
             ResourceHandleRange res_handle = manager.unique_handle(ob_ref);
             sub.draw(batch, res_handle);
           }
@@ -453,6 +468,7 @@ class AttributeViewer : Overlay {
             const char *error = nullptr;
             Batch *batch = curves_sub_pass_setup(sub, state.scene, ob_ref.object, error);
             sub.push_constant("opacity", opacity);
+            sub.push_constant("use_shading", false);
             sub.push_constant("is_point_domain", is_point_domain);
             sub.bind_texture("color_tx", texture);
             sub.draw(batch, manager.unique_handle(ob_ref));

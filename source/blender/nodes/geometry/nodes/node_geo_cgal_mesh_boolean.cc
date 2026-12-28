@@ -28,8 +28,6 @@ static const EnumPropertyItem operation_items[] = {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
 
   b.add_input<decl::Geometry>("Mesh 1"_ustr)
       .only_realized_data()
@@ -39,7 +37,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .only_realized_data()
       .supported_type(GeometryComponent::Type::Mesh)
       .description("Second operand mesh (B).");
-  b.add_output<decl::Geometry>("Mesh"_ustr).propagate_all_geometry().align_with_previous()
+  b.add_output<decl::Geometry>("Mesh"_ustr).propagate_all_geometry()
       .description("Boolean result mesh.");
   b.add_input<decl::Menu>("Operation"_ustr)
       .static_items(operation_items)
@@ -93,7 +91,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalMeshBoolean"_ustr, GEO_NODE_CGAL_MESH_BOOLEAN);
-  ntype.ui_name = "Mesh Boolean";
+  ntype.ui_name = "CGAL Mesh Boolean";
   ntype.ui_description =
       "Boolean solid operations (union / difference / intersection) via CGAL corefinement. Prefer closed, manifold triangle meshes.";
   ntype.enum_name_legacy = "CGAL_MESH_BOOLEAN";

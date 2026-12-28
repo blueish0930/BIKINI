@@ -202,13 +202,11 @@ static void exec_import_cad(GeoNodeExecParams params)
 /* 84. GeometryNodeExportCAD */
 static void dec_export_cad(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
+  b.add_output<decl::Geometry>("Surface"_ustr).description("Pass-through NURBS surface");
+  b.add_output<decl::Bool>("Success"_ustr).description("True if the CAD file was written successfully");
   b.add_input<decl::Geometry>("Surface"_ustr).supported_type(GeometryComponent::Type::Surface).description("NURBS surfaces or B-Rep to export");
-  b.add_output<decl::Geometry>("Surface"_ustr).description("Pass-through NURBS surface").align_with_previous();
   b.add_input<decl::String>("File Path"_ustr).subtype(PROP_FILEPATH).description("Output file path (.step for STEP AP214, .igs for IGES Type 128)");
   b.add_input<decl::Bool>("Write File"_ustr).default_value(false).description("Enable to write the CAD file to disk during evaluation");
-  b.add_output<decl::Bool>("Success"_ustr).description("True if the CAD file was written successfully");
 }
 static void exec_export_cad(GeoNodeExecParams params)
 {

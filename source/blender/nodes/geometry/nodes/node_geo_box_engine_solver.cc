@@ -23,6 +23,7 @@
  */
 
 #include "BKE_attribute.hh"
+#include "BKE_geometry_fields.hh"
 #include "BKE_instances.hh"
 #include "BKE_mesh.hh"
 #include "BKE_pointcloud.hh"
@@ -50,6 +51,7 @@
 #include "node_geometry_util.hh"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -123,17 +125,16 @@ static std::string mstring_to_std(const MStringProperty &p)
 static void node_declare(NodeDeclarationBuilder &b)
 {
   b.use_custom_socket_order();
-  b.allow_any_socket_order();
+
+  b.add_output<decl::Bundle>("World"_ustr)
+      .bundle_type(rbd_bundles::rbd_world_bundle_type())
+      .description("Updated RBD World State Bundle for next Simulation Zone step");
+  b.add_output<decl::Geometry>("Geometry"_ustr)
+      .description("Simulated bodies with updated transforms and velocity attributes");
 
   b.add_input<decl::Bundle>("World"_ustr)
       .bundle_type(rbd_bundles::rbd_world_bundle_type())
       .description("Combined RBD World State Bundle (bodies, constraints, solver state)");
-  b.add_output<decl::Bundle>("World"_ustr)
-      .bundle_type(rbd_bundles::rbd_world_bundle_type())
-      .align_with_previous()
-      .description("Updated RBD World State Bundle for next Simulation Zone step");
-  b.add_output<decl::Geometry>("Geometry"_ustr)
-      .description("Simulated bodies with updated transforms and velocity attributes");
 
   b.add_input<decl::Menu>("Engine"_ustr)
       .static_items(engine_items)
@@ -210,8 +211,10 @@ struct BoxStepStats {
 struct BodyRead {
   float3 position = float3(0.0f);
   float3 velocity = float3(0.0f);
+  float3 force = float3(0.0f);
+  float3 torque = float3(0.0f);
   float3 shape_size = float3(0.25f);
-  float density = 1.0f;
+  float density = 1000.0f;
   float friction = 0.5f;
   float restitution = 0.0f;
   float linear_damping = 0.02f;
@@ -798,7 +801,22 @@ static void read_joints(const PointCloud &points, Vector<JointRead> &r_joints)
     j.body_b = b[i];
     j.name_a = mstring_to_std(a_names[i]);
     j.name_b = mstring_to_std(b_names[i]);
-    j.joint_type = t[i];
+    /* Map unified RBD Set Constraint (Jolt) joint_type enum to Box2D/Box3D native joints:
+     * Fixed(0)->Weld, Distance(1)/Pulley(11)->Distance, Point(2)/Hinge(3)/Cone(4)/SwingTwist(6)->Revolute,
+     * Slider(5)/SixDOF(7)->Prismatic. */
+    const int raw_t = t[i];
+    if (raw_t == 0) {
+      j.joint_type = int(JointType::Weld);
+    }
+    else if (raw_t == 1 || raw_t == 11) {
+      j.joint_type = int(JointType::Distance);
+    }
+    else if (raw_t == 5 || raw_t == 7) {
+      j.joint_type = int(JointType::Prismatic);
+    }
+    else {
+      j.joint_type = int(JointType::Revolute);
+    }
     j.anchor = positions[i];
     j.axis = axes[i];
     j.length = len[i];
@@ -1381,6 +1399,7 @@ static bool step_box2d(const Span<BodyRead> bodies,
                        MutableSpan<float3> r_velocities,
                        MutableSpan<float> r_ang_z,
                        MutableSpan<math::Quaternion> r_rotations,
+                       MutableSpan<float> r_masses,
                        BoxStepStats &r_stats,
                        std::string &r_error)
 {
@@ -1399,6 +1418,11 @@ static bool step_box2d(const Span<BodyRead> bodies,
       r_velocities[i] = bodies[i].velocity;
       r_ang_z[i] = plane_omega_of(bodies[i].angular_velocity, plane);
       r_rotations[i] = bodies[i].rotation;
+      r_masses[i] = (bodies[i].body_type == 2) ?
+                        math::max(bodies[i].density * 4.0f * bodies[i].shape_size.x *
+                                      bodies[i].shape_size.y,
+                                  1.0e-3f) :
+                        0.0f;
     }
     return true;
   }
@@ -1664,6 +1688,22 @@ static bool step_box2d(const Span<BodyRead> bodies,
 
   const float step_h = h / float(outer_steps);
   for (int s = 0; s < outer_steps; s++) {
+    for (const int k : dyn_idx.index_range()) {
+      const b2BodyId id = persist.dyn_ids[k];
+      if (!b2Body_IsValid(id)) {
+        continue;
+      }
+      const BodyRead &src = bodies[dyn_idx[k]];
+      if (math::length_squared(src.force) > 1e-12f) {
+        const b2Vec2 f2 = (plane == PlaneAxis::XY) ? b2Vec2{src.force.x, src.force.y} :
+                                                     b2Vec2{src.force.x, src.force.z};
+        b2Body_ApplyForceToCenter(id, f2, true);
+      }
+      const float tz = (plane == PlaneAxis::XY) ? src.torque.z : src.torque.y;
+      if (std::fabs(tz) > 1e-12f) {
+        b2Body_ApplyTorque(id, tz, true);
+      }
+    }
     b2World_Step(world, step_h, tgs_substeps);
   }
   persist.last_step_index = sp.step_index;
@@ -1685,6 +1725,7 @@ static bool step_box2d(const Span<BodyRead> bodies,
       r_velocities[i] = bodies[i].velocity;
       r_ang_z[i] = plane_omega_of(bodies[i].angular_velocity, plane);
       r_rotations[i] = bodies[i].rotation;
+      r_masses[i] = 0.0f;
       continue;
     }
     const b2BodyId body = body_ids[i];
@@ -1693,6 +1734,7 @@ static bool step_box2d(const Span<BodyRead> bodies,
     const float ang = b2Body_GetAngularVelocity(body);
     const float angle = b2Rot_GetAngle(b2Body_GetRotation(body));
     const BodyRead &src = bodies[i];
+    r_masses[i] = (src.body_type == 2) ? b2Body_GetMass(body) : 0.0f;
     if (src.graph_driven || src.body_type != 2) {
       /* Graph owns the pose (turntable/hands). Keep the visual in sync; keep sweep velocity. */
       r_positions[i] = src.position;
@@ -2167,6 +2209,7 @@ static bool step_box3d(const Span<BodyRead> bodies,
                        MutableSpan<float3> r_velocities,
                        MutableSpan<float3> r_ang,
                        MutableSpan<math::Quaternion> r_rotations,
+                       MutableSpan<float> r_masses,
                        BoxStepStats &r_stats,
                        std::string &r_error)
 {
@@ -2185,6 +2228,11 @@ static bool step_box3d(const Span<BodyRead> bodies,
       r_velocities[i] = bodies[i].velocity;
       r_ang[i] = bodies[i].angular_velocity;
       r_rotations[i] = bodies[i].rotation;
+      r_masses[i] = (bodies[i].body_type == 2) ?
+                        math::max(bodies[i].density * 8.0f * bodies[i].shape_size.x *
+                                      bodies[i].shape_size.y * bodies[i].shape_size.z,
+                                  1.0e-3f) :
+                        0.0f;
     }
     return true;
   }
@@ -2444,6 +2492,19 @@ static bool step_box3d(const Span<BodyRead> bodies,
 
   const float step_h = h / float(outer_steps);
   for (int s = 0; s < outer_steps; s++) {
+    for (const int k : dyn_idx.index_range()) {
+      const b3BodyId id = persist.dyn_ids[k];
+      if (!b3Body_IsValid(id)) {
+        continue;
+      }
+      const BodyRead &src = bodies[dyn_idx[k]];
+      if (math::length_squared(src.force) > 1e-12f) {
+        b3Body_ApplyForceToCenter(id, b3Vec3{src.force.x, src.force.y, src.force.z}, true);
+      }
+      if (math::length_squared(src.torque) > 1e-12f) {
+        b3Body_ApplyTorque(id, b3Vec3{src.torque.x, src.torque.y, src.torque.z}, true);
+      }
+    }
     b3World_Step(world, step_h, tgs_substeps);
   }
   persist.last_step_index = sp.step_index;
@@ -2465,6 +2526,7 @@ static bool step_box3d(const Span<BodyRead> bodies,
       r_velocities[i] = bodies[i].velocity;
       r_ang[i] = bodies[i].angular_velocity;
       r_rotations[i] = bodies[i].rotation;
+      r_masses[i] = 0.0f;
       continue;
     }
     const b3BodyId body = body_ids[i];
@@ -2473,6 +2535,7 @@ static bool step_box3d(const Span<BodyRead> bodies,
     const b3Vec3 ang = b3Body_GetAngularVelocity(body);
     const b3Quat rot = b3Body_GetRotation(body);
     const BodyRead &src = bodies[i];
+    r_masses[i] = (src.body_type == 2) ? b3Body_GetMass(body) : 0.0f;
     if (src.graph_driven || src.body_type != 2) {
       r_positions[i] = src.position;
       r_rotations[i] = src.rotation;
@@ -2503,23 +2566,27 @@ static bool step_box3d(const Span<BodyRead> bodies,
 
 #endif /* WITH_BOX3D */
 
-static void node_geo_exec(GeoNodeExecParams params)
+static rbd_world::RbdDomainStepResult step_box_engine_impl(
+    GeoNodeExecParams &params,
+    BundlePtr world_in,
+    const EngineKind engine,
+    const float3 &gravity,
+    const fn::Field<float3> &force_field,
+    const fn::Field<float3> &torque_field,
+    const float dt,
+    const int substeps,
+    BoxStepParams sp,
+    const bool extract_collider_proxies,
+    const Span<geometry::coupling::CouplingBodyWrench> external_wrenches,
+    const Span<SharedColliderProxy> extra_colliders = {})
 {
-  BundlePtr world_in = params.extract_input<BundlePtr>("World"_ustr);
-  const EngineKind engine = params.extract_input<EngineKind>("Engine"_ustr);
+  const auto t_start = std::chrono::steady_clock::now();
   constexpr PlaneAxis plane = PlaneAxis::XY;
-  const float3 gravity = params.extract_input<float3>("Gravity"_ustr);
-  const float dt = params.extract_input<float>("Delta Time"_ustr);
-  const int substeps = params.extract_input<int>("Substeps"_ustr);
 
-  BoxStepParams sp;
-  sp.allow_sleeping = params.extract_input<bool>("Allow Sleeping"_ustr);
-  sp.sleep_threshold = params.extract_input<float>("Sleep Threshold"_ustr);
-  sp.contact_hertz = params.extract_input<float>("Contact Hertz"_ustr);
-  sp.contact_damping = params.extract_input<float>("Contact Damping"_ustr);
-  sp.global_ccd = params.extract_input<bool>("CCD"_ustr);
-  sp.force_reset = params.extract_input<bool>("Reset"_ustr);
-
+  rbd_world::RbdDomainStepResult result;
+  const rbd_world::RbdWorldForceOverrides force_ov = rbd_world::extract_world_force_overrides(
+      world_in.get(), gravity);
+  const float3 eff_gravity = force_ov.gravity;
   rbd_world::RbdWorldExtracted world_ext = rbd_world::extract_rbd_world(world_in.get());
   GeometrySet geometry_set = rbd_world::resolve_world_bodies(world_ext, GeometrySet());
   GeometrySet constraints_set = rbd_world::resolve_world_constraints(world_ext, GeometrySet());
@@ -2532,25 +2599,24 @@ static void node_geo_exec(GeoNodeExecParams params)
 
   /* Fallbacks only if Set Rigid Body attributes are missing. */
   const float default_radius = 0.25f;
-  const float default_density = 1.0f;
+  const float default_density = 1000.0f;
   const std::string cache_ns = box_engine::solver_cache_key(params, "box");
   const bool in_zone = box_engine::in_simulation_zone(params);
   if (rbd_state.world_token.empty()) {
     rbd_state.world_token = cache_ns;
   }
 
-  auto finish_outputs = [&]() {
-    if (params.output_is_required("World"_ustr)) {
-      params.set_output("World"_ustr,
-                        rbd_world::build_output_world_bundle(
-                            world_in.get(), geometry_set, constraints_set, rbd_state));
-    }
-    params.set_output("Geometry"_ustr, std::move(geometry_set));
+  auto finish_result = [&]() -> rbd_world::RbdDomainStepResult {
+    result.world_out = rbd_world::build_output_world_bundle(
+        world_in.get(), geometry_set, constraints_set, rbd_state);
+    result.bodies_geo = std::move(geometry_set);
+    const auto t_end = std::chrono::steady_clock::now();
+    result.step_ms = std::chrono::duration<float, std::milli>(t_end - t_start).count();
+    return result;
   };
 
   if (geometry_set.is_empty()) {
-    finish_outputs();
-    return;
+    return finish_result();
   }
 
   Vector<BodyRead> bodies;
@@ -2597,8 +2663,39 @@ static void node_geo_exec(GeoNodeExecParams params)
     params.error_message_add(
         NodeWarningType::Error,
         TIP_("Box Engine: no bodies. Use World Bundle, Instances, Points, or Mesh (try Set Rigid Body)"));
-    finish_outputs();
-    return;
+    return finish_result();
+  }
+
+  const int num_rbd_bodies = bodies.size();
+
+  /* Snapshot pre-step instance transforms and bare mesh for exact moving collider proxies. */
+  Vector<float4x4> prev_inst_transforms;
+  bke::GeometrySet prev_bare_mesh_geo;
+  if (extract_collider_proxies) {
+    if (const bke::Instances *instances = geometry_set.get_instances()) {
+      prev_inst_transforms.extend(instances->transforms());
+    }
+    if (const Mesh *mesh = geometry_set.get_mesh()) {
+      prev_bare_mesh_geo = bke::GeometrySet::from_mesh(BKE_mesh_copy_for_eval(*mesh));
+    }
+  }
+
+  for (const int ci : extra_colliders.index_range()) {
+    const SharedColliderProxy &proxy = extra_colliders[ci];
+    if (proxy.curr_geo.is_empty()) {
+      continue;
+    }
+    bke::GeometrySet realized_col = proxy.curr_geo;
+    if (realized_col.has_instances()) {
+      geometry::RealizeInstancesOptions r_opts;
+      realized_col = geometry::realize_instances(std::move(realized_col), r_opts).geometry;
+    }
+    if (const Mesh *col_mesh = realized_col.get_mesh();
+        col_mesh != nullptr && col_mesh->verts_num >= 3 && col_mesh->faces_num >= 1)
+    {
+      append_mesh_as_collider(*col_mesh, bodies);
+      bodies.last().name = fmt::format("__extra_col_{}_{}", ci, proxy.key);
+    }
   }
 
   int tri_missing = 0;
@@ -2637,6 +2734,79 @@ static void node_geo_exec(GeoNodeExecParams params)
     }
   }
 
+  /* Evaluate custom Force & Torque fields (and optional 'force'/'torque' attributes) per body. */
+  auto apply_forces_on_component = [&](const GeometryComponent &comp,
+                                       const bke::AttrDomain domain,
+                                       const IndexRange range) {
+    if (range.is_empty()) {
+      return;
+    }
+    const int n = int(range.size());
+    const bke::GeometryFieldContext ctx{comp, domain};
+    fn::FieldEvaluator eval{ctx, n};
+    Array<float3> eval_f(n, float3(0.0f));
+    Array<float3> eval_t(n, float3(0.0f));
+    eval.add_with_destination(force_field, eval_f.as_mutable_span());
+    eval.add_with_destination(torque_field, eval_t.as_mutable_span());
+    eval.evaluate();
+    const std::optional<bke::AttributeAccessor> attrs = comp.attributes();
+    const VArray<float3> attr_f = attrs ? *attrs->lookup_or_default<float3>(
+                                              "force", domain, float3(0.0f)) :
+                                          VArray<float3>::from_single(float3(0.0f), n);
+    const VArray<float3> attr_t = attrs ? *attrs->lookup_or_default<float3>(
+                                              "torque", domain, float3(0.0f)) :
+                                          VArray<float3>::from_single(float3(0.0f), n);
+    for (int i = 0; i < n; i++) {
+      bodies[range[i]].force = eval_f[i] + attr_f[i];
+      bodies[range[i]].torque = eval_t[i] + attr_t[i];
+    }
+  };
+  if (!instance_bodies.is_empty() && geometry_set.has_instances()) {
+    apply_forces_on_component(*geometry_set.get_component<bke::InstancesComponent>(),
+                              bke::AttrDomain::Instance,
+                              instance_bodies);
+  }
+  if (!point_bodies.is_empty() && geometry_set.has_pointcloud()) {
+    apply_forces_on_component(*geometry_set.get_component<bke::PointCloudComponent>(),
+                              bke::AttrDomain::Point,
+                              point_bodies);
+  }
+
+  /* Apply optional World-bundle force/torque overrides onto Dynamic bodies. */
+  if (math::length_squared(force_ov.extra_force) > 1.0e-12f ||
+      math::length_squared(force_ov.extra_torque) > 1.0e-12f)
+  {
+    for (BodyRead &b : bodies) {
+      if (b.body_type == 2) {
+        b.force += force_ov.extra_force;
+        b.torque += force_ov.extra_torque;
+      }
+    }
+  }
+
+  /* Inject coupled external wrenches onto Dynamic bodies (wake threshold > 1e-4). */
+  for (const geometry::coupling::CouplingBodyWrench &w : external_wrenches) {
+    if (w.collider_id < 0 || w.collider_id >= num_rbd_bodies) {
+      continue;
+    }
+    BodyRead &b = bodies[w.collider_id];
+    if (b.body_type != 2) {
+      continue;
+    }
+    const float3 wf(std::isfinite(w.force.x) ? w.force.x : 0.0f,
+                    std::isfinite(w.force.y) ? w.force.y : 0.0f,
+                    std::isfinite(w.force.z) ? w.force.z : 0.0f);
+    const float3 wt(std::isfinite(w.torque.x) ? w.torque.x : 0.0f,
+                    std::isfinite(w.torque.y) ? w.torque.y : 0.0f,
+                    std::isfinite(w.torque.z) ? w.torque.z : 0.0f);
+    if (math::length_squared(wf) > 1.0e-8f) {
+      b.force += wf;
+    }
+    if (math::length_squared(wt) > 1.0e-8f) {
+      b.torque += wt;
+    }
+  }
+
   Vector<JointRead> joints;
   if (const PointCloud *cpoints = constraints_set.get_pointcloud()) {
     if (cpoints->totpoint > 0) {
@@ -2650,6 +2820,7 @@ static void node_geo_exec(GeoNodeExecParams params)
   Array<float> new_ang_z(bodies.size());
   Array<float3> new_ang(bodies.size());
   Array<math::Quaternion> new_rots(bodies.size());
+  Array<float> new_masses(bodies.size(), 0.0f);
   BoxStepStats step_stats{};
   std::string error;
   bool ok = false;
@@ -2659,7 +2830,7 @@ static void node_geo_exec(GeoNodeExecParams params)
 #if defined(WITH_BOX2D)
     ok = step_box2d(bodies,
                     joints,
-                    gravity,
+                    eff_gravity,
                     dt,
                     substeps,
                     plane,
@@ -2670,6 +2841,7 @@ static void node_geo_exec(GeoNodeExecParams params)
                     new_velocities,
                     new_ang_z,
                     new_rots,
+                    new_masses,
                     step_stats,
                     error);
     /* XY: ω about world Z. XZ: ω about world Y. */
@@ -2689,7 +2861,7 @@ static void node_geo_exec(GeoNodeExecParams params)
 #if defined(WITH_BOX3D)
     ok = step_box3d(bodies,
                     joints,
-                    gravity,
+                    eff_gravity,
                     dt,
                     substeps,
                     cache_ns,
@@ -2699,6 +2871,7 @@ static void node_geo_exec(GeoNodeExecParams params)
                     new_velocities,
                     new_ang,
                     new_rots,
+                    new_masses,
                     step_stats,
                     error);
     for (const int i : bodies.index_range()) {
@@ -2711,8 +2884,7 @@ static void node_geo_exec(GeoNodeExecParams params)
 
   if (!ok) {
     params.error_message_add(NodeWarningType::Error, error.c_str());
-    finish_outputs();
-    return;
+    return finish_result();
   }
 
   if (!instance_bodies.is_empty()) {
@@ -2745,6 +2917,111 @@ static void node_geo_exec(GeoNodeExecParams params)
     }
   }
 
+  /* Populate masses, velocities, and optional per-body realized collider proxies. */
+  result.body_masses.resize(num_rbd_bodies);
+  result.body_vels.resize(num_rbd_bodies);
+  for (const int bi : IndexRange(num_rbd_bodies)) {
+    result.body_masses[bi] = (bodies[bi].body_type == 2) ? new_masses[bi] : 0.0f;
+    result.body_vels[bi] = geometry::coupling::CouplingVec3{
+        new_velocities[bi].x, new_velocities[bi].y, new_velocities[bi].z};
+  }
+  if (extract_collider_proxies) {
+    const bke::Instances *instances = geometry_set.get_instances();
+    Vector<bke::GeometrySet> cached_ref_geos;
+    Span<int> handles;
+    Span<float4x4> curr_inst_transforms;
+    if (instances) {
+      const Span<bke::InstanceReference> refs = instances->references();
+      cached_ref_geos.resize(refs.size());
+      for (const int r : refs.index_range()) {
+        cached_ref_geos[r] = box_engine::collision_geometry_from_reference(refs[r]);
+      }
+      handles = instances->reference_handles();
+      curr_inst_transforms = instances->transforms();
+    }
+
+    result.body_proxies.reserve(num_rbd_bodies);
+    for (const int bi : IndexRange(num_rbd_bodies)) {
+      const BodyRead &b = bodies[bi];
+      SharedColliderProxy proxy;
+      proxy.key = !b.name.empty() ? b.name : fmt::format("rbd_body_{}", bi);
+      proxy.rbd_body_id = bi;
+      proxy.mass = result.body_masses[bi];
+      proxy.com = new_positions[bi];
+      proxy.lin_vel = new_velocities[bi];
+      proxy.ang_vel = new_ang[bi];
+      proxy.half_extents = b.shape_size;
+
+      if (instances && !b.slave_instances.is_empty()) {
+        Vector<bke::GeometrySet> prev_parts;
+        Vector<bke::GeometrySet> curr_parts;
+        bool same_tf = true;
+        for (const int ii : b.slave_instances) {
+          if (ii < 0 || ii >= handles.size()) {
+            continue;
+          }
+          const int h_ref = handles[ii];
+          if (h_ref < 0 || h_ref >= cached_ref_geos.size()) {
+            continue;
+          }
+          const Mesh *base_mesh = cached_ref_geos[h_ref].get_mesh();
+          if (!base_mesh) {
+            continue;
+          }
+          const float4x4 &prev_m = (ii < prev_inst_transforms.size()) ? prev_inst_transforms[ii] :
+                                                                        curr_inst_transforms[ii];
+          const float4x4 &curr_m = curr_inst_transforms[ii];
+          if (!rbd_world::matrices_nearly_equal(prev_m, curr_m)) {
+            same_tf = false;
+          }
+          prev_parts.append(rbd_world::make_transformed_mesh_geo(*base_mesh, prev_m));
+          curr_parts.append(rbd_world::make_transformed_mesh_geo(*base_mesh, curr_m));
+        }
+        if (!curr_parts.is_empty()) {
+          proxy.curr_geo = (curr_parts.size() == 1) ? curr_parts[0] :
+                                                      geometry::join_geometries(curr_parts, {});
+          proxy.prev_geo = same_tf ? proxy.curr_geo :
+                                     ((prev_parts.size() == 1) ?
+                                          prev_parts[0] :
+                                          geometry::join_geometries(prev_parts, {}));
+        }
+      }
+      else if (instances && b.source_instance >= 0 && b.source_instance < handles.size()) {
+        const int ii = b.source_instance;
+        const int h_ref = handles[ii];
+        if (h_ref >= 0 && h_ref < cached_ref_geos.size()) {
+          if (const Mesh *base_mesh = cached_ref_geos[h_ref].get_mesh()) {
+            const float4x4 &prev_m = (ii < prev_inst_transforms.size()) ? prev_inst_transforms[ii] :
+                                                                          curr_inst_transforms[ii];
+            const float4x4 &curr_m = curr_inst_transforms[ii];
+            proxy.curr_geo = rbd_world::make_transformed_mesh_geo(*base_mesh, curr_m);
+            proxy.prev_geo = rbd_world::matrices_nearly_equal(prev_m, curr_m) ?
+                                 proxy.curr_geo :
+                                 rbd_world::make_transformed_mesh_geo(*base_mesh, prev_m);
+          }
+        }
+      }
+      else if (point_bodies.contains(bi)) {
+        const bool same_pose =
+            math::length_squared(new_positions[bi] - b.position) < 1.0e-12f &&
+            (1.0f - std::fabs(math::dot(new_rots[bi], b.rotation))) < 1.0e-7f;
+        proxy.curr_geo = rbd_world::make_primitive_proxy_mesh_geo(
+            b.shape_type, b.shape_size, new_positions[bi], new_rots[bi]);
+        proxy.prev_geo = same_pose ? proxy.curr_geo :
+                                     rbd_world::make_primitive_proxy_mesh_geo(
+                                         b.shape_type, b.shape_size, b.position, b.rotation);
+      }
+      else if (const Mesh *curr_mesh = geometry_set.get_mesh()) {
+        proxy.curr_geo = bke::GeometrySet::from_mesh(BKE_mesh_copy_for_eval(*curr_mesh));
+        proxy.prev_geo = prev_bare_mesh_geo.is_empty() ? proxy.curr_geo : prev_bare_mesh_geo;
+      }
+
+      if (!proxy.curr_geo.is_empty()) {
+        result.body_proxies.append(std::move(proxy));
+      }
+    }
+  }
+
   if (dt > 0.0f) {
     if (sp.force_reset) {
       rbd_state.step_index = 1;
@@ -2768,23 +3045,75 @@ static void node_geo_exec(GeoNodeExecParams params)
   rbd_state.active_bodies = step_stats.active_bodies;
   rbd_state.sleeping_bodies = step_stats.sleeping_bodies;
 
-  finish_outputs();
+  return finish_result();
 }
-
-static void register_box_solver()
-{
-  static bke::bNodeType ntype;
-  geo_node_type_base(&ntype, "GeometryNodeBoxEngineSolver"_ustr, GEO_NODE_BOX_ENGINE_SOLVER);
-  ntype.ui_name = "Box Solver";
-  ntype.ui_description =
-      "Step Box2D/Box3D rigid bodies. Static/Kinematic bodies on Geometry are obstacles. "
-      "Substeps = collide slices this frame. Prefer Instances inside a Simulation Zone";
-  ntype.enum_name_legacy = "BOX_ENGINE_SOLVER";
-  ntype.nclass = NODE_CLASS_GEOMETRY;
-  ntype.geometry_node_execute = node_geo_exec;
-  ntype.declare = node_declare;
-  bke::node_register_type(ntype);
-}
-NOD_REGISTER_NODE(register_box_solver)
 
 }  // namespace blender::nodes::node_geo_box_engine_solver_cc
+
+namespace blender::nodes::rbd_world {
+
+RbdDomainStepResult step_box_engine_domain(
+    GeoNodeExecParams &params,
+    BundlePtr world_in,
+    const RbdDomainStepOptions &opts,
+    const Span<geometry::coupling::CouplingBodyWrench> external_wrenches,
+    const Span<SharedColliderProxy> extra_colliders)
+{
+  using namespace node_geo_box_engine_solver_cc;
+  BoxStepParams sp;
+  sp.allow_sleeping = opts.allow_sleeping;
+  sp.sleep_threshold = opts.sleep_threshold;
+  sp.contact_hertz = opts.contact_hertz;
+  sp.contact_damping = opts.contact_damping;
+  sp.global_ccd = opts.ccd;
+  sp.force_reset = opts.reset;
+  return step_box_engine_impl(params,
+                              std::move(world_in),
+                              (opts.engine == 2) ? EngineKind::Box2D : EngineKind::Box3D,
+                              opts.gravity,
+                              opts.force_field,
+                              opts.torque_field,
+                              opts.dt,
+                              std::max(opts.substeps, 1),
+                              sp,
+                              opts.extract_collider_proxies,
+                              external_wrenches,
+                              extra_colliders);
+}
+
+void execute_box_engine_from_rbd_solver(GeoNodeExecParams &params,
+                                        BundlePtr world_in,
+                                        const bool is_box2d,
+                                        const float3 &gravity,
+                                        const fn::Field<float3> &force_field,
+                                        const fn::Field<float3> &torque_field,
+                                        const float dt,
+                                        const int substeps,
+                                        const float contact_hertz,
+                                        const float contact_damping,
+                                        const bool ccd,
+                                        const bool allow_sleeping,
+                                        const float sleep_threshold,
+                                        const bool reset_btn)
+{
+  RbdDomainStepOptions opts;
+  opts.engine = is_box2d ? 2 : 1;
+  opts.gravity = gravity;
+  opts.force_field = force_field;
+  opts.torque_field = torque_field;
+  opts.dt = dt;
+  opts.substeps = std::max(substeps, 1);
+  opts.contact_hertz = contact_hertz;
+  opts.contact_damping = contact_damping;
+  opts.ccd = ccd;
+  opts.allow_sleeping = allow_sleeping;
+  opts.sleep_threshold = sleep_threshold;
+  opts.reset = reset_btn;
+  opts.extract_collider_proxies = false;
+  RbdDomainStepResult res = step_box_engine_domain(params, std::move(world_in), opts);
+  if (params.output_is_required("World"_ustr)) {
+    params.set_output("World"_ustr, std::move(res.world_out));
+  }
+}
+
+}  // namespace blender::nodes::rbd_world

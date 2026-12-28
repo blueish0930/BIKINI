@@ -826,9 +826,22 @@ void FlipSparseMacGrid::gather_active_vdb_tiles(const Volume *volume,
                              flip_floor_div8(orig.y()),
                              flip_floor_div8(orig.z()));
       }
-      /* Also cover any active tile values at internal/root levels. */
-      for (auto val_iter = tree.cbeginValueOn(); val_iter; ++val_iter) {
+      /* Also cover any active tile values at internal/root levels, plus inactive negative interior
+       * constant tiles created by `openvdb::tools::pruneLevelSet` so deep Narrow-Band regions are
+       * never dropped. */
+      for (auto val_iter = tree.cbeginValueAll(); val_iter; ++val_iter) {
         if (!val_iter.isTileValue()) {
+          continue;
+        }
+        bool keep_tile = val_iter.isValueOn();
+        if constexpr (std::is_same_v<std::decay_t<decltype(typed_grid)>, openvdb::FloatGrid>) {
+          if (!keep_tile && typed_grid.getGridClass() == openvdb::GRID_LEVEL_SET &&
+              val_iter.getValue() < 0.0f)
+          {
+            keep_tile = true;
+          }
+        }
+        if (!keep_tile) {
           continue;
         }
         const openvdb::CoordBBox bbox = val_iter.getBoundingBox();

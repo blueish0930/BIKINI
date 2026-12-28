@@ -35,7 +35,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalIsClosed"_ustr, GEO_NODE_CGAL_IS_CLOSED);
-  ntype.ui_name = "Is Closed";
+  ntype.ui_name = "CGAL Is Closed";
   ntype.ui_description =
       "True if the mesh has no boundary edges (topologically closed). Does not prove it is a solid without self-intersections.";
   ntype.enum_name_legacy = "CGAL_IS_CLOSED";

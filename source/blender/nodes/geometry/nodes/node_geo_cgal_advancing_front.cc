@@ -20,13 +20,11 @@ static Span<float3> positions_from_geometry(const GeometrySet &geometry)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("Input point cloud (or mesh verts). No normals required.");
-  b.add_output<decl::Geometry>("Mesh"_ustr).propagate_all_geometry().align_with_previous()
+  b.add_output<decl::Geometry>("Mesh"_ustr).propagate_all_geometry()
       .description("Reconstructed triangle surface mesh.");
   b.add_input<decl::Float>("Radius Ratio"_ustr)
       .default_value(5.0f)
@@ -65,7 +63,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalAdvancingFront"_ustr, GEO_NODE_CGAL_ADVANCING_FRONT);
-  ntype.ui_name = "Advancing Front";
+  ntype.ui_name = "CGAL Advancing Front";
   ntype.ui_description =
       "From a point cloud, grow a triangle surface by advancing a front (CGAL advancing_front_surface_reconstruction). Good for open surfaces; Radius Ratio / Beta control triangle shape and front advance.";
   ntype.enum_name_legacy = "CGAL_ADVANCING_FRONT";

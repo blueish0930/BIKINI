@@ -16,15 +16,12 @@ namespace blender::nodes::node_geo_cgal_alpha_wrap_2_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Geometry"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("XY points (or mesh verts). Z is ignored.");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("2D alpha-shape interior, optionally offset. Stand-in for CGAL 6.2 Alpha_wrap_2.");
   b.add_input<decl::Float>("Alpha"_ustr)
       .default_value(0.1f)
@@ -60,7 +57,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalAlphaWrap2"_ustr, GEO_NODE_CGAL_ALPHA_WRAP_2);
-  ntype.ui_name = "Alpha Wrap 2D";
+  ntype.ui_name = "CGAL Alpha Wrap 2D";
   ntype.ui_description = "Watertight 2D wrap of XY points or segments (CGAL 6.2 Alpha_wrap_2).";
   ntype.enum_name_legacy = "CGAL_ALPHA_WRAP_2";
   ntype.nclass = NODE_CLASS_GEOMETRY;

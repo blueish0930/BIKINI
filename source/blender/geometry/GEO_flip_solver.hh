@@ -18,6 +18,8 @@
 #include "BLI_string_ref.hh"
 #include "BLI_vector.hh"
 
+#include "GEO_multi_physics_coupling.hh"
+
 namespace blender {
 struct Mesh;
 struct PointCloud;
@@ -239,6 +241,7 @@ struct FlipSolverSettings {
   float curvature_blur_radius = 1.0f;
 
   /* Pressure Projection & Waterline. */
+  /* Fluid reference mass density in SI units (kg/m^3; water = 1000.0f). */
   float density = 1000.0f;
   bool varying_density = false;
   int pressure_max_iterations = 500;
@@ -485,6 +488,22 @@ struct FlipSolverStats {
 };
 
 /**
+ * Full Houdini-aligned FLIP/APIC solver step with optional 2-way multi-physics coupling
+ * (RBD collider wrench reduction, Vellum/XPBD porous momentum deposits, Pyro blast/wind,
+ * and zero-copy GPU `MultiCudaFieldView` export).
+ */
+bool flip_solver_step(const FlipSolverSettings &settings,
+                      FlipParticleData &particles,
+                      float frame_dt,
+                      const FlipColliderInput *collider,
+                      const FlipVolumeInputs *volumes_in,
+                      FlipVolumeOutputs *volumes_out,
+                      const FlipCouplingInputs *coupling_in,
+                      FlipCouplingOutputs *coupling_out,
+                      FlipSolverStats *stats,
+                      std::string &r_error);
+
+/**
  * Full Houdini-aligned FLIP/APIC solver step supporting Narrow-Band OpenVDB state,
  * custom domain SDFs, continuous boundary sources/sinks/pressures, and multi-colliders.
  */
@@ -594,6 +613,10 @@ bool flip_resident_fluid_materialize_volume(const FlipResidentFluidHandle &handl
                                             bool want_vel,
                                             bool want_pressure,
                                             std::string &r_error);
+
+/** Acquire a zero-copy GPU `MultiCudaFieldView` pointing directly into resident VRAM tile buffers. */
+bool flip_resident_fluid_acquire_field_view(const FlipResidentFluidHandle &handle,
+                                            coupling::MultiCudaFieldView &r_view);
 
 /** Wrap an immutable CUDA FLIP resident fluid snapshot as a zero-copy PointCloud display source
  * for direct Vulkan/OpenGL Screen-Space Fluid viewport rendering & lazy Cycles materialization. */

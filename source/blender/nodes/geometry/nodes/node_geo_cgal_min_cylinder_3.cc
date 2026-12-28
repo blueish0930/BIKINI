@@ -29,15 +29,12 @@ static Span<float3> positions_from_geometry(const GeometrySet &geometry)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("Points to enclose (point cloud or mesh verts).");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Finite cylinder (capped) along the PCA axis.");
   b.add_output<decl::Vector>("Center"_ustr).description("Midpoint of the cylinder axis.");
   b.add_output<decl::Float>("Radius"_ustr).description("Radius of the enclosing circle.");
@@ -84,7 +81,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalMinCylinder3"_ustr, GEO_NODE_CGAL_MIN_CYLINDER_3);
-  ntype.ui_name = "Min Cylinder 3D";
+  ntype.ui_name = "CGAL Min Cylinder 3D";
   ntype.ui_description =
       "Finite cylinder along the PCA axis that encloses the points "
       "(CGAL linear_least_squares_fitting_3 + Min_circle_2 of the radial plane). "

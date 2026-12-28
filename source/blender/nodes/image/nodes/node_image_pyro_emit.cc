@@ -68,8 +68,14 @@ static const EnumPropertyItem mode_items[] = {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
+  b.use_custom_socket_order();
+  b.allow_any_socket_order();
+
   b.add_input<decl::Bundle>("Volume"_ustr)
       .description("Input 3D Pyro Volume bundle (creates a fresh volume if unlinked)");
+  b.add_output<decl::Bundle>("Volume"_ustr)
+      .align_with_previous()
+      .description("Output 3D Pyro Volume bundle with emitted fields");
   b.add_input<decl::Int>("Voxel Resolution"_ustr)
       .default_value(160)
       .min(16)
@@ -178,9 +184,6 @@ static void node_declare(NodeDeclarationBuilder &b)
       .max(2.0f)
       .structure_type(StructureType::Single)
       .description("Radius at the base relative to the tip, for Burst Trail only");
-
-  b.add_output<decl::Bundle>("Volume"_ustr)
-      .description("Output 3D Pyro Volume bundle with emitted fields");
 }
 
 using namespace blender::compositor;
@@ -294,8 +297,14 @@ static const EnumPropertyItem burst_items[] = {
 
 static void burst_declare(NodeDeclarationBuilder &b)
 {
+  b.use_custom_socket_order();
+  b.allow_any_socket_order();
+
   b.add_input<decl::Bundle>("Volume"_ustr)
       .description("Input 3D Pyro Volume bundle (creates a fresh volume if unlinked)");
+  b.add_output<decl::Bundle>("Volume"_ustr)
+      .align_with_previous()
+      .description("Output 3D Pyro Volume bundle containing the emitted burst fields");
   b.add_input<decl::Menu>("Preset"_ustr)
       .default_value(BurstPreset::Ground).static_items(burst_items)
       .structure_type(StructureType::Single)
@@ -348,8 +357,6 @@ static void burst_declare(NodeDeclarationBuilder &b)
       .structure_type(StructureType::Single).description("Flame-gated velocity breakup (CUDA brick pool)");
   b.add_input<decl::Float>("Micro Detail"_ustr).default_value(1.0f).min(0.0f).max(3.0f)
       .structure_type(StructureType::Single).description("Strength of edge turbulence and volume detail (CUDA brick pool)");
-  b.add_output<decl::Bundle>("Volume"_ustr)
-      .description("Output 3D Pyro Volume bundle containing the emitted burst fields");
 }
 
 class PyroBurstOperation : public NodeOperation {

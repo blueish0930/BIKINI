@@ -53,15 +53,12 @@ static Curves *polylines_to_curves(const Span<Vector<float3>> polylines)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Mesh"_ustr)
       .only_realized_data()
       .supported_type(GeometryComponent::Type::Mesh)
       .description("Triangle surface.");
   b.add_output<decl::Geometry>("Curves"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Geodesic isolines as poly curves.");
   b.add_input<decl::Bool>("Source"_ustr)
       .default_value(false)
@@ -135,7 +132,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalGeodesicIsolines"_ustr, GEO_NODE_CGAL_GEODESIC_ISOLINES);
-  ntype.ui_name = "Geodesic Isolines";
+  ntype.ui_name = "CGAL Geodesic Isolines";
   ntype.ui_description =
       "Draw isolines of multi-source geodesic distance on a triangle mesh "
       "(CGAL Surface_mesh_shortest_path MMP). Exact Geodesic is a vertex field; "

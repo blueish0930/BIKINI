@@ -29,11 +29,19 @@ using namespace blender::compositor;
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
+  b.use_custom_socket_order();
+  b.allow_any_socket_order();
+
   b.add_input<decl::Vector>("Vector"_ustr)
       .dimensions(3)
       .default_value(float3(0.0f, 0.0f, 1.0f))
       .structure_type(StructureType::Dynamic)
       .description("Tangent-space vector or direction field to rotate across UV seam frames");
+  b.add_output<decl::Vector>("Vector"_ustr)
+      .dimensions(3)
+      .structure_type(StructureType::Dynamic)
+      .align_with_previous()
+      .description("Vector transformed into the neighbor UV island tangent frame");
 
   b.add_input<decl::Bundle>("Adjacency"_ustr)
       .structure_type(StructureType::Single)
@@ -48,11 +56,6 @@ static void node_declare(NodeDeclarationBuilder &b)
       .default_value(false)
       .structure_type(StructureType::Single)
       .description("Normalize the transformed 3D vector");
-
-  b.add_output<decl::Vector>("Vector"_ustr)
-      .dimensions(3)
-      .structure_type(StructureType::Dynamic)
-      .description("Vector transformed into the neighbor UV island tangent frame");
 }
 
 static std::optional<Result> lookup_bundle_result(Context &ctx,

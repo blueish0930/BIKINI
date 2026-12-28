@@ -62,7 +62,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalFairHoleFill"_ustr, GEO_NODE_CGAL_FAIR_HOLE_FILL);
-  ntype.ui_name = "Fair Hole Fill";
+  ntype.ui_name = "CGAL Fair Hole Fill";
   ntype.ui_description =
       "Fill every boundary loop then fair the patch "
       "(CGAL triangulate_refine_and_fair_hole). Original n-gons are kept; "

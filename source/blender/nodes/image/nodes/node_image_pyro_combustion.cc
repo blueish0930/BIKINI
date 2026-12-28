@@ -17,8 +17,14 @@ namespace blender::nodes::node_image_pyro_combustion_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
+  b.use_custom_socket_order();
+  b.allow_any_socket_order();
+
   b.add_input<decl::Bundle>("Volume"_ustr)
       .description("Input 3D Pyro Volume bundle");
+  b.add_output<decl::Bundle>("Volume"_ustr)
+      .align_with_previous()
+      .description("Updated 3D Pyro Volume bundle after combustion");
   b.add_input<decl::Float>("Ignition Temp"_ustr)
       .default_value(0.18f)
       .min(0.0f)
@@ -62,9 +68,6 @@ static void node_declare(NodeDeclarationBuilder &b)
       .max(10.0f)
       .structure_type(StructureType::Single)
       .description("Combustion time step in seconds");
-
-  b.add_output<decl::Bundle>("Volume"_ustr)
-      .description("Updated 3D Pyro Volume bundle after combustion");
 }
 
 using namespace blender::compositor;

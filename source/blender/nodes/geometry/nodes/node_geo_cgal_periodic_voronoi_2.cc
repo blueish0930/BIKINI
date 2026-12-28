@@ -25,15 +25,12 @@ static Span<float3> positions_from_geometry(const GeometrySet &geometry)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("XY sites. Sites are wrapped into the periodic domain.");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Isolated n-gon Voronoi cells. Face attribute cell_id.");
   b.add_input<decl::Float>("Domain X"_ustr)
       .default_value(0.0f)
@@ -78,7 +75,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalPeriodicVoronoi2"_ustr, GEO_NODE_CGAL_PERIODIC_VORONOI_2);
-  ntype.ui_name = "Periodic Voronoi 2D";
+  ntype.ui_name = "CGAL Periodic Voronoi 2D";
   ntype.ui_description =
       "Voronoi cells on a flat torus (dual of Periodic Delaunay 2D). "
       "Not a weighted / regular triangulation.";

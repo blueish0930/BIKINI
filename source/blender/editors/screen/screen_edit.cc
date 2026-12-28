@@ -1507,8 +1507,20 @@ void ED_screen_scene_change(bContext *C,
 #endif
 
   /* Update 3D view cameras. */
-  const Main *bmain = CTX_data_main(C);
-  const bScreen *screen = WM_window_get_active_screen(win);
+  Main *bmain = CTX_data_main(C);
+  wmWindowManager *wm = CTX_wm_manager(C);
+  bScreen *screen = WM_window_get_active_screen(win);
+
+  /* Playback is bound to sad->scene; stop it when switching this window to a different scene so
+   * the timeline does not stay stuck showing the playing icon on a frozen frame. */
+  if (bmain && wm && screen && screen->animtimer) {
+    const ScreenAnimData *sad = static_cast<const ScreenAnimData *>(
+        screen->animtimer->customdata);
+    if (sad && sad->scene != scene) {
+      screen_stop_playback(bmain, wm, win, screen);
+    }
+  }
+
   for (ScrArea &area : screen->areabase) {
     for (SpaceLink &sl : area.spacedata) {
       if (sl.spacetype == SPACE_VIEW3D) {

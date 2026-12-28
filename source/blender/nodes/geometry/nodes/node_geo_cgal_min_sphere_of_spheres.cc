@@ -30,15 +30,12 @@ static Span<float3> positions_from_geometry(const GeometrySet &geometry)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("Ball centers.");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("UV sphere visualizing the minimum enclosing sphere of the balls.");
   b.add_output<decl::Vector>("Center"_ustr).description("Center of the enclosing sphere.");
   b.add_output<decl::Float>("Radius"_ustr).description("Radius of the enclosing sphere.");
@@ -114,7 +111,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalMinSphereOfSpheres"_ustr, GEO_NODE_CGAL_MIN_SPHERE_OF_SPHERES);
-  ntype.ui_name = "Min Sphere of Spheres";
+  ntype.ui_name = "CGAL Min Sphere of Spheres";
   ntype.ui_description =
       "Smallest sphere enclosing input balls with radii (CGAL Min_sphere_of_spheres_d). "
       "Unlike Min Sphere (points only), each input has a radius. Outputs visualization mesh, Center, Radius.";

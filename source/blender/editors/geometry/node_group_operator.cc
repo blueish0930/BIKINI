@@ -983,6 +983,11 @@ static Vector<Object *> gather_supported_objects(const bContext &C,
       handle_object(object);
     }
     CTX_DATA_END;
+    if (objects.is_empty()) {
+      if (Object *active_object = CTX_data_active_object(&C)) {
+        handle_object(active_object);
+      }
+    }
   }
   else {
     const Main *bmain = CTX_data_main(&C);
@@ -1192,6 +1197,7 @@ class NodeOperatorSimulationParams : public nodes::GeoNodesSimulationParams {
 
 static void run_node_group_end(bContext &C, wmOperator &op)
 {
+  ED_workspace_status_text(&C, nullptr);
   auto *op_data = static_cast<NodeOperatorCustomData *>(op.customdata);
   if (!op_data) {
     return;
@@ -1279,7 +1285,10 @@ static wmOperatorStatus run_node_group_execute(bContext *C,
   StringRef active_event;
   if (event) {
     const wmEventType type = original_event_type(*event);
-    if (type == EVT_ESCKEY) {
+    const std::optional<StringRef> event_name = modal_event_name_for_event(*op->type, *event);
+    if (!is_invoke && event->val == KM_PRESS &&
+        (type == EVT_ESCKEY || (type == RIGHTMOUSE && !event_name.has_value())))
+    {
       store_geometries(*C, *op, *depsgraph_active, objects, op_data.geometry_orig);
       run_node_group_cancel(C, op);
       return OPERATOR_CANCELLED;
@@ -1288,11 +1297,12 @@ static wmOperatorStatus run_node_group_execute(bContext *C,
       /* Timers from other parts of Blender should not trigger another execution. */
       return OPERATOR_PASS_THROUGH;
     }
-    if (const std::optional<StringRef> event_name = modal_event_name_for_event(*op->type, *event))
-    {
+    if (event_name) {
       active_event = *event_name;
     }
-    else if (!is_invoke && !is_timer_event && !ELEM(type, EVT_PADENTER, EVT_RETKEY)) {
+    else if (!is_invoke && !is_timer_event &&
+             !(ELEM(type, EVT_PADENTER, EVT_RETKEY) && event->val == KM_PRESS))
+    {
       /* The event is not part of the tool's modal keymap, so no Modal Event node can react to it.
        * Evaluating the whole node group would just be wasted work. */
       return OPERATOR_PASS_THROUGH;
@@ -1563,7 +1573,9 @@ static wmOperatorStatus run_node_group_execute(bContext *C,
     run_node_group_end(*C, *op);
     return OPERATOR_FINISHED;
   }
-  if (ELEM(original_event_type(*event), EVT_PADENTER, EVT_RETKEY)) {
+  if (!is_invoke && ELEM(original_event_type(*event), EVT_PADENTER, EVT_RETKEY) &&
+      event->val == KM_PRESS)
+  {
     /* Hard-coded "end" key. Let the evaluation happen first though, unlike "escape." */
     run_node_group_end(*C, *op);
     return OPERATOR_FINISHED;
@@ -1599,6 +1611,9 @@ static wmOperatorStatus run_node_group_invoke(bContext *C, wmOperator *op, const
   const wmOperatorStatus retval = run_node_group_execute(C, op, event, true);
   if (retval & OPERATOR_RUNNING_MODAL) {
     WM_event_add_modal_handler(C, op);
+    const std::string status = fmt::format(
+        "{}: Active (Enter: Confirm, Esc / RMB: Cancel)", op->type->name);
+    ED_workspace_status_text(C, status.c_str());
   }
   return retval;
 }

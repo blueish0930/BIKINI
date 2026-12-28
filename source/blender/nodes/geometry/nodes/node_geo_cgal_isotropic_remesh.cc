@@ -70,7 +70,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalIsotropicRemesh"_ustr, GEO_NODE_CGAL_ISOTROPIC_REMESH);
-  ntype.ui_name = "Isotropic Remesh";
+  ntype.ui_name = "CGAL Isotropic Remesh";
   ntype.ui_description =
       "Rebuild a surface as even-sized triangles (CGAL isotropic_remeshing). "
       "How to use: plug a Mesh → set Edge Length to the desired triangle size → "

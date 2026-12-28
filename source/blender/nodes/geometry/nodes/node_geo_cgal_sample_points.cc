@@ -31,15 +31,12 @@ static Span<float3> positions_from_geometry(const GeometrySet &geometry)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Mesh"_ustr)
       .only_realized_data()
       .supported_type(GeometryComponent::Type::Mesh)
       .description("Triangle surface to sample. Area-weighted: larger faces get more points.");
   b.add_output<decl::Geometry>("Points"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Point cloud of random samples on the faces (no normals written).");
   b.add_input<decl::Int>("Count"_ustr)
       .default_value(1000)
@@ -75,7 +72,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalSamplePoints"_ustr, GEO_NODE_CGAL_SAMPLE_POINTS);
-  ntype.ui_name = "Sample Points";
+  ntype.ui_name = "CGAL Sample Points";
   ntype.ui_description =
       "Scatter random points on a triangle surface (CGAL sample_triangle_mesh). "
       "How to use: plug a Mesh → set Count → get a Point Cloud. "

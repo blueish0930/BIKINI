@@ -1181,7 +1181,11 @@ static bool is_time_seed(const bNode &node)
   /* Solvers advance their own state with the scene frame. */
   if (node.is_type("GeometryNodeJoltSolver"_ustr) || node.is_type("GeometryNodeFlipSolver"_ustr) ||
       node.is_type("GeometryNodeXPBDSolver"_ustr) ||
-      node.is_type("GeometryNodeBoxEngineSolver"_ustr))
+      node.is_type("GeometryNodeBoxEngineSolver"_ustr) ||
+      node.is_type("GeometryNodeVellumSolver"_ustr) ||
+      node.is_type("GeometryNodePyroSolver"_ustr) ||
+      node.is_type("GeometryNodeMultiPhysicsSolver"_ustr) ||
+      node.is_type("GeometryNodeMpmSolver"_ustr))
   {
     return true;
   }

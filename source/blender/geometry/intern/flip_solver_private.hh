@@ -46,6 +46,7 @@ struct PreparedFlipCollider {
   Array<float> tri_stick;
   Array<float> tri_thickness;
   Array<uint8_t> tri_kill;
+  Array<int32_t> tri_collider_id;
 
   float3 bounds_min = float3(0.0f);
   float3 bounds_max = float3(0.0f);
@@ -64,11 +65,13 @@ struct FlipColliderSample {
   float3 normal = float3(0.0f, 0.0f, 1.0f);
   float3 velocity = float3(0.0f);
   float3 closest_position = float3(0.0f);
+  float thickness = 0.0f;
   float friction = 0.0f;
   float bounce = 0.0f;
   float stick = 0.0f;
   bool kill = false;
   bool valid = false;
+  int32_t collider_id = -1;
 };
 
 class FlipColliderQuery {
@@ -146,7 +149,8 @@ class FlipMultiColliderSystem {
                float frame_dt,
                float voxel_size,
                FlipSolverStats *stats,
-               std::string &r_error);
+               std::string &r_error,
+               bool build_cpu_bvh = true);
 
   bool update_substep(float alpha_end, std::string &r_error);
 

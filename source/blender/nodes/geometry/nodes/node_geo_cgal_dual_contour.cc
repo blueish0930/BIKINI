@@ -36,8 +36,6 @@ static const EnumPropertyItem method_items[] = {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Menu>("Method"_ustr)
       .static_items(method_items)
       .default_value(MenuValue(Method::DualContour))
@@ -135,7 +133,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalDualContour"_ustr, GEO_NODE_CGAL_DUAL_CONTOUR);
-  ntype.ui_name = "Implicit Surface";
+  ntype.ui_name = "CGAL Implicit Surface";
   ntype.ui_description =
       "Extract a triangle isosurface from a scalar SDF field on a Cartesian grid between Min and "
       "Max. Method: Dual Contour (Surface Nets) or Marching Cubes (CGAL TCMC). Distinct from "

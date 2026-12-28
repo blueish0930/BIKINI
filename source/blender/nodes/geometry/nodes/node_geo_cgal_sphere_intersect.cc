@@ -48,15 +48,12 @@ static Curves *polylines_to_curves(const Span<Vector<float3>> polylines)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("Sphere centers (point cloud or mesh vertices).");
   b.add_output<decl::Geometry>("Curves"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Intersection circles as curves.");
   b.add_input<decl::Float>("Radius"_ustr)
       .default_value(1.0f)
@@ -111,7 +108,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalSphereIntersect"_ustr, GEO_NODE_CGAL_SPHERE_INTERSECT);
-  ntype.ui_name = "Sphere Intersect";
+  ntype.ui_name = "CGAL Sphere Intersect";
   ntype.ui_description = "Intersection circles of spheres centered at points (Circular kernel constructions).";
   ntype.enum_name_legacy = "CGAL_SPHERE_INTERSECT";
   ntype.nclass = NODE_CLASS_GEOMETRY;

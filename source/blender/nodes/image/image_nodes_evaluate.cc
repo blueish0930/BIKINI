@@ -2081,6 +2081,72 @@ static Vector<PendingImportRefresh> &pending_import_refreshes()
   return pending;
 }
 
+static int2 image_process_tree_eval_resolution(const bNodeTree &tree,
+                                               const int2 fallback = int2(512, 512))
+{
+  if (tree.image_resolution[0] > 0 && tree.image_resolution[1] > 0) {
+    return int2(tree.image_resolution[0], tree.image_resolution[1]);
+  }
+  if (tree.runtime && tree.runtime->image_process_resolution.x > 0 &&
+      tree.runtime->image_process_resolution.y > 0)
+  {
+    return tree.runtime->image_process_resolution;
+  }
+  return fallback;
+}
+
+static bool image_process_tree_has_file_output(const bNodeTree &tree)
+{
+  for (const bNode &node : tree.nodes) {
+    if (!node.is_muted() && node.is_type("ImageNodeFileOutput"_ustr)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static thread_local bool g_depsgraph_import_evaluating = false;
+
+static void evaluate_import_outputs(Main &bmain,
+                                    Scene &scene,
+                                    bNodeTree &tree,
+                                    const Set<int> &imports)
+{
+  if (g_depsgraph_import_evaluating) {
+    return;
+  }
+  tree.ensure_topology_cache();
+  Stack<const bNode *> stack;
+  Set<const bNode *> seen;
+  Vector<int> terminals;
+  for (const int id : imports) {
+    if (const bNode *node = tree.node_by_id(id)) {
+      stack.push(node);
+    }
+  }
+  while (!stack.is_empty()) {
+    const bNode *node = stack.pop();
+    if (!seen.add(node) || node->is_muted()) {
+      continue;
+    }
+    if (node->is_type("ImageNodeFileOutput"_ustr)) {
+      terminals.append(node->identifier);
+    }
+    for (const bNodeSocket *out : node->output_sockets()) {
+      for (const bNodeSocket *in : out->logically_linked_sockets()) {
+        stack.push(&in->owner_node());
+      }
+    }
+  }
+  if (!terminals.is_empty()) {
+    g_depsgraph_import_evaluating = true;
+    BLI_SCOPED_DEFER([&]() { g_depsgraph_import_evaluating = false; });
+    compositor::image_process_set_terminal_filter(terminals);
+    ntreeImageNodesEvaluate(bmain, scene, tree, nullptr, image_process_tree_eval_resolution(tree));
+    compositor::image_process_clear_terminal_filter();
+  }
+}
+
 static double refresh_import_outputs(uintptr_t /*uuid*/, void * /*data*/)
 {
   Vector<PendingImportRefresh> pending = std::move(pending_import_refreshes());
@@ -2099,37 +2165,12 @@ static double refresh_import_outputs(uintptr_t /*uuid*/, void * /*data*/)
       continue;
     }
     for (bNodeTree &tree : G_MAIN->nodetrees) {
-      if (tree.id.session_uid != request.tree_uid || !tree.runtime->image_process_eval_log) {
+      if (tree.id.session_uid != request.tree_uid || tree.type != NTREE_IMAGE ||
+          ID_IS_LINKED(&tree.id) || !tree.runtime)
+      {
         continue;
       }
-      tree.ensure_topology_cache();
-      Stack<const bNode *> stack;
-      Set<const bNode *> seen;
-      Vector<int> terminals;
-      for (const int id : request.imports) {
-        if (const bNode *node = tree.node_by_id(id)) {
-          stack.push(node);
-        }
-      }
-      while (!stack.is_empty()) {
-        const bNode *node = stack.pop();
-        if (!seen.add(node) || node->is_muted()) {
-          continue;
-        }
-        if (node->is_type("ImageNodeFileOutput"_ustr)) {
-          terminals.append(node->identifier);
-        }
-        for (const bNodeSocket *out : node->output_sockets()) {
-          for (const bNodeSocket *in : out->logically_linked_sockets()) {
-            stack.push(&in->owner_node());
-          }
-        }
-      }
-      if (!terminals.is_empty()) {
-        compositor::image_process_set_terminal_filter(terminals);
-        ntreeImageNodesEvaluate(*G_MAIN, *scene, tree, nullptr, tree.runtime->image_process_resolution);
-        compositor::image_process_clear_terminal_filter();
-      }
+      evaluate_import_outputs(*G_MAIN, *scene, tree, request.imports);
     }
   }
   return -1.0;
@@ -2140,8 +2181,8 @@ static void image_process_depsgraph_post_cb(Main *bmain,
                                             const int count,
                                             void * /*arg*/)
 {
-  if (!bmain || count < 2 || !BLI_thread_is_main() || G.background || G.is_rendering ||
-      compositor::image_process_cache_bake_active())
+  if (!bmain || count < 2 || !BLI_thread_is_main() || G.is_rendering ||
+      g_depsgraph_import_evaluating || compositor::image_process_cache_bake_active())
   {
     return;
   }
@@ -2150,32 +2191,42 @@ static void image_process_depsgraph_post_cb(Main *bmain,
     return;
   }
   Set<const bNodeTree *> visible;
-  for (wmWindowManager &wm : bmain->wm) {
-    for (wmWindow &win : wm.windows) {
-      const bScreen *screen = BKE_workspace_active_screen_get(win.workspace_hook);
-      if (!screen) {
-        continue;
-      }
-      if (screen->animtimer) {
-        return;
-      }
-      for (const ScrArea &area : screen->areabase) {
-        if (area.spacetype == SPACE_NODE) {
-          visible.add(reinterpret_cast<const SpaceNode *>(area.spacedata.first())->nodetree);
+  if (!G.background) {
+    for (wmWindowManager &wm : bmain->wm) {
+      for (wmWindow &win : wm.windows) {
+        const bScreen *screen = BKE_workspace_active_screen_get(win.workspace_hook);
+        if (!screen) {
+          continue;
+        }
+        if (screen->animtimer) {
+          return;
+        }
+        for (const ScrArea &area : screen->areabase) {
+          if (area.spacetype == SPACE_NODE) {
+            visible.add(reinterpret_cast<const SpaceNode *>(area.spacedata.first())->nodetree);
+          }
         }
       }
     }
   }
-  const uint scene_uid = static_cast<const Scene *>(pointers[0]->data)->id.session_uid;
+  Scene *scene = static_cast<Scene *>(pointers[0]->data);
+  if (!scene) {
+    return;
+  }
+  const uint scene_uid = scene->id.session_uid;
   for (bNodeTree &tree : bmain->nodetrees) {
-    if (tree.type != NTREE_IMAGE || ID_IS_LINKED(&tree.id) ||
-        !tree.runtime->image_process_eval_log)
-    {
+    if (tree.type != NTREE_IMAGE || ID_IS_LINKED(&tree.id) || !tree.runtime) {
       continue;
     }
+    const bool is_visible = visible.contains(&tree);
+    if (!is_visible && !image_process_tree_has_file_output(tree)) {
+      continue;
+    }
+    Set<int> bg_dirty_imports;
     for (const bNode &node : tree.nodes) {
       if (node.is_muted() || !(node.is_type("ImageNodeImportGeo"_ustr) ||
-                               node.is_type("ImageNodeImportPoints"_ustr))) {
+                               node.is_type("ImageNodeImportPoints"_ustr)))
+      {
         continue;
       }
       for (const bNodeSocket &socket : node.inputs) {
@@ -2187,11 +2238,15 @@ static void image_process_depsgraph_post_cb(Main *bmain,
         if (!eval || !(eval->id.recalc & (ID_RECALC_TRANSFORM | ID_RECALC_GEOMETRY))) {
           continue;
         }
-        if (visible.contains(&tree)) {
+        if (is_visible) {
           ImageProcessTreeDirtyState &dirty = image_process_tree_dirty_state(tree.id.session_uid);
           dirty.dirty_node_ids.add(node.identifier);
           dirty.viewer_preview_only = false;
           WM_main_add_notifier(NC_NODE | NA_EDITED, &tree);
+          continue;
+        }
+        if (G.background) {
+          bg_dirty_imports.add(node.identifier);
           continue;
         }
         auto &pending = pending_import_refreshes();
@@ -2212,6 +2267,9 @@ static void image_process_depsgraph_post_cb(Main *bmain,
           BLI_timer_register(key, refresh_import_outputs, nullptr, nullptr, 0.0, false);
         }
       }
+    }
+    if (G.background && !bg_dirty_imports.is_empty()) {
+      evaluate_import_outputs(*bmain, *scene, tree, bg_dirty_imports);
     }
   }
 }

@@ -67,7 +67,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalRefineMesh2"_ustr, GEO_NODE_CGAL_REFINE_MESH_2);
-  ntype.ui_name = "Refine Mesh 2D";
+  ntype.ui_name = "CGAL Refine Mesh 2D";
   ntype.ui_description =
       "Quality 2D Delaunay refinement of XY polygons (CGAL Mesh_2). "
       "Unlike Polygon Fill 2D this inserts Steiner vertices to meet size/shape bounds.";

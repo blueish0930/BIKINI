@@ -75,16 +75,15 @@ static const EnumPropertyItem pressure_mode_items[] = {
 static void node_declare(NodeDeclarationBuilder &b)
 {
   b.use_custom_socket_order();
-  b.allow_any_socket_order();
+
+  b.add_output<decl::Geometry>("Geometry"_ustr)
+      .description("Boundary mesh tagged with boundary attributes or rasterized OpenVDB volume");
+  b.add_output<decl::Bundle>("Boundary"_ustr)
+      .description("FLIP Boundary bundle fragment for Join Bundle and FLIP Solver");
 
   b.add_input<decl::Geometry>("Geometry"_ustr)
       .supported_type({GeometryComponent::Type::Mesh, GeometryComponent::Type::Volume})
       .description("Mesh or SDF volume defining the emitter, sink, or boundary region");
-  b.add_output<decl::Geometry>("Geometry"_ustr)
-      .align_with_previous()
-      .description("Boundary mesh tagged with boundary attributes or rasterized OpenVDB volume");
-  b.add_output<decl::Bundle>("Boundary"_ustr)
-      .description("FLIP Boundary bundle fragment for Join Bundle and FLIP Solver");
 
   b.add_input<decl::Bool>("Enable"_ustr)
       .default_value(true)

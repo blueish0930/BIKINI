@@ -361,6 +361,13 @@ class RuntimeToBakeValue {
     }
     if (geometry.has_pointcloud()) {
       PointCloud &pointcloud = *geometry.get_pointcloud_for_write();
+      if (!is_for_cache_ && pointcloud.totpoint == 0 && pointcloud.runtime &&
+          pointcloud.runtime->gpu_display_source)
+      {
+        if (pointcloud.runtime->gpu_display_source->materialize_into_pointcloud(pointcloud)) {
+          pointcloud.runtime->gpu_display_source.reset();
+        }
+      }
       this->runtime_to_bake__AttributeStorage(pointcloud.attribute_storage.wrap());
       pointcloud.runtime->bake_materials = materials_to_weak_references(
           &pointcloud.mat, &pointcloud.totcol, data_block_map_);

@@ -29,10 +29,17 @@ using namespace blender::compositor;
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
+  b.use_custom_socket_order();
+  b.allow_any_socket_order();
+
   b.add_input<decl::Color>("Image"_ustr)
       .default_value({0.0f, 0.0f, 0.0f, 1.0f})
       .structure_type(StructureType::Dynamic)
       .description("UV-mapped image to extrapolate across UV seams");
+  b.add_output<decl::Color>("Image"_ustr)
+      .structure_type(StructureType::Dynamic)
+      .align_with_previous()
+      .description("Topology-aware seam-extrapolated image");
 
   b.add_input<decl::Bundle>("Adjacency"_ustr)
       .structure_type(StructureType::Single)
@@ -42,10 +49,6 @@ static void node_declare(NodeDeclarationBuilder &b)
       .default_value(true)
       .structure_type(StructureType::Single)
       .description("Also extrapolate open mesh boundaries by clamping to the nearest island edge");
-
-  b.add_output<decl::Color>("Image"_ustr)
-      .structure_type(StructureType::Dynamic)
-      .description("Topology-aware seam-extrapolated image");
 }
 
 static std::optional<Result> lookup_bundle_result(Context &ctx,

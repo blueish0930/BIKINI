@@ -60,7 +60,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalDetectFeatures"_ustr, GEO_NODE_CGAL_DETECT_FEATURES);
-  ntype.ui_name = "Detect Features";
+  ntype.ui_name = "CGAL Detect Features";
   ntype.ui_description =
       "Mark crease edges from the dihedral angle (CGAL detect_sharp_edges). "
       "How to use: plug a Mesh → set Angle (degrees) → read Edge attribute "

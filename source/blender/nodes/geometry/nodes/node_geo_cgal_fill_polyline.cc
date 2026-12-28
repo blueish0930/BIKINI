@@ -196,8 +196,6 @@ static Mesh *fill_all_curve_rings(const Curves &curves_id, std::string &error)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Geometry"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::Mesh, GeometryComponent::Type::Curve})
@@ -205,7 +203,6 @@ static void node_declare(NodeDeclarationBuilder &b)
           "Closed polylines: mesh wire loops, n-gons, or cyclic curves. Every loop is filled.");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Triangle patches, one island per closed loop.");
 }
 
@@ -248,7 +245,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalFillPolyline"_ustr, GEO_NODE_CGAL_FILL_POLYLINE);
-  ntype.ui_name = "Fill Polyline";
+  ntype.ui_name = "CGAL Fill Polyline";
   ntype.ui_description =
       "Triangulate every closed 3D polyline into a patch "
       "(CGAL triangulate_hole_polyline). Mesh wire loops, n-gons, and cyclic "

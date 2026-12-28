@@ -91,7 +91,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalRepairDegeneracies"_ustr, GEO_NODE_CGAL_REPAIR_DEGENERACIES);
-  ntype.ui_name = "Repair Degeneracies";
+  ntype.ui_name = "CGAL Repair Degeneracies";
   ntype.ui_description =
       "Clean zero-area, needle (very skinny) and cap (one almost-flat corner) triangles. "
       "How to use: plug a Mesh → leave Cap Angle at 160° and Needle at 4 (CGAL defaults) → "

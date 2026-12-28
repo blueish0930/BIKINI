@@ -16,8 +16,6 @@ namespace blender::nodes::node_geo_cgal_visibility_2_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Walls"_ustr)
       .only_realized_data()
       .supported_type(GeometryComponent::Type::Mesh)
@@ -26,7 +24,6 @@ static void node_declare(NodeDeclarationBuilder &b)
           "Loose edges: thin walls. Join Geometry to mix rooms and extra wall edges.");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Visibility polygon from Query as one connected n-gon.");
   b.add_input<decl::Vector>("Query"_ustr)
       .default_value(float3(0.0f))
@@ -65,7 +62,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalVisibility2"_ustr, GEO_NODE_CGAL_VISIBILITY_2);
-  ntype.ui_name = "Visibility 2D";
+  ntype.ui_name = "CGAL Visibility 2D";
   ntype.ui_description =
       "Visibility polygon from a query among XY walls (one connected n-gon). "
       "Filled faces: only the border is solid, so holes stay free space. "

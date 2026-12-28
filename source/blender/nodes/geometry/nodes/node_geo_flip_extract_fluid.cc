@@ -4,6 +4,9 @@
 
 #include "BKE_mesh.h"
 #include "BKE_mesh.hh"
+#include "BKE_pointcloud.hh"
+
+#include "DNA_pointcloud_types.h"
 
 #include "GEO_join_geometries.hh"
 
@@ -49,7 +52,8 @@ static void node_declare(NodeDeclarationBuilder &b)
       .bundle_type(flip_bundles::flip_world_bundle_type())
       .description("FLIP World bundle containing simulation fluid, colliders, and domain data");
   b.add_output<decl::Geometry>("Fluid"_ustr)
-      .description("Simulated fluid particle point cloud or resident fluid reference");
+      .description("Simulated fluid particles as a real point cloud (GPU-resident particles are "
+                   "materialized to CPU points)");
   b.add_output<decl::Geometry>("Colliders"_ustr)
       .description("Combined geometry of enabled colliders from the FLIP World bundle");
   b.add_output<decl::Geometry>("Domain"_ustr)
@@ -67,6 +71,23 @@ static void node_geo_exec(GeoNodeExecParams params)
   flip_world::FlipWorldExtracted extracted = flip_world::extract_flip_world(world.get());
 
   if (params.output_is_required("Fluid"_ustr)) {
+    /* The solver exposes live playback as a 0-point GPU-resident proxy PointCloud. Materialize it
+     * into real CPU points on this extracted copy only (the World bundle's resident GPU handle
+     * is untouched) so Spreadsheet, Join Geometry, and Group Output see real particles. */
+    if (const PointCloud *src_pc = extracted.fluid.get_pointcloud();
+        src_pc != nullptr && src_pc->totpoint == 0 && src_pc->runtime != nullptr &&
+        src_pc->runtime->gpu_display_source != nullptr)
+    {
+      const std::shared_ptr<const bke::PointCloudGpuDisplaySource> display_src =
+          src_pc->runtime->gpu_display_source;
+      if (PointCloud *pc_mut = extracted.fluid.get_pointcloud_for_write()) {
+        if (display_src->materialize_into_pointcloud(*pc_mut) && pc_mut->totpoint > 0) {
+          if (pc_mut->runtime != nullptr) {
+            pc_mut->runtime->gpu_display_source.reset();
+          }
+        }
+      }
+    }
     params.set_output("Fluid"_ustr, std::move(extracted.fluid));
   }
 

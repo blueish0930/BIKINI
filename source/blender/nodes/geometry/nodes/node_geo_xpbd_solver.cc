@@ -2,6 +2,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+#include <chrono>
+#include <cmath>
 #include <fmt/format.h>
 
 #include "BKE_bvh.hh"
@@ -24,6 +26,8 @@
 #include "DNA_curves_types.h"
 #include "DNA_mesh_types.h"
 
+#include "GEO_join_geometries.hh"
+#include "GEO_multi_physics_coupling.hh"
 #include "GEO_xpbd_constraint_collision_edge.hh"
 #include "GEO_xpbd_constraint_collision_face.hh"
 #include "GEO_xpbd_constraint_damping_angular.hh"
@@ -44,6 +48,8 @@
 #include "RNA_access.hh"
 #include "RNA_enum_types.hh"
 
+#include "node_geo_multi_physics_world.hh"
+#include "node_geo_solver_stepping.hh"
 #include "node_geometry_util.hh"
 
 namespace blender::nodes::node_geo_xpbd_solver_cc {
@@ -317,6 +323,8 @@ struct MeshCollider {
   /** If true, the points are expected to stay inside of the mesh instead of being pushed out. */
   bool is_boundary;
   float error_threshold;
+  int32_t rbd_body_id = -1;
+  float3 rbd_com = float3(0.0f);
 };
 struct MeshColliderUsage {
   /** Index of corresponding #MeshCollider. */
@@ -364,6 +372,7 @@ struct GeometryData {
 
   VArraySpan<float3> external_force_attr;
   VArraySpan<float3> external_torque_attr;
+  Array<float3> coupling_forces;
 
   CacheMutex load_friction_mutex;
   VArray<float> static_frictions;
@@ -461,6 +470,7 @@ struct MeshContactId {
 struct ExternalFaceContacts {
   Map<MeshContactId, int> mesh_contact_indices;
 
+  Vector<int> collider_indices;
   Vector<int> points;
   Vector<float> point_radii;
   Vector<float3> positions_on_face;
@@ -497,6 +507,7 @@ struct ExternalFaceContacts {
 struct ExternalEdgeContacts {
   Map<MeshContactId, int> mesh_contact_indices;
 
+  Vector<int> collider_indices;
   Vector<int2> point_pairs;
   Vector<float2> point_radii;
   Vector<float3> positions_on_edge;
@@ -571,6 +582,7 @@ class XpbdSolverStep {
   struct TLS {
     ResourceScope scope;
     LinearAllocator<> &allocator;
+    Map<int32_t, geometry::coupling::CouplingBodyWrench> rbd_impulses;
 
     TLS() : scope(1024), allocator(scope.allocator()) {}
   };
@@ -580,6 +592,7 @@ class XpbdSolverStep {
   /** The simulation world that is being modified. */
   Bundle &world_;
 
+  const float total_delta_time_;
   const int substeps_;
   const float sub_delta_time_;
   float substep_compliance_factor_;
@@ -587,17 +600,30 @@ class XpbdSolverStep {
   const float interpolation_begin_;
   const float interpolation_end_;
 
+  const float4x4 simulation_to_world_;
   const float4x4 world_to_simulation_;
 
   std::string geometry_tag_filter_;
 
   int constraint_iterations_;
 
+  Span<SharedColliderProxy> extra_colliders_;
+  const geometry::coupling::MultiCudaFieldView *flip_field_ = nullptr;
+  const geometry::coupling::MultiCudaFieldView *pyro_field_ = nullptr;
+  float flip_drag_ = 2.0f;
+  float flip_buoyancy_ = 1.0f;
+  float pyro_drag_ = 0.5f;
+  bool want_combined_geo_ = false;
+  bool has_rbd_colliders_ = false;
+
   Geometries geometries_;
   ConstraintsInfo constraints_;
   Array<ChunkData> chunks_data_;
 
   Result result_;
+  bke::GeometrySet combined_geo_;
+  std::vector<geometry::coupling::CouplingBodyWrench> rbd_wrenches_;
+  std::vector<geometry::coupling::CouplingMomentumDeposit> fluid_deposits_;
   Mutex warnings_mutex_;
   VectorSet<std::pair<NodeWarningType, std::string>> warnings_;
 
@@ -611,15 +637,31 @@ class XpbdSolverStep {
                  const float interpolation_begin,
                  const float interpolation_end,
                  const StringRef geometry_tag_filter,
-                 const float4x4 &simulation_to_world)
+                 const float4x4 &simulation_to_world,
+                 const Span<SharedColliderProxy> extra_colliders = {},
+                 const geometry::coupling::MultiCudaFieldView *flip_field = nullptr,
+                 const geometry::coupling::MultiCudaFieldView *pyro_field = nullptr,
+                 const float flip_drag = 2.0f,
+                 const float flip_buoyancy = 1.0f,
+                 const float pyro_drag = 0.5f,
+                 const bool want_combined_geo = false)
       : world_(world),
+        total_delta_time_(total_delta_time),
         substeps_(substeps),
         sub_delta_time_(total_delta_time / substeps_),
         interpolation_begin_(interpolation_begin),
         interpolation_end_(interpolation_end),
+        simulation_to_world_(simulation_to_world),
         world_to_simulation_(math::invert(simulation_to_world)),
         geometry_tag_filter_(geometry_tag_filter),
-        constraint_iterations_(constraint_iterations)
+        constraint_iterations_(constraint_iterations),
+        extra_colliders_(extra_colliders),
+        flip_field_(flip_field),
+        pyro_field_(pyro_field),
+        flip_drag_(flip_drag),
+        flip_buoyancy_(flip_buoyancy),
+        pyro_drag_(pyro_drag),
+        want_combined_geo_(want_combined_geo)
   {
     substep_compliance_factor_ = math::safe_rcp(pow2f(sub_delta_time_));
   }
@@ -631,8 +673,10 @@ class XpbdSolverStep {
     this->prepare_geometry_chunks();
     this->prepare_inverse_masses();
     this->prepare_inverse_moments_of_inertia();
+    this->prepare_fluid_coupling_forces();
 
     this->gather_from_world__mesh_colliders();
+    this->gather_extra_mesh_colliders();
     this->gather_from_world__stretch_shear_constraints();
     this->gather_from_world__bend_twist_constraints();
     this->gather_from_world__edge_length_constraints();
@@ -652,11 +696,27 @@ class XpbdSolverStep {
     });
 
     result_ = this->do_simulation();
+    this->finalize_rbd_wrenches();
 
     this->write_back__pin_positions();
     this->write_back__rod_stretch_shear();
 
     this->finish_common_attribute_writers();
+    if (want_combined_geo_) {
+      Vector<bke::GeometrySet> parts;
+      parts.reserve(geometries_.geometry_sets.size());
+      for (const GeometrySetData &geo_set_data : geometries_.geometry_sets) {
+        if (!geo_set_data.geometry.is_empty()) {
+          parts.append(geo_set_data.geometry);
+        }
+      }
+      if (parts.size() == 1) {
+        combined_geo_ = std::move(parts[0]);
+      }
+      else if (parts.size() > 1) {
+        combined_geo_ = geometry::join_geometries(parts, {});
+      }
+    }
     this->write_back_geometries_to_world();
 
     this->write_back__contacts();
@@ -665,6 +725,21 @@ class XpbdSolverStep {
   const Result &result() const
   {
     return result_;
+  }
+
+  bke::GeometrySet take_combined_geo()
+  {
+    return std::move(combined_geo_);
+  }
+
+  std::vector<geometry::coupling::CouplingBodyWrench> take_rbd_wrenches()
+  {
+    return std::move(rbd_wrenches_);
+  }
+
+  std::vector<geometry::coupling::CouplingMomentumDeposit> take_fluid_deposits()
+  {
+    return std::move(fluid_deposits_);
   }
 
   Span<std::pair<NodeWarningType, std::string>> warnings() const
@@ -1049,6 +1124,7 @@ class XpbdSolverStep {
           geo_data.dynamic_frictions[point_i], collider.friction);
 
       const int contact_i = r_face_contacts.points.append_and_get_index(point_i);
+      r_face_contacts.collider_indices.append(collider_usage.constraint_i);
       r_face_contacts.point_radii.append(radius_local);
       r_face_contacts.positions_on_face.append(contact_pos_local);
       r_face_contacts.collider_motion.append(contact_pos_local - prev_contact_pos_local);
@@ -1140,6 +1216,7 @@ class XpbdSolverStep {
             collider.friction);
 
         const int contact_i = r_edge_contacts.point_pairs.append_and_get_index({point0, point1});
+        r_edge_contacts.collider_indices.append(collider_usage.constraint_i);
         r_edge_contacts.point_radii.append({radius_local0, radius_local1});
         r_edge_contacts.positions_on_edge.append(contact_pos_local);
         r_edge_contacts.collider_motion.append(contact_pos_local - prev_contact_pos_local);
@@ -2587,6 +2664,242 @@ class XpbdSolverStep {
     }
   }
 
+  void gather_extra_mesh_colliders()
+  {
+    if (extra_colliders_.is_empty() || geometries_.data_keys.is_empty()) {
+      return;
+    }
+    Vector<int> affected_data;
+    affected_data.reserve(geometries_.data_keys.size());
+    for (const int data_key_i : geometries_.data_keys.index_range()) {
+      affected_data.append(data_key_i);
+      this->ensure_friction_loaded(data_key_i);
+      this->ensure_radius_loaded(data_key_i);
+    }
+    for (const SharedColliderProxy &proxy : extra_colliders_) {
+      if (proxy.curr_geo.is_empty()) {
+        continue;
+      }
+      const int start_idx = constraints_.mesh_colliders.size();
+      const bke::GeometrySet *prev_geo = proxy.prev_geo.is_empty() ? nullptr : &proxy.prev_geo;
+      const bool deforming = (prev_geo != nullptr);
+      Vector<int> instance_id_stack;
+      this->gather_colliders_in_geometry(proxy.key,
+                                         world_to_simulation_,
+                                         world_to_simulation_,
+                                         proxy.curr_geo,
+                                         prev_geo,
+                                         0.002f,
+                                         0.4f,
+                                         0.0f,
+                                         deforming,
+                                         true,
+                                         false,
+                                         1e-3f,
+                                         affected_data,
+                                         instance_id_stack);
+      for (int ci = start_idx; ci < constraints_.mesh_colliders.size(); ++ci) {
+        constraints_.mesh_colliders[ci].rbd_body_id = proxy.rbd_body_id;
+        constraints_.mesh_colliders[ci].rbd_com = proxy.com;
+        if (proxy.rbd_body_id >= 0) {
+          has_rbd_colliders_ = true;
+        }
+      }
+    }
+  }
+
+  void prepare_fluid_coupling_forces()
+  {
+    const bool has_flip_cpu = flip_field_ != nullptr && flip_field_->valid &&
+                              !flip_field_->on_device && flip_field_->num_tiles > 0 &&
+                              flip_field_->tile_coords != nullptr &&
+                              (flip_drag_ > 0.0f || flip_buoyancy_ > 0.0f);
+    const bool has_pyro_cpu = pyro_field_ != nullptr && pyro_field_->valid &&
+                              !pyro_field_->on_device && pyro_field_->num_tiles > 0 &&
+                              pyro_field_->tile_coords != nullptr && pyro_drag_ > 0.0f;
+    if (!has_flip_cpu && !has_pyro_cpu) {
+      return;
+    }
+
+    const float3x3 sim_to_world_3x3(simulation_to_world_);
+    const float3x3 world_to_sim_3x3(world_to_simulation_);
+    const float macro_dt = std::max(total_delta_time_, 1.0e-5f);
+    const float flip_rho = (has_flip_cpu && flip_field_->fluid_density > 0.0f) ?
+                               flip_field_->fluid_density :
+                               1000.0f;
+    const float pyro_rho = (has_pyro_cpu && pyro_field_->fluid_density > 0.0f) ?
+                               pyro_field_->fluid_density :
+                               1.225f;
+
+    for (const int data_key_i : geometries_.data_keys.index_range()) {
+      GeometryData &geo_data = *geometries_.data[data_key_i];
+      const int n = geo_data.size;
+      if (n <= 0) {
+        continue;
+      }
+      this->ensure_radius_loaded(data_key_i);
+      geo_data.coupling_forces.reinitialize(n);
+      geo_data.coupling_forces.fill(float3(0.0f));
+
+      std::vector<geometry::coupling::CouplingVec3> world_pos(static_cast<size_t>(n));
+      for (int i = 0; i < n; ++i) {
+        const float3 wp = math::transform_point(simulation_to_world_, geo_data.position_attr.span[i]);
+        world_pos[size_t(i)] = geometry::coupling::CouplingVec3{wp.x, wp.y, wp.z};
+      }
+
+      if (has_flip_cpu) {
+        std::vector<geometry::coupling::CouplingVec3> f_vel(static_cast<size_t>(n));
+        std::vector<geometry::coupling::CouplingVec3> f_grad_p(static_cast<size_t>(n));
+        std::vector<float> f_liq(static_cast<size_t>(n), 0.0f);
+        geometry::coupling::sample_field_view_on_cpu(*flip_field_,
+                                                     world_pos.data(),
+                                                     size_t(n),
+                                                     f_vel.data(),
+                                                     f_grad_p.data(),
+                                                     f_liq.data(),
+                                                     nullptr);
+        for (int i = 0; i < n; ++i) {
+          const float inv_m = geo_data.inv_masses[i];
+          if (inv_m <= 0.0f) {
+            continue;
+          }
+          const float liq = f_liq[size_t(i)];
+          if (liq <= 1.0e-4f) {
+            continue;
+          }
+          const float mass = 1.0f / inv_m;
+          const float r = std::max(geo_data.radii[i], 0.015f);
+          const float area = 3.14159265f * r * r;
+          const float vol_sphere = (4.0f / 3.0f) * 3.14159265f * r * r * r;
+          const float vol_disp = std::max(vol_sphere, mass / 1200.0f);
+
+          const float3 v_p = sim_to_world_3x3 * geo_data.velocity_attr.span[i];
+          const float3 v_f(f_vel[size_t(i)].x, f_vel[size_t(i)].y, f_vel[size_t(i)].z);
+          const float3 v_rel = v_f - v_p;
+          const float speed = math::length(v_rel);
+
+          /* Morison liquid drag (clamped to prevent velocity overshoot over macro_dt). */
+          float3 f_drag(0.0f);
+          if (flip_drag_ > 0.0f && speed > 1.0e-5f) {
+            const float drag_coeff = liq * flip_drag_ * (0.5f * flip_rho * area * speed + 0.02f * r);
+            float3 raw_drag = v_rel * drag_coeff;
+            const float max_drag = 0.8f * mass * speed / macro_dt;
+            const float raw_len = math::length(raw_drag);
+            if (raw_len > max_drag && raw_len > 1.0e-8f) {
+              raw_drag *= (max_drag / raw_len);
+            }
+            f_drag = raw_drag;
+          }
+
+          /* Buoyancy + pressure-gradient force. */
+          float3 f_buoy(0.0f);
+          if (flip_buoyancy_ > 0.0f) {
+            const float3 grad_p(
+                f_grad_p[size_t(i)].x, f_grad_p[size_t(i)].y, f_grad_p[size_t(i)].z);
+            f_buoy = liq * flip_buoyancy_ * vol_disp *
+                     (float3(0.0f, 0.0f, flip_rho * 9.80665f) - grad_p);
+            const float max_buoy = 25.0f * mass;
+            const float buoy_len = math::length(f_buoy);
+            if (buoy_len > max_buoy && buoy_len > 1.0e-8f) {
+              f_buoy *= (max_buoy / buoy_len);
+            }
+          }
+
+          const float3 f_total_world = f_drag + f_buoy;
+          if (math::length_squared(f_total_world) > 1.0e-10f) {
+            geo_data.coupling_forces[i] += world_to_sim_3x3 * f_total_world;
+            geometry::coupling::CouplingMomentumDeposit dep{};
+            dep.pos = world_pos[size_t(i)];
+            dep.impulse = geometry::coupling::CouplingVec3{
+                -f_total_world.x * macro_dt,
+                -f_total_world.y * macro_dt,
+                -f_total_world.z * macro_dt,
+            };
+            dep.radius = std::max(r, flip_field_->dx);
+            fluid_deposits_.push_back(dep);
+          }
+        }
+      }
+
+      if (has_pyro_cpu) {
+        std::vector<geometry::coupling::CouplingVec3> p_vel(static_cast<size_t>(n));
+        std::vector<geometry::coupling::CouplingVec3> p_grad_p(static_cast<size_t>(n));
+        geometry::coupling::sample_field_view_on_cpu(*pyro_field_,
+                                                     world_pos.data(),
+                                                     size_t(n),
+                                                     p_vel.data(),
+                                                     p_grad_p.data(),
+                                                     nullptr,
+                                                     nullptr);
+        for (int i = 0; i < n; ++i) {
+          const float inv_m = geo_data.inv_masses[i];
+          if (inv_m <= 0.0f) {
+            continue;
+          }
+          const float mass = 1.0f / inv_m;
+          const float r = std::max(geo_data.radii[i], 0.015f);
+          const float area = 3.14159265f * r * r;
+          const float vol_disp = (4.0f / 3.0f) * 3.14159265f * r * r * r;
+
+          const float3 v_p = sim_to_world_3x3 * geo_data.velocity_attr.span[i];
+          const float3 v_g(p_vel[size_t(i)].x, p_vel[size_t(i)].y, p_vel[size_t(i)].z);
+          const float3 v_rel = v_g - v_p;
+          const float speed = math::length(v_rel);
+          const float3 grad_p(p_grad_p[size_t(i)].x, p_grad_p[size_t(i)].y, p_grad_p[size_t(i)].z);
+
+          float3 f_aero = v_rel * (pyro_drag_ * 0.5f * pyro_rho * area * speed) -
+                          grad_p * vol_disp;
+          const float max_aero = (0.8f * mass * speed) / macro_dt + 25.0f * mass;
+          const float aero_len = math::length(f_aero);
+          if (aero_len > max_aero && aero_len > 1.0e-8f) {
+            f_aero *= (max_aero / aero_len);
+          }
+          if (math::length_squared(f_aero) > 1.0e-10f) {
+            geo_data.coupling_forces[i] += world_to_sim_3x3 * f_aero;
+          }
+        }
+      }
+    }
+  }
+
+  void finalize_rbd_wrenches()
+  {
+    rbd_wrenches_.clear();
+    if (!has_rbd_colliders_ || total_delta_time_ <= 1.0e-8f) {
+      return;
+    }
+    const float inv_dt = 1.0f / total_delta_time_;
+    Map<int32_t, geometry::coupling::CouplingBodyWrench> merged;
+    for (const TLS &tls : tls_) {
+      for (const auto &item : tls.rbd_impulses.items()) {
+        geometry::coupling::CouplingBodyWrench &dst = merged.lookup_or_add_default(item.key);
+        if (dst.collider_id < 0) {
+          dst.collider_id = item.key;
+          dst.com = item.value.com;
+        }
+        dst.contact_count += item.value.contact_count;
+        dst.force.x += item.value.force.x;
+        dst.force.y += item.value.force.y;
+        dst.force.z += item.value.force.z;
+        dst.torque.x += item.value.torque.x;
+        dst.torque.y += item.value.torque.y;
+        dst.torque.z += item.value.torque.z;
+      }
+    }
+    rbd_wrenches_.reserve(size_t(merged.size()));
+    for (auto &w : merged.values()) {
+      w.force.x *= inv_dt;
+      w.force.y *= inv_dt;
+      w.force.z *= inv_dt;
+      w.torque.x *= inv_dt;
+      w.torque.y *= inv_dt;
+      w.torque.z *= inv_dt;
+      if (w.contact_count > 0) {
+        rbd_wrenches_.push_back(w);
+      }
+    }
+  }
+
   void simulate__inertial_update__chunk(const int chunk_i, const int solver_refs_i)
   {
     const GeometryDataChunk &chunk = geometries_.chunks[chunk_i];
@@ -2595,12 +2908,16 @@ class XpbdSolverStep {
     GeometryData &geo_data = *geometries_.data[data_key_i];
     xpbd::GeometryRef &ref = geometries_.solver_refs[solver_refs_i][data_key_i];
 
+    const Span<float3> coupling_slice = geo_data.coupling_forces.is_empty() ?
+                                            Span<float3>() :
+                                            geo_data.coupling_forces.as_span().slice(points_range);
     this->integrate_linear_velocities(sub_delta_time_,
                                       ref.prev_positions.slice(points_range),
                                       ref.positions.slice(points_range),
                                       geo_data.velocity_attr.span.slice(points_range),
                                       geo_data.inv_masses.as_span().slice(points_range),
-                                      geo_data.external_force_attr.slice(points_range));
+                                      geo_data.external_force_attr.slice(points_range),
+                                      coupling_slice);
     if (geo_data.uses_rotation) {
       this->integrate_angular_velocities(
           sub_delta_time_,
@@ -2814,6 +3131,14 @@ class XpbdSolverStep {
 
     if (!chunk_data.external_face_contacts.points.is_empty()) {
       ExternalFaceContacts &contacts = chunk_data.external_face_contacts;
+      Vector<float3> prev_vels;
+      if (has_rbd_colliders_ && sub_delta_time_ > 1.0e-8f) {
+        prev_vels.resize(contacts.points.size());
+        const Span<float3> vels = solver_refs[chunk.data_key_i].velocities;
+        for (const int ci : contacts.points.index_range()) {
+          prev_vels[ci] = vels[contacts.points[ci]];
+        }
+      }
       xpbd::FrictionFaceConstraintSet constraint(chunk.data_key_i,
                                                  contacts.points,
                                                  contacts.face_normals,
@@ -2822,9 +3147,67 @@ class XpbdSolverStep {
                                                  contacts.lambdas_normal,
                                                  contacts.lambdas_friction);
       constraint.solve_sequential(params, velocity_updater);
+      if (has_rbd_colliders_ && sub_delta_time_ > 1.0e-8f) {
+        TLS &tls = tls_.local();
+        const float inv_sub_dt = 1.0f / sub_delta_time_;
+        const float3x3 sim_to_world_3x3(simulation_to_world_);
+        const Span<float3> vels = solver_refs[chunk.data_key_i].velocities;
+        const Span<float> inv_masses = solver_refs[chunk.data_key_i].inv_masses;
+        for (const int ci : contacts.points.index_range()) {
+          if (!contacts.active_states[ci] && contacts.lambdas_normal[ci] <= 0.0f) {
+            continue;
+          }
+          const int col_idx = contacts.collider_indices[ci];
+          if (col_idx < 0 || col_idx >= constraints_.mesh_colliders.size()) {
+            continue;
+          }
+          const MeshCollider &mc = constraints_.mesh_colliders[col_idx];
+          if (mc.rbd_body_id < 0) {
+            continue;
+          }
+          const int pt = contacts.points[ci];
+          const float inv_m = inv_masses[pt];
+          if (inv_m <= 0.0f) {
+            continue;
+          }
+          const float mass = 1.0f / inv_m;
+          const float3 j_normal_sim = -contacts.face_normals[ci] *
+                                      (contacts.lambdas_normal[ci] * inv_sub_dt);
+          const float3 j_fric_sim = -(vels[pt] - prev_vels[ci]) * mass;
+          const float3 j_world = sim_to_world_3x3 * (j_normal_sim + j_fric_sim);
+          if (math::length_squared(j_world) <= 1.0e-12f) {
+            continue;
+          }
+          const float3 p_world = math::transform_point(simulation_to_world_,
+                                                       contacts.positions_on_face[ci]);
+          const float3 r = p_world - mc.rbd_com;
+          const float3 tau = math::cross(r, j_world);
+          geometry::coupling::CouplingBodyWrench &acc =
+              tls.rbd_impulses.lookup_or_add_default(mc.rbd_body_id);
+          if (acc.collider_id < 0) {
+            acc.collider_id = mc.rbd_body_id;
+            acc.com = geometry::coupling::CouplingVec3{mc.rbd_com.x, mc.rbd_com.y, mc.rbd_com.z};
+          }
+          acc.contact_count++;
+          acc.force.x += j_world.x;
+          acc.force.y += j_world.y;
+          acc.force.z += j_world.z;
+          acc.torque.x += tau.x;
+          acc.torque.y += tau.y;
+          acc.torque.z += tau.z;
+        }
+      }
     }
     if (!chunk_data.external_edge_contacts.point_pairs.is_empty()) {
       ExternalEdgeContacts &contacts = chunk_data.external_edge_contacts;
+      Vector<std::pair<float3, float3>> prev_vels;
+      if (has_rbd_colliders_ && sub_delta_time_ > 1.0e-8f) {
+        prev_vels.resize(contacts.point_pairs.size());
+        const Span<float3> vels = solver_refs[chunk.data_key_i].velocities;
+        for (const int ci : contacts.point_pairs.index_range()) {
+          prev_vels[ci] = {vels[contacts.point_pairs[ci][0]], vels[contacts.point_pairs[ci][1]]};
+        }
+      }
       xpbd::FrictionEdgeConstraintSet constraint(chunk.data_key_i,
                                                  contacts.point_pairs,
                                                  contacts.edge_normals,
@@ -2834,6 +3217,55 @@ class XpbdSolverStep {
                                                  contacts.point_mix_factors,
                                                  contacts.lambdas_friction);
       constraint.solve_sequential(params, velocity_updater);
+      if (has_rbd_colliders_ && sub_delta_time_ > 1.0e-8f) {
+        TLS &tls = tls_.local();
+        const float inv_sub_dt = 1.0f / sub_delta_time_;
+        const float3x3 sim_to_world_3x3(simulation_to_world_);
+        const Span<float3> vels = solver_refs[chunk.data_key_i].velocities;
+        const Span<float> inv_masses = solver_refs[chunk.data_key_i].inv_masses;
+        for (const int ci : contacts.point_pairs.index_range()) {
+          if (!contacts.active_states[ci] && contacts.lambdas_normal[ci] <= 0.0f) {
+            continue;
+          }
+          const int col_idx = contacts.collider_indices[ci];
+          if (col_idx < 0 || col_idx >= constraints_.mesh_colliders.size()) {
+            continue;
+          }
+          const MeshCollider &mc = constraints_.mesh_colliders[col_idx];
+          if (mc.rbd_body_id < 0) {
+            continue;
+          }
+          const int p0 = contacts.point_pairs[ci][0];
+          const int p1 = contacts.point_pairs[ci][1];
+          const float m0 = (inv_masses[p0] > 0.0f) ? (1.0f / inv_masses[p0]) : 0.0f;
+          const float m1 = (inv_masses[p1] > 0.0f) ? (1.0f / inv_masses[p1]) : 0.0f;
+          const float3 j_normal_sim = -contacts.edge_normals[ci] *
+                                      (contacts.lambdas_normal[ci] * inv_sub_dt);
+          const float3 j_fric_sim = -(vels[p0] - prev_vels[ci].first) * m0 -
+                                    (vels[p1] - prev_vels[ci].second) * m1;
+          const float3 j_world = sim_to_world_3x3 * (j_normal_sim + j_fric_sim);
+          if (math::length_squared(j_world) <= 1.0e-12f) {
+            continue;
+          }
+          const float3 p_world = math::transform_point(simulation_to_world_,
+                                                       contacts.positions_on_edge[ci]);
+          const float3 r = p_world - mc.rbd_com;
+          const float3 tau = math::cross(r, j_world);
+          geometry::coupling::CouplingBodyWrench &acc =
+              tls.rbd_impulses.lookup_or_add_default(mc.rbd_body_id);
+          if (acc.collider_id < 0) {
+            acc.collider_id = mc.rbd_body_id;
+            acc.com = geometry::coupling::CouplingVec3{mc.rbd_com.x, mc.rbd_com.y, mc.rbd_com.z};
+          }
+          acc.contact_count++;
+          acc.force.x += j_world.x;
+          acc.force.y += j_world.y;
+          acc.force.z += j_world.z;
+          acc.torque.x += tau.x;
+          acc.torque.y += tau.y;
+          acc.torque.z += tau.z;
+        }
+      }
     }
   }
 
@@ -2871,10 +3303,12 @@ class XpbdSolverStep {
                                    MutableSpan<float3> new_positions,
                                    MutableSpan<float3> velocities,
                                    const Span<float> inv_masses,
-                                   const Span<float3> forces)
+                                   const Span<float3> forces,
+                                   const Span<float3> coupling_forces)
   {
+    const bool has_coupling = !coupling_forces.is_empty();
     for (const int i : old_positions.index_range()) {
-      const float3 external_force = forces[i];
+      const float3 external_force = has_coupling ? (forces[i] + coupling_forces[i]) : forces[i];
       const float inv_mass = inv_masses[i];
       const float3 &old_pos = old_positions[i];
       const float3 acceleration = external_force * inv_mass;
@@ -3357,49 +3791,108 @@ class XpbdSolverStep {
   }
 };
 
-static void node_geo_exec(GeoNodeExecParams params)
+static xpbd_world::XpbdDomainStepResult step_xpbd_domain_impl(
+    GeoNodeExecParams &params,
+    BundlePtr world_ptr,
+    const xpbd_world::XpbdDomainStepOptions &opts,
+    const Span<SharedColliderProxy> extra_colliders,
+    const geometry::coupling::MultiCudaFieldView *flip_field,
+    const geometry::coupling::MultiCudaFieldView *pyro_field,
+    const bool want_combined_geo)
 {
-  BundlePtr world_ptr = params.get_input<BundlePtr>("World"_ustr);
+  const auto t_start = std::chrono::steady_clock::now();
+  xpbd_world::XpbdDomainStepResult result;
   if (!world_ptr) {
-    params.set_default_remaining_outputs();
-    return;
+    return result;
   }
-  const int substeps = params.get_input<int>("Substeps"_ustr);
-  if (substeps <= 0) {
-    params.set_output("World"_ustr, std::move(world_ptr));
-    return;
+  if (opts.substeps <= 0) {
+    result.world_out = std::move(world_ptr);
+    return result;
   }
-  const int constraint_iterations = params.get_input<int>("Constraint Iterations"_ustr);
-  const float delta_time = std::max(0.0f, params.get_input<float>("Delta Time"_ustr));
+  const float delta_time = std::max(0.0f, opts.dt);
   Bundle &world = world_ptr.ensure_mutable_inplace();
-  const std::string geometry_tag_filter = params.extract_input<std::string>("Filter"_ustr);
-  const float4x4 simulation_to_world = params.extract_input<float4x4>("Simulation to World"_ustr);
-  const float interpolation_begin = params.extract_input<float>("Begin"_ustr);
-  const float interpolation_end = params.extract_input<float>("End"_ustr);
-  const std::string solver_path = params.extract_input<std::string>("Solver Path"_ustr);
 
   XpbdSolverStep step(world,
                       delta_time,
-                      substeps,
-                      constraint_iterations,
-                      interpolation_begin,
-                      interpolation_end,
-                      geometry_tag_filter,
-                      simulation_to_world);
+                      opts.substeps,
+                      std::max(opts.constraint_iterations, 1),
+                      opts.interpolation_begin,
+                      opts.interpolation_end,
+                      opts.geometry_tag_filter,
+                      opts.simulation_to_world,
+                      extra_colliders,
+                      flip_field,
+                      pyro_field,
+                      opts.flip_drag,
+                      opts.flip_buoyancy,
+                      opts.pyro_drag,
+                      want_combined_geo);
   step.do_step();
 
-  if (!solver_path.empty()) {
+  if (!opts.solver_path.empty()) {
     BundlePtr solver_data_ptr = Bundle::create();
     Bundle &solver_data = solver_data_ptr.ensure_mutable_inplace();
     solver_data.add(Bundle::type_item_name, std::string(XPBDSolverDataBundle::name));
     solver_data.add_path("residual_error", step.result().total_residual_error);
-    world.add_path_override(solver_path, std::move(solver_data_ptr));
+    world.add_path_override(opts.solver_path, std::move(solver_data_ptr));
   }
   for (const std::pair<NodeWarningType, std::string> &warning : step.warnings()) {
     params.error_message_add(warning.first, warning.second);
   }
 
-  params.set_output("World"_ustr, std::move(world_ptr));
+  result.world_out = std::move(world_ptr);
+  result.combined_geo = step.take_combined_geo();
+  result.rbd_wrenches = step.take_rbd_wrenches();
+  result.fluid_deposits = step.take_fluid_deposits();
+  const auto t_end = std::chrono::steady_clock::now();
+  result.step_ms = std::chrono::duration<float, std::milli>(t_end - t_start).count();
+  return result;
+}
+
+static void node_geo_exec(GeoNodeExecParams params)
+{
+  BundlePtr world_ptr = params.get_input<BundlePtr>("World"_ustr);
+  xpbd_world::XpbdDomainStepOptions opts;
+  opts.substeps = params.get_input<int>("Substeps"_ustr);
+  opts.constraint_iterations = params.get_input<int>("Constraint Iterations"_ustr);
+  opts.dt = std::max(0.0f, params.get_input<float>("Delta Time"_ustr));
+  opts.geometry_tag_filter = params.extract_input<std::string>("Filter"_ustr);
+  opts.simulation_to_world = params.extract_input<float4x4>("Simulation to World"_ustr);
+  opts.interpolation_begin = params.extract_input<float>("Begin"_ustr);
+  opts.interpolation_end = params.extract_input<float>("End"_ustr);
+  opts.solver_path = params.extract_input<std::string>("Solver Path"_ustr);
+
+  if (multi_physics_world::is_world_output_deferred_to_multi_solver(params.node())) {
+    if (world_ptr &&
+        (world_ptr->type() == std::optional<StringRef>(multi_physics_world::world_bundle_type_name) ||
+         multi_physics_world::has_canonical_multi_world_keys(*world_ptr)))
+    {
+      if (const std::optional<BundlePtr> sub = world_ptr->lookup_path<BundlePtr>(
+              multi_physics_world::key_xpbd))
+      {
+        world_ptr = *sub;
+      }
+      else {
+        world_ptr = {};
+      }
+    }
+    params.set_output("World"_ustr,
+                      multi_physics_world::make_deferred_xpbd_world(std::move(world_ptr), opts));
+    return;
+  }
+
+  if (!world_ptr) {
+    params.set_default_remaining_outputs();
+    return;
+  }
+  if (opts.substeps <= 0) {
+    params.set_output("World"_ustr, std::move(world_ptr));
+    return;
+  }
+
+  xpbd_world::XpbdDomainStepResult res = step_xpbd_domain_impl(
+      params, std::move(world_ptr), opts, {}, nullptr, nullptr, false);
+  params.set_output("World"_ustr, std::move(res.world_out));
 }
 
 static void node_label(const bNodeTree * /*ntree*/, const bNode * /*node*/, MutableCStr label)
@@ -3424,3 +3917,18 @@ static void node_register()
 NOD_REGISTER_NODE(node_register)
 
 }  // namespace blender::nodes::node_geo_xpbd_solver_cc
+
+namespace blender::nodes::xpbd_world {
+
+XpbdDomainStepResult step_xpbd_domain(GeoNodeExecParams &params,
+                                      BundlePtr world_in,
+                                      const XpbdDomainStepOptions &opts,
+                                      const Span<SharedColliderProxy> extra_colliders,
+                                      const geometry::coupling::MultiCudaFieldView *flip_field,
+                                      const geometry::coupling::MultiCudaFieldView *pyro_field)
+{
+  return node_geo_xpbd_solver_cc::step_xpbd_domain_impl(
+      params, std::move(world_in), opts, extra_colliders, flip_field, pyro_field, true);
+}
+
+}  // namespace blender::nodes::xpbd_world

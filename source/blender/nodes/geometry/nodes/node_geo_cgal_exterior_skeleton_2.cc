@@ -64,7 +64,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalExteriorSkeleton2"_ustr, GEO_NODE_CGAL_EXTERIOR_SKELETON_2);
-  ntype.ui_name = "Exterior Skeleton 2D";
+  ntype.ui_name = "CGAL Exterior Skeleton 2D";
   ntype.ui_description =
       "Exterior straight skeleton of an XY polygon "
       "(CGAL create_exterior_straight_skeleton_2). Outward wavefront, opposite of "

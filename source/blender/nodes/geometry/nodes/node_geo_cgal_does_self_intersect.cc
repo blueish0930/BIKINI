@@ -37,7 +37,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalDoesSelfIntersect"_ustr, GEO_NODE_CGAL_DOES_SELF_INTERSECT);
-  ntype.ui_name = "Does Self Intersect";
+  ntype.ui_name = "CGAL Does Self Intersect";
   ntype.ui_description =
       "Test whether any faces of the mesh intersect each other (excluding shared edges/verts).";
   ntype.enum_name_legacy = "CGAL_DOES_SELF_INTERSECT";

@@ -43,17 +43,16 @@ static int clamp_n(const int n)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
+  b.add_output<decl::Geometry>("Mesh"_ustr)
+      .propagate_all_geometry()
+      .description("Mesh with N point vector attributes Prefix0 … Prefix{N-1}");
+  b.add_output<decl::Int>("Directions"_ustr)
+      .description("Number of direction attributes written (equals N)");
 
   b.add_input<decl::Geometry>("Mesh"_ustr)
       .supported_type(GeometryComponent::Type::Mesh)
       .is_default_link_socket()
       .description("Surface for the tangent field; non-triangles are triangulated first");
-  b.add_output<decl::Geometry>("Mesh"_ustr)
-      .propagate_all_geometry()
-      .align_with_previous()
-      .description("Mesh with N point vector attributes Prefix0 … Prefix{N-1}");
 
   b.add_input<decl::Int>("N"_ustr)
       .default_value(k_n_default)
@@ -104,9 +103,6 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description(
           "Optional guide directions on points (projected into the tangent plane). "
           "Only used where length > 0 and Guide Weight > 0");
-
-  b.add_output<decl::Int>("Directions"_ustr)
-      .description("Number of direction attributes written (equals N)");
 }
 
 static void node_geo_exec(GeoNodeExecParams params)

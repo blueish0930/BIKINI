@@ -80,7 +80,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalGeodesicVoronoi"_ustr, GEO_NODE_CGAL_GEODESIC_VORONOI);
-  ntype.ui_name = "Geodesic Voronoi";
+  ntype.ui_name = "CGAL Geodesic Voronoi";
   ntype.ui_description =
       "Partition a triangle mesh by nearest source along geodesic distance "
       "(CGAL Surface_mesh_shortest_path MMP). Faces are cut on the geodesic-equidistant "

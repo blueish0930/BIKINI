@@ -65,7 +65,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalCageDeform3"_ustr, GEO_NODE_CGAL_CAGE_DEFORM_3);
-  ntype.ui_name = "Cage Deform 3D";
+  ntype.ui_name = "CGAL Cage Deform 3D";
   ntype.ui_description =
       "Cage-deform an interior mesh: inverse-distance weights on the rest cage, applied to "
       "(pose − rest) vertex deltas so two identical cages leave the interior unchanged. Rest and "

@@ -84,7 +84,11 @@ static const EnumPropertyItem body_type_items[] = {
 };
 
 static const EnumPropertyItem shape_type_items[] = {
-    {int(ShapeType::Box), "BOX", 0, N_("Box"), N_("Manual box. Size = full XYZ extents")},
+    {int(ShapeType::Box),
+     "BOX",
+     0,
+     N_("Box"),
+     N_("Box collider fitting geometry bounds (or manual full XYZ extents when Size > 0)")},
     {int(ShapeType::Sphere), "SPHERE", 0, N_("Sphere"), N_("Size.X = diameter")},
     {int(ShapeType::Capsule),
      "CAPSULE",
@@ -149,16 +153,15 @@ constexpr StringRefNull ccd = "ccd";
 static void node_declare(NodeDeclarationBuilder &b)
 {
   b.use_custom_socket_order();
-  b.allow_any_socket_order();
 
-  b.add_input<decl::Geometry>("Geometry"_ustr)
-      .description("Body geometry: Mesh (→ centered instance), Points, or Instances");
   b.add_output<decl::Bundle>("World"_ustr)
       .bundle_type(rbd_bundles::rbd_world_bundle_type())
-      .align_with_previous()
       .description("RBD World State Bundle fragment. Combine with Join Bundle → Jolt/Box Solver");
   b.add_output<decl::Geometry>("Collision"_ustr)
       .description("Collision-shape preview. Connect to Viewer");
+
+  b.add_input<decl::Geometry>("Geometry"_ustr)
+      .description("Body geometry: Mesh (→ centered instance), Points, or Instances");
 
   b.add_input<decl::Bool>("Selection"_ustr)
       .default_value(true)
@@ -178,9 +181,9 @@ static void node_declare(NodeDeclarationBuilder &b)
       .default_value(false)
       .evaluated_geometry_field()
       .description(
-          "Follow the animation as a kinematic body while true. Keyframe it (or use a field "
-          "like Frame < 50) to hand the body over to the simulation. Inside a Simulation Zone "
-          "use Jolt Follow Animation to bring the animated transforms in");
+          "Follow the animation as a kinematic body while true. Keyframe it or toggle the "
+          "'animated' attribute in a Physics Custom Effector to hand off seamlessly between "
+          "animation and physics");
   b.add_input<decl::Menu>("Shape"_ustr)
       .static_items(shape_type_items)
       .default_value(ShapeType::BoundingBox)
@@ -192,10 +195,12 @@ static void node_declare(NodeDeclarationBuilder &b)
       .usage_by_menu("Shape"_ustr, int(ShapeType::Compound));
 
   b.add_input<decl::Vector>("Size"_ustr)
-      .default_value(float3(1.0f, 1.0f, 1.0f))
+      .default_value(float3(0.0f, 0.0f, 0.0f))
       .subtype(PROP_XYZ)
       .evaluated_geometry_field()
-      .description("Box / Sphere / Capsule / Cylinder extents")
+      .description(
+          "Full XYZ extents for Box / Sphere(X) / Capsule(X,Y) / Cylinder(X,Y). Axes <= 0 "
+          "automatically fit the geometry bounding box")
       .usage_by_menu("Shape"_ustr,
                      {int(ShapeType::Box),
                       int(ShapeType::Sphere),
@@ -205,12 +210,12 @@ static void node_declare(NodeDeclarationBuilder &b)
   {
     auto &phys = b.add_panel("Physical"_ustr)
                     .default_closed(false)
-                    .description("Mass density and surface contact properties");
+                    .description("Mass density (kg/m³) and surface contact properties");
     phys.add_input<decl::Float>("Density"_ustr)
-        .default_value(1.0f)
+        .default_value(1000.0f)
         .min(1e-4f)
         .evaluated_geometry_field()
-        .description("Mass density for Dynamic bodies")
+        .description("Mass density in kg/m³ for Dynamic bodies (water = 1000, wood ≈ 500, stone ≈ 2500)")
         .usage_by_menu("Body Type"_ustr, int(BodyType::Dynamic));
     phys.add_input<decl::Float>("Friction"_ustr)
         .default_value(0.5f)
@@ -421,6 +426,7 @@ static void write_attrs(bke::MutableAttributeAccessor attributes,
   bke::SpanAttributeWriter<int> dof_w = span_i(attr::allowed_dofs);
   bke::SpanAttributeWriter<int> body_w = span_i(attr::body_type);
   bke::SpanAttributeWriter<int> shape_w = span_i(attr::shape_type);
+  bke::SpanAttributeWriter<bool> anim_w = span_b("animated");
 
   const bool mesh_driven = ELEM(shape_type,
                                 int(ShapeType::BoundingBox),
@@ -433,12 +439,27 @@ static void write_attrs(bke::MutableAttributeAccessor attributes,
     if (body_w) {
       body_w.span[i] = animated[i] ? int(BodyType::Kinematic) : body_type;
     }
+    if (anim_w) {
+      anim_w.span[i] = animated[i];
+    }
     if (shape_w) {
       shape_w.span[i] = shape_type;
     }
     float3 half = mesh_half;
     if (!mesh_driven) {
-      half = half_from_size(sizes_in[i], ShapeType(shape_type));
+      const float3 req = sizes_in[i];
+      if (shape_type == int(ShapeType::Box)) {
+        half = float3((req.x > 0.0f) ? (req.x * 0.5f) : mesh_half.x,
+                      (req.y > 0.0f) ? (req.y * 0.5f) : mesh_half.y,
+                      (req.z > 0.0f) ? (req.z * 0.5f) : mesh_half.z);
+      }
+      else if (req.x > 0.0f || req.y > 0.0f || req.z > 0.0f) {
+        const float3 fallback_full = mesh_half * 2.0f;
+        const float3 eff_full(req.x > 0.0f ? req.x : fallback_full.x,
+                              req.y > 0.0f ? req.y : fallback_full.y,
+                              req.z > 0.0f ? req.z : fallback_full.z);
+        half = half_from_size(eff_full, ShapeType(shape_type));
+      }
     }
     half = math::max(half, float3(1e-5f));
     if (size_w) {
@@ -519,6 +540,9 @@ static void write_attrs(bke::MutableAttributeAccessor attributes,
   }
   if (shape_w) {
     shape_w.finish();
+  }
+  if (anim_w) {
+    anim_w.finish();
   }
 }
 
@@ -818,7 +842,7 @@ static void register_jolt_set_rigid_body()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeJoltSetRigidBody"_ustr, GEO_NODE_JOLT_SET_RIGID_BODY);
-  ntype.ui_name = "Jolt Set Rigid Body";
+  ntype.ui_name = "RBD Set Rigid Body";
   ntype.ui_description =
       "Body type + collision shape. Static bodies are colliders in Jolt Solver. "
       "Capsule/Cylinder are Z-up. Triangle Mesh is static (Dynamic uses a hull)";

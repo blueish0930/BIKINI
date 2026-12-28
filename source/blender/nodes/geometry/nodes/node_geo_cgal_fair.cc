@@ -146,7 +146,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalFair"_ustr, GEO_NODE_CGAL_FAIR);
-  ntype.ui_name = "Fair";
+  ntype.ui_name = "CGAL Fair";
   ntype.ui_description =
       "Discrete k-harmonic fairing (Botsch/Kobbelt). "
       "Continuity k pins the original k-ring, then solves L^{k+1}x=0.";

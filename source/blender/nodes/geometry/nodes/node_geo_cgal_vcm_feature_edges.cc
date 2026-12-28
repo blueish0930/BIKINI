@@ -102,7 +102,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalVcmFeatureEdges"_ustr, GEO_NODE_CGAL_VCM_FEATURE_EDGES);
-  ntype.ui_name = "VCM Feature Edges";
+  ntype.ui_name = "CGAL VCM Feature Edges";
   ntype.ui_description =
       "Mark sharp-feature points via Voronoi Covariance Measure (CGAL VCM). "
       "Writes float Feature (0/1), Feature Ratio, and .selection. "

@@ -233,6 +233,32 @@ static void node_declare(NodeDeclarationBuilder &b)
                                                               storage.vector_display);
                           });
 
+  auto &shaded = b.add_input<decl::Bool>("Shaded"_ustr)
+                     .default_value(true)
+                     .description(
+                         "Apply directional viewport lighting to the debug color overlay instead "
+                         "of flat unlit emission so surface depth and folds stay clearly visible")
+                     .usage_inference(
+                         [](const socket_usage_inference::SocketUsageParams &params)
+                             -> std::optional<bool> {
+                           if (params.socket.is_input()) {
+                             if (const std::optional<bool> any_output_used =
+                                     params.any_output_is_used())
+                             {
+                               if (!*any_output_used) {
+                                 return false;
+                               }
+                             }
+                             else {
+                               return std::nullopt;
+                             }
+                           }
+                           const NodeGeometryDebug &storage = node_storage(params.node);
+                           return storage.use_color_overlay != 0 &&
+                                  type_applies_color_overlay(eCustomDataType(storage.data_type),
+                                                             storage.vector_display);
+                         });
+
   auto &normalize = b.add_input<decl::Bool>("Normalize Length"_ustr)
                         .default_value(false)
                         .description(
@@ -259,6 +285,7 @@ static void node_declare(NodeDeclarationBuilder &b)
   if (storage != nullptr) {
     text_size.available(!show_arrow_controls);
     opacity.available(show_color_ui);
+    shaded.available(show_color_ui);
     normalize.available(show_arrow_controls);
     arrow_scale.available(show_arrow_controls);
     arrow_color.available(show_arrow_color);
@@ -430,6 +457,7 @@ static bool capture_on_component(GeometryComponent &component,
                                  const bool use_color_overlay,
                                  const bool use_text_overlay,
                                  const float opacity,
+                                 const bool use_shading,
                                  const int display_mode,
                                  const bool arrow_normalize,
                                  const float arrow_scale,
@@ -513,6 +541,7 @@ static bool capture_on_component(GeometryComponent &component,
 
   if (use_color_overlay) {
     composite_debug_color(attributes, value_name, used_domain, opacity);
+    write_constant_bool_attribute(attributes, ".debug_shaded", used_domain, use_shading);
   }
   return true;
 }
@@ -546,10 +575,12 @@ static void node_geo_exec(GeoNodeExecParams params)
   /* Default opacity to 1 when Color Overlay is on. Only read the Opacity socket when it is
    * shown for this type/mode — otherwise extract would hit a disabled socket (0) and kill color. */
   float opacity = 0.0f;
+  bool use_shading = true;
   if (use_color_overlay) {
     opacity = 1.0f;
     if (type_shows_color_overlay_ui(cd_type, storage.vector_display)) {
       opacity = math::clamp(params.extract_input<float>("Opacity"_ustr), 0.0f, 1.0f);
+      use_shading = params.extract_input<bool>("Shaded"_ustr);
     }
   }
 
@@ -584,6 +615,7 @@ static void node_geo_exec(GeoNodeExecParams params)
                          use_color_overlay,
                          use_text_overlay,
                          opacity,
+                         use_shading,
                          display_mode,
                          arrow_normalize,
                          arrow_scale,

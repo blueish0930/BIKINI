@@ -34,8 +34,14 @@ static const EnumPropertyItem control_field_items[] = {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
+  b.use_custom_socket_order();
+  b.allow_any_socket_order();
+
   b.add_input<decl::Bundle>("Volume"_ustr)
       .description("Input 3D Pyro Volume bundle");
+  b.add_output<decl::Bundle>("Volume"_ustr)
+      .align_with_previous()
+      .description("Output 3D Pyro Volume bundle after controlled dissipation");
   b.add_input<decl::Menu>("Target Field"_ustr)
       .default_value(MenuValue(0))
       .static_items(target_field_items)
@@ -80,9 +86,6 @@ static void node_declare(NodeDeclarationBuilder &b)
       .max(10.0f)
       .structure_type(StructureType::Single)
       .description("Dissipation time step in seconds");
-
-  b.add_output<decl::Bundle>("Volume"_ustr)
-      .description("Output 3D Pyro Volume bundle after controlled dissipation");
 }
 
 using namespace blender::compositor;

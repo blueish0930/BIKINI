@@ -74,7 +74,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalJetSmooth"_ustr, GEO_NODE_CGAL_JET_SMOOTH);
-  ntype.ui_name = "Jet Smooth";
+  ntype.ui_name = "CGAL Jet Smooth";
   ntype.ui_description =
       "Smooth a point set with jet fitting (CGAL jet_smooth_point_set). Good denoising before "
       "normals/reconstruction; may blur sharp features (prefer Bilateral Smooth for creases).";

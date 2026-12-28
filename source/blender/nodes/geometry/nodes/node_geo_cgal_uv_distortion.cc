@@ -320,7 +320,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalUVDistortion"_ustr, GEO_NODE_CGAL_UV_DISTORTION);
-  ntype.ui_name = "UV Distortion";
+  ntype.ui_name = "CGAL UV Distortion";
   ntype.ui_description =
       "Measure UV distortion per face from Corner UV vs 3D geometry. All three outputs are 1 "
       "on a layout without distortion. Texel Stretch and Conformal Stretch get higher with more "

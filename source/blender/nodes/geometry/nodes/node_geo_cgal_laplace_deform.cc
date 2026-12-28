@@ -113,7 +113,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalLaplaceDeform"_ustr, GEO_NODE_CGAL_LAPLACE_DEFORM);
-  ntype.ui_name = "Laplace Deform";
+  ntype.ui_name = "CGAL Laplace Deform";
   ntype.ui_description =
       "Cotangent Laplacian mesh editing with ROI and control handles (Eigen sparse solve). "
       "One Laplacian position LS, then one rotation-compensation LS. "

@@ -25,15 +25,12 @@ static Span<float3> positions_from_geometry(const GeometrySet &geometry)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("3D sites. Sites are wrapped into the periodic box.");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Delaunay tetrahedra inside one period of the periodic box.");
   b.add_output<decl::Int>("Tets"_ustr).description("Number of tetrahedra produced.");
   b.add_input<decl::Bool>("Separate Tetrahedra"_ustr)
@@ -94,7 +91,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalPeriodicDelaunay3"_ustr, GEO_NODE_CGAL_PERIODIC_DELAUNAY_3);
-  ntype.ui_name = "Periodic Delaunay 3D";
+  ntype.ui_name = "CGAL Periodic Delaunay 3D";
   ntype.ui_description =
       "Delaunay tetrahedra on a periodic box (CGAL Periodic_3_Delaunay_triangulation_3). "
       "Wrapping cells use offset vertices so they sit on the domain boundary. "

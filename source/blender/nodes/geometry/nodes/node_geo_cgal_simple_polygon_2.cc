@@ -25,8 +25,6 @@ static Span<float3> positions_from_geometry(const GeometrySet &geometry)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
@@ -35,7 +33,6 @@ static void node_declare(NodeDeclarationBuilder &b)
           "of one polygon (not just the convex hull). Collinear-only sets fail.");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description(
           "One simple (non-self-intersecting) n-gon through all distinct XY points. "
           "The vertex order is rewritten so edges no longer cross.");
@@ -70,7 +67,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalSimplePolygon2"_ustr, GEO_NODE_CGAL_SIMPLE_POLYGON_2);
-  ntype.ui_name = "Simple Polygon 2D";
+  ntype.ui_name = "CGAL Simple Polygon 2D";
   ntype.ui_description =
       "Turn a cloud of XY points into one simple polygon that visits every point. "
       "How to use: plug Points → get a single n-gon whose edges do not cross. "

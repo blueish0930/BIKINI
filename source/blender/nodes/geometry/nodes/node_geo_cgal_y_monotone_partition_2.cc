@@ -59,7 +59,7 @@ static void node_register()
   geo_node_type_base(&ntype,
                      "GeometryNodeCgalYMonotonePartition2"_ustr,
                      GEO_NODE_CGAL_Y_MONOTONE_PARTITION_2);
-  ntype.ui_name = "Y-Monotone Partition 2D";
+  ntype.ui_name = "CGAL Y-Monotone Partition 2D";
   ntype.ui_description =
       "Split an XY polygon into y-monotone pieces (CGAL y_monotone_partition_2). "
       "Convex Partition 2D and SSAB Partition 2D produce convex pieces instead.";

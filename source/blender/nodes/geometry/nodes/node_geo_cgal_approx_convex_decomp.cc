@@ -68,7 +68,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalApproxConvexDecomp"_ustr, GEO_NODE_CGAL_APPROX_CONVEX_DECOMP);
-  ntype.ui_name = "Approximate Convex Decomposition";
+  ntype.ui_name = "CGAL Approximate Convex Decomposition";
   ntype.ui_description =
       "Cover a closed mesh with a bounded number of convex volumes (CGAL 6.2 voxel ACD). Face "
       "attribute Part. Resolution is cells on the longest bbox axis; the other axes follow the "

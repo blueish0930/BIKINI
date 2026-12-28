@@ -75,7 +75,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalBilateralSmooth"_ustr, GEO_NODE_CGAL_BILATERAL_SMOOTH);
-  ntype.ui_name = "Bilateral Smooth";
+  ntype.ui_name = "CGAL Bilateral Smooth";
   ntype.ui_description =
       "Bilateral smooth of a point set (CGAL bilateral_smooth_point_set). Feature-aware; "
       "reduces noise while better keeping sharp creases than plain jet smooth.";

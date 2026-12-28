@@ -69,15 +69,12 @@ static void node_declare(NodeDeclarationBuilder &b)
   bool show_padding = true;
   periodic_socket_visibility(b.node_or_null(), show_domain, show_padding);
 
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("3D sites (need at least 5 non-coplanar points).");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("One isolated polyhedron per Voronoi cell. Face attribute cell_id.");
   b.add_input<decl::Float>("Padding"_ustr)
       .default_value(0.0f)
@@ -151,7 +148,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalVoronoi3"_ustr, GEO_NODE_CGAL_VORONOI_3);
-  ntype.ui_name = "Voronoi 3D";
+  ntype.ui_name = "CGAL Voronoi 3D";
   ntype.ui_description =
       "3D Voronoi cells of point sites (dual of Delaunay tetrahedra). "
       "Each cell is an isolated polyhedron (no shared verts). "

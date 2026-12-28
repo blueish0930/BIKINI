@@ -2721,6 +2721,8 @@ static bool mac_advect_face_gpu_pass(Context &context,
                                      const Result &src_face,
                                      const Result &u_tx,
                                      const Result &v_tx,
+                                     const Result *obs_mask,
+                                     const Result *obs_vel,
                                      const int axis,
                                      const float dt,
                                      const float damping,
@@ -2740,12 +2742,18 @@ static bool mac_advect_face_gpu_pass(Context &context,
     in_f.bind_as_texture(sl_sh, "field_face_tx");
     u_tx.bind_as_texture(sl_sh, "u_tx");
     v_tx.bind_as_texture(sl_sh, "v_tx");
+    gpu::Texture *s_obs = sim_bind_result_tex(
+        context, sl_sh, "obstacle_tx", obs_mask, ResultType::Float, 1);
+    gpu::Texture *s_ovel = sim_bind_result_tex(
+        context, sl_sh, "obstacle_vel_tx", obs_vel, ResultType::Float2, 2);
     dst_f.bind_as_image(sl_sh, "out_face_img");
     compute_dispatch_threads_at_least(sl_sh, face_size);
     dst_f.unbind_as_image();
     in_f.unbind_as_texture();
     u_tx.unbind_as_texture();
     v_tx.unbind_as_texture();
+    sim_unbind_result_tex(obs_mask, s_obs);
+    sim_unbind_result_tex(obs_vel, s_ovel);
     GPU_shader_unbind();
     mg_barrier();
   };
@@ -2771,6 +2779,10 @@ static bool mac_advect_face_gpu_pass(Context &context,
     phi_hat_back.bind_as_texture(mc_sh, "phi_hat_back_tx");
     u_tx.bind_as_texture(mc_sh, "u_tx");
     v_tx.bind_as_texture(mc_sh, "v_tx");
+    gpu::Texture *s_obs = sim_bind_result_tex(
+        context, mc_sh, "obstacle_tx", obs_mask, ResultType::Float, 1);
+    gpu::Texture *s_ovel = sim_bind_result_tex(
+        context, mc_sh, "obstacle_vel_tx", obs_vel, ResultType::Float2, 2);
     out_face.bind_as_image(mc_sh, "out_face_img");
     compute_dispatch_threads_at_least(mc_sh, face_size);
     out_face.unbind_as_image();
@@ -2779,6 +2791,8 @@ static bool mac_advect_face_gpu_pass(Context &context,
     phi_hat_back.unbind_as_texture();
     u_tx.unbind_as_texture();
     v_tx.unbind_as_texture();
+    sim_unbind_result_tex(obs_mask, s_obs);
+    sim_unbind_result_tex(obs_vel, s_ovel);
     GPU_shader_unbind();
     mg_barrier();
 
@@ -3378,7 +3392,8 @@ bool advect_field_mac_gpu(Context &context,
                           const float dissipation,
                           const bool use_maccormack,
                           Result &out_field,
-                          const int boundary_mode)
+                          const int boundary_mode,
+                          const Result *obs_mask)
 {
   const float diss = math::max(dissipation, 0.0f);
   if (in_field.is_single_value()) {
@@ -3466,12 +3481,15 @@ bool advect_field_mac_gpu(Context &context,
         context, sl_sh, "field_tx", &src_res, src_res.type(), 0);
     in_u.bind_as_texture(sl_sh, "u_tx");
     in_v.bind_as_texture(sl_sh, "v_tx");
+    gpu::Texture *s_obs = sim_bind_result_tex(
+        context, sl_sh, "obstacle_tx", obs_mask, ResultType::Float, 1);
     dst_res.bind_as_image(sl_sh, "output_img");
     compute_dispatch_threads_at_least(sl_sh, domain.data_size);
     dst_res.unbind_as_image();
     sim_unbind_result_tex(&src_res, s_src);
     in_u.unbind_as_texture();
     in_v.unbind_as_texture();
+    sim_unbind_result_tex(obs_mask, s_obs);
     GPU_shader_unbind();
     mg_barrier();
   };
@@ -3497,6 +3515,8 @@ bool advect_field_mac_gpu(Context &context,
     phi_hat_back.bind_as_texture(mc_sh, "phi_hat_back_tx");
     in_u.bind_as_texture(mc_sh, "u_tx");
     in_v.bind_as_texture(mc_sh, "v_tx");
+    gpu::Texture *s_obs = sim_bind_result_tex(
+        context, mc_sh, "obstacle_tx", obs_mask, ResultType::Float, 1);
     rgba_dst.bind_as_image(mc_sh, "output_img");
     compute_dispatch_threads_at_least(mc_sh, domain.data_size);
     rgba_dst.unbind_as_image();
@@ -3505,6 +3525,7 @@ bool advect_field_mac_gpu(Context &context,
     phi_hat_back.unbind_as_texture();
     in_u.unbind_as_texture();
     in_v.unbind_as_texture();
+    sim_unbind_result_tex(obs_mask, s_obs);
     GPU_shader_unbind();
     mg_barrier();
 
@@ -3554,7 +3575,11 @@ bool advect_velocity_mac_gpu(Context &context,
                              const bool use_maccormack,
                              const int boundary_mode,
                              Result &out_u,
-                             Result &out_v)
+                             Result &out_v,
+                             const Result *obs_mask,
+                             const Result *obs_vel,
+                             const Result *advect_u,
+                             const Result *advect_v)
 {
   if (!context.use_gpu() || domain.data_size.x < 1 || domain.data_size.y < 1 ||
       GPU_shader_create_info_get("compositor_mac_advect_face") == nullptr)
@@ -3570,19 +3595,98 @@ bool advect_velocity_mac_gpu(Context &context,
     mc_sh = context.get_shader("compositor_mac_maccormack_face");
   }
 
+  const Result &vel_u = (advect_u != nullptr) ? *advect_u : in_u;
+  const Result &vel_v = (advect_v != nullptr) ? *advect_v : in_v;
   const float damp = math::max(damping, 0.0f);
   const int2 u_sz(domain.data_size.x + 1, domain.data_size.y);
   const int2 v_sz(domain.data_size.x, domain.data_size.y + 1);
-  if (!mac_advect_face_gpu_pass(
-          context, sl_sh, mc_sh, in_u, in_u, in_v, 0, dt, damp, use_maccormack, boundary_mode, u_sz, out_u))
+  if (!mac_advect_face_gpu_pass(context,
+                                sl_sh,
+                                mc_sh,
+                                in_u,
+                                vel_u,
+                                vel_v,
+                                obs_mask,
+                                obs_vel,
+                                0,
+                                dt,
+                                damp,
+                                use_maccormack,
+                                boundary_mode,
+                                u_sz,
+                                out_u))
   {
     return false;
   }
-  if (!mac_advect_face_gpu_pass(
-          context, sl_sh, mc_sh, in_v, in_u, in_v, 1, dt, damp, use_maccormack, boundary_mode, v_sz, out_v))
+  if (!mac_advect_face_gpu_pass(context,
+                                sl_sh,
+                                mc_sh,
+                                in_v,
+                                vel_u,
+                                vel_v,
+                                obs_mask,
+                                obs_vel,
+                                1,
+                                dt,
+                                damp,
+                                use_maccormack,
+                                boundary_mode,
+                                v_sz,
+                                out_v))
   {
     return false;
   }
+  return true;
+}
+
+bool reflect_velocity_mac_gpu(Context &context,
+                              const Domain &domain,
+                              const Result &mid_u,
+                              const Result &mid_v,
+                              const Result &half_u,
+                              const Result &half_v,
+                              const int boundary_mode,
+                              const Result *obs_mask,
+                              Result &out_u,
+                              Result &out_v)
+{
+  if (!context.use_gpu() || domain.data_size.x < 1 || domain.data_size.y < 1 ||
+      GPU_shader_create_info_get("compositor_mac_reflect") == nullptr)
+  {
+    return false;
+  }
+  gpu::Shader *sh = context.get_shader("compositor_mac_reflect");
+  if (!sh) {
+    return false;
+  }
+
+  auto run_axis = [&](const int axis,
+                      const Result &m_f,
+                      const Result &h_f,
+                      const int2 f_sz,
+                      Result &dst_f) {
+    dst_f.allocate_texture(Domain(f_sz), true);
+    GPU_shader_bind(sh);
+    GPU_shader_uniform_1i(sh, "axis", axis);
+    GPU_shader_uniform_1i(sh, "boundary_mode", boundary_mode);
+    m_f.bind_as_texture(sh, "mid_face_tx");
+    h_f.bind_as_texture(sh, "half_face_tx");
+    gpu::Texture *s_obs = sim_bind_result_tex(
+        context, sh, "obstacle_tx", obs_mask, ResultType::Float, 1);
+    dst_f.bind_as_image(sh, "out_face_img");
+    compute_dispatch_threads_at_least(sh, f_sz);
+    dst_f.unbind_as_image();
+    m_f.unbind_as_texture();
+    h_f.unbind_as_texture();
+    sim_unbind_result_tex(obs_mask, s_obs);
+    GPU_shader_unbind();
+    mg_barrier();
+  };
+
+  const int2 u_sz(domain.data_size.x + 1, domain.data_size.y);
+  const int2 v_sz(domain.data_size.x, domain.data_size.y + 1);
+  run_axis(0, mid_u, half_u, u_sz, out_u);
+  run_axis(1, mid_v, half_v, v_sz, out_v);
   return true;
 }
 

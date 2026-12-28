@@ -39,7 +39,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalCentroid"_ustr, GEO_NODE_CGAL_CENTROID);
-  ntype.ui_name = "Centroid";
+  ntype.ui_name = "CGAL Centroid";
   ntype.ui_description =
       "Mesh centroid: volume centroid if closed, otherwise area-weighted surface centroid.";
   ntype.enum_name_legacy = "CGAL_CENTROID";

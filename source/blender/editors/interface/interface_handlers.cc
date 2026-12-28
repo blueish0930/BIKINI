@@ -4172,33 +4172,6 @@ static bool code_editor_toggle_comment(Button *but, TextEdit &text_edit)
   return true;
 }
 
-static bool code_editor_adjust_font(ButtonTextBox *textbox,
-                                    HandleButtonData *data,
-                                    const float factor,
-                                    const bool reset)
-{
-  if (textbox == nullptr || textbox->state == nullptr) {
-    return false;
-  }
-  if (reset) {
-    textbox->state->font_scale = 1.0f;
-  }
-  else {
-    textbox->state->font_scale = std::clamp(
-        textbox_code_font_scale(textbox) * factor, 0.5f, 4.0f);
-  }
-  textbox->wrap_cache.reset();
-  if (wrangle_node_from_button(textbox)) {
-    /* Every Wrangle node shows its code in the same size. */
-    wrangle_editor_font_scale_set(textbox->state->font_scale);
-    if (block_is_popup_any(textbox->block)) {
-      /* The editor window shows the size in its header. */
-      ED_region_tag_refresh_ui(data->region);
-    }
-  }
-  return true;
-}
-
 #ifdef WITH_INPUT_IME
 static bool textedit_insert_ascii(Button *but, HandleButtonData *data, const char ascii)
 {
@@ -4667,7 +4640,6 @@ static void textedit_begin(bContext *C, Button *but, HandleButtonData *data)
 
   if (but_is_code_editor(but)) {
     status.item(IFACE_("Comment"), ctrl_icon, ICON_EVENT_SLASH);
-    status.item(IFACE_("Text Size"), ctrl_icon, ICON_MOUSE_MMB_SCROLL);
     if (!block_is_popup_any(but->block)) {
       status.item(IFACE_("Pan View"), ICON_MOUSE_MMB_DRAG);
     }
@@ -5461,31 +5433,6 @@ static int do_but_textedit(
           if (textbox) {
             textbox->code_suggest_num = 0;
           }
-          retval = WM_UI_HANDLER_BREAK;
-        }
-        break;
-      case EVT_PADPLUSKEY:
-      case EVT_PLUSKEY:
-      case EVT_EQUALKEY:
-        if (but_is_code_editor(but) && (event->modifier & (KM_CTRL | KM_OSKEY)) && textbox) {
-          code_editor_adjust_font(textbox, data, 1.1f, false);
-          ED_region_tag_redraw(data->region);
-          retval = WM_UI_HANDLER_BREAK;
-        }
-        break;
-      case EVT_PADMINUS:
-      case EVT_MINUSKEY:
-        if (but_is_code_editor(but) && (event->modifier & (KM_CTRL | KM_OSKEY)) && textbox) {
-          code_editor_adjust_font(textbox, data, 1.0f / 1.1f, false);
-          ED_region_tag_redraw(data->region);
-          retval = WM_UI_HANDLER_BREAK;
-        }
-        break;
-      case EVT_PAD0:
-      case EVT_ZEROKEY:
-        if (but_is_code_editor(but) && (event->modifier & (KM_CTRL | KM_OSKEY)) && textbox) {
-          code_editor_adjust_font(textbox, data, 1.0f, true);
-          ED_region_tag_redraw(data->region);
           retval = WM_UI_HANDLER_BREAK;
         }
         break;
@@ -6601,12 +6548,6 @@ static int do_but_TEXTBOX(bContext *C,
         return WM_UI_HANDLER_BREAK;
       }
       if (ELEM(event->type, WHEELUPMOUSE, WHEELDOWNMOUSE)) {
-        if ((event->modifier & KM_CTRL) && (textbox->flag & BUT_CODE_EDITOR)) {
-          code_editor_adjust_font(
-              textbox, data, (event->type == WHEELUPMOUSE) ? 1.1f : (1.0f / 1.1f), false);
-          ED_region_tag_redraw(data->region);
-          return WM_UI_HANDLER_BREAK;
-        }
         if ((event->modifier & KM_SHIFT) && (textbox->flag & BUT_CODE_EDITOR)) {
           textbox_add_col_scroll(textbox, (event->type == WHEELUPMOUSE ? -40 : 40));
           ED_region_tag_redraw(data->region);

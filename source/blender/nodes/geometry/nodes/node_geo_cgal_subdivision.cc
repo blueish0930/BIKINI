@@ -71,7 +71,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalSubdivision"_ustr, GEO_NODE_CGAL_SUBDIVISION);
-  ntype.ui_name = "Subdivision";
+  ntype.ui_name = "CGAL Subdivision";
   ntype.ui_description =
       "Classic surface subdivision (CGAL Subdivision_method_3). "
       "How to use: plug a Mesh → pick Mode → keep Steps at 1–2. "

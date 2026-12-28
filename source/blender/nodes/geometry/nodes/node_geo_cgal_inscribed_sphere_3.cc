@@ -29,15 +29,12 @@ static Span<float3> positions_from_geometry(const GeometrySet &geometry)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("Sites whose convex hull is inscribed. Point cloud or mesh vertices.");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("UV sphere of the largest ball inside the convex hull.");
   b.add_output<decl::Vector>("Center"_ustr).description("Chebyshev center of the convex hull.");
   b.add_output<decl::Float>("Radius"_ustr).description("Inradius of the convex hull.");
@@ -100,7 +97,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalInscribedSphere3"_ustr, GEO_NODE_CGAL_INSCRIBED_SPHERE_3);
-  ntype.ui_name = "Inscribed Sphere 3D";
+  ntype.ui_name = "CGAL Inscribed Sphere 3D";
   ntype.ui_description =
       "Largest sphere inside the convex hull of the input points (Chebyshev center). "
       "Takes a point cloud or mesh vertices. The 3D analog of Largest Inscribed Circle 2D. "

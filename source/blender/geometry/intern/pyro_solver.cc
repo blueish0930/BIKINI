@@ -27,6 +27,7 @@
 #include <unordered_set>
 
 #include "BKE_attribute.hh"
+#include "BKE_lib_id.hh"
 #include "BKE_mesh.hh"
 #include "BKE_pointcloud.hh"
 #include "BKE_volume.hh"
@@ -703,37 +704,52 @@ static openvdb::FloatGrid::Ptr build_scalar_vdb_grid(const PyroSparseMacGrid &g,
   }
 
   if (g.num_tiles > 0 && src.size() == g.total_voxels()) {
+    using LeafT = openvdb::FloatTree::LeafNodeType;
     auto &tree = vdb_grid->tree();
     const float bg_eps = 1.0e-6f * std::max(1.0f, std::abs(background));
-    for (int t = 0; t < g.num_tiles; ++t) {
-      const float *tile_src = src.data() + (int64_t(t) << 9);
-      bool has_non_bg = false;
-      for (int v = 0; v < PYRO_TILE_VOXELS; ++v) {
-        if (std::abs(tile_src[v] - background) > bg_eps) {
-          has_non_bg = true;
-          break;
+
+    Array<uint8_t> tile_non_bg(g.num_tiles, 0);
+    threading::parallel_for(IndexRange(g.num_tiles), 32, [&](const IndexRange range) {
+      for (const int64_t t : range) {
+        const float *tile_src = src.data() + (t << 9);
+        for (int v = 0; v < PYRO_TILE_VOXELS; ++v) {
+          if (std::abs(tile_src[v] - background) > bg_eps) {
+            tile_non_bg[t] = 1;
+            break;
+          }
         }
       }
-      if (!has_non_bg) {
+    });
+
+    Vector<std::pair<int, LeafT *>> active_leaves;
+    active_leaves.reserve(g.num_tiles);
+    for (int t = 0; t < g.num_tiles; ++t) {
+      if (!tile_non_bg[t]) {
         continue;
       }
       const int3 tc = g.tile_coords[t];
-      const openvdb::Coord leaf_origin(tc.x << 3, tc.y << 3, tc.z << 3);
-      auto *leaf = tree.touchLeaf(leaf_origin);
-      for (int lz = 0; lz < 8; ++lz) {
-        for (int ly = 0; ly < 8; ++ly) {
-          for (int lx = 0; lx < 8; ++lx) {
-            const float val = tile_src[pyro_local_idx(lx, ly, lz)];
-            if (std::abs(val - background) > bg_eps) {
-              leaf->setValueOn(openvdb::Coord(leaf_origin.x() + lx,
-                                              leaf_origin.y() + ly,
-                                              leaf_origin.z() + lz),
-                               val);
+      LeafT *leaf = tree.touchLeaf(openvdb::Coord(tc.x << 3, tc.y << 3, tc.z << 3));
+      active_leaves.append({t, leaf});
+    }
+
+    threading::parallel_for(active_leaves.index_range(), 32, [&](const IndexRange range) {
+      for (const int64_t idx : range) {
+        const int t = active_leaves[idx].first;
+        LeafT *leaf = active_leaves[idx].second;
+        const float *tile_src = src.data() + (int64_t(t) << 9);
+        for (int lz = 0; lz < 8; ++lz) {
+          for (int ly = 0; ly < 8; ++ly) {
+            for (int lx = 0; lx < 8; ++lx) {
+              const float val = tile_src[pyro_local_idx(lx, ly, lz)];
+              if (std::abs(val - background) > bg_eps) {
+                const openvdb::Index off = LeafT::coordToOffset(openvdb::Coord(lx, ly, lz));
+                leaf->setValueOn(off, val);
+              }
             }
           }
         }
       }
-    }
+    });
     if (prune_bg) {
       openvdb::tools::prune(tree, bg_eps);
     }
@@ -751,43 +767,58 @@ static openvdb::Vec3SGrid::Ptr build_mac_velocity_vdb_grid(const PyroSparseMacGr
   vdb_grid->setName(std::string(grid_name));
 
   if (g.num_tiles > 0) {
+    using LeafT = openvdb::Vec3STree::LeafNodeType;
     auto &tree = vdb_grid->tree();
     const float eps = 1.0e-7f;
-    for (int t = 0; t < g.num_tiles; ++t) {
-      const int64_t base_off = int64_t(t) << 9;
-      bool has_nz = false;
-      for (int v = 0; v < PYRO_TILE_VOXELS; ++v) {
-        const int64_t idx = base_off | v;
-        if (std::abs(g.vel[0][idx]) > eps || std::abs(g.vel[1][idx]) > eps ||
-            std::abs(g.vel[2][idx]) > eps)
-        {
-          has_nz = true;
-          break;
+
+    Array<uint8_t> tile_nz(g.num_tiles, 0);
+    threading::parallel_for(IndexRange(g.num_tiles), 32, [&](const IndexRange range) {
+      for (const int64_t t : range) {
+        const int64_t base_off = t << 9;
+        for (int v = 0; v < PYRO_TILE_VOXELS; ++v) {
+          const int64_t idx = base_off | v;
+          if (std::abs(g.vel[0][idx]) > eps || std::abs(g.vel[1][idx]) > eps ||
+              std::abs(g.vel[2][idx]) > eps)
+          {
+            tile_nz[t] = 1;
+            break;
+          }
         }
       }
-      if (!has_nz) {
+    });
+
+    Vector<std::pair<int, LeafT *>> active_leaves;
+    active_leaves.reserve(g.num_tiles);
+    for (int t = 0; t < g.num_tiles; ++t) {
+      if (!tile_nz[t]) {
         continue;
       }
       const int3 tc = g.tile_coords[t];
-      const openvdb::Coord leaf_origin(tc.x << 3, tc.y << 3, tc.z << 3);
-      auto *leaf = tree.touchLeaf(leaf_origin);
-      for (int lz = 0; lz < 8; ++lz) {
-        for (int ly = 0; ly < 8; ++ly) {
-          for (int lx = 0; lx < 8; ++lx) {
-            const int64_t idx = base_off | pyro_local_idx(lx, ly, lz);
-            const float u = g.vel[0][idx];
-            const float v = g.vel[1][idx];
-            const float w = g.vel[2][idx];
-            if (std::abs(u) > eps || std::abs(v) > eps || std::abs(w) > eps) {
-              leaf->setValueOn(openvdb::Coord(leaf_origin.x() + lx,
-                                              leaf_origin.y() + ly,
-                                              leaf_origin.z() + lz),
-                               openvdb::Vec3s(u, v, w));
+      LeafT *leaf = tree.touchLeaf(openvdb::Coord(tc.x << 3, tc.y << 3, tc.z << 3));
+      active_leaves.append({t, leaf});
+    }
+
+    threading::parallel_for(active_leaves.index_range(), 32, [&](const IndexRange range) {
+      for (const int64_t idx_l : range) {
+        const int t = active_leaves[idx_l].first;
+        LeafT *leaf = active_leaves[idx_l].second;
+        const int64_t base_off = int64_t(t) << 9;
+        for (int lz = 0; lz < 8; ++lz) {
+          for (int ly = 0; ly < 8; ++ly) {
+            for (int lx = 0; lx < 8; ++lx) {
+              const int64_t idx = base_off | pyro_local_idx(lx, ly, lz);
+              const float u = g.vel[0][idx];
+              const float v = g.vel[1][idx];
+              const float w = g.vel[2][idx];
+              if (std::abs(u) > eps || std::abs(v) > eps || std::abs(w) > eps) {
+                const openvdb::Index off = LeafT::coordToOffset(openvdb::Coord(lx, ly, lz));
+                leaf->setValueOn(off, openvdb::Vec3s(u, v, w));
+              }
             }
           }
         }
       }
-    }
+    });
     openvdb::tools::prune(tree, openvdb::Vec3s(1.0e-6f));
   }
   return vdb_grid;
@@ -1176,79 +1207,67 @@ static float3 cpu_curl_noise3(const float3 &p, const float phase, const int octa
   return cpu_curl_noise3_scaled(p, 1.0f, phase, octaves, rough, 0.0f);
 }
 
-static PreparedMeshColliderHost prepare_mesh_collider(const PyroColliderInput &in,
-                                                      const float frame_dt)
+struct CachedMeshSourceVoxels {
+  Vector<int32_t> gx, gy, gz;
+  Vector<float> w, mvx, mvy, mvz;
+};
+
+static std::mutex &static_geom_cache_mutex()
 {
-  PreparedMeshColliderHost out;
-  if (!in.enabled || in.mesh == nullptr || in.mesh->verts_num <= 0 || in.mesh->faces_num <= 0) {
-    return out;
-  }
-  const Mesh &mesh = *in.mesh;
-  const Span<float3> pos = mesh.vert_positions();
-  const Span<int> corner_verts = mesh.corner_verts();
-  const Span<int3> corner_tris = mesh.corner_tris();
-  if (corner_tris.is_empty()) {
-    return out;
-  }
+  static std::mutex *mtx = new std::mutex();
+  return *mtx;
+}
 
-  out.enabled = true;
-  out.solid_offset = in.solid_offset;
-  out.friction = std::clamp(in.friction, 0.0f, 1.0f);
-  out.vert_pos.resize(pos.size() * 3);
-  for (const int64_t i : pos.index_range()) {
-    out.vert_pos[i * 3 + 0] = pos[i].x;
-    out.vert_pos[i * 3 + 1] = pos[i].y;
-    out.vert_pos[i * 3 + 2] = pos[i].z;
-  }
-  out.tri_indices.resize(corner_tris.size() * 3);
-  for (const int64_t i : corner_tris.index_range()) {
-    const int3 ct = corner_tris[i];
-    out.tri_indices[i * 3 + 0] = corner_verts[ct.x];
-    out.tri_indices[i * 3 + 1] = corner_verts[ct.y];
-    out.tri_indices[i * 3 + 2] = corner_verts[ct.z];
-  }
+static Map<uint64_t, std::shared_ptr<const PreparedMeshColliderHost>> &static_mesh_col_cache()
+{
+  static auto *m = new Map<uint64_t, std::shared_ptr<const PreparedMeshColliderHost>>();
+  return *m;
+}
 
-  if (in.motion_mode != PyroCollisionMotionMode::Static && frame_dt > 1.0e-6f) {
-    if (in.previous_mesh != nullptr && in.previous_mesh->verts_num == mesh.verts_num) {
-      const Span<float3> prev = in.previous_mesh->vert_positions();
-      out.vert_vel.resize(pos.size() * 3);
-      const float inv_dt = 1.0f / frame_dt;
-      float max_v2 = 0.0f;
-      for (const int64_t i : pos.index_range()) {
-        const float3 v = (pos[i] - prev[i]) * inv_dt;
-        out.vert_vel[i * 3 + 0] = v.x;
-        out.vert_vel[i * 3 + 1] = v.y;
-        out.vert_vel[i * 3 + 2] = v.z;
-        max_v2 = std::max(max_v2, math::length_squared(v));
-      }
-      if (max_v2 > 1.0e-12f || in.motion_mode == PyroCollisionMotionMode::Animated) {
-        out.animated = true;
-      }
-      else {
-        out.vert_vel.clear_and_shrink();
-      }
-    }
-    else {
-      const bke::AttributeAccessor attrs = mesh.attributes();
-      if (const bke::GAttributeReader vel_r = attrs.lookup("velocity", bke::AttrDomain::Point)) {
-        if (vel_r.varray.type().is<float3>()) {
-          const VArray<float3> va = vel_r.varray.typed<float3>();
-          out.vert_vel.resize(pos.size() * 3);
-          for (const int64_t i : pos.index_range()) {
-            const float3 v = va[i];
-            out.vert_vel[i * 3 + 0] = v.x;
-            out.vert_vel[i * 3 + 1] = v.y;
-            out.vert_vel[i * 3 + 2] = v.z;
-          }
-          out.animated = true;
-        }
-      }
-    }
-  }
-  if (in.motion_mode == PyroCollisionMotionMode::Animated) {
-    out.animated = true;
-  }
+static Map<uint64_t, std::shared_ptr<const PreparedMeshColliderHost>> &static_vol_col_cache()
+{
+  static auto *m = new Map<uint64_t, std::shared_ptr<const PreparedMeshColliderHost>>();
+  return *m;
+}
 
+static Map<uint64_t, std::shared_ptr<const PreparedDenseBatchHost>> &static_source_batch_cache()
+{
+  static auto *m = new Map<uint64_t, std::shared_ptr<const PreparedDenseBatchHost>>();
+  return *m;
+}
+
+static Map<uint64_t, std::shared_ptr<const CachedMeshSourceVoxels>> &static_mesh_src_vox_cache()
+{
+  static auto *m = new Map<uint64_t, std::shared_ptr<const CachedMeshSourceVoxels>>();
+  return *m;
+}
+
+static void clear_static_geometry_caches()
+{
+  std::lock_guard<std::mutex> lock(static_geom_cache_mutex());
+  static_mesh_col_cache().clear();
+  static_vol_col_cache().clear();
+  static_source_batch_cache().clear();
+  static_mesh_src_vox_cache().clear();
+}
+
+template<typename T>
+static void cache_put_bounded(Map<uint64_t, std::shared_ptr<const T>> &cache,
+                              const uint64_t key,
+                              std::shared_ptr<const T> val)
+{
+  constexpr int64_t kMaxEntries = 32;
+  if (cache.size() >= kMaxEntries) {
+    cache.clear();
+  }
+  cache.add_overwrite(key, std::move(val));
+}
+
+static uint64_t hash_mesh_geometry_signature(const Mesh &mesh,
+                                             const Span<float3> pos,
+                                             const Span<int> corner_verts,
+                                             const Span<int3> corner_tris)
+{
   uint64_t h = 14695981039346656037ULL;
   const int64_t ntris = corner_tris.size();
   h = hash_bytes_fnv(h, &mesh.verts_num, sizeof(mesh.verts_num));
@@ -1257,7 +1276,124 @@ static PreparedMeshColliderHost prepare_mesh_collider(const PyroColliderInput &i
   for (int64_t i = 0; i < pos.size(); i += stride) {
     h = hash_bytes_fnv(h, &pos[i], sizeof(float3));
   }
-  out.hash = h;
+  if (!pos.is_empty()) {
+    const float3 &last_p = pos.last();
+    h = hash_bytes_fnv(h, &last_p, sizeof(float3));
+  }
+  if (!corner_tris.is_empty() && !corner_verts.is_empty()) {
+    const int3 first_ct = corner_tris.first();
+    const int3 last_ct = corner_tris.last();
+    const int tri_ends[6] = {corner_verts[first_ct.x],
+                             corner_verts[first_ct.y],
+                             corner_verts[first_ct.z],
+                             corner_verts[last_ct.x],
+                             corner_verts[last_ct.y],
+                             corner_verts[last_ct.z]};
+    h = hash_bytes_fnv(h, tri_ends, sizeof(tri_ends));
+  }
+  return h;
+}
+
+static std::shared_ptr<const PreparedMeshColliderHost> prepare_mesh_collider(
+    const PyroColliderInput &in, const float frame_dt)
+{
+  if (!in.enabled || in.mesh == nullptr || in.mesh->verts_num <= 0 || in.mesh->faces_num <= 0) {
+    return std::make_shared<PreparedMeshColliderHost>();
+  }
+  const Mesh &mesh = *in.mesh;
+  const Span<float3> pos = mesh.vert_positions();
+  const Span<int> corner_verts = mesh.corner_verts();
+  const Span<int3> corner_tris = mesh.corner_tris();
+  if (corner_tris.is_empty()) {
+    return std::make_shared<PreparedMeshColliderHost>();
+  }
+
+  const float clamped_friction = std::clamp(in.friction, 0.0f, 1.0f);
+  const uint64_t geom_hash = hash_mesh_geometry_signature(mesh, pos, corner_verts, corner_tris);
+  const bool is_strictly_static =
+      (in.motion_mode == PyroCollisionMotionMode::Static) ||
+      (in.motion_mode == PyroCollisionMotionMode::Auto &&
+       (in.previous_mesh == nullptr || in.previous_mesh == in.mesh) &&
+       !mesh.attributes().contains("velocity"));
+
+  uint64_t cache_key = 0;
+  if (is_strictly_static) {
+    const uintptr_t mesh_ptr = reinterpret_cast<uintptr_t>(in.mesh);
+    cache_key = 14695981039346656037ULL;
+    cache_key = hash_bytes_fnv(cache_key, &mesh_ptr, sizeof(mesh_ptr));
+    cache_key = hash_bytes_fnv(cache_key, &geom_hash, sizeof(geom_hash));
+    cache_key = hash_bytes_fnv(cache_key, &in.solid_offset, sizeof(in.solid_offset));
+    cache_key = hash_bytes_fnv(cache_key, &clamped_friction, sizeof(clamped_friction));
+    std::lock_guard<std::mutex> lock(static_geom_cache_mutex());
+    if (const auto *hit = static_mesh_col_cache().lookup_ptr(cache_key)) {
+      return *hit;
+    }
+  }
+
+  auto out = std::make_shared<PreparedMeshColliderHost>();
+  out->enabled = true;
+  out->solid_offset = in.solid_offset;
+  out->friction = clamped_friction;
+  out->hash = geom_hash;
+  out->vert_pos.resize(pos.size() * 3);
+  for (const int64_t i : pos.index_range()) {
+    out->vert_pos[i * 3 + 0] = pos[i].x;
+    out->vert_pos[i * 3 + 1] = pos[i].y;
+    out->vert_pos[i * 3 + 2] = pos[i].z;
+  }
+  out->tri_indices.resize(corner_tris.size() * 3);
+  for (const int64_t i : corner_tris.index_range()) {
+    const int3 ct = corner_tris[i];
+    out->tri_indices[i * 3 + 0] = corner_verts[ct.x];
+    out->tri_indices[i * 3 + 1] = corner_verts[ct.y];
+    out->tri_indices[i * 3 + 2] = corner_verts[ct.z];
+  }
+
+  if (in.motion_mode != PyroCollisionMotionMode::Static && frame_dt > 1.0e-6f) {
+    if (in.previous_mesh != nullptr && in.previous_mesh->verts_num == mesh.verts_num) {
+      const Span<float3> prev = in.previous_mesh->vert_positions();
+      out->vert_vel.resize(pos.size() * 3);
+      const float inv_dt = 1.0f / frame_dt;
+      float max_v2 = 0.0f;
+      for (const int64_t i : pos.index_range()) {
+        const float3 v = (pos[i] - prev[i]) * inv_dt;
+        out->vert_vel[i * 3 + 0] = v.x;
+        out->vert_vel[i * 3 + 1] = v.y;
+        out->vert_vel[i * 3 + 2] = v.z;
+        max_v2 = std::max(max_v2, math::length_squared(v));
+      }
+      if (max_v2 > 1.0e-12f || in.motion_mode == PyroCollisionMotionMode::Animated) {
+        out->animated = true;
+      }
+      else {
+        out->vert_vel.clear_and_shrink();
+      }
+    }
+    else {
+      const bke::AttributeAccessor attrs = mesh.attributes();
+      if (const bke::GAttributeReader vel_r = attrs.lookup("velocity", bke::AttrDomain::Point)) {
+        if (vel_r.varray.type().is<float3>()) {
+          const VArray<float3> va = vel_r.varray.typed<float3>();
+          out->vert_vel.resize(pos.size() * 3);
+          for (const int64_t i : pos.index_range()) {
+            const float3 v = va[i];
+            out->vert_vel[i * 3 + 0] = v.x;
+            out->vert_vel[i * 3 + 1] = v.y;
+            out->vert_vel[i * 3 + 2] = v.z;
+          }
+          out->animated = true;
+        }
+      }
+    }
+  }
+  if (in.motion_mode == PyroCollisionMotionMode::Animated) {
+    out->animated = true;
+  }
+
+  if (is_strictly_static && out->enabled) {
+    std::lock_guard<std::mutex> lock(static_geom_cache_mutex());
+    cache_put_bounded(static_mesh_col_cache(), cache_key, std::shared_ptr<const PreparedMeshColliderHost>(out));
+  }
   return out;
 }
 
@@ -1299,11 +1435,76 @@ static void cpu_closest_bary(const float3 &p,
   r_b2 = w;
 }
 
-static PreparedMeshColliderHost prepare_volume_collider(const PyroColliderInput &in)
+#ifdef WITH_OPENVDB
+static uint64_t hash_vdb_grid_signature(const openvdb::GridBase &base)
 {
-  PreparedMeshColliderHost out;
+  uint64_t h = 14695981039346656037ULL;
+  const uintptr_t gptr = reinterpret_cast<uintptr_t>(&base);
+  const openvdb::Index64 active_cnt = base.activeVoxelCount();
+  const openvdb::CoordBBox bbox = base.evalActiveVoxelBoundingBox();
+  const openvdb::Coord bmin = bbox.min();
+  const openvdb::Coord bmax = bbox.max();
+  const openvdb::math::Transform &xform = base.transform();
+  const openvdb::Vec3d i0 = xform.worldToIndex(openvdb::Vec3d(0.0, 0.0, 0.0));
+  const openvdb::Vec3d ix = xform.worldToIndex(openvdb::Vec3d(1.0, 0.0, 0.0)) - i0;
+  const openvdb::Vec3d iy = xform.worldToIndex(openvdb::Vec3d(0.0, 1.0, 0.0)) - i0;
+  const openvdb::Vec3d iz = xform.worldToIndex(openvdb::Vec3d(0.0, 0.0, 1.0)) - i0;
+  const int gclass = int(base.getGridClass());
+  h = hash_bytes_fnv(h, &gptr, sizeof(gptr));
+  h = hash_bytes_fnv(h, &active_cnt, sizeof(active_cnt));
+  h = hash_bytes_fnv(h, &bmin, sizeof(bmin));
+  h = hash_bytes_fnv(h, &bmax, sizeof(bmax));
+  h = hash_bytes_fnv(h, &i0, sizeof(i0));
+  h = hash_bytes_fnv(h, &ix, sizeof(ix));
+  h = hash_bytes_fnv(h, &iy, sizeof(iy));
+  h = hash_bytes_fnv(h, &iz, sizeof(iz));
+  h = hash_bytes_fnv(h, &gclass, sizeof(gclass));
+
+  if (base.isType<openvdb::FloatGrid>()) {
+    const auto &fg = static_cast<const openvdb::FloatGrid &>(base);
+    const float bg = fg.background();
+    const uintptr_t tptr = reinterpret_cast<uintptr_t>(&fg.tree());
+    h = hash_bytes_fnv(h, &bg, sizeof(bg));
+    h = hash_bytes_fnv(h, &tptr, sizeof(tptr));
+    const size_t nleaf = fg.tree().leafCount();
+    const size_t step = std::max<size_t>(1, nleaf / 32);
+    size_t idx = 0;
+    for (auto it = fg.tree().cbeginLeaf(); it; ++it, ++idx) {
+      if ((idx % step) == 0) {
+        const openvdb::Coord org = it->origin();
+        const float v0 = it->getValue(openvdb::Index(0));
+        const float vm = it->getValue(openvdb::Index(255));
+        h = hash_bytes_fnv(h, &org, sizeof(org));
+        h = hash_bytes_fnv(h, &v0, sizeof(v0));
+        h = hash_bytes_fnv(h, &vm, sizeof(vm));
+      }
+    }
+  }
+  else if (base.isType<openvdb::Vec3SGrid>()) {
+    const auto &vg = static_cast<const openvdb::Vec3SGrid &>(base);
+    const uintptr_t tptr = reinterpret_cast<uintptr_t>(&vg.tree());
+    h = hash_bytes_fnv(h, &tptr, sizeof(tptr));
+    const size_t nleaf = vg.tree().leafCount();
+    const size_t step = std::max<size_t>(1, nleaf / 32);
+    size_t idx = 0;
+    for (auto it = vg.tree().cbeginLeaf(); it; ++it, ++idx) {
+      if ((idx % step) == 0) {
+        const openvdb::Coord org = it->origin();
+        const openvdb::Vec3s v0 = it->getValue(openvdb::Index(0));
+        h = hash_bytes_fnv(h, &org, sizeof(org));
+        h = hash_bytes_fnv(h, &v0, sizeof(v0));
+      }
+    }
+  }
+  return h;
+}
+#endif
+
+static std::shared_ptr<const PreparedMeshColliderHost> prepare_volume_collider(
+    const PyroColliderInput &in)
+{
   if (!in.enabled || in.volume == nullptr || BKE_volume_num_grids(in.volume) <= 0) {
-    return out;
+    return std::make_shared<PreparedMeshColliderHost>();
   }
 #ifdef WITH_OPENVDB
   const Volume *vol = in.volume;
@@ -1332,7 +1533,7 @@ static PreparedMeshColliderHost prepare_volume_collider(const PyroColliderInput 
     }
   }
   if (sdf_gd == nullptr) {
-    return out;
+    return std::make_shared<PreparedMeshColliderHost>();
   }
 
   bke::VolumeTreeAccessToken sdf_tok;
@@ -1340,8 +1541,36 @@ static PreparedMeshColliderHost prepare_volume_collider(const PyroColliderInput 
       sdf_gd->grid(sdf_tok));
   openvdb::CoordBBox bbox = sdf_vdb.evalActiveVoxelBoundingBox();
   if (bbox.empty()) {
-    return out;
+    return std::make_shared<PreparedMeshColliderHost>();
   }
+
+  const bke::VolumeGridData *vg = nullptr;
+  if (in.motion_mode != PyroCollisionMotionMode::Static) {
+    vg = BKE_volume_grid_find(vol, "vel");
+    if (vg == nullptr) {
+      vg = BKE_volume_grid_find(vol, "velocity");
+    }
+  }
+  const float clamped_friction = std::clamp(in.friction, 0.0f, 1.0f);
+  const bool is_strictly_static =
+      (in.motion_mode == PyroCollisionMotionMode::Static) ||
+      (in.motion_mode == PyroCollisionMotionMode::Auto && vg == nullptr);
+
+  uint64_t cache_key = 0;
+  if (is_strictly_static) {
+    const uintptr_t vol_ptr = reinterpret_cast<uintptr_t>(vol);
+    const uint64_t sig = hash_vdb_grid_signature(sdf_vdb);
+    cache_key = 14695981039346656037ULL;
+    cache_key = hash_bytes_fnv(cache_key, &vol_ptr, sizeof(vol_ptr));
+    cache_key = hash_bytes_fnv(cache_key, &sig, sizeof(sig));
+    cache_key = hash_bytes_fnv(cache_key, &in.solid_offset, sizeof(in.solid_offset));
+    cache_key = hash_bytes_fnv(cache_key, &clamped_friction, sizeof(clamped_friction));
+    std::lock_guard<std::mutex> lock(static_geom_cache_mutex());
+    if (const auto *hit = static_vol_col_cache().lookup_ptr(cache_key)) {
+      return *hit;
+    }
+  }
+
   bbox.expand(2);
 
   const openvdb::Coord dims = bbox.dim();
@@ -1362,76 +1591,79 @@ static PreparedMeshColliderHost prepare_volume_collider(const PyroColliderInput 
   const openvdb::Vec3d iy = xform.worldToIndex(openvdb::Vec3d(0.0, 1.0, 0.0)) - i0;
   const openvdb::Vec3d iz = xform.worldToIndex(openvdb::Vec3d(0.0, 0.0, 1.0)) - i0;
 
-  out.enabled = true;
-  out.is_volume = true;
-  out.solid_offset = in.solid_offset;
-  out.friction = std::clamp(in.friction, 0.0f, 1.0f);
-  out.vol_nx = nx;
-  out.vol_ny = ny;
-  out.vol_nz = nz;
-  out.vol_voxel_size = vdb_dx * float(std::max({sx, sy, sz}));
-  out.vol_w2i[0] = float(ix.x() / double(sx));
-  out.vol_w2i[1] = float(iy.x() / double(sx));
-  out.vol_w2i[2] = float(iz.x() / double(sx));
-  out.vol_w2i[3] = float((i0.x() - double(cmin.x())) / double(sx));
-  out.vol_w2i[4] = float(ix.y() / double(sy));
-  out.vol_w2i[5] = float(iy.y() / double(sy));
-  out.vol_w2i[6] = float(iz.y() / double(sy));
-  out.vol_w2i[7] = float((i0.y() - double(cmin.y())) / double(sy));
-  out.vol_w2i[8] = float(ix.z() / double(sz));
-  out.vol_w2i[9] = float(iy.z() / double(sz));
-  out.vol_w2i[10] = float(iz.z() / double(sz));
-  out.vol_w2i[11] = float((i0.z() - double(cmin.z())) / double(sz));
+  auto out = std::make_shared<PreparedMeshColliderHost>();
+  out->enabled = true;
+  out->is_volume = true;
+  out->solid_offset = in.solid_offset;
+  out->friction = clamped_friction;
+  out->vol_nx = nx;
+  out->vol_ny = ny;
+  out->vol_nz = nz;
+  out->vol_voxel_size = vdb_dx * float(std::max({sx, sy, sz}));
+  out->vol_w2i[0] = float(ix.x() / double(sx));
+  out->vol_w2i[1] = float(iy.x() / double(sx));
+  out->vol_w2i[2] = float(iz.x() / double(sx));
+  out->vol_w2i[3] = float((i0.x() - double(cmin.x())) / double(sx));
+  out->vol_w2i[4] = float(ix.y() / double(sy));
+  out->vol_w2i[5] = float(iy.y() / double(sy));
+  out->vol_w2i[6] = float(iz.y() / double(sy));
+  out->vol_w2i[7] = float((i0.y() - double(cmin.y())) / double(sy));
+  out->vol_w2i[8] = float(ix.z() / double(sz));
+  out->vol_w2i[9] = float(iy.z() / double(sz));
+  out->vol_w2i[10] = float(iz.z() / double(sz));
+  out->vol_w2i[11] = float((i0.z() - double(cmin.z())) / double(sz));
 
   const size_t n_vox = size_t(nx) * size_t(ny) * size_t(nz);
-  out.vol_sdf.resize(int64_t(n_vox));
+  out->vol_sdf.resize(int64_t(n_vox));
 
-  const auto acc = sdf_vdb.getConstAccessor();
+  std::mutex min_mtx;
   float min_val = FLT_MAX;
-  for (int kz = 0; kz < nz; ++kz) {
-    const int gz_vdb = cmin.z() + kz * sz;
-    for (int ky = 0; ky < ny; ++ky) {
-      const int gy_vdb = cmin.y() + ky * sy;
-      for (int kx = 0; kx < nx; ++kx) {
-        const int gx_vdb = cmin.x() + kx * sx;
-        const float val = acc.getValue(openvdb::Coord(gx_vdb, gy_vdb, gz_vdb));
-        min_val = std::min(min_val, val);
-        out.vol_sdf[(size_t(kz) * ny + ky) * nx + kx] = val;
+  threading::parallel_for(IndexRange(nz), 2, [&](const IndexRange range) {
+    const auto acc = sdf_vdb.getConstAccessor();
+    float local_min = FLT_MAX;
+    for (const int64_t kz : range) {
+      const int gz_vdb = cmin.z() + int(kz) * sz;
+      for (int ky = 0; ky < ny; ++ky) {
+        const int gy_vdb = cmin.y() + ky * sy;
+        for (int kx = 0; kx < nx; ++kx) {
+          const int gx_vdb = cmin.x() + kx * sx;
+          const float val = acc.getValue(openvdb::Coord(gx_vdb, gy_vdb, gz_vdb));
+          local_min = std::min(local_min, val);
+          out->vol_sdf[(size_t(kz) * ny + ky) * nx + kx] = val;
+        }
       }
     }
-  }
+    std::lock_guard<std::mutex> lock(min_mtx);
+    min_val = std::min(min_val, local_min);
+  });
 
   const bool is_levelset = (sdf_vdb.getGridClass() == openvdb::GRID_LEVEL_SET) ||
                            (min_val < -1.0e-5f);
   if (!is_levelset) {
-    for (float &v : out.vol_sdf) {
+    for (float &v : out->vol_sdf) {
       v = (0.5f - v) * vdb_dx;
     }
-    out.vol_bg_phi = 0.5f * vdb_dx;
+    out->vol_bg_phi = 0.5f * vdb_dx;
   }
   else {
-    out.vol_bg_phi = (sdf_vdb.background() > 1.0e-5f) ? float(sdf_vdb.background()) : vdb_dx;
+    out->vol_bg_phi = (sdf_vdb.background() > 1.0e-5f) ? float(sdf_vdb.background()) : vdb_dx;
   }
 
-  if (in.motion_mode != PyroCollisionMotionMode::Static) {
-    const bke::VolumeGridData *vg = BKE_volume_grid_find(vol, "vel");
-    if (vg == nullptr) {
-      vg = BKE_volume_grid_find(vol, "velocity");
-    }
-    if (vg != nullptr) {
-      bke::VolumeTreeAccessToken vtok;
-      const openvdb::GridBase &vbase = vg->grid(vtok);
-      if (vbase.isType<openvdb::Vec3SGrid>()) {
-        const openvdb::Vec3SGrid &vel_vdb = static_cast<const openvdb::Vec3SGrid &>(vbase);
+  if (vg != nullptr) {
+    bke::VolumeTreeAccessToken vtok;
+    const openvdb::GridBase &vbase = vg->grid(vtok);
+    if (vbase.isType<openvdb::Vec3SGrid>()) {
+      const openvdb::Vec3SGrid &vel_vdb = static_cast<const openvdb::Vec3SGrid &>(vbase);
+      out->vol_vel.resize(int64_t(n_vox * 3));
+      out->vol_has_vel = true;
+      out->animated = true;
+      threading::parallel_for(IndexRange(nz), 2, [&](const IndexRange range) {
         const auto vacc = vel_vdb.getConstAccessor();
         const openvdb::tools::GridSampler<openvdb::Vec3SGrid::ConstAccessor,
                                             openvdb::tools::BoxSampler>
             vsampler(vacc, vel_vdb.transform());
-        out.vol_vel.resize(int64_t(n_vox * 3));
-        out.vol_has_vel = true;
-        out.animated = true;
-        for (int kz = 0; kz < nz; ++kz) {
-          const int gz_vdb = cmin.z() + kz * sz;
+        for (const int64_t kz : range) {
+          const int gz_vdb = cmin.z() + int(kz) * sz;
           for (int ky = 0; ky < ny; ++ky) {
             const int gy_vdb = cmin.y() + ky * sy;
             for (int kx = 0; kx < nx; ++kx) {
@@ -1440,43 +1672,186 @@ static PreparedMeshColliderHost prepare_volume_collider(const PyroColliderInput 
                   openvdb::Vec3d(gx_vdb, gy_vdb, gz_vdb));
               const openvdb::Vec3s vv = vsampler.wsSample(wp);
               const size_t idx3 = ((size_t(kz) * ny + ky) * nx + kx) * 3;
-              out.vol_vel[idx3 + 0] = vv.x();
-              out.vol_vel[idx3 + 1] = vv.y();
-              out.vol_vel[idx3 + 2] = vv.z();
+              out->vol_vel[idx3 + 0] = vv.x();
+              out->vol_vel[idx3 + 1] = vv.y();
+              out->vol_vel[idx3 + 2] = vv.z();
             }
           }
+        }
+      });
+    }
+  }
+  if (in.motion_mode == PyroCollisionMotionMode::Animated) {
+    out->animated = true;
+  }
+
+  uint64_t h = 14695981039346656037ULL;
+  h = hash_bytes_fnv(h, &out->vol_nx, sizeof(int) * 3);
+  h = hash_bytes_fnv(h, out->vol_w2i, sizeof(out->vol_w2i));
+  const int64_t hstride = std::max<int64_t>(1, out->vol_sdf.size() / 512);
+  for (int64_t i = 0; i < out->vol_sdf.size(); i += hstride) {
+    h = hash_bytes_fnv(h, &out->vol_sdf[i], sizeof(float));
+  }
+  out->hash = h;
+
+  if (is_strictly_static && out->enabled) {
+    std::lock_guard<std::mutex> lock(static_geom_cache_mutex());
+    cache_put_bounded(static_vol_col_cache(), cache_key, std::shared_ptr<const PreparedMeshColliderHost>(out));
+  }
+  return out;
+#else
+  UNUSED_VARS(in);
+  return std::make_shared<PreparedMeshColliderHost>();
+#endif
+}
+
+static uint64_t hash_geometry_source_input(const PyroSourceInput &src)
+{
+  uint64_t h = 14695981039346656037ULL;
+  const int shape_i = int(src.shape);
+  h = hash_bytes_fnv(h, &shape_i, sizeof(shape_i));
+  if (src.shape == PyroShapeType::Mesh && src.mesh != nullptr) {
+    const uintptr_t mptr = reinterpret_cast<uintptr_t>(src.mesh);
+    const Mesh &mesh = *src.mesh;
+    const Span<float3> pos = mesh.vert_positions();
+    const Span<int> corner_verts = mesh.corner_verts();
+    const Span<int3> corner_tris = mesh.corner_tris();
+    const uint64_t msig = hash_mesh_geometry_signature(mesh, pos, corner_verts, corner_tris);
+    h = hash_bytes_fnv(h, &mptr, sizeof(mptr));
+    h = hash_bytes_fnv(h, &msig, sizeof(msig));
+    const bke::AttributeAccessor attrs = mesh.attributes();
+    if (const bke::GAttributeReader vr = attrs.lookup("velocity", bke::AttrDomain::Point)) {
+      if (vr.varray.type().is<float3>()) {
+        const uint8_t has_v = 1;
+        h = hash_bytes_fnv(h, &has_v, sizeof(has_v));
+        const VArray<float3> va = vr.varray.typed<float3>();
+        const int64_t stride = std::max<int64_t>(1, pos.size() / 256);
+        for (int64_t i = 0; i < pos.size(); i += stride) {
+          const float3 v = va[i];
+          h = hash_bytes_fnv(h, &v, sizeof(float3));
         }
       }
     }
   }
-  if (in.motion_mode == PyroCollisionMotionMode::Animated) {
-    out.animated = true;
+  else if (src.shape == PyroShapeType::PointCloud && src.pointcloud != nullptr) {
+    const uintptr_t pptr = reinterpret_cast<uintptr_t>(src.pointcloud);
+    const PointCloud &pc = *src.pointcloud;
+    const Span<float3> pts = pc.positions();
+    h = hash_bytes_fnv(h, &pptr, sizeof(pptr));
+    h = hash_bytes_fnv(h, &pc.totpoint, sizeof(pc.totpoint));
+    const int64_t stride = std::max<int64_t>(1, pts.size() / 256);
+    for (int64_t i = 0; i < pts.size(); i += stride) {
+      h = hash_bytes_fnv(h, &pts[i], sizeof(float3));
+    }
+    if (!pts.is_empty()) {
+      const float3 &last_p = pts.last();
+      h = hash_bytes_fnv(h, &last_p, sizeof(float3));
+    }
+    const bke::AttributeAccessor attrs = pc.attributes();
+    auto mix_float_attr = [&](const char *name) {
+      if (const bke::GAttributeReader r = attrs.lookup(name, bke::AttrDomain::Point)) {
+        if (r.varray.type().is<float>()) {
+          const VArray<float> va = r.varray.typed<float>();
+          const uint8_t present = 1;
+          h = hash_bytes_fnv(h, &present, sizeof(present));
+          for (int64_t i = 0; i < pts.size(); i += stride) {
+            const float val = va[i];
+            h = hash_bytes_fnv(h, &val, sizeof(float));
+          }
+          return;
+        }
+      }
+      const uint8_t present = 0;
+      h = hash_bytes_fnv(h, &present, sizeof(present));
+    };
+    mix_float_attr("pscale");
+    mix_float_attr("radius");
+    mix_float_attr("density");
+    mix_float_attr("temperature");
+    mix_float_attr("fuel");
+    mix_float_attr("flame");
+    if (const bke::GAttributeReader r = attrs.lookup("velocity", bke::AttrDomain::Point)) {
+      if (r.varray.type().is<float3>()) {
+        const VArray<float3> va = r.varray.typed<float3>();
+        const uint8_t present = 1;
+        h = hash_bytes_fnv(h, &present, sizeof(present));
+        for (int64_t i = 0; i < pts.size(); i += stride) {
+          const float3 val = va[i];
+          h = hash_bytes_fnv(h, &val, sizeof(float3));
+        }
+      }
+    }
   }
-
-  uint64_t h = 14695981039346656037ULL;
-  h = hash_bytes_fnv(h, &out.vol_nx, sizeof(int) * 3);
-  h = hash_bytes_fnv(h, out.vol_w2i, sizeof(out.vol_w2i));
-  const int64_t hstride = std::max<int64_t>(1, out.vol_sdf.size() / 512);
-  for (int64_t i = 0; i < out.vol_sdf.size(); i += hstride) {
-    h = hash_bytes_fnv(h, &out.vol_sdf[i], sizeof(float));
-  }
-  out.hash = h;
-#else
-  UNUSED_VARS(in);
+  else if (src.shape == PyroShapeType::Volume && src.volume != nullptr) {
+#ifdef WITH_OPENVDB
+    const uintptr_t vptr = reinterpret_cast<uintptr_t>(src.volume);
+    const int n_grids = BKE_volume_num_grids(src.volume);
+    h = hash_bytes_fnv(h, &vptr, sizeof(vptr));
+    h = hash_bytes_fnv(h, &n_grids, sizeof(n_grids));
+    static const char *const kNames[] = {"density", "temperature", "fuel", "flame", "vel"};
+    for (const char *name : kNames) {
+      if (const bke::VolumeGridData *gd = BKE_volume_grid_find(src.volume, name)) {
+        bke::VolumeTreeAccessToken tok;
+        const uint64_t gsig = hash_vdb_grid_signature(gd->grid(tok));
+        h = hash_bytes_fnv(h, &gsig, sizeof(gsig));
+      }
+      else {
+        const uint64_t zero = 0;
+        h = hash_bytes_fnv(h, &zero, sizeof(zero));
+      }
+    }
 #endif
-  return out;
+  }
+  return h;
 }
 
-static PreparedDenseBatchHost evaluate_geometry_source(const PyroSourceInput &src,
-                                                       const PyroSolverSettings &settings)
+static std::shared_ptr<const PreparedDenseBatchHost> evaluate_geometry_source(
+    const PyroSourceInput &src, const PyroSolverSettings &settings)
 {
-  PreparedDenseBatchHost batch;
-  batch.mode = int(src.mode);
-  batch.continuous = src.continuous;
   const float dx = std::max(settings.voxel_size, 1.0e-5f);
   const float inv_dx = 1.0f / dx;
   const float3 orig = settings.domain_min;
   const uint32_t seed_u = uint32_t(int(src.seed * 131.0f) + 17);
+  const bool animated_noise = (src.noise_amount > 0.0f) && (std::abs(src.noise_speed) > 1.0e-9f);
+
+  const uint64_t geom_sig = hash_geometry_source_input(src);
+  uint64_t batch_key = 14695981039346656037ULL;
+  batch_key = hash_bytes_fnv(batch_key, &geom_sig, sizeof(geom_sig));
+  batch_key = hash_bytes_fnv(batch_key, &dx, sizeof(dx));
+  batch_key = hash_bytes_fnv(batch_key, &settings.domain_min, sizeof(float3));
+  batch_key = hash_bytes_fnv(batch_key, &settings.domain_max, sizeof(float3));
+  batch_key = hash_bytes_fnv(batch_key, &settings.clip_to_domain, sizeof(bool));
+  const int mode_i = int(src.mode);
+  batch_key = hash_bytes_fnv(batch_key, &mode_i, sizeof(mode_i));
+  batch_key = hash_bytes_fnv(batch_key, &src.continuous, sizeof(src.continuous));
+  batch_key = hash_bytes_fnv(batch_key, &src.center, sizeof(float3));
+  batch_key = hash_bytes_fnv(batch_key, &src.density, sizeof(float));
+  batch_key = hash_bytes_fnv(batch_key, &src.temperature, sizeof(float));
+  batch_key = hash_bytes_fnv(batch_key, &src.fuel, sizeof(float));
+  batch_key = hash_bytes_fnv(batch_key, &src.flame, sizeof(float));
+  batch_key = hash_bytes_fnv(batch_key, &src.divergence, sizeof(float));
+  batch_key = hash_bytes_fnv(batch_key, &src.velocity, sizeof(float3));
+  batch_key = hash_bytes_fnv(batch_key, &src.radial_speed, sizeof(float));
+  batch_key = hash_bytes_fnv(batch_key, &src.noise_amount, sizeof(float));
+  batch_key = hash_bytes_fnv(batch_key, &src.noise_scale, sizeof(float));
+  batch_key = hash_bytes_fnv(batch_key, &src.noise_speed, sizeof(float));
+  batch_key = hash_bytes_fnv(batch_key, &src.seed, sizeof(float));
+  batch_key = hash_bytes_fnv(batch_key, &src.falloff, sizeof(float));
+  batch_key = hash_bytes_fnv(batch_key, &src.shell_thickness, sizeof(float));
+  if (animated_noise) {
+    batch_key = hash_bytes_fnv(batch_key, &settings.simulation_time, sizeof(float));
+  }
+
+  if (!animated_noise) {
+    std::lock_guard<std::mutex> lock(static_geom_cache_mutex());
+    if (const auto *hit = static_source_batch_cache().lookup_ptr(batch_key)) {
+      return *hit;
+    }
+  }
+
+  auto batch = std::make_shared<PreparedDenseBatchHost>();
+  batch->mode = int(src.mode);
+  batch->continuous = src.continuous;
 
   auto in_dom_cell = [&](const int gx, const int gy, const int gz) {
     if (!settings.clip_to_domain) {
@@ -1514,158 +1889,188 @@ static PreparedDenseBatchHost evaluate_geometry_source(const PyroSourceInput &sr
     if (nw <= 1.0e-5f) {
       return;
     }
-    batch.gx.append(gx);
-    batch.gy.append(gy);
-    batch.gz.append(gz);
-    batch.density.append(src.density * d_mul * nw);
-    batch.temperature.append(src.temperature * t_mul * nw);
-    batch.fuel.append(src.fuel * fu_mul * nw);
-    batch.flame.append(src.flame * fl_mul * nw);
-    batch.divergence.append(src.divergence * nw);
+    batch->gx.append(gx);
+    batch->gy.append(gy);
+    batch->gz.append(gz);
+    batch->density.append(src.density * d_mul * nw);
+    batch->temperature.append(src.temperature * t_mul * nw);
+    batch->fuel.append(src.fuel * fu_mul * nw);
+    batch->flame.append(src.flame * fl_mul * nw);
+    batch->divergence.append(src.divergence * nw);
 
     const float3 dvec = pos - src.center;
     const float rlen = math::length(dvec);
     const float3 rdir = (rlen > 1.0e-5f) ? (dvec / rlen) : float3(0.0f);
     const float3 v = (src.velocity + extra_vel + rdir * src.radial_speed) * nw;
-    batch.vx.append(v.x);
-    batch.vy.append(v.y);
-    batch.vz.append(v.z);
+    batch->vx.append(v.x);
+    batch->vy.append(v.y);
+    batch->vz.append(v.z);
   };
 
   if (src.shape == PyroShapeType::Mesh && src.mesh != nullptr && src.mesh->verts_num > 0 &&
       src.mesh->faces_num > 0)
   {
-    const Mesh &mesh = *src.mesh;
-    const Span<float3> pos = mesh.vert_positions();
-    const Span<int> corner_verts = mesh.corner_verts();
-    const Span<int3> corner_tris = mesh.corner_tris();
-    if (!corner_tris.is_empty()) {
-      Array<int3> tris(corner_tris.size());
-      for (const int64_t ti : corner_tris.index_range()) {
-        const int3 ct = corner_tris[ti];
-        tris[ti] = int3(corner_verts[ct.x], corner_verts[ct.y], corner_verts[ct.z]);
-      }
-      float3 bmin(1.0e30f), bmax(-1.0e30f);
-      for (const float3 &p : pos) {
-        bmin = math::min(bmin, p);
-        bmax = math::max(bmax, p);
-      }
-      const float pad = std::max(src.shell_thickness, dx * 2.0f);
-      bmin -= float3(pad);
-      bmax += float3(pad);
+    uint64_t vox_key = 14695981039346656037ULL;
+    vox_key = hash_bytes_fnv(vox_key, &geom_sig, sizeof(geom_sig));
+    vox_key = hash_bytes_fnv(vox_key, &dx, sizeof(dx));
+    vox_key = hash_bytes_fnv(vox_key, &settings.domain_min, sizeof(float3));
+    vox_key = hash_bytes_fnv(vox_key, &settings.domain_max, sizeof(float3));
+    vox_key = hash_bytes_fnv(vox_key, &settings.clip_to_domain, sizeof(bool));
+    vox_key = hash_bytes_fnv(vox_key, &src.shell_thickness, sizeof(float));
+    vox_key = hash_bytes_fnv(vox_key, &src.falloff, sizeof(float));
 
-      BVHTree *tree = BLI_bvhtree_new(int(tris.size()), 0.0f, 4, 6);
-      for (const int64_t ti : tris.index_range()) {
-        const int3 tri = tris[ti];
-        float coords[9] = {pos[tri.x].x,
-                           pos[tri.x].y,
-                           pos[tri.x].z,
-                           pos[tri.y].x,
-                           pos[tri.y].y,
-                           pos[tri.y].z,
-                           pos[tri.z].x,
-                           pos[tri.z].y,
-                           pos[tri.z].z};
-        BLI_bvhtree_insert(tree, int(ti), coords, 3);
+    std::shared_ptr<const CachedMeshSourceVoxels> cached_vox;
+    {
+      std::lock_guard<std::mutex> lock(static_geom_cache_mutex());
+      if (const auto *hit = static_mesh_src_vox_cache().lookup_ptr(vox_key)) {
+        cached_vox = *hit;
       }
-      BLI_bvhtree_balance(tree);
-      CpuBvhData bvh_d{pos, tris};
+    }
 
-      Vector<float3> vert_vel;
-      const bke::AttributeAccessor attrs = mesh.attributes();
-      if (const bke::GAttributeReader vr = attrs.lookup("velocity", bke::AttrDomain::Point)) {
-        if (vr.varray.type().is<float3>()) {
-          const VArray<float3> va = vr.varray.typed<float3>();
-          vert_vel.resize(pos.size());
-          for (const int64_t i : pos.index_range()) {
-            vert_vel[i] = va[i];
-          }
+    if (!cached_vox) {
+      auto built = std::make_shared<CachedMeshSourceVoxels>();
+      const Mesh &mesh = *src.mesh;
+      const Span<float3> pos = mesh.vert_positions();
+      const Span<int> corner_verts = mesh.corner_verts();
+      const Span<int3> corner_tris = mesh.corner_tris();
+      if (!corner_tris.is_empty()) {
+        Array<int3> tris(corner_tris.size());
+        for (const int64_t ti : corner_tris.index_range()) {
+          const int3 ct = corner_tris[ti];
+          tris[ti] = int3(corner_verts[ct.x], corner_verts[ct.y], corner_verts[ct.z]);
         }
-      }
+        float3 bmin(1.0e30f), bmax(-1.0e30f);
+        for (const float3 &p : pos) {
+          bmin = math::min(bmin, p);
+          bmax = math::max(bmax, p);
+        }
+        const float pad = std::max(src.shell_thickness, dx * 2.0f);
+        bmin -= float3(pad);
+        bmax += float3(pad);
 
-      const int gx0 = int(std::floor((bmin.x - orig.x) * inv_dx));
-      const int gy0 = int(std::floor((bmin.y - orig.y) * inv_dx));
-      const int gz0 = int(std::floor((bmin.z - orig.z) * inv_dx));
-      const int gx1 = int(std::ceil((bmax.x - orig.x) * inv_dx));
-      const int gy1 = int(std::ceil((bmax.y - orig.y) * inv_dx));
-      const int gz1 = int(std::ceil((bmax.z - orig.z) * inv_dx));
+        BVHTree *tree = BLI_bvhtree_new(int(tris.size()), 0.0f, 4, 6);
+        for (const int64_t ti : tris.index_range()) {
+          const int3 tri = tris[ti];
+          float coords[9] = {pos[tri.x].x,
+                             pos[tri.x].y,
+                             pos[tri.x].z,
+                             pos[tri.y].x,
+                             pos[tri.y].y,
+                             pos[tri.y].z,
+                             pos[tri.z].x,
+                             pos[tri.z].y,
+                             pos[tri.z].z};
+          BLI_bvhtree_insert(tree, int(ti), coords, 3);
+        }
+        BLI_bvhtree_balance(tree);
+        CpuBvhData bvh_d{pos, tris};
 
-      const int nz = std::max(gz1 - gz0 + 1, 0);
-      std::mutex append_mtx;
-      threading::parallel_for(IndexRange(nz), 1, [&](const IndexRange range) {
-        PreparedDenseBatchHost local;
-        for (const int64_t kz : range) {
-          const int gz = gz0 + int(kz);
-          for (int gy = gy0; gy <= gy1; ++gy) {
-            for (int gx = gx0; gx <= gx1; ++gx) {
-              if (!in_dom_cell(gx, gy, gz)) {
-                continue;
-              }
-              const float3 p = orig + float3(gx + 0.5f, gy + 0.5f, gz + 0.5f) * dx;
-              BVHTreeNearest nearest{};
-              nearest.index = -1;
-              nearest.dist_sq = FLT_MAX;
-              BLI_bvhtree_find_nearest(tree, p, &nearest, cpu_nearest_tri_cb, &bvh_d);
-              if (nearest.index < 0) {
-                continue;
-              }
-              float dist = std::sqrt(std::max(nearest.dist_sq, 0.0f));
-              const int p0 = cpu_ray_parity_count(*tree, bvh_d, p, float3(1.0f, 0.137f, 0.293f));
-              const int p1 = cpu_ray_parity_count(*tree, bvh_d, p, float3(-0.311f, 1.0f, -0.179f));
-              const bool inside = (p0 + p1) >= 1;
-
-              float w = 0.0f;
-              if (src.shell_thickness > 1.0e-5f) {
-                if (dist <= src.shell_thickness) {
-                  w = 1.0f - cpu_smoothstep(src.shell_thickness * (1.0f - src.falloff),
-                                            src.shell_thickness,
-                                            dist);
-                }
-              }
-              else {
-                if (inside) {
-                  const float band = std::max(src.falloff * pad, dx);
-                  w = cpu_smoothstep(0.0f, band, dist + 0.5f * dx);
-                }
-                else if (dist < 0.75f * dx) {
-                  w = 1.0f - dist / (0.75f * dx);
-                }
-              }
-              if (w <= 1.0e-4f) {
-                continue;
-              }
-              float3 mv(0.0f);
-              if (!vert_vel.is_empty()) {
-                const int3 tri = tris[nearest.index];
-                mv = (vert_vel[tri.x] + vert_vel[tri.y] + vert_vel[tri.z]) * (1.0f / 3.0f);
-              }
-              local.gx.append(gx);
-              local.gy.append(gy);
-              local.gz.append(gz);
-              local.density.append(w);
-              local.vx.append(mv.x);
-              local.vy.append(mv.y);
-              local.vz.append(mv.z);
+        Vector<float3> vert_vel;
+        const bke::AttributeAccessor attrs = mesh.attributes();
+        if (const bke::GAttributeReader vr = attrs.lookup("velocity", bke::AttrDomain::Point)) {
+          if (vr.varray.type().is<float3>()) {
+            const VArray<float3> va = vr.varray.typed<float3>();
+            vert_vel.resize(pos.size());
+            for (const int64_t i : pos.index_range()) {
+              vert_vel[i] = va[i];
             }
           }
         }
-        if (!local.gx.is_empty()) {
-          std::lock_guard<std::mutex> lock(append_mtx);
-          for (const int64_t i : local.gx.index_range()) {
-            const float3 p = orig +
-                             float3(local.gx[i] + 0.5f, local.gy[i] + 0.5f, local.gz[i] + 0.5f) *
-                                 dx;
-            push_voxel(local.gx[i],
-                       local.gy[i],
-                       local.gz[i],
-                       p,
-                       local.density[i],
-                       float3(local.vx[i], local.vy[i], local.vz[i]));
-          }
-        }
-      });
 
-      BLI_bvhtree_free(tree);
+        const int gx0 = int(std::floor((bmin.x - orig.x) * inv_dx));
+        const int gy0 = int(std::floor((bmin.y - orig.y) * inv_dx));
+        const int gz0 = int(std::floor((bmin.z - orig.z) * inv_dx));
+        const int gx1 = int(std::ceil((bmax.x - orig.x) * inv_dx));
+        const int gy1 = int(std::ceil((bmax.y - orig.y) * inv_dx));
+        const int gz1 = int(std::ceil((bmax.z - orig.z) * inv_dx));
+
+        const int nz = std::max(gz1 - gz0 + 1, 0);
+        std::mutex append_mtx;
+        threading::parallel_for(IndexRange(nz), 1, [&](const IndexRange range) {
+          CachedMeshSourceVoxels local;
+          for (const int64_t kz : range) {
+            const int gz = gz0 + int(kz);
+            for (int gy = gy0; gy <= gy1; ++gy) {
+              for (int gx = gx0; gx <= gx1; ++gx) {
+                if (!in_dom_cell(gx, gy, gz)) {
+                  continue;
+                }
+                const float3 p = orig + float3(gx + 0.5f, gy + 0.5f, gz + 0.5f) * dx;
+                BVHTreeNearest nearest{};
+                nearest.index = -1;
+                nearest.dist_sq = FLT_MAX;
+                BLI_bvhtree_find_nearest(tree, p, &nearest, cpu_nearest_tri_cb, &bvh_d);
+                if (nearest.index < 0) {
+                  continue;
+                }
+                float dist = std::sqrt(std::max(nearest.dist_sq, 0.0f));
+                const int p0 = cpu_ray_parity_count(*tree, bvh_d, p, float3(1.0f, 0.137f, 0.293f));
+                const int p1 = cpu_ray_parity_count(*tree, bvh_d, p, float3(-0.311f, 1.0f, -0.179f));
+                const bool inside = (p0 + p1) >= 1;
+
+                float w = 0.0f;
+                if (src.shell_thickness > 1.0e-5f) {
+                  if (dist <= src.shell_thickness) {
+                    w = 1.0f - cpu_smoothstep(src.shell_thickness * (1.0f - src.falloff),
+                                              src.shell_thickness,
+                                              dist);
+                  }
+                }
+                else {
+                  if (inside) {
+                    const float band = std::max(src.falloff * pad, dx);
+                    w = cpu_smoothstep(0.0f, band, dist + 0.5f * dx);
+                  }
+                  else if (dist < 0.75f * dx) {
+                    w = 1.0f - dist / (0.75f * dx);
+                  }
+                }
+                if (w <= 1.0e-4f) {
+                  continue;
+                }
+                float3 mv(0.0f);
+                if (!vert_vel.is_empty()) {
+                  const int3 tri = tris[nearest.index];
+                  mv = (vert_vel[tri.x] + vert_vel[tri.y] + vert_vel[tri.z]) * (1.0f / 3.0f);
+                }
+                local.gx.append(gx);
+                local.gy.append(gy);
+                local.gz.append(gz);
+                local.w.append(w);
+                local.mvx.append(mv.x);
+                local.mvy.append(mv.y);
+                local.mvz.append(mv.z);
+              }
+            }
+          }
+          if (!local.gx.is_empty()) {
+            std::lock_guard<std::mutex> lock(append_mtx);
+            built->gx.extend(local.gx);
+            built->gy.extend(local.gy);
+            built->gz.extend(local.gz);
+            built->w.extend(local.w);
+            built->mvx.extend(local.mvx);
+            built->mvy.extend(local.mvy);
+            built->mvz.extend(local.mvz);
+          }
+        });
+
+        BLI_bvhtree_free(tree);
+      }
+      cached_vox = built;
+      std::lock_guard<std::mutex> lock(static_geom_cache_mutex());
+      cache_put_bounded(static_mesh_src_vox_cache(), vox_key, cached_vox);
+    }
+
+    for (const int64_t i : cached_vox->gx.index_range()) {
+      const float3 p =
+          orig + float3(cached_vox->gx[i] + 0.5f, cached_vox->gy[i] + 0.5f, cached_vox->gz[i] + 0.5f) * dx;
+      push_voxel(cached_vox->gx[i],
+                 cached_vox->gy[i],
+                 cached_vox->gz[i],
+                 p,
+                 cached_vox->w[i],
+                 float3(cached_vox->mvx[i], cached_vox->mvy[i], cached_vox->mvz[i]));
     }
   }
   else if (src.shape == PyroShapeType::PointCloud && src.pointcloud != nullptr &&
@@ -1787,6 +2192,10 @@ static PreparedDenseBatchHost evaluate_geometry_source(const PyroSourceInput &sr
 #endif
   }
 
+  if (!animated_noise) {
+    std::lock_guard<std::mutex> lock(static_geom_cache_mutex());
+    cache_put_bounded(static_source_batch_cache(), batch_key, std::shared_ptr<const PreparedDenseBatchHost>(batch));
+  }
   return batch;
 }
 
@@ -1798,6 +2207,7 @@ struct CpuPyroSession {
   bool has_state = false;
   PyroSolverSettings last_settings = {};
   PyroSparseMacGrid grid;
+  std::vector<int32_t> flat_tile_coords;
 };
 
 static std::mutex &cpu_session_mutex()
@@ -1933,7 +2343,7 @@ static void cpu_finalize_collider_faces(const PyroSolverSettings &s,
 
 static void cpu_apply_colliders(const PyroSolverSettings &s,
                                   PyroSparseMacGrid &g,
-                                  Span<PreparedMeshColliderHost> cols,
+                                  Span<std::shared_ptr<const PreparedMeshColliderHost>> cols,
                                   const float dt)
 {
   if (g.num_tiles == 0) {
@@ -1958,10 +2368,11 @@ static void cpu_apply_colliders(const PyroSolverSettings &s,
   });
 
   float max_fric = 0.0f;
-  for (const PreparedMeshColliderHost &col : cols) {
-    if (!col.enabled) {
+  for (const std::shared_ptr<const PreparedMeshColliderHost> &col_ptr : cols) {
+    if (!col_ptr || !col_ptr->enabled) {
       continue;
     }
+    const PreparedMeshColliderHost &col = *col_ptr;
     if (col.is_volume) {
       if (col.vol_nx < 2 || col.vol_ny < 2 || col.vol_nz < 2 || col.vol_sdf.is_empty()) {
         continue;
@@ -4011,10 +4422,11 @@ static void cpu_apply_param_source(const PyroCudaParamSource &ps,
   });
 }
 
-static void cpu_apply_dense_batches(const Span<PreparedDenseBatchHost> dense_batches,
-                                    const float dt,
-                                    const bool frame0_only,
-                                    PyroSparseMacGrid &g)
+static void cpu_apply_dense_batches(
+    const Span<std::shared_ptr<const PreparedDenseBatchHost>> dense_batches,
+    const float dt,
+    const bool frame0_only,
+    PyroSparseMacGrid &g)
 {
   const int64_t n = g.total_voxels();
   if (n <= 0 || dense_batches.is_empty()) {
@@ -4023,7 +4435,11 @@ static void cpu_apply_dense_batches(const Span<PreparedDenseBatchHost> dense_bat
   Array<float> acc_v[3] = {Array<float>(n, 0.0f), Array<float>(n, 0.0f), Array<float>(n, 0.0f)};
   Array<float> acc_mask(n, 0.0f);
 
-  for (const PreparedDenseBatchHost &b : dense_batches) {
+  for (const std::shared_ptr<const PreparedDenseBatchHost> &b_ptr : dense_batches) {
+    if (!b_ptr) {
+      continue;
+    }
+    const PreparedDenseBatchHost &b = *b_ptr;
     if (frame0_only && b.continuous && b.mode == 0) {
       continue;
     }
@@ -4425,22 +4841,153 @@ void pyro_solver_free_session_caches()
 #ifdef WITH_FLIP_CUDA
   pyro_cuda_free_all_sessions();
 #endif
+  clear_static_geometry_caches();
   std::lock_guard<std::mutex> lock(cpu_session_mutex());
   cpu_sessions().clear();
 }
 
-bool pyro_solver_step(const PyroSolverSettings &in_settings,
-                      const float delta_time,
-                      const Volume *in_state_vol,
-                      const Span<PyroSourceInput> sources,
-                      const PyroCombustionSettings *combustion,
-                      const Span<PyroShapingSettings> shapings,
-                      const Span<PyroColliderInput> colliders,
-                      Volume *out_state_vol,
-                      PyroSolverStats &r_stats)
+static void cpu_apply_flip_liquid_boundary(const PyroSolverSettings &settings,
+                                           const coupling::MultiCudaFieldView &flip_view,
+                                           const float dt_sub,
+                                           PyroSparseMacGrid &g)
+{
+  if (!flip_view.valid || flip_view.on_device || g.num_tiles <= 0) {
+    return;
+  }
+  const int64_t n_vox = g.total_voxels();
+  std::vector<coupling::CouplingVec3> pos(static_cast<size_t>(n_vox));
+  for (int t = 0; t < g.num_tiles; ++t) {
+    const int3 tc = g.tile_coords[t];
+    const int64_t base = int64_t(t) << 9;
+    for (int loc = 0; loc < PYRO_TILE_VOXELS; ++loc) {
+      const int gx = (tc.x << 3) + (loc & 7);
+      const int gy = (tc.y << 3) + ((loc >> 3) & 7);
+      const int gz = (tc.z << 3) + ((loc >> 6) & 7);
+      pos[size_t(base + loc)] = {
+          g.origin.x + (float(gx) + 0.5f) * g.dx,
+          g.origin.y + (float(gy) + 0.5f) * g.dx,
+          g.origin.z + (float(gz) + 0.5f) * g.dx,
+      };
+    }
+  }
+  std::vector<coupling::CouplingVec3> f_vel(static_cast<size_t>(n_vox));
+  std::vector<float> liq_frac(static_cast<size_t>(n_vox), 0.0f);
+  coupling::sample_field_view_on_cpu(
+      flip_view, pos.data(), size_t(n_vox), f_vel.data(), nullptr, liq_frac.data(), nullptr);
+
+  for (int64_t cid = 0; cid < n_vox; ++cid) {
+    const float lf = liq_frac[size_t(cid)];
+    if (lf <= 0.01f) {
+      continue;
+    }
+    const float phi_flip = (0.5f - lf) * std::max(flip_view.dx, g.dx);
+    if (phi_flip < g.phi_solid[cid]) {
+      g.phi_solid[cid] = phi_flip;
+      g.solid_vel[0][cid] = f_vel[size_t(cid)].x;
+      g.solid_vel[1][cid] = f_vel[size_t(cid)].y;
+      g.solid_vel[2][cid] = f_vel[size_t(cid)].z;
+    }
+    if (phi_flip <= 0.0f) {
+      g.flame[cid] = 0.0f;
+      g.fuel[cid] *= 0.25f;
+      g.temperature[cid] = std::min(g.temperature[cid], 0.15f);
+    }
+    else if (g.temperature[cid] > 1.0f && dt_sub > 0.0f) {
+      g.density[cid] += std::min(1.0f, 0.25f * dt_sub * (g.temperature[cid] - 1.0f));
+      g.temperature[cid] = std::max(0.15f, g.temperature[cid] - 0.5f * dt_sub);
+    }
+  }
+  cpu_finalize_collider_faces(settings, g, 0.0f);
+}
+
+static void cpu_apply_thermal_deposits(const coupling::CouplingMomentumDeposit *deposits,
+                                       const size_t num_deposits,
+                                       const float sub_weight,
+                                       PyroSparseMacGrid &g)
+{
+  if (deposits == nullptr || num_deposits == 0 || g.num_tiles <= 0) {
+    return;
+  }
+  const float cell_mass = std::max(1.225f * g.dx * g.dx * g.dx, 1.0e-5f);
+  for (size_t i = 0; i < num_deposits; ++i) {
+    const coupling::CouplingMomentumDeposit &dep = deposits[i];
+    const float rad = std::max(dep.radius, g.dx);
+    const int r_cells = std::clamp(int(std::ceil(rad * g.inv_dx)), 0, 3);
+    const int ci = int(std::floor((dep.pos.x - g.origin.x) * g.inv_dx));
+    const int cj = int(std::floor((dep.pos.y - g.origin.y) * g.inv_dx));
+    const int ck = int(std::floor((dep.pos.z - g.origin.z) * g.inv_dx));
+
+    float w_sum = 0.0f;
+    for (int dz = -r_cells; dz <= r_cells; ++dz) {
+      for (int dy = -r_cells; dy <= r_cells; ++dy) {
+        for (int dx_i = -r_cells; dx_i <= r_cells; ++dx_i) {
+          const float d = std::sqrt(float(dx_i * dx_i + dy * dy + dz * dz)) * g.dx;
+          w_sum += std::max(0.0f, 1.0f - d / (rad + 1.0e-5f));
+        }
+      }
+    }
+    const float inv_w = (w_sum > 1.0e-6f) ? (1.0f / w_sum) : 1.0f;
+    float3 dv((dep.impulse.x * sub_weight) / cell_mass,
+              (dep.impulse.y * sub_weight) / cell_mass,
+              (dep.impulse.z * sub_weight) / cell_mass);
+    const float dv_len = math::length(dv);
+    if (dv_len > 20.0f) {
+      dv *= (20.0f / dv_len);
+    }
+
+    for (int dz = -r_cells; dz <= r_cells; ++dz) {
+      for (int dy = -r_cells; dy <= r_cells; ++dy) {
+        for (int dx_i = -r_cells; dx_i <= r_cells; ++dx_i) {
+          const int gx = ci + dx_i;
+          const int gy = cj + dy;
+          const int gz = ck + dz;
+          const int cid = g.find_voxel(gx, gy, gz);
+          if (cid < 0 || !cpu_cell_in_domain(g, gx, gy, gz) || g.phi_solid[cid] <= 0.0f) {
+            continue;
+          }
+          const float d = std::sqrt(float(dx_i * dx_i + dy * dy + dz * dz)) * g.dx;
+          const float w = std::max(0.0f, 1.0f - d / (rad + 1.0e-5f)) * inv_w;
+          if (w <= 0.0f) {
+            continue;
+          }
+          if (dep.smoke_emit > 0.0f) {
+            g.density[cid] += dep.smoke_emit * w * sub_weight;
+          }
+          if (dep.heat_emit != 0.0f) {
+            g.temperature[cid] = std::max(0.0f, g.temperature[cid] + dep.heat_emit * w * sub_weight);
+          }
+          if (dep.fuel_emit > 0.0f) {
+            g.fuel[cid] += dep.fuel_emit * w * sub_weight;
+          }
+          if (dv_len > 1.0e-6f) {
+            g.vel[0][cid] += dv.x * w;
+            g.vel[1][cid] += dv.y * w;
+            g.vel[2][cid] += dv.z * w;
+          }
+        }
+      }
+    }
+  }
+}
+
+static bool pyro_solver_step_impl(const PyroSolverSettings &in_settings,
+                                  const float delta_time,
+                                  const Volume *in_state_vol,
+                                  const Span<PyroSourceInput> sources,
+                                  const PyroCombustionSettings *combustion,
+                                  const Span<PyroShapingSettings> shapings,
+                                  const Span<PyroColliderInput> colliders,
+                                  Volume *out_state_vol,
+                                  const PyroCouplingInputs *coupling_in,
+                                  PyroCouplingOutputs *coupling_out,
+                                  PyroSolverStats &r_stats)
 {
   const auto t_start = std::chrono::high_resolution_clock::now();
   r_stats = {};
+  if (coupling_out != nullptr) {
+    coupling_out->field_view = coupling::MultiCudaFieldView{};
+    coupling_out->rbd_blast_wrenches.clear();
+  }
   PyroSolverSettings settings = in_settings;
   if (settings.interactive_mode) {
     settings.advection_method = PyroAdvectionMethod::SemiLagrangian;
@@ -4523,7 +5070,7 @@ bool pyro_solver_step(const PyroSolverSettings &in_settings,
   const bool in_vol_empty = (in_state_vol == nullptr || BKE_volume_num_grids(in_state_vol) == 0);
 
   Vector<PyroCudaParamSource> param_srcs;
-  Vector<PreparedDenseBatchHost> dense_batches;
+  Vector<std::shared_ptr<const PreparedDenseBatchHost>> dense_batches;
   for (const PyroSourceInput &src : sources) {
     if (!src.enabled) {
       continue;
@@ -4554,28 +5101,28 @@ bool pyro_solver_step(const PyroSolverSettings &in_settings,
       param_srcs.append(ps);
     }
     else {
-      PreparedDenseBatchHost b = evaluate_geometry_source(src, settings);
-      if (!b.gx.is_empty()) {
+      std::shared_ptr<const PreparedDenseBatchHost> b = evaluate_geometry_source(src, settings);
+      if (b && !b->gx.is_empty()) {
         dense_batches.append(std::move(b));
       }
     }
   }
 
-  /* Prepare colliders (mesh BVH and/or volume SDF). */
-  Vector<PreparedMeshColliderHost> prepared_cols;
+  /* Prepare colliders (mesh BVH and/or volume SDF, cached when static). */
+  Vector<std::shared_ptr<const PreparedMeshColliderHost>> prepared_cols;
   for (const PyroColliderInput &c : colliders) {
     if (!c.enabled) {
       continue;
     }
     if (c.mesh != nullptr) {
-      PreparedMeshColliderHost mc = prepare_mesh_collider(c, frame_dt);
-      if (mc.enabled) {
+      std::shared_ptr<const PreparedMeshColliderHost> mc = prepare_mesh_collider(c, frame_dt);
+      if (mc && mc->enabled) {
         prepared_cols.append(std::move(mc));
       }
     }
     if (c.volume != nullptr) {
-      PreparedMeshColliderHost vc = prepare_volume_collider(c);
-      if (vc.enabled) {
+      std::shared_ptr<const PreparedMeshColliderHost> vc = prepare_volume_collider(c);
+      if (vc && vc->enabled) {
         prepared_cols.append(std::move(vc));
       }
     }
@@ -4663,12 +5210,12 @@ bool pyro_solver_step(const PyroSolverSettings &in_settings,
     }
 
     Vector<PyroCudaDenseVoxelSource> cuda_dense;
-    for (const PreparedDenseBatchHost &b : dense_batches) {
-      cuda_dense.append(b.to_cuda_desc());
+    for (const std::shared_ptr<const PreparedDenseBatchHost> &b : dense_batches) {
+      cuda_dense.append(b->to_cuda_desc());
     }
     Vector<PyroCudaMeshCollider> cuda_cols;
-    for (const PreparedMeshColliderHost &c : prepared_cols) {
-      cuda_cols.append(c.to_cuda_desc());
+    for (const std::shared_ptr<const PreparedMeshColliderHost> &c : prepared_cols) {
+      cuda_cols.append(c->to_cuda_desc());
     }
 
     const char *eager_env = std::getenv("BLENDER_PYRO_FORCE_EAGER_VDB");
@@ -4708,7 +5255,9 @@ bool pyro_solver_step(const PyroSolverSettings &in_settings,
                           snap_export_diag,
                           (out_state_vol != nullptr && force_eager_vdb) ? &host_out : nullptr,
                           cstats,
-                          (out_state_vol != nullptr && !force_eager_vdb) ? &snapshot_id : nullptr))
+                          (out_state_vol != nullptr && !force_eager_vdb) ? &snapshot_id : nullptr,
+                          coupling_in,
+                          coupling_out))
     {
       ran_gpu = true;
       r_stats.active_tiles = cstats.active_tiles;
@@ -4949,9 +5498,30 @@ bool pyro_solver_step(const PyroSolverSettings &in_settings,
         }
       }
     }
-    for (const PreparedDenseBatchHost &b : dense_batches) {
-      for (const int64_t i : b.gx.index_range()) {
-        seeds.append(int3(pyro_floor_div8(b.gx[i]), pyro_floor_div8(b.gy[i]), pyro_floor_div8(b.gz[i])));
+    for (const std::shared_ptr<const PreparedDenseBatchHost> &b : dense_batches) {
+      for (const int64_t i : b->gx.index_range()) {
+        seeds.append(int3(pyro_floor_div8(b->gx[i]), pyro_floor_div8(b->gy[i]), pyro_floor_div8(b->gz[i])));
+      }
+    }
+    if (coupling_in != nullptr && coupling_in->thermal_deposits != nullptr &&
+        coupling_in->num_thermal_deposits > 0)
+    {
+      for (size_t i = 0; i < coupling_in->num_thermal_deposits; ++i) {
+        const coupling::CouplingMomentumDeposit &dep = coupling_in->thermal_deposits[i];
+        const float r = std::max(dep.radius, g.dx);
+        const int gx0 = int(std::floor((dep.pos.x - r - g.origin.x) * g.inv_dx));
+        const int gy0 = int(std::floor((dep.pos.y - r - g.origin.y) * g.inv_dx));
+        const int gz0 = int(std::floor((dep.pos.z - r - g.origin.z) * g.inv_dx));
+        const int gx1 = int(std::ceil((dep.pos.x + r - g.origin.x) * g.inv_dx));
+        const int gy1 = int(std::ceil((dep.pos.y + r - g.origin.y) * g.inv_dx));
+        const int gz1 = int(std::ceil((dep.pos.z + r - g.origin.z) * g.inv_dx));
+        for (int tz = pyro_floor_div8(gz0); tz <= pyro_floor_div8(gz1); ++tz) {
+          for (int ty = pyro_floor_div8(gy0); ty <= pyro_floor_div8(gy1); ++ty) {
+            for (int tx = pyro_floor_div8(gx0); tx <= pyro_floor_div8(gx1); ++tx) {
+              seeds.append(int3(tx, ty, tz));
+            }
+          }
+        }
       }
     }
     const auto tt0 = std::chrono::high_resolution_clock::now();
@@ -4959,6 +5529,7 @@ bool pyro_solver_step(const PyroSolverSettings &in_settings,
     const auto tt1 = std::chrono::high_resolution_clock::now();
     r_stats.topo_ms += std::chrono::duration<double, std::milli>(tt1 - tt0).count();
 
+    float cpu_dt_sub_used = std::max(frame_dt, 1.0f / 24.0f);
     if (g.num_tiles > 0 && frame_dt > 0.0f) {
       cpu_compute_stats(g, r_stats);
       const float max_v = float(r_stats.max_speed);
@@ -4968,11 +5539,12 @@ bool pyro_solver_step(const PyroSolverSettings &in_settings,
           std::max(settings.min_substeps, 1),
           std::max(settings.max_substeps, std::max(settings.min_substeps, 1)));
       const float dt_sub = frame_dt / float(substeps);
+      cpu_dt_sub_used = dt_sub;
       r_stats.internal_substeps = substeps;
 
       bool has_animated_col = false;
-      for (const PreparedMeshColliderHost &c : prepared_cols) {
-        if (c.enabled && c.animated) {
+      for (const std::shared_ptr<const PreparedMeshColliderHost> &c : prepared_cols) {
+        if (c && c->enabled && c->animated) {
           has_animated_col = true;
           break;
         }
@@ -5002,6 +5574,11 @@ bool pyro_solver_step(const PyroSolverSettings &in_settings,
           r_stats.topo_ms += std::chrono::duration<double, std::milli>(ts1 - ts0).count();
         }
         cpu_apply_colliders(settings, g, prepared_cols, dt_sub);
+        if (coupling_in != nullptr && coupling_in->flip_field != nullptr &&
+            coupling_in->flip_field->valid && !coupling_in->flip_field->on_device)
+        {
+          cpu_apply_flip_liquid_boundary(settings, *coupling_in->flip_field, dt_sub, g);
+        }
 
         /* Param sources */
         for (const PyroCudaParamSource &ps : param_srcs) {
@@ -5010,6 +5587,15 @@ bool pyro_solver_step(const PyroSolverSettings &in_settings,
 
         /* Dense geometry batches */
         cpu_apply_dense_batches(dense_batches, dt_sub, false, g);
+
+        if (coupling_in != nullptr && coupling_in->thermal_deposits != nullptr &&
+            coupling_in->num_thermal_deposits > 0)
+        {
+          cpu_apply_thermal_deposits(coupling_in->thermal_deposits,
+                                     coupling_in->num_thermal_deposits,
+                                     1.0f / float(substeps),
+                                     g);
+        }
 
         if (combustion != nullptr) {
           cpu_apply_combustion(g, *combustion, dt_sub, g);
@@ -5133,11 +5719,349 @@ bool pyro_solver_step(const PyroSolverSettings &in_settings,
       const auto tv1 = std::chrono::high_resolution_clock::now();
       r_stats.vdb_io_ms = std::chrono::duration<double, std::milli>(tv1 - tv0).count();
     }
+
+    if (coupling_out != nullptr && g.num_tiles > 0) {
+      sess.flat_tile_coords.resize(size_t(g.num_tiles) * 3);
+      for (int t = 0; t < g.num_tiles; ++t) {
+        sess.flat_tile_coords[size_t(t) * 3 + 0] = g.tile_coords[t].x;
+        sess.flat_tile_coords[size_t(t) * 3 + 1] = g.tile_coords[t].y;
+        sess.flat_tile_coords[size_t(t) * 3 + 2] = g.tile_coords[t].z;
+      }
+      coupling::MultiCudaFieldView host_fv{};
+      host_fv.valid = true;
+      host_fv.on_device = false;
+      host_fv.device_id = 0;
+      host_fv.num_tiles = g.num_tiles;
+      host_fv.dx = g.dx;
+      host_fv.origin = {g.origin.x, g.origin.y, g.origin.z};
+      host_fv.bounds[0] = g.domain_min_cell.x;
+      host_fv.bounds[1] = g.domain_min_cell.y;
+      host_fv.bounds[2] = g.domain_min_cell.z;
+      host_fv.bounds[3] = g.domain_max_cell.x;
+      host_fv.bounds[4] = g.domain_max_cell.y;
+      host_fv.bounds[5] = g.domain_max_cell.z;
+      host_fv.fluid_density = 1.225f;
+      host_fv.vel_is_mac_staggered = true;
+      host_fv.tile_coords = sess.flat_tile_coords.data();
+      host_fv.vel_x = g.vel[0].data();
+      host_fv.vel_y = g.vel[1].data();
+      host_fv.vel_z = g.vel[2].data();
+      host_fv.pressure = g.pressure.data();
+      host_fv.density = g.density.data();
+      host_fv.temperature = g.temperature.data();
+      host_fv.flame = g.flame.data();
+
+      if (coupling_in != nullptr && coupling_in->num_rbd_bodies > 0 &&
+          coupling_in->rbd_body_coms != nullptr)
+      {
+        const float blast_phys = coupling_in->blast_scale *
+                                 (1.225f / std::max(cpu_dt_sub_used, 1.0e-3f));
+        coupling::compute_rbd_blast_wrenches_on_cpu(host_fv,
+                                                    coupling_in->rbd_body_coms,
+                                                    coupling_in->rbd_body_extents,
+                                                    coupling_in->rbd_body_vels,
+                                                    coupling_in->num_rbd_bodies,
+                                                    blast_phys,
+                                                    coupling_in->drag_coeff,
+                                                    coupling_out->rbd_blast_wrenches);
+      }
+      if (coupling_in != nullptr && coupling_in->want_field_view) {
+        coupling_out->field_view = host_fv;
+      }
+    }
   }
 
   const auto t_end = std::chrono::high_resolution_clock::now();
   r_stats.total_ms = std::chrono::duration<double, std::milli>(t_end - t_start).count();
   return true;
+}
+
+bool pyro_solver_step(const PyroSolverSettings &in_settings,
+                      const float delta_time,
+                      const Volume *in_state_vol,
+                      const Span<PyroSourceInput> sources,
+                      const PyroCombustionSettings *combustion,
+                      const Span<PyroShapingSettings> shapings,
+                      const Span<PyroColliderInput> colliders,
+                      Volume *out_state_vol,
+                      PyroSolverStats &r_stats)
+{
+  return pyro_solver_step_impl(in_settings,
+                               delta_time,
+                               in_state_vol,
+                               sources,
+                               combustion,
+                               shapings,
+                               colliders,
+                               out_state_vol,
+                               nullptr,
+                               nullptr,
+                               r_stats);
+}
+
+bool pyro_step_coupled(const PyroSolverSettings &settings,
+                       const float delta_time,
+                       const int frame_index,
+                       const Volume *in_state_vol,
+                       const Span<PyroSourceInput> sources,
+                       const PyroCombustionSettings *combustion,
+                       const Span<PyroShapingSettings> shapings,
+                       const Span<PyroColliderInput> colliders,
+                       Volume *out_state_vol,
+                       const PyroCouplingInputs *coupling_in,
+                       PyroCouplingOutputs *coupling_out,
+                       PyroSolverStats &r_stats)
+{
+  const bool has_flip_coupling =
+      (coupling_in != nullptr && coupling_in->flip_field != nullptr &&
+       coupling_in->flip_field->valid);
+
+  bool has_volume_only_collider = false;
+  for (const PyroColliderInput &c : colliders) {
+    if (c.enabled && c.mesh == nullptr && c.volume != nullptr) {
+      has_volume_only_collider = true;
+      break;
+    }
+  }
+
+  if (!has_volume_only_collider && (std::getenv("GN_PYRO_DISABLE_BRICK_SOLVER") == nullptr)) {
+    PointCloud *dep_pc = nullptr;
+    struct DepPcGuard {
+      PointCloud **pc_ptr;
+      ~DepPcGuard()
+      {
+        if (*pc_ptr != nullptr) {
+          BKE_id_free(nullptr, *pc_ptr);
+          *pc_ptr = nullptr;
+        }
+      }
+    } dep_pc_guard{&dep_pc};
+
+    Vector<PyroSourceInput> combined_sources;
+    Span<PyroSourceInput> brick_sources = sources;
+    if (coupling_in != nullptr && coupling_in->thermal_deposits != nullptr &&
+        coupling_in->num_thermal_deposits > 0)
+    {
+      const size_t n_dep = coupling_in->num_thermal_deposits;
+      dep_pc = BKE_pointcloud_new_nomain(PointCloudType::Points, int(n_dep));
+      if (dep_pc != nullptr) {
+        MutableSpan<float3> pos_span = dep_pc->positions_for_write();
+        bke::MutableAttributeAccessor attrs = dep_pc->attributes_for_write();
+        auto rad_w = attrs.lookup_or_add_for_write_span<float>("radius", bke::AttrDomain::Point);
+        auto dens_w = attrs.lookup_or_add_for_write_span<float>("density", bke::AttrDomain::Point);
+        auto temp_w = attrs.lookup_or_add_for_write_span<float>("temperature",
+                                                               bke::AttrDomain::Point);
+        auto flame_w = attrs.lookup_or_add_for_write_span<float>("flame", bke::AttrDomain::Point);
+        auto vel_w = attrs.lookup_or_add_for_write_span<float3>("velocity",
+                                                                bke::AttrDomain::Point);
+
+        const float vox = std::max(settings.voxel_size, 1.0e-4f);
+        const float cell_mass = std::max(1.225f * vox * vox * vox, 1.0e-5f);
+        for (size_t i = 0; i < n_dep; ++i) {
+          const coupling::CouplingMomentumDeposit &dep = coupling_in->thermal_deposits[i];
+          pos_span[i] = float3(dep.pos.x, dep.pos.y, dep.pos.z);
+          if (rad_w) {
+            rad_w.span[i] = std::max(dep.radius, vox * 1.5f);
+          }
+          if (dens_w) {
+            dens_w.span[i] = std::max(0.0f, dep.smoke_emit);
+          }
+          if (temp_w) {
+            temp_w.span[i] = std::max(0.0f, dep.heat_emit);
+          }
+          if (flame_w) {
+            flame_w.span[i] = std::max(0.0f, dep.fuel_emit);
+          }
+          if (vel_w) {
+            float3 dv(dep.impulse.x / cell_mass,
+                      dep.impulse.y / cell_mass,
+                      dep.impulse.z / cell_mass);
+            const float dv_len = math::length(dv);
+            if (dv_len > 20.0f) {
+              dv *= (20.0f / dv_len);
+            }
+            vel_w.span[i] = dv;
+          }
+        }
+        if (rad_w) rad_w.finish();
+        if (dens_w) dens_w.finish();
+        if (temp_w) temp_w.finish();
+        if (flame_w) flame_w.finish();
+        if (vel_w) vel_w.finish();
+
+        combined_sources.reserve(sources.size() + 1);
+        for (const PyroSourceInput &s : sources) {
+          combined_sources.append(s);
+        }
+        PyroSourceInput dep_src{};
+        dep_src.enabled = true;
+        dep_src.continuous = true;
+        dep_src.shape = PyroShapeType::PointCloud;
+        dep_src.pointcloud = dep_pc;
+        dep_src.density = 1.0f / 3.0f;
+        dep_src.temperature = 1.0f;
+        dep_src.flame = 1.0f;
+        dep_src.fuel = 1.0f;
+        dep_src.velocity = float3(0.0f);
+        combined_sources.append(dep_src);
+        brick_sources = combined_sources.as_span();
+      }
+    }
+
+    /* FLIP -> Pyro in the brick-pool path: the brick solver cannot read foreign device fields, so
+     * a bounded subsample of the moving liquid free-surface band (position + velocity) drives the
+     * gas as velocity-only external points. This keeps `Pyro Lighting` active in FLIP+Pyro scenes. */
+    PointCloud *flip_pc = nullptr;
+    struct FlipPcGuard {
+      PointCloud **pc_ptr;
+      ~FlipPcGuard()
+      {
+        if (*pc_ptr != nullptr) {
+          BKE_id_free(nullptr, *pc_ptr);
+          *pc_ptr = nullptr;
+        }
+      }
+    } flip_pc_guard{&flip_pc};
+    Vector<PyroSourceInput> flip_sources;
+    if (has_flip_coupling) {
+      const coupling::MultiCudaFieldView &ff = *coupling_in->flip_field;
+      std::vector<float> samples;
+      constexpr int kMaxFlipSamples = 8192;
+      if (ff.on_device) {
+#ifdef WITH_FLIP_CUDA
+        pyro_cuda_extract_flip_surface_samples(ff, kMaxFlipSamples, samples);
+#endif
+      }
+      else if (ff.tile_coords != nullptr && ff.phi_surface != nullptr && ff.vel_x != nullptr &&
+               ff.vel_y != nullptr && ff.vel_z != nullptr && ff.num_tiles > 0)
+      {
+        int32_t stride = 2;
+        const int64_t est_band = std::max<int64_t>(int64_t(ff.num_tiles) * 512 / 16, 1);
+        while (est_band / int64_t(stride) > kMaxFlipSamples && stride < 64) {
+          stride *= 2;
+        }
+        const float fdx = std::max(ff.dx, 1.0e-5f);
+        for (int t = 0; t < ff.num_tiles && samples.size() < size_t(kMaxFlipSamples) * 6; ++t) {
+          for (int local = 0; local < 512; ++local) {
+            const int64_t g = (int64_t(t) << 9) | local;
+            if (!(std::abs(ff.phi_surface[g]) < 0.75f * fdx)) {
+              continue;
+            }
+            const int lx = local & 7;
+            const int ly = (local >> 3) & 7;
+            const int lz = (local >> 6) & 7;
+            if (((lx + ly + lz + t) % stride) != 0) {
+              continue;
+            }
+            const float3 v(ff.vel_x[g], ff.vel_y[g], ff.vel_z[g]);
+            if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z)) {
+              continue;
+            }
+            const int gx = (ff.tile_coords[t * 3 + 0] << 3) + lx;
+            const int gy = (ff.tile_coords[t * 3 + 1] << 3) + ly;
+            const int gz = (ff.tile_coords[t * 3 + 2] << 3) + lz;
+            samples.push_back(ff.origin.x + (float(gx) + 0.5f) * fdx);
+            samples.push_back(ff.origin.y + (float(gy) + 0.5f) * fdx);
+            samples.push_back(ff.origin.z + (float(gz) + 0.5f) * fdx);
+            samples.push_back(v.x);
+            samples.push_back(v.y);
+            samples.push_back(v.z);
+            if (samples.size() >= size_t(kMaxFlipSamples) * 6) {
+              break;
+            }
+          }
+        }
+      }
+
+      const int n_flip = int(samples.size() / 6);
+      if (n_flip > 0) {
+        flip_pc = BKE_pointcloud_new_nomain(PointCloudType::Points, n_flip);
+        if (flip_pc != nullptr) {
+          MutableSpan<float3> pos_span = flip_pc->positions_for_write();
+          bke::MutableAttributeAccessor attrs = flip_pc->attributes_for_write();
+          auto rad_w = attrs.lookup_or_add_for_write_span<float>("radius", bke::AttrDomain::Point);
+          auto vel_w = attrs.lookup_or_add_for_write_span<float3>("velocity",
+                                                                  bke::AttrDomain::Point);
+          auto dens_w = attrs.lookup_or_add_for_write_span<float>("density",
+                                                                  bke::AttrDomain::Point);
+          auto temp_w = attrs.lookup_or_add_for_write_span<float>("temperature",
+                                                                  bke::AttrDomain::Point);
+          auto flame_w = attrs.lookup_or_add_for_write_span<float>("flame",
+                                                                   bke::AttrDomain::Point);
+          const float rad = std::max(ff.dx * 1.25f, std::max(settings.voxel_size, 1.0e-4f) * 1.5f);
+          for (int i = 0; i < n_flip; ++i) {
+            pos_span[i] = float3(samples[size_t(i) * 6 + 0],
+                                 samples[size_t(i) * 6 + 1],
+                                 samples[size_t(i) * 6 + 2]);
+            float3 v(samples[size_t(i) * 6 + 3],
+                     samples[size_t(i) * 6 + 4],
+                     samples[size_t(i) * 6 + 5]);
+            const float vl = math::length(v);
+            if (vl > 20.0f) {
+              v *= (20.0f / vl);
+            }
+            if (rad_w) rad_w.span[i] = rad;
+            if (vel_w) vel_w.span[i] = v;
+            if (dens_w) dens_w.span[i] = 0.0f;
+            if (temp_w) temp_w.span[i] = 0.0f;
+            if (flame_w) flame_w.span[i] = 0.0f;
+          }
+          if (rad_w) rad_w.finish();
+          if (vel_w) vel_w.finish();
+          if (dens_w) dens_w.finish();
+          if (temp_w) temp_w.finish();
+          if (flame_w) flame_w.finish();
+
+          flip_sources.reserve(brick_sources.size() + 1);
+          for (const PyroSourceInput &s : brick_sources) {
+            flip_sources.append(s);
+          }
+          PyroSourceInput flip_src{};
+          flip_src.enabled = true;
+          flip_src.continuous = true;
+          flip_src.shape = PyroShapeType::PointCloud;
+          flip_src.pointcloud = flip_pc;
+          flip_src.density = 0.0f;
+          flip_src.temperature = 0.0f;
+          flip_src.flame = 0.0f;
+          flip_src.fuel = 0.0f;
+          flip_src.velocity = float3(0.0f);
+          flip_sources.append(flip_src);
+          brick_sources = flip_sources.as_span();
+        }
+      }
+    }
+
+    if (pyro_brick_pool_step(settings,
+                             delta_time,
+                             frame_index,
+                             in_state_vol,
+                             brick_sources,
+                             combustion,
+                             shapings,
+                             colliders,
+                             out_state_vol,
+                             r_stats))
+    {
+      if (coupling_out != nullptr && out_state_vol != nullptr) {
+        pyro_brick_pool_extract_coupling_outputs(
+            *out_state_vol, settings, coupling_in, coupling_out);
+      }
+      return true;
+    }
+  }
+
+  return pyro_solver_step_impl(settings,
+                               delta_time,
+                               in_state_vol,
+                               sources,
+                               combustion,
+                               shapings,
+                               colliders,
+                               out_state_vol,
+                               coupling_in,
+                               coupling_out,
+                               r_stats);
 }
 
 bool pyro_gte_execute_op(const uint64_t session_key,

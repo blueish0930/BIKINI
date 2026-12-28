@@ -647,6 +647,9 @@ static void mesh_batch_cache_clear(MeshBatchCache &cache)
   cache.mat_len = 0;
 
   cache.batch_ready = DRWBatchFlag(0);
+  cache.material_attr_used.clear();
+  cache.material_attr_needed.clear();
+  cache.material_attribute_buffer_materials.clear();
   drw_mesh_weight_state_clear(&cache.weight_state);
 
   mesh_batch_cache_free_subdiv_cache(cache);
@@ -1716,7 +1719,9 @@ void DRW_mesh_batch_cache_create_requested(TaskGraph &task_graph,
 
   if (batches_to_create & MBC_SURFACE_PER_MAT) {
     ibo_requests[int(BufferList::Final)].add(IBOType::Tris);
-    if (!cache.material_attr_used.is_empty()) {
+    if (!cache.material_attr_used.is_empty() ||
+        !cache.material_attribute_buffer_materials.is_empty())
+    {
       vbo_requests[int(BufferList::Final)].add(VBOType::MaterialAttributes);
     }
     vbo_requests[int(BufferList::Final)].add(VBOType::CornerNormal);
@@ -1838,7 +1843,9 @@ void DRW_mesh_batch_cache_create_requested(TaskGraph &task_graph,
         GPU_batch_vertbuf_add(gpu_batch, buffers.vbos.lookup(VBOType::Orco).get(), false);
       }
       if (cache.material_attribute_buffer_materials.contains(material)) {
-        GPU_batch_vertbuf_add(gpu_batch, buffers.vbos.lookup(VBOType::MaterialAttributes).get(), false);
+        if (const auto *vbo = buffers.vbos.lookup_ptr(VBOType::MaterialAttributes); vbo && *vbo) {
+          GPU_batch_vertbuf_add(gpu_batch, vbo->get(), false);
+        }
       }
       else {
         for (const int i : cache.attr_used.index_range()) {

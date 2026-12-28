@@ -52,7 +52,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalRefine"_ustr, GEO_NODE_CGAL_REFINE);
-  ntype.ui_name = "Refine";
+  ntype.ui_name = "CGAL Refine";
   ntype.ui_description =
       "Densify a triangle mesh by inserting vertices (CGAL PMP refine). "
       "How to use: plug a Mesh → raise Density Factor until you have enough faces "

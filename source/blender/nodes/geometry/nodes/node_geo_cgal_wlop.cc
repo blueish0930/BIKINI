@@ -78,7 +78,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalWLOP"_ustr, GEO_NODE_CGAL_WLOP);
-  ntype.ui_name = "WLOP";
+  ntype.ui_name = "CGAL WLOP";
   ntype.ui_description =
       "WLOP: simplify and regularize a point set (Weighted Locally Optimal Projection). Output count is about Percent of input.";
   ntype.enum_name_legacy = "CGAL_WLOP";

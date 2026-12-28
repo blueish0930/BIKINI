@@ -43,8 +43,6 @@ static const EnumPropertyItem mode_items[] = {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Mesh A"_ustr)
       .only_realized_data()
       .supported_type(GeometryComponent::Type::Mesh)
@@ -55,7 +53,6 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description("Second 2D shape (optional). Empty = silhouette outline of A only.");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description(
           "Filled 2D boolean region. Holes are empty (cut out), not extra covering faces.");
   b.add_input<decl::Menu>("Operation"_ustr)
@@ -96,7 +93,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalBooleanOps2"_ustr, GEO_NODE_CGAL_BOOLEAN_OPS_2);
-  ntype.ui_name = "Boolean Ops 2D";
+  ntype.ui_name = "CGAL Boolean Ops 2D";
   ntype.ui_description =
       "2D boolean of flattened XY shapes (faces with XY area). "
       "Fill rule is non-zero winding: overlapping same-orientation faces stay inside, "

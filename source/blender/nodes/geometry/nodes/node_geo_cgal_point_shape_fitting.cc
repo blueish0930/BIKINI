@@ -79,8 +79,6 @@ static PointCloud *tagged_points(const GeometrySet &geometry,
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
 
   static const EnumPropertyItem shape_items[] = {
       {int(Shape::Plane), "PLANE", 0, N_("Plane"), N_("Least-squares planes")},
@@ -102,7 +100,6 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description("Point cloud (optional float3 \"normal\"; else jet-estimated).");
   b.add_output<decl::Geometry>("Points"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Input points with Point int \"Region\" (-1 unassigned).");
   b.add_output<decl::Int>("Region Count"_ustr).description("Number of fitted regions.");
 
@@ -235,7 +232,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalPointShapeFitting"_ustr, GEO_NODE_CGAL_POINT_SHAPE_FITTING);
-  ntype.ui_name = "Point Shape Fitting";
+  ntype.ui_name = "CGAL Point Shape Fitting";
   ntype.ui_description =
       "Grow regions on a point cloud and fit a primitive per region "
       "(CGAL Region_growing: plane / sphere / cylinder / circle / line). "

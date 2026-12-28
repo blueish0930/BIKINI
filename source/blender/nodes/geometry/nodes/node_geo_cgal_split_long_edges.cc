@@ -51,7 +51,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalSplitLongEdges"_ustr, GEO_NODE_CGAL_SPLIT_LONG_EDGES);
-  ntype.ui_name = "Split Long Edges";
+  ntype.ui_name = "CGAL Split Long Edges";
   ntype.ui_description =
       "Subdivide any edge longer than Max Length by inserting midpoints until all edges are shorter.";
   ntype.enum_name_legacy = "CGAL_SPLIT_LONG_EDGES";

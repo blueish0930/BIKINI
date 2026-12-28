@@ -362,7 +362,8 @@ bool advect_field_mac_gpu(compositor::Context &context,
                           float dissipation,
                           bool use_maccormack,
                           compositor::Result &out_field,
-                          int boundary_mode = 0);
+                          int boundary_mode = 0,
+                          const compositor::Result *obs_mask = nullptr);
 
 bool advect_velocity_mac_gpu(compositor::Context &context,
                              const compositor::Domain &domain,
@@ -373,7 +374,22 @@ bool advect_velocity_mac_gpu(compositor::Context &context,
                              bool use_maccormack,
                              int boundary_mode,
                              compositor::Result &out_u,
-                             compositor::Result &out_v);
+                             compositor::Result &out_v,
+                             const compositor::Result *obs_mask = nullptr,
+                             const compositor::Result *obs_vel = nullptr,
+                             const compositor::Result *advect_u = nullptr,
+                             const compositor::Result *advect_v = nullptr);
+
+bool reflect_velocity_mac_gpu(compositor::Context &context,
+                              const compositor::Domain &domain,
+                              const compositor::Result &mid_u,
+                              const compositor::Result &mid_v,
+                              const compositor::Result &half_u,
+                              const compositor::Result &half_v,
+                              int boundary_mode,
+                              const compositor::Result *obs_mask,
+                              compositor::Result &out_u,
+                              compositor::Result &out_v);
 
 bool apply_vorticity_mac_gpu(compositor::Context &context,
                              const compositor::Domain &domain,

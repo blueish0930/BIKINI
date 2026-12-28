@@ -120,7 +120,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalArapDeform"_ustr, GEO_NODE_CGAL_ARAP_DEFORM);
-  ntype.ui_name = "ARAP Deform";
+  ntype.ui_name = "CGAL ARAP Deform";
   ntype.ui_description =
       "As-Rigid-As-Possible surface mesh deformation (CGAL Surface_mesh_deformation). "
       "Select ROI and Control verts; set Target positions on controls (e.g. Set Position field). "

@@ -166,6 +166,8 @@ struct FlipSourceData {
   float narrow_band_width = 3.0f;
   bool override_viscosity = false;
   float viscosity = 0.0f;
+  bool override_density = false;
+  float density = 1000.0f;
   int packing = 0;
   int seed = 0;
   float3 domain_min = float3(-1.0f, -1.0f, 0.0f);
@@ -336,6 +338,8 @@ inline FlipWorldExtracted extract_flip_world(const Bundle *world)
       s.narrow_band_width = bundle_get_val<float>(b, "Narrow Band Width", 3.0f);
       s.override_viscosity = bundle_get_val<bool>(b, "Override Viscosity", false);
       s.viscosity = bundle_get_val<float>(b, "Viscosity", 0.0f);
+      s.override_density = bundle_get_val<bool>(b, "Override Density", false);
+      s.density = std::max(bundle_get_val<float>(b, "Density", 1000.0f), 1.0f);
       s.packing = bundle_get_val<int>(b, "Packing", 0);
       s.seed = bundle_get_val<int>(b, "Seed", 0);
       s.domain_min = bundle_get_val<float3>(b, "Domain Min", float3(-1.0f, -1.0f, 0.0f));

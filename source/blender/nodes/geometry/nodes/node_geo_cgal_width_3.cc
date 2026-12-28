@@ -29,15 +29,12 @@ static Span<float3> positions_from_geometry(const GeometrySet &geometry)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("Points or mesh vertices. The convex-hull width is computed.");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Two supporting plane quads.");
   b.add_output<decl::Float>("Width"_ustr).description("Distance between the two supporting planes.");
   b.add_output<decl::Vector>("Center"_ustr).description("Midpoint between the two supporting planes.");
@@ -83,7 +80,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalWidth3"_ustr, GEO_NODE_CGAL_WIDTH_3);
-  ntype.ui_name = "Width 3D";
+  ntype.ui_name = "CGAL Width 3D";
   ntype.ui_description =
       "Minimal width of a 3D point set with parallel supporting planes (CGAL Width_3).";
   ntype.enum_name_legacy = "CGAL_WIDTH_3";

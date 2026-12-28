@@ -5,7 +5,10 @@
 #include "BKE_lib_id.hh"
 #include "BKE_mesh.h"
 #include "BKE_mesh.hh"
+#include "BKE_pointcloud.hh"
 #include "BKE_volume.hh"
+
+#include "DNA_pointcloud_types.h"
 
 #include "RNA_enum_types.hh"
 
@@ -48,7 +51,6 @@ static const EnumPropertyItem flip_packing_items[] = {
 static void node_declare(NodeDeclarationBuilder &b)
 {
   b.use_custom_socket_order();
-  b.allow_any_socket_order();
 
   b.add_output<decl::Bundle>("Source"_ustr)
       .description("FLIP Source bundle fragment for Join Bundle and FLIP Solver");
@@ -58,9 +60,6 @@ static void node_declare(NodeDeclarationBuilder &b)
                        GeometryComponent::Type::Volume})
       .description("Mesh, point cloud, or SDF volume defining the fluid source or drain")
       .usage_by_menu("Emit Mode"_ustr, Array<int>({0, 1, 2}));
-  b.add_output<decl::Geometry>("Geometry"_ustr)
-      .align_with_previous()
-      .description("Preview point cloud of seeded particles or drain sink volume");
   b.add_input<decl::Menu>("Emit Mode"_ustr)
       .static_items(flip_emit_mode_items)
       .default_value(MenuValue(0))
@@ -120,6 +119,21 @@ static void node_declare(NodeDeclarationBuilder &b)
   }
 
   {
+    auto &dens = b.add_panel("Density"_ustr)
+                     .default_closed(true)
+                     .description("Per-particle mass density override for emitted fluid");
+    dens.add_input<decl::Bool>("Override Density"_ustr)
+        .default_value(false)
+        .panel_toggle()
+        .description("Assign a custom per-particle mass density attribute to emitted particles");
+    dens.add_input<decl::Float>("Density"_ustr)
+        .default_value(1000.0f)
+        .min(1.0f)
+        .usage_by_panel_toggle()
+        .description("Mass density in SI kg/m^3 assigned to particles emitted by this source (water = 1000)");
+  }
+
+  {
     auto &panel = b.add_panel("Seeding"_ustr)
                       .default_closed(true)
                       .description("Particle lattice packing, jitter, seed, and water tank fallback bounds");
@@ -166,6 +180,8 @@ static void node_geo_exec(GeoNodeExecParams params)
   const float nb_width = std::max(params.extract_input<float>("Narrow Band Width"_ustr), 0.5f);
   const bool override_visc = params.extract_input<bool>("Override Viscosity"_ustr);
   const float viscosity = std::max(params.extract_input<float>("Viscosity"_ustr), 0.0f);
+  const bool override_dens = params.extract_input<bool>("Override Density"_ustr);
+  const float density = std::max(params.extract_input<float>("Density"_ustr), 1.0f);
   const int packing = params.extract_input<MenuValue>("Packing"_ustr).value;
   const int seed = params.extract_input<int>("Seed"_ustr);
   const float3 dmin = params.extract_input<float3>("Domain Min"_ustr);
@@ -191,6 +207,8 @@ static void node_geo_exec(GeoNodeExecParams params)
     flip_world::bundle_set_val<float>(inner, "Narrow Band Width", SOCK_FLOAT, nb_width);
     flip_world::bundle_set_val<bool>(inner, "Override Viscosity", SOCK_BOOLEAN, override_visc);
     flip_world::bundle_set_val<float>(inner, "Viscosity", SOCK_FLOAT, viscosity);
+    flip_world::bundle_set_val<bool>(inner, "Override Density", SOCK_BOOLEAN, override_dens);
+    flip_world::bundle_set_val<float>(inner, "Density", SOCK_FLOAT, density);
     flip_world::bundle_set_val<int>(inner, "Packing", SOCK_INT, packing);
     flip_world::bundle_set_val<int>(inner, "Seed", SOCK_INT, seed);
     flip_world::bundle_set_val<float3>(inner, "Domain Min", SOCK_VECTOR, dmin);
@@ -202,72 +220,6 @@ static void node_geo_exec(GeoNodeExecParams params)
     flip_world::bundle_set_nested(outer, source_key, std::move(inner_ptr));
     outer.ensure_owns_direct_data();
     params.set_output("Source"_ustr, std::move(outer_ptr));
-  }
-
-  if (params.output_is_required("Geometry"_ustr)) {
-    const float effective_sep = (sep_input > 1.0e-5f) ? sep_input : 0.03f;
-    if (emit_mode == 2) {
-      /* Drain (Sink): output a boundary sink volume or mesh. */
-      if (source_geo.is_empty()) {
-        params.set_output("Geometry"_ustr, GeometrySet());
-      }
-      else {
-        geometry::FlipBoundaryParams bp;
-        bp.enable = true;
-        bp.role = geometry::FlipBoundaryRole::Sink;
-        bp.voxel_size = effective_sep * 2.0f;
-        Volume *vol = BKE_id_new_nomain<Volume>("FLIP Sink Volume");
-        std::string err;
-        if (!geometry::flip_merge_boundary_volumes(bp, source_geo, *vol, err)) {
-          BKE_id_free(nullptr, vol);
-          if (!err.empty()) {
-            params.error_message_add(NodeWarningType::Warning, err.c_str());
-          }
-          params.set_output("Geometry"_ustr, GeometrySet());
-        }
-        else {
-          GeometrySet out;
-          out.replace_volume(vol);
-          params.set_output("Geometry"_ustr, std::move(out));
-        }
-      }
-    }
-    else {
-      geometry::FlipSourceParams sp;
-      sp.mode = (emit_mode == 3) ? geometry::FlipSourceMode::WaterTank :
-                                   geometry::FlipSourceMode::Geometry;
-      sp.packing = geometry::FlipPackingMode(packing);
-      sp.particle_separation = effective_sep;
-      sp.grid_scale = 2.0f;
-      sp.radius_scale = 1.2f;
-      sp.domain_min = dmin;
-      sp.domain_max = dmax;
-      sp.water_level = water_level;
-      sp.subtract_collisions = true;
-      sp.jitter = jitter;
-      sp.narrow_band_shell = enable_nb || (fill_method == 1);
-      sp.narrow_band_width = (fill_method == 1 && !enable_nb) ? 1.5f : nb_width;
-      sp.seed = uint32_t(seed);
-      sp.initial_velocity = velocity;
-      sp.override_viscosity = override_visc;
-      sp.viscosity = viscosity;
-      sp.enable_id = true;
-
-      GeometrySet out;
-      int64_t next_id = 1;
-      std::string err;
-      if (!geometry::flip_build_source_geometry(
-              sp, nullptr, &source_geo, nullptr, nullptr, next_id, out, err))
-      {
-        if (!err.empty()) {
-          params.error_message_add(NodeWarningType::Warning, err.c_str());
-        }
-        params.set_output("Geometry"_ustr, GeometrySet());
-      }
-      else {
-        params.set_output("Geometry"_ustr, std::move(out));
-      }
-    }
   }
 }
 

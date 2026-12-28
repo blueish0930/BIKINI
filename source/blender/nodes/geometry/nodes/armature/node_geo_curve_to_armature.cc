@@ -17,13 +17,10 @@ namespace blender::nodes::node_geo_curve_to_armature_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Curve"_ustr)
       .supported_type(GeometryComponent::Type::Curve)
       .description("Curve geometry whose segments become bone chains");
   b.add_output<decl::Geometry>("Armature"_ustr)
-      .align_with_previous()
       .description("Generated armature with one bone per curve segment");
   b.add_input<decl::String>("Name Prefix"_ustr)
       .default_value("Bone")

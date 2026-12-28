@@ -55,7 +55,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalArrangement2"_ustr, GEO_NODE_CGAL_ARRANGEMENT_2);
-  ntype.ui_name = "Find All Cells 2D";
+  ntype.ui_name = "CGAL Find All Cells 2D";
   ntype.ui_description =
       "From a 2D edge graph, find every closed loop (CGAL Arrangement_2). "
       "Crossing edges get a vertex; each bounded cell is an n-gon that shares "

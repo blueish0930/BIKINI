@@ -31,13 +31,11 @@ static Span<float3> positions_from_geometry(const GeometrySet &geometry)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("Oriented point cloud (\"normal\" attribute recommended).");
-  b.add_output<decl::Geometry>("Mesh"_ustr).propagate_all_geometry().align_with_previous()
+  b.add_output<decl::Geometry>("Mesh"_ustr).propagate_all_geometry()
       .description("Poisson-reconstructed triangle surface.");
   b.add_input<decl::Float>("Spacing"_ustr).default_value(0.0f).min(0.0f)
       .description("Target sample spacing for the octree (0 = auto). Smaller = more detail / heavier.");
@@ -85,7 +83,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalPoisson"_ustr, GEO_NODE_CGAL_POISSON);
-  ntype.ui_name = "Poisson Reconstruct";
+  ntype.ui_name = "CGAL Poisson Reconstruct";
   ntype.ui_description =
       "Poisson surface reconstruction from oriented points. Uses attribute \"normal\" when present, else estimates.";
   ntype.enum_name_legacy = "CGAL_POISSON";

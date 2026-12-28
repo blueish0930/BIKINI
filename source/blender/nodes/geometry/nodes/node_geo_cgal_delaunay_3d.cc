@@ -60,15 +60,12 @@ static void node_declare(NodeDeclarationBuilder &b)
 {
   const bool show_domain = show_periodic_domain(b.node_or_null());
 
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("Input points (point cloud or mesh verts).");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description(
           "Tetrahedra as triangle shells. With Separate Tetrahedra: each tet has its own "
           "4 vertices (no sharing). Off: welded shared vertices.");
@@ -151,7 +148,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalDelaunay3D"_ustr, GEO_NODE_CGAL_DELAUNAY_3D);
-  ntype.ui_name = "Delaunay 3D";
+  ntype.ui_name = "CGAL Delaunay 3D";
   ntype.ui_description =
       "3D Delaunay tetrahedralization. Enable Separate Tetrahedra for independent tet "
       "shells (no shared vertices); disable to weld verts into one mesh.";

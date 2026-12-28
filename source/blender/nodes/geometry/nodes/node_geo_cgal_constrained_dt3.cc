@@ -56,7 +56,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalConstrainedDt3"_ustr, GEO_NODE_CGAL_CONSTRAINED_DT3);
-  ntype.ui_name = "Constraint Delaunay 3D";
+  ntype.ui_name = "CGAL Constraint Delaunay 3D";
   ntype.ui_description =
       "Interior Delaunay tetrahedra of a closed triangle mesh using only the input vertices "
       "(no Steiner points). Each tet is a separate 4-triangle island at full scale. Face "

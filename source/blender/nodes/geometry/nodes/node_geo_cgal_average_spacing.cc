@@ -31,8 +31,6 @@ static Span<float3> positions_from_geometry(const GeometrySet &geometry)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
@@ -69,7 +67,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalAverageSpacing"_ustr, GEO_NODE_CGAL_AVERAGE_SPACING);
-  ntype.ui_name = "Average Spacing";
+  ntype.ui_name = "CGAL Average Spacing";
   ntype.ui_description =
       "Measure the typical distance between neighboring points "
       "(CGAL compute_average_spacing). How to use: plug a Point Cloud → "

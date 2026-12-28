@@ -28,15 +28,12 @@ static void write_face_bool(Mesh &mesh, const StringRef name, const Span<bool> v
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Mesh"_ustr)
       .only_realized_data()
       .supported_type(GeometryComponent::Type::Mesh)
       .description("Mesh to inspect (geometry kept; attributes added).");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Same mesh with Face bools \"Self Intersect\" and \"Inside\".");
   b.add_output<decl::Bool>("Self Intersect"_ustr)
       .anonymous_attribute_output()
@@ -98,7 +95,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalMarkSelfIntersect"_ustr, GEO_NODE_CGAL_MARK_SELF_INTERSECT);
-  ntype.ui_name = "Mark Self Intersect";
+  ntype.ui_name = "CGAL Mark Self Intersect";
   ntype.ui_description =
       "Keep the mesh and mark faces: \"Self Intersect\" where two sheets properly cross, and "
       "\"Inside\" for faces in the overlap interior (winding >= 2). Intersection faces are never "

@@ -25,15 +25,12 @@ static Span<float3> positions_from_geometry(const GeometrySet &geometry)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("3D point set.");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Nested convex hulls. Face attribute layer_id (0 = outer).");
 }
 
@@ -66,7 +63,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalConvexLayers3"_ustr, GEO_NODE_CGAL_CONVEX_LAYERS_3);
-  ntype.ui_name = "Convex Layers 3D";
+  ntype.ui_name = "CGAL Convex Layers 3D";
   ntype.ui_description =
       "Onion peeling in 3D: repeatedly compute the convex hull (CGAL convex_hull_3) "
       "and peel those vertices. Each layer is an isolated hull with face attribute "

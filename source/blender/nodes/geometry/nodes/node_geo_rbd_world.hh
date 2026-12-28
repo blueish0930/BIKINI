@@ -17,11 +17,14 @@
 
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <string>
 
 #include <fmt/format.h>
 
 #include "BLI_compute_context.hh"
+#include "BLI_map.hh"
 #include "BLI_set.hh"
 #include "BLI_string_ref.hh"
 #include "BLI_vector.hh"
@@ -29,10 +32,15 @@
 #include "BKE_attribute.hh"
 #include "BKE_geometry_set.hh"
 #include "BKE_instances.hh"
+#include "BKE_mesh.hh"
 #include "BKE_node_runtime.hh"
 #include "BKE_node_socket_value.hh"
 #include "BKE_pointcloud.hh"
 
+#include "BLI_math_matrix.hh"
+#include "BLI_math_quaternion.hh"
+
+#include "DNA_mesh_types.h"
 #include "DNA_meshdata_types.h"
 #include "DNA_pointcloud_types.h"
 
@@ -43,6 +51,7 @@
 #include "NOD_geometry_nodes_rbd_bundles.hh"
 
 #include "box_engine_shared.hh"
+#include "node_geo_solver_stepping.hh"
 
 namespace blender::nodes::rbd_world {
 
@@ -52,6 +61,154 @@ inline constexpr StringRefNull key_state = "rbd_state";
 
 inline constexpr StringRefNull prefix_bodies = "rbd_bodies_";
 inline constexpr StringRefNull prefix_constraints = "rbd_constraints_";
+
+/** Shared Box2D / Box3D domain step invoked by unified RBD Solver & Multi-Physics Solver. */
+RbdDomainStepResult step_box_engine_domain(
+    GeoNodeExecParams &params,
+    BundlePtr world_in,
+    const RbdDomainStepOptions &opts,
+    Span<geometry::coupling::CouplingBodyWrench> external_wrenches = {},
+    Span<SharedColliderProxy> extra_colliders = {});
+
+/** Shared Box2D / Box3D backend invoked by unified RBD Solver when Engine is Box3D or Box2D. */
+void execute_box_engine_from_rbd_solver(GeoNodeExecParams &params,
+                                        BundlePtr world_in,
+                                        bool is_box2d,
+                                        const float3 &gravity,
+                                        const fn::Field<float3> &force_field,
+                                        const fn::Field<float3> &torque_field,
+                                        float dt,
+                                        int substeps,
+                                        float contact_hertz,
+                                        float contact_damping,
+                                        bool ccd,
+                                        bool allow_sleeping,
+                                        float sleep_threshold,
+                                        bool reset_btn);
+
+/**
+ * Create a lightweight evaluated Mesh GeometrySet transformed by `xform` from a cached base mesh.
+ */
+inline bke::GeometrySet make_transformed_mesh_geo(const Mesh &base_mesh, const float4x4 &xform)
+{
+  if (base_mesh.verts_num == 0) {
+    return bke::GeometrySet();
+  }
+  Mesh *copy = BKE_mesh_copy_for_eval(base_mesh);
+  MutableSpan<float3> verts = copy->vert_positions_for_write();
+  for (float3 &v : verts) {
+    v = math::transform_point(xform, v);
+  }
+  copy->tag_positions_changed();
+  return bke::GeometrySet::from_mesh(copy);
+}
+
+/**
+ * Create a lightweight primitive collision proxy Mesh (icosahedron for sphere, box otherwise)
+ * for PointCloud RBD bodies that have no referenced Mesh.
+ */
+inline bke::GeometrySet make_primitive_proxy_mesh_geo(const int shape_type,
+                                                      const float3 &shape_size,
+                                                      const float3 &pos,
+                                                      const math::Quaternion &rot)
+{
+  const float4x4 xform = math::from_loc_rot<float4x4>(pos, rot);
+  if (shape_type == 0) {
+    /* Sphere -> 12-vertex, 20-triangle icosahedron scaled by radius. */
+    const float r = math::max(shape_size.x, 1.0e-4f);
+    const float t = (1.0f + std::sqrt(5.0f)) * 0.5f;
+    const float inv_len = r / std::sqrt(1.0f + t * t);
+    const float a = inv_len;
+    const float b = t * inv_len;
+    const float3 raw_verts[12] = {
+        float3(-a, b, 0.0f),
+        float3(a, b, 0.0f),
+        float3(-a, -b, 0.0f),
+        float3(a, -b, 0.0f),
+        float3(0.0f, -a, b),
+        float3(0.0f, a, b),
+        float3(0.0f, -a, -b),
+        float3(0.0f, a, -b),
+        float3(b, 0.0f, -a),
+        float3(b, 0.0f, a),
+        float3(-b, 0.0f, -a),
+        float3(-b, 0.0f, a),
+    };
+    static constexpr int tris[20][3] = {
+        {0, 11, 5}, {0, 5, 1},  {0, 1, 7},   {0, 7, 10}, {0, 10, 11},
+        {1, 5, 9},  {5, 11, 4}, {11, 10, 2}, {10, 7, 6}, {7, 1, 8},
+        {3, 9, 4},  {3, 4, 2},  {3, 2, 6},   {3, 6, 8},  {3, 8, 9},
+        {4, 9, 5},  {2, 4, 11}, {6, 2, 10},  {8, 6, 7},  {9, 8, 1},
+    };
+    Mesh *mesh = BKE_mesh_new_nomain(12, 0, 20, 60);
+    MutableSpan<float3> verts = mesh->vert_positions_for_write();
+    for (int i = 0; i < 12; ++i) {
+      verts[i] = math::transform_point(xform, raw_verts[i]);
+    }
+    MutableSpan<int> face_offsets = mesh->face_offsets_for_write();
+    MutableSpan<int> corner_verts = mesh->corner_verts_for_write();
+    for (int f = 0; f < 20; ++f) {
+      face_offsets[f] = f * 3;
+      corner_verts[f * 3 + 0] = tris[f][0];
+      corner_verts[f * 3 + 1] = tris[f][1];
+      corner_verts[f * 3 + 2] = tris[f][2];
+    }
+    face_offsets[20] = 60;
+    bke::mesh_calc_edges(*mesh, false, false);
+    mesh->tag_positions_changed();
+    return bke::GeometrySet::from_mesh(mesh);
+  }
+
+  /* Box / BoundingBox / Capsule / Cylinder -> oriented 8-vertex, 6-quad box. */
+  const float3 h = math::max(shape_size, float3(1.0e-4f));
+  const float3 raw_verts[8] = {
+      float3(-h.x, -h.y, -h.z),
+      float3(h.x, -h.y, -h.z),
+      float3(h.x, h.y, -h.z),
+      float3(-h.x, h.y, -h.z),
+      float3(-h.x, -h.y, h.z),
+      float3(h.x, -h.y, h.z),
+      float3(h.x, h.y, h.z),
+      float3(-h.x, h.y, h.z),
+  };
+  static constexpr int quads[6][4] = {
+      {0, 3, 2, 1},
+      {4, 5, 6, 7},
+      {0, 1, 5, 4},
+      {2, 3, 7, 6},
+      {1, 2, 6, 5},
+      {3, 0, 4, 7},
+  };
+  Mesh *mesh = BKE_mesh_new_nomain(8, 0, 6, 24);
+  MutableSpan<float3> verts = mesh->vert_positions_for_write();
+  for (int i = 0; i < 8; ++i) {
+    verts[i] = math::transform_point(xform, raw_verts[i]);
+  }
+  MutableSpan<int> face_offsets = mesh->face_offsets_for_write();
+  MutableSpan<int> corner_verts = mesh->corner_verts_for_write();
+  for (int f = 0; f < 6; ++f) {
+    face_offsets[f] = f * 4;
+    for (int c = 0; c < 4; ++c) {
+      corner_verts[f * 4 + c] = quads[f][c];
+    }
+  }
+  face_offsets[6] = 24;
+  bke::mesh_calc_edges(*mesh, false, false);
+  mesh->tag_positions_changed();
+  return bke::GeometrySet::from_mesh(mesh);
+}
+
+inline bool matrices_nearly_equal(const float4x4 &a, const float4x4 &b)
+{
+  for (int c = 0; c < 4; ++c) {
+    for (int r = 0; r < 4; ++r) {
+      if (std::fabs(a[c][r] - b[c][r]) > 1.0e-6f) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
 
 inline uint64_t rbd_compute_context_hash(const GeoNodeExecParams &params)
 {
@@ -258,29 +415,42 @@ inline RbdWorldExtracted extract_rbd_world(const Bundle *world)
         });
   }
 
+  std::stable_sort(res.body_entries.begin(),
+                   res.body_entries.end(),
+                   [](const RbdBodiesEntry &a, const RbdBodiesEntry &b) {
+                     return a.body_key < b.body_key;
+                   });
+  std::stable_sort(res.constraint_entries.begin(),
+                   res.constraint_entries.end(),
+                   [](const RbdConstraintsEntry &a, const RbdConstraintsEntry &b) {
+                     return a.constraint_key < b.constraint_key;
+                   });
+
   return res;
 }
 
 /**
- * Deduplicate `body_name` across joined instances or points so two separate Set Rigid Body
- * nodes both using prefix "Body" never collide when joined into one World Bundle.
+ * Deduplicate `body_name` across joined instances and points so separate Set Rigid Body nodes
+ * (including bodies emitted mid-simulation) never collide on name in the physics world.
+ *
+ * Existing simulated bodies (`[0, existing_instances)` and `[0, existing_points)`) reserve their
+ * names first across both domains so their persistent Jolt/Box identities never change when new
+ * bodies are appended.
  */
-inline void deduplicate_body_names(bke::GeometrySet &geo)
+inline void deduplicate_body_names(bke::GeometrySet &geo,
+                                   const int existing_instances = 0,
+                                   const int existing_points = 0)
 {
-  auto dedup_domain = [](bke::MutableAttributeAccessor attributes,
-                         const bke::AttrDomain domain,
-                         const int size) {
-    if (size <= 0 || !attributes.contains(box_engine::attr_body_name)) {
+  Set<std::string> used;
+  Map<std::string, int> next_serial;
+
+  auto dedup_range = [&](bke::SpanAttributeWriter<MStringProperty> &names,
+                         const int start,
+                         const int end) {
+    if (!names || start >= end) {
       return;
     }
-    bke::SpanAttributeWriter<MStringProperty> names =
-        attributes.lookup_or_add_for_write_span<MStringProperty>(box_engine::attr_body_name,
-                                                                 domain);
-    if (!names) {
-      return;
-    }
-    Set<std::string> used;
-    for (const int i : IndexRange(size)) {
+    for (int i = start; i < end; i++) {
       std::string cur = box_engine::mstring_to_std(names.span[i]);
       if (cur.empty()) {
         continue;
@@ -289,24 +459,52 @@ inline void deduplicate_body_names(bke::GeometrySet &geo)
         used.add(cur);
         continue;
       }
-      for (int serial = 1; serial < 1000000; serial++) {
+      int &serial = next_serial.lookup_or_add(cur, 1);
+      for (; serial < 10000000; serial++) {
         const std::string candidate = fmt::format("{}.{:03d}", cur, serial);
         if (!used.contains(candidate)) {
           used.add(candidate);
           box_engine::std_to_mstring(names.span[i], candidate);
+          serial++;
           break;
         }
       }
     }
-    names.finish();
   };
 
-  if (bke::Instances *instances = geo.get_instances_for_write()) {
-    dedup_domain(
-        instances->attributes_for_write(), bke::AttrDomain::Instance, instances->instances_num());
+  bke::Instances *instances = geo.get_instances_for_write();
+  PointCloud *points = geo.get_pointcloud_for_write();
+  const int inst_num = instances ? instances->instances_num() : 0;
+  const int pt_num = points ? points->totpoint : 0;
+  const int keep_inst = std::clamp(existing_instances, 0, inst_num);
+  const int keep_pt = std::clamp(existing_points, 0, pt_num);
+
+  bke::SpanAttributeWriter<MStringProperty> inst_names;
+  if (instances && inst_num > 0 &&
+      instances->attributes().contains(box_engine::attr_body_name))
+  {
+    inst_names = instances->attributes_for_write().lookup_or_add_for_write_span<MStringProperty>(
+        box_engine::attr_body_name, bke::AttrDomain::Instance);
   }
-  if (PointCloud *points = geo.get_pointcloud_for_write()) {
-    dedup_domain(points->attributes_for_write(), bke::AttrDomain::Point, points->totpoint);
+  bke::SpanAttributeWriter<MStringProperty> pt_names;
+  if (points && pt_num > 0 && points->attributes().contains(box_engine::attr_body_name)) {
+    pt_names = points->attributes_for_write().lookup_or_add_for_write_span<MStringProperty>(
+        box_engine::attr_body_name, bke::AttrDomain::Point);
+  }
+
+  /* Pass 1: preserve existing simulated body names across both domains. */
+  dedup_range(inst_names, 0, keep_inst);
+  dedup_range(pt_names, 0, keep_pt);
+
+  /* Pass 2: assign unique names to newly joined / emitted bodies. */
+  dedup_range(inst_names, keep_inst, inst_num);
+  dedup_range(pt_names, keep_pt, pt_num);
+
+  if (inst_names) {
+    inst_names.finish();
+  }
+  if (pt_names) {
+    pt_names.finish();
   }
 }
 
@@ -314,22 +512,28 @@ inline void deduplicate_body_names(bke::GeometrySet &geo)
  * Resolve the active bodies GeometrySet from World bundle + optional direct Geometry input.
  *
  * Rules:
- *   1. If `world_ext.state.present && world_ext.state.step_index > 0 && !world_ext.state_bodies.is_empty()`:
- *      the World bundle already carries live simulated bodies (from the previous frame).
- *   2. Otherwise (frame 0 / initial setup / direct mode):
- *      join all `RbdBodies` entries from the World bundle (and direct `direct_geo` if non-empty).
- *   3. If World bundle has no bodies at all, fall back to `direct_geo`.
+ *   1. Start with live simulated bodies (`world_ext.state_bodies`) if present.
+ *   2. Append any newly joined `RbdBodies` staging entries (from initial setup before the zone,
+ *      or from mid-simulation `Set Rigid Body -> Join Bundle` emission inside the zone) and any
+ *      non-empty `direct_geo`.
+ *   3. Consumed `RbdBodies` entries are stripped when writing the output World bundle, so initial
+ *      setup entries are absorbed once and per-frame emitters cleanly append new bodies every step.
  */
 inline bke::GeometrySet resolve_world_bodies(const RbdWorldExtracted &world_ext,
                                              bke::GeometrySet direct_geo)
 {
-  /* Once the solver has initialized top-level `bodies` (including on frame 1 when dt == 0),
-   * never re-join the static `RbdBodies` setup entries on top of it. */
-  if (!world_ext.state_bodies.is_empty()) {
-    return world_ext.state_bodies;
-  }
-
   Vector<bke::GeometrySet> parts;
+  int existing_instances = 0;
+  int existing_points = 0;
+  if (!world_ext.state_bodies.is_empty()) {
+    if (const bke::Instances *instances = world_ext.state_bodies.get_instances()) {
+      existing_instances = instances->instances_num();
+    }
+    if (const PointCloud *points = world_ext.state_bodies.get_pointcloud()) {
+      existing_points = points->totpoint;
+    }
+    parts.append(world_ext.state_bodies);
+  }
   for (const RbdBodiesEntry &e : world_ext.body_entries) {
     if (!e.geometry.is_empty()) {
       parts.append(e.geometry);
@@ -345,7 +549,7 @@ inline bke::GeometrySet resolve_world_bodies(const RbdWorldExtracted &world_ext,
     return std::move(parts[0]);
   }
   bke::GeometrySet joined = geometry::join_geometries(parts, {});
-  deduplicate_body_names(joined);
+  deduplicate_body_names(joined, existing_instances, existing_points);
   return joined;
 }
 
@@ -353,16 +557,10 @@ inline bke::GeometrySet resolve_world_bodies(const RbdWorldExtracted &world_ext,
 inline bke::GeometrySet resolve_world_constraints(const RbdWorldExtracted &world_ext,
                                                   bke::GeometrySet direct_constraints)
 {
-  if (!world_ext.state_constraints.is_empty()) {
-    if (direct_constraints.is_empty()) {
-      return world_ext.state_constraints;
-    }
-    Vector<bke::GeometrySet> parts;
-    parts.append(world_ext.state_constraints);
-    parts.append(std::move(direct_constraints));
-    return geometry::join_geometries(parts, {});
-  }
   Vector<bke::GeometrySet> parts;
+  if (!world_ext.state_constraints.is_empty()) {
+    parts.append(world_ext.state_constraints);
+  }
   for (const RbdConstraintsEntry &e : world_ext.constraint_entries) {
     if (!e.constraints.is_empty()) {
       parts.append(e.constraints);
@@ -378,6 +576,62 @@ inline bke::GeometrySet resolve_world_constraints(const RbdWorldExtracted &world
     return std::move(parts[0]);
   }
   return geometry::join_geometries(parts, {});
+}
+
+/**
+ * Remove consumed `RbdBodies` / `RbdConstraints` staging sub-bundles from a World bundle so they
+ * are not re-added on subsequent simulation steps and do not collide with same-node emitters in
+ * `Join Bundle`.
+ */
+inline void strip_consumed_entries(Bundle &bundle,
+                                   const bool strip_bodies,
+                                   const bool strip_constraints)
+{
+  if (!strip_bodies && !strip_constraints) {
+    return;
+  }
+  Vector<Vector<BundleKey>> paths_to_remove;
+  foreach_nested_bundle_item(
+      bundle, [&](const Span<BundleKey> path, const BundleItemValue &value) {
+        if (path.is_empty()) {
+          return;
+        }
+        const BundlePtr *child_ptr = value.as_pointer<BundlePtr>();
+        if (!child_ptr || !*child_ptr) {
+          return;
+        }
+        const std::optional<StringRef> btype = (*child_ptr)->type();
+        if (!btype.has_value()) {
+          return;
+        }
+        if ((strip_bodies && *btype == "RbdBodies") ||
+            (strip_constraints && *btype == "RbdConstraints"))
+        {
+          paths_to_remove.append(Vector<BundleKey>(path));
+        }
+      });
+  for (const Vector<BundleKey> &path : paths_to_remove) {
+    bundle.remove_path(path);
+  }
+}
+
+inline BundlePtr copy_world_bundle_without_consumed(const Bundle *world_in,
+                                                    const bool strip_bodies,
+                                                    const bool strip_constraints)
+{
+  if (!world_in) {
+    return Bundle::create();
+  }
+  if (const std::optional<StringRef> root_type = world_in->type()) {
+    if ((strip_bodies && *root_type == "RbdBodies") ||
+        (strip_constraints && *root_type == "RbdConstraints"))
+    {
+      return Bundle::create();
+    }
+  }
+  BundlePtr out_ptr = world_in->copy();
+  strip_consumed_entries(out_ptr.ensure_mutable_inplace(), strip_bodies, strip_constraints);
+  return out_ptr;
 }
 
 inline void write_rbd_state_to_bundle(Bundle &world, const RbdWorldState &state)
@@ -402,7 +656,7 @@ inline BundlePtr build_output_world_bundle(const Bundle *world_in,
                                            const bke::GeometrySet &constraints_out,
                                            const RbdWorldState &state_out)
 {
-  BundlePtr out_ptr = world_in ? world_in->copy() : Bundle::create();
+  BundlePtr out_ptr = copy_world_bundle_without_consumed(world_in, true, true);
   Bundle &w = out_ptr.ensure_mutable_inplace();
   bundle_set_val<bke::GeometrySet>(w, key_bodies, SOCK_GEOMETRY, bodies_out);
   if (!constraints_out.is_empty()) {
@@ -411,6 +665,164 @@ inline BundlePtr build_output_world_bundle(const Bundle *world_in,
   write_rbd_state_to_bundle(w, state_out);
   w.ensure_owns_direct_data();
   return out_ptr;
+}
+
+struct RbdWorldForceOverrides {
+  float3 gravity = float3(0.0f, 0.0f, -9.81f);
+  bool has_gravity_override = false;
+  float3 extra_force = float3(0.0f);
+  float3 extra_torque = float3(0.0f);
+};
+
+/**
+ * Inspect `world` for optional `"RbdForce"`, `"VellumForce"`, `"FlipForce"`, or `"Gravity"`
+ * keys/bundles so RBD Solver uses physical default gravity `(0, 0, -9.81)` unless overridden via
+ * the World bundle.
+ */
+inline RbdWorldForceOverrides extract_world_force_overrides(const Bundle *world,
+                                                            const float3 &base_gravity)
+{
+  RbdWorldForceOverrides out;
+  out.gravity = base_gravity;
+  if (!world) {
+    return out;
+  }
+
+  int gravity_priority = 0; /* 3 = RbdForce, 2 = top-level Gravity/Force, 1 = Vellum/FlipForce */
+  auto set_gravity = [&](const float3 &g, const int priority) {
+    if (std::isfinite(g.x) && std::isfinite(g.y) && std::isfinite(g.z) &&
+        priority >= gravity_priority)
+    {
+      out.gravity = g;
+      out.has_gravity_override = true;
+      gravity_priority = priority;
+    }
+  };
+
+  auto sanitize_f3 = [](const float3 &v) -> float3 {
+    return float3(std::isfinite(v.x) ? v.x : 0.0f,
+                  std::isfinite(v.y) ? v.y : 0.0f,
+                  std::isfinite(v.z) ? v.z : 0.0f);
+  };
+
+  if (const BundleItemValue *grav_item = world->lookup_path("Gravity")) {
+    if (const std::optional<float3> g = grav_item->as<float3>()) {
+      set_gravity(*g, 2);
+    }
+  }
+  if (const BundleItemValue *force_item = world->lookup_path("Force")) {
+    if (const std::optional<float3> f = force_item->as<float3>()) {
+      out.extra_force += sanitize_f3(*f);
+    }
+  }
+  if (const BundleItemValue *torque_item = world->lookup_path("Torque")) {
+    if (const std::optional<float3> t = torque_item->as<float3>()) {
+      out.extra_torque += sanitize_f3(*t);
+    }
+  }
+
+  auto inspect_force_bundle = [&](const Bundle &b, const StringRef key_hint) {
+    const std::optional<StringRef> btype = b.type();
+    const StringRef tag = btype.value_or(key_hint);
+    if (tag != "RbdForce" && tag != "VellumForce" && tag != "FlipForce" && tag != "Gravity" &&
+        tag != "MultiPhysicsForce")
+    {
+      return;
+    }
+    if (!bundle_get_val<bool>(b, "Enable", true)) {
+      return;
+    }
+    if (tag == "MultiPhysicsForce") {
+      const int mode = bundle_get_val<int>(b, "mode", 0);
+      const float strength = bundle_get_val<float>(b, "strength", 1.0f);
+      const float3 vec = sanitize_f3(
+          bundle_get_val<float3>(b, "vector", float3(0.0f, 0.0f, -9.81f)));
+      if (mode == 0) {
+        /* Gravity */
+        set_gravity(vec * strength, 2);
+      }
+      else if (mode == 1) {
+        /* Wind */
+        out.extra_force += vec * strength;
+      }
+      return;
+    }
+    if (tag == "Gravity") {
+      if (const BundleItemValue *gv = b.lookup_path("Gravity")) {
+        if (const std::optional<float3> g = gv->as<float3>()) {
+          set_gravity(*g, 2);
+        }
+      }
+      return;
+    }
+    if (tag == "RbdForce") {
+      if (const BundleItemValue *gv = b.lookup_path("Gravity")) {
+        if (const std::optional<float3> g = gv->as<float3>()) {
+          set_gravity(*g, 3);
+        }
+      }
+      const float strength = bundle_get_val<float>(b, "Strength", 1.0f);
+      if (const BundleItemValue *fv = b.lookup_path("Force")) {
+        if (const std::optional<float3> f = fv->as<float3>()) {
+          out.extra_force += sanitize_f3(*f) * strength;
+        }
+      }
+      if (const BundleItemValue *cfv = b.lookup_path("Custom Force")) {
+        if (const std::optional<float3> f = cfv->as<float3>()) {
+          out.extra_force += sanitize_f3(*f) * strength;
+        }
+      }
+      if (const BundleItemValue *tv = b.lookup_path("Torque")) {
+        if (const std::optional<float3> t = tv->as<float3>()) {
+          out.extra_torque += sanitize_f3(*t) * strength;
+        }
+      }
+      return;
+    }
+    if (tag == "VellumForce") {
+      const int kind = bundle_get_val<int>(b, "Kind", 0);
+      if (kind == 0) {
+        if (const BundleItemValue *gv = b.lookup_path("Gravity")) {
+          if (const std::optional<float3> g = gv->as<float3>()) {
+            set_gravity(*g, 1);
+          }
+        }
+      }
+      if (const BundleItemValue *cfv = b.lookup_path("Custom Force")) {
+        if (const std::optional<float3> f = cfv->as<float3>()) {
+          out.extra_force += sanitize_f3(*f);
+        }
+      }
+      return;
+    }
+    if (tag == "FlipForce") {
+      const int mode = bundle_get_val<int>(b, "Mode", 0);
+      if (mode == 0) {
+        if (const BundleItemValue *gv = b.lookup_path("Gravity")) {
+          if (const std::optional<float3> g = gv->as<float3>()) {
+            set_gravity(*g, 1);
+          }
+        }
+      }
+    }
+  };
+
+  if (world->type().has_value()) {
+    inspect_force_bundle(*world, *world->type());
+  }
+  else {
+    foreach_nested_bundle_item(
+        *world, [&](const Span<BundleKey> path, const BundleItemValue &value) {
+          if (const BundlePtr *child_ptr = value.as_pointer<BundlePtr>()) {
+            if (*child_ptr) {
+              const StringRef key_hint = path.is_empty() ? StringRef() : path.last().ustr().ref();
+              inspect_force_bundle(**child_ptr, key_hint);
+            }
+          }
+        });
+  }
+
+  return out;
 }
 
 }  // namespace blender::nodes::rbd_world

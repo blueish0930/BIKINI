@@ -532,6 +532,7 @@ static void sample_mac_g2p_axis(const FlipSparseMacGrid &grid,
   float w_sum = 0.0f;
   float valid_sum = 0.0f;
   float3 c_sum(0.0f);
+  float3 wx_sum(0.0f);
 
   const int base_vox = grid.find_voxel(i0, j0, k0);
   const int base_tid = (base_vox >= 0) ? (base_vox >> 9) : -1;
@@ -566,7 +567,9 @@ static void sample_mac_g2p_axis(const FlipSparseMacGrid &grid,
           if (use_bspline) {
             /* x_f - x_p = ((i0 + di) - fx, (j0 + dj) - fy, (k0 + dk) - fz) * dx. */
             const float3 diff_fp(float(i0 + di) - fx, float(j0 + dj) - fy, float(k0 + dk) - fz);
-            c_sum += (w * u) * (diff_fp * dx);
+            const float3 dx_fp = diff_fp * dx;
+            c_sum += (w * u) * dx_fp;
+            wx_sum += w * dx_fp;
           }
           else {
             const float3 grad_w(dwx[di] * wy[dj] * wz[dk],
@@ -586,6 +589,9 @@ static void sample_mac_g2p_axis(const FlipSparseMacGrid &grid,
     r_valid_weight = valid_sum * inv_w;
     if (compute_apic) {
       if (use_bspline) {
+        if (w_sum < 0.999f) {
+          c_sum -= r_vel * wx_sum;
+        }
         r_apic_c = c_sum * (4.0f * inv_dx * inv_dx * inv_w);
       }
       else {

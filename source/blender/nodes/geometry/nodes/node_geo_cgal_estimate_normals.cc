@@ -74,7 +74,7 @@ static void node_register()
   static bke::bNodeType ntype;
   /* Type id kept as GeometryNodeCgalEstimateNormals for file compatibility. */
   geo_node_type_base(&ntype, "GeometryNodeCgalEstimateNormals"_ustr, GEO_NODE_CGAL_ESTIMATE_NORMALS);
-  ntype.ui_name = "Jet Estimate Normals";
+  ntype.ui_name = "CGAL Jet Estimate Normals";
   ntype.ui_description =
       "CGAL jet_estimate_normals (local polynomial/surface fit) + MST orient. "
       "Writes float3 attribute \"normal\". Faster alternative: PCA; sharper creases: VCM.";

@@ -1477,6 +1477,111 @@ __global__ void k_pyro_check_boundary_expand(DevicePyroTopo topo,
   }
 }
 
+/* Hysteresis coverage check:
+ * d_out_status[0] = 1 if any active tile lacks a required in-domain neighbor within `dil`.
+ * d_out_status[1] = count of tiles that are active/kept or within 1-ring of an active tile. */
+__global__ void k_pyro_topo_hysteresis_check_existing(const DevicePyroTopo topo,
+                                                      const DevicePyroTileDom dom,
+                                                      const int dil,
+                                                      const uint8_t *__restrict__ d_tile_active,
+                                                      int *__restrict__ d_out_status)
+{
+  const int tid = int(blockIdx.x) * int(blockDim.x) + int(threadIdx.x);
+  bool keep_or_1ring = false;
+  if (tid < topo.num_tiles) {
+    const uint8_t act = d_tile_active[tid];
+    const int3 tc = topo.tile_coords[tid];
+    const int32_t *nbrs = &topo.tile_nbr27[tid * PYRO_DEV_NBR27];
+
+    if ((act & 2u) != 0u) {
+      if (dil == 1) {
+        for (int dz = -1; dz <= 1; ++dz) {
+          for (int dy = -1; dy <= 1; ++dy) {
+            for (int dx = -1; dx <= 1; ++dx) {
+              if (dx == 0 && dy == 0 && dz == 0) {
+                continue;
+              }
+              if (nbrs[d_nbr27_idx(dx, dy, dz)] < 0 &&
+                  d_in_dom_tiles(dom, tc.x + dx, tc.y + dy, tc.z + dz))
+              {
+                d_out_status[0] = 1;
+              }
+            }
+          }
+        }
+      }
+      else if (dil > 1) {
+        for (int dz = -dil; dz <= dil; ++dz) {
+          for (int dy = -dil; dy <= dil; ++dy) {
+            for (int dx = -dil; dx <= dil; ++dx) {
+              if (dx == 0 && dy == 0 && dz == 0) {
+                continue;
+              }
+              if (d_in_dom_tiles(dom, tc.x + dx, tc.y + dy, tc.z + dz) &&
+                  d_find_tile(topo, tc.x + dx, tc.y + dy, tc.z + dz) < 0)
+              {
+                d_out_status[0] = 1;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    keep_or_1ring = ((act & 1u) != 0u);
+    if (!keep_or_1ring) {
+      for (int n = 0; n < PYRO_DEV_NBR27; ++n) {
+        if (n == 13) {
+          continue;
+        }
+        const int nb = __ldg(&nbrs[n]);
+        if (nb >= 0 && (d_tile_active[nb] & 2u) != 0u) {
+          keep_or_1ring = true;
+          break;
+        }
+      }
+    }
+  }
+  const unsigned ballot = __ballot_sync(0xffffffffu, keep_or_1ring);
+  if ((threadIdx.x & 31) == 0) {
+    const int cnt = __popc(ballot);
+    if (cnt > 0) {
+      atomicAdd(&d_out_status[1], cnt);
+    }
+  }
+}
+
+__global__ void k_pyro_topo_hysteresis_check_seeds(const DevicePyroTopo topo,
+                                                   const DevicePyroTileDom dom,
+                                                   const int3 *__restrict__ d_seeds,
+                                                   const int num_seeds,
+                                                   const int dil,
+                                                   int *__restrict__ d_need_expand)
+{
+  const int dil_side = 2 * dil + 1;
+  const int dil_vol = dil_side * dil_side * dil_side;
+  const int total = num_seeds * dil_vol;
+  const int idx = int(blockIdx.x) * int(blockDim.x) + int(threadIdx.x);
+  if (idx >= total || *d_need_expand != 0) {
+    return;
+  }
+  const int s = idx / dil_vol;
+  const int rem = idx - s * dil_vol;
+  const int dx = (rem % dil_side) - dil;
+  const int dy = ((rem / dil_side) % dil_side) - dil;
+  const int dz = (rem / (dil_side * dil_side)) - dil;
+  const int3 sc = d_seeds[s];
+  const int nx = sc.x + dx;
+  const int ny = sc.y + dy;
+  const int nz = sc.z + dz;
+  if (!d_in_dom_tiles(dom, nx, ny, nz)) {
+    return;
+  }
+  if (d_find_tile(topo, nx, ny, nz) < 0) {
+    *d_need_expand = 1;
+  }
+}
+
 __global__ void k_pyro_topo_check_seeds(const DevicePyroTopo topo,
                                         const DevicePyroTileDom dom,
                                         const int3 *d_seeds,
@@ -5995,6 +6100,261 @@ __global__ __launch_bounds__(512) void k_pyro_l3_pcg_single_cta(
   }
 }
 
+/* Multi-CTA parallel Jacobi-PCG coarse solver for L3 (num_tiles > 4096).
+ * CUDA Graph capture safe (zero host syncs, ping-pong scalar slots, gated by d_done).
+ * d_l3_scalars layout: [0]=rz0, [1]=stop, [2]=rz_even, [3]=rz_odd, [4]=pap_even, [5]=pap_odd. */
+__global__ void k_pyro_l3_pcg_reset(const int num_tiles,
+                                    float *__restrict__ x3,
+                                    float *__restrict__ r,
+                                    float *__restrict__ p,
+                                    double *__restrict__ d_l3_scalars,
+                                    const double *__restrict__ d_done)
+{
+  if (d_done != nullptr && *d_done != 0.0) {
+    return;
+  }
+  const int g_tid = int(blockIdx.x) * int(blockDim.x) + int(threadIdx.x);
+  const int g_stride = int(gridDim.x) * int(blockDim.x);
+  if (g_tid < 6) {
+    d_l3_scalars[g_tid] = 0.0;
+  }
+  for (int i = g_tid; i < num_tiles; i += g_stride) {
+    x3[i] = 0.0f;
+    r[i] = 0.0f;
+    p[i] = 0.0f;
+  }
+}
+
+__global__ void k_pyro_l3_pcg_init_rz(const DevicePyroFlatMgLevel fl3,
+                                      const float *__restrict__ rhs3,
+                                      float *__restrict__ r,
+                                      float *__restrict__ p,
+                                      double *__restrict__ d_l3_scalars,
+                                      const double *__restrict__ d_done)
+{
+  if (d_done != nullptr && *d_done != 0.0) {
+    return;
+  }
+  const int g_tid = int(blockIdx.x) * int(blockDim.x) + int(threadIdx.x);
+  const int g_stride = int(gridDim.x) * int(blockDim.x);
+  const int c0 = min(fl3.d_counts[0], fl3.capacity);
+  const int c1 = min(fl3.d_counts[1], fl3.capacity);
+
+  double rz_loc = 0.0;
+  for (int color = 0; color < 2; ++color) {
+    const int count = (color == 0) ? c0 : c1;
+    const int32_t *cids = (color == 0) ? fl3.red_cids : fl3.black_cids;
+    const float *inv_d = (color == 0) ? fl3.red_inv_diag : fl3.black_inv_diag;
+    for (int k = g_tid; k < count; k += g_stride) {
+      const int32_t cid = cids[k];
+      const float ri = rhs3[cid];
+      const float zi = ri * inv_d[k];
+      r[cid] = ri;
+      p[cid] = zi;
+      rz_loc += double(ri) * double(zi);
+    }
+  }
+#pragma unroll
+  for (int off = 16; off > 0; off >>= 1) {
+    rz_loc += __shfl_down_sync(0xffffffffu, rz_loc, off);
+  }
+  __shared__ double s_w[32];
+  const int lane = threadIdx.x & 31;
+  const int warp = threadIdx.x >> 5;
+  if (lane == 0) {
+    s_w[warp] = rz_loc;
+  }
+  __syncthreads();
+  if (warp == 0) {
+    const int nwarps = (blockDim.x + 31) >> 5;
+    double bsum = (lane < nwarps) ? s_w[lane] : 0.0;
+#pragma unroll
+    for (int off = 16; off > 0; off >>= 1) {
+      bsum += __shfl_down_sync(0xffffffffu, bsum, off);
+    }
+    if (lane == 0) {
+      atomicAdd(&d_l3_scalars[0], bsum);
+      atomicAdd(&d_l3_scalars[2], bsum);
+    }
+  }
+}
+
+__global__ void k_pyro_l3_pcg_spmv_pap(const DevicePyroFlatMgLevel fl3,
+                                       const float *__restrict__ p,
+                                       float *__restrict__ ap,
+                                       double *__restrict__ d_l3_scalars,
+                                       const int cur,
+                                       const double *__restrict__ d_done)
+{
+  if (d_done != nullptr && *d_done != 0.0) {
+    return;
+  }
+  if (d_l3_scalars[1] != 0.0 || d_l3_scalars[0] <= 1.0e-30) {
+    return;
+  }
+  if (blockIdx.x == 0 && threadIdx.x == 0) {
+    d_l3_scalars[2 + (cur ^ 1)] = 0.0;
+  }
+  const int g_tid = int(blockIdx.x) * int(blockDim.x) + int(threadIdx.x);
+  const int g_stride = int(gridDim.x) * int(blockDim.x);
+  const int c0 = min(fl3.d_counts[0], fl3.capacity);
+  const int c1 = min(fl3.d_counts[1], fl3.capacity);
+  const int64_t pitch = fl3.capacity;
+
+  double pap_loc = 0.0;
+  for (int color = 0; color < 2; ++color) {
+    const int count = (color == 0) ? c0 : c1;
+    const int32_t *cids = (color == 0) ? fl3.red_cids : fl3.black_cids;
+    const float *inv_d = (color == 0) ? fl3.red_inv_diag : fl3.black_inv_diag;
+    const int32_t *nbrs = (color == 0) ? fl3.red_nbr6 : fl3.black_nbr6;
+    const float *ws = (color == 0) ? fl3.red_w6 : fl3.black_w6;
+    for (int k = g_tid; k < count; k += g_stride) {
+      const int32_t cid = cids[k];
+      const float pc = p[cid];
+      float sum = pc / inv_d[k];
+#pragma unroll
+      for (int d = 0; d < 6; ++d) {
+        const int32_t nb = nbrs[d * pitch + k];
+        if (nb >= 0) {
+          sum -= ws[d * pitch + k] * p[nb];
+        }
+      }
+      ap[cid] = sum;
+      pap_loc += double(pc) * double(sum);
+    }
+  }
+#pragma unroll
+  for (int off = 16; off > 0; off >>= 1) {
+    pap_loc += __shfl_down_sync(0xffffffffu, pap_loc, off);
+  }
+  __shared__ double s_w[32];
+  const int lane = threadIdx.x & 31;
+  const int warp = threadIdx.x >> 5;
+  if (lane == 0) {
+    s_w[warp] = pap_loc;
+  }
+  __syncthreads();
+  if (warp == 0) {
+    const int nwarps = (blockDim.x + 31) >> 5;
+    double bsum = (lane < nwarps) ? s_w[lane] : 0.0;
+#pragma unroll
+    for (int off = 16; off > 0; off >>= 1) {
+      bsum += __shfl_down_sync(0xffffffffu, bsum, off);
+    }
+    if (lane == 0) {
+      atomicAdd(&d_l3_scalars[4 + cur], bsum);
+    }
+  }
+}
+
+__global__ void k_pyro_l3_pcg_axpy_rz(const DevicePyroFlatMgLevel fl3,
+                                      float *__restrict__ x3,
+                                      float *__restrict__ r,
+                                      const float *__restrict__ p,
+                                      const float *__restrict__ ap,
+                                      double *__restrict__ d_l3_scalars,
+                                      const int cur,
+                                      const double *__restrict__ d_done)
+{
+  if (d_done != nullptr && *d_done != 0.0) {
+    return;
+  }
+  if (d_l3_scalars[1] != 0.0 || d_l3_scalars[0] <= 1.0e-30) {
+    return;
+  }
+  const double pap = d_l3_scalars[4 + cur];
+  const double rz_old = d_l3_scalars[2 + cur];
+  if (pap <= 1.0e-30 || !isfinite(pap)) {
+    if (blockIdx.x == 0 && threadIdx.x == 0) {
+      d_l3_scalars[1] = 1.0;
+    }
+    return;
+  }
+  if (blockIdx.x == 0 && threadIdx.x == 0) {
+    d_l3_scalars[4 + (cur ^ 1)] = 0.0;
+  }
+  const float alpha = float(rz_old / pap);
+  const int g_tid = int(blockIdx.x) * int(blockDim.x) + int(threadIdx.x);
+  const int g_stride = int(gridDim.x) * int(blockDim.x);
+  const int c0 = min(fl3.d_counts[0], fl3.capacity);
+  const int c1 = min(fl3.d_counts[1], fl3.capacity);
+
+  double rz_new_loc = 0.0;
+  for (int color = 0; color < 2; ++color) {
+    const int count = (color == 0) ? c0 : c1;
+    const int32_t *cids = (color == 0) ? fl3.red_cids : fl3.black_cids;
+    const float *inv_d = (color == 0) ? fl3.red_inv_diag : fl3.black_inv_diag;
+    for (int k = g_tid; k < count; k += g_stride) {
+      const int32_t cid = cids[k];
+      x3[cid] += alpha * p[cid];
+      const float rn = r[cid] - alpha * ap[cid];
+      r[cid] = rn;
+      rz_new_loc += double(rn) * double(rn * inv_d[k]);
+    }
+  }
+#pragma unroll
+  for (int off = 16; off > 0; off >>= 1) {
+    rz_new_loc += __shfl_down_sync(0xffffffffu, rz_new_loc, off);
+  }
+  __shared__ double s_w[32];
+  const int lane = threadIdx.x & 31;
+  const int warp = threadIdx.x >> 5;
+  if (lane == 0) {
+    s_w[warp] = rz_new_loc;
+  }
+  __syncthreads();
+  if (warp == 0) {
+    const int nwarps = (blockDim.x + 31) >> 5;
+    double bsum = (lane < nwarps) ? s_w[lane] : 0.0;
+#pragma unroll
+    for (int off = 16; off > 0; off >>= 1) {
+      bsum += __shfl_down_sync(0xffffffffu, bsum, off);
+    }
+    if (lane == 0) {
+      atomicAdd(&d_l3_scalars[2 + (cur ^ 1)], bsum);
+    }
+  }
+}
+
+__global__ void k_pyro_l3_pcg_update_p(const DevicePyroFlatMgLevel fl3,
+                                       const float *__restrict__ r,
+                                       float *__restrict__ p,
+                                       double *__restrict__ d_l3_scalars,
+                                       const int cur,
+                                       const double *__restrict__ d_done)
+{
+  if (d_done != nullptr && *d_done != 0.0) {
+    return;
+  }
+  if (d_l3_scalars[1] != 0.0 || d_l3_scalars[0] <= 1.0e-30) {
+    return;
+  }
+  const double rz0 = d_l3_scalars[0];
+  const double rz_old = d_l3_scalars[2 + cur];
+  const double rz_new = d_l3_scalars[2 + (cur ^ 1)];
+  if (rz_new <= 1.0e-30 || rz_new <= 1.0e-10 * rz0 || !isfinite(rz_new)) {
+    if (blockIdx.x == 0 && threadIdx.x == 0) {
+      d_l3_scalars[1] = 1.0;
+    }
+    return;
+  }
+  const float beta = float(rz_new / rz_old);
+  const int g_tid = int(blockIdx.x) * int(blockDim.x) + int(threadIdx.x);
+  const int g_stride = int(gridDim.x) * int(blockDim.x);
+  const int c0 = min(fl3.d_counts[0], fl3.capacity);
+  const int c1 = min(fl3.d_counts[1], fl3.capacity);
+
+  for (int color = 0; color < 2; ++color) {
+    const int count = (color == 0) ? c0 : c1;
+    const int32_t *cids = (color == 0) ? fl3.red_cids : fl3.black_cids;
+    const float *inv_d = (color == 0) ? fl3.red_inv_diag : fl3.black_inv_diag;
+    for (int k = g_tid; k < count; k += g_stride) {
+      const int32_t cid = cids[k];
+      p[cid] = r[cid] * inv_d[k] + beta * p[cid];
+    }
+  }
+}
+
 /* Single-CTA Shared-Memory L3 Chebyshev-Jacobi solver (dynamic shared memory: 2 * num_tiles * 4B). */
 __global__ void k_pyro_mg_l3_cheb_single_cta_g(const int num_tiles,
                                                const DevicePyroFlatMgLevel fl3,
@@ -6751,6 +7111,97 @@ __global__ void k_pyro_find_active_aabb(const DevicePyroTopo topo,
   }
 }
 
+/* Fused single-pass dual AABB reduction:
+ * d_aabb12[0..5] = display active AABB (in-domain),
+ * d_aabb12[6..11] = scalar bridge AABB. */
+__global__ void k_pyro_find_active_aabb_dual(const DevicePyroTopo topo,
+                                             const DevicePyroFields f,
+                                             const bool include_vel,
+                                             const bool with_fire,
+                                             int32_t *d_aabb12)
+{
+  const int tid = blockIdx.x;
+  if (tid >= topo.num_tiles) {
+    return;
+  }
+  const int3 tc = topo.tile_coords[tid];
+  const int64_t base = int64_t(tid) << 9;
+  int d_minx = INT_MAX, d_miny = INT_MAX, d_minz = INT_MAX;
+  int d_maxx = INT_MIN, d_maxy = INT_MIN, d_maxz = INT_MIN;
+  int b_minx = INT_MAX, b_miny = INT_MAX, b_minz = INT_MAX;
+  int b_maxx = INT_MIN, b_maxy = INT_MIN, b_maxz = INT_MIN;
+
+  for (int loc = threadIdx.x; loc < PYRO_DEV_TILE_V; loc += blockDim.x) {
+    const int gx = (tc.x << 3) + (loc & 7);
+    const int gy = (tc.y << 3) + ((loc >> 3) & 7);
+    const int gz = (tc.z << 3) + ((loc >> 6) & 7);
+    const int64_t cid = base + loc;
+    const float dens = f.density[cid];
+    const float temp = f.temperature[cid];
+    const float flame = f.flame[cid];
+    const float fuel = f.fuel[cid];
+
+    if (fabsf(dens) > 1.0e-6f || fabsf(temp) > 1.0e-6f ||
+        (with_fire && (fabsf(flame) > 1.0e-6f || fabsf(fuel) > 1.0e-6f)))
+    {
+      b_minx = min(b_minx, gx);
+      b_miny = min(b_miny, gy);
+      b_minz = min(b_minz, gz);
+      b_maxx = max(b_maxx, gx);
+      b_maxy = max(b_maxy, gy);
+      b_maxz = max(b_maxz, gz);
+    }
+
+    if (d_cell_in_domain(topo, gx, gy, gz)) {
+      if (dens > 1.0e-5f || temp > 1.0e-4f || flame > 1.0e-5f || fuel > 1.0e-5f ||
+          (include_vel && (fabsf(f.vel_x[cid]) > 1.0e-5f || fabsf(f.vel_y[cid]) > 1.0e-5f ||
+                           fabsf(f.vel_z[cid]) > 1.0e-5f)))
+      {
+        d_minx = min(d_minx, gx);
+        d_miny = min(d_miny, gy);
+        d_minz = min(d_minz, gz);
+        d_maxx = max(d_maxx, gx);
+        d_maxy = max(d_maxy, gy);
+        d_maxz = max(d_maxz, gz);
+      }
+    }
+  }
+
+  for (int off = 16; off > 0; off >>= 1) {
+    d_minx = min(d_minx, __shfl_down_sync(0xFFFFFFFFu, d_minx, off));
+    d_miny = min(d_miny, __shfl_down_sync(0xFFFFFFFFu, d_miny, off));
+    d_minz = min(d_minz, __shfl_down_sync(0xFFFFFFFFu, d_minz, off));
+    d_maxx = max(d_maxx, __shfl_down_sync(0xFFFFFFFFu, d_maxx, off));
+    d_maxy = max(d_maxy, __shfl_down_sync(0xFFFFFFFFu, d_maxy, off));
+    d_maxz = max(d_maxz, __shfl_down_sync(0xFFFFFFFFu, d_maxz, off));
+
+    b_minx = min(b_minx, __shfl_down_sync(0xFFFFFFFFu, b_minx, off));
+    b_miny = min(b_miny, __shfl_down_sync(0xFFFFFFFFu, b_miny, off));
+    b_minz = min(b_minz, __shfl_down_sync(0xFFFFFFFFu, b_minz, off));
+    b_maxx = max(b_maxx, __shfl_down_sync(0xFFFFFFFFu, b_maxx, off));
+    b_maxy = max(b_maxy, __shfl_down_sync(0xFFFFFFFFu, b_maxy, off));
+    b_maxz = max(b_maxz, __shfl_down_sync(0xFFFFFFFFu, b_maxz, off));
+  }
+  if ((threadIdx.x & 31) == 0) {
+    if (d_minx <= d_maxx) {
+      atomicMin(&d_aabb12[0], d_minx);
+      atomicMin(&d_aabb12[1], d_miny);
+      atomicMin(&d_aabb12[2], d_minz);
+      atomicMax(&d_aabb12[3], d_maxx);
+      atomicMax(&d_aabb12[4], d_maxy);
+      atomicMax(&d_aabb12[5], d_maxz);
+    }
+    if (b_minx <= b_maxx) {
+      atomicMin(&d_aabb12[6], b_minx);
+      atomicMin(&d_aabb12[7], b_miny);
+      atomicMin(&d_aabb12[8], b_minz);
+      atomicMax(&d_aabb12[9], b_maxx);
+      atomicMax(&d_aabb12[10], b_maxy);
+      atomicMax(&d_aabb12[11], b_maxz);
+    }
+  }
+}
+
 __global__ void k_pyro_pack_compact_aabb(const DevicePyroTopo topo,
                                          const DevicePyroFields f,
                                          const int ox,
@@ -6894,6 +7345,490 @@ __global__ void k_pyro_pack_compact_aabb_fp16(const DevicePyroTopo topo,
     out_vel_fp16[idx * 3 + 1] = __half_as_ushort(__float2half(vy));
     out_vel_fp16[idx * 3 + 2] = __half_as_ushort(__float2half(vz));
   }
+}
+
+/* -------------------------------------------------------------------- */
+/* Multi-Physics 2-Way Coupling Kernels (FLIP Boundary, Thermal, Blast) */
+/* -------------------------------------------------------------------- */
+
+struct DevicePyroForeignFieldView {
+  int32_t num_tiles = 0;
+  float dx = 0.05f;
+  float inv_dx = 20.0f;
+  float3 origin = {0.0f, 0.0f, 0.0f};
+  bool vel_is_mac = true;
+  const int32_t *tile_coords = nullptr;
+  const float *phi_surface = nullptr;
+  const float *vel_x = nullptr;
+  const float *vel_y = nullptr;
+  const float *vel_z = nullptr;
+  uint32_t hash_mask = 0u;
+  const uint64_t *hash_keys = nullptr;
+  const int32_t *hash_vals = nullptr;
+};
+
+__global__ void k_pyro_build_foreign_tile_hash(const int32_t *tile_coords,
+                                               const int32_t num_tiles,
+                                               const uint32_t hash_mask,
+                                               uint64_t *hash_keys,
+                                               int32_t *hash_vals)
+{
+  const int t = blockIdx.x * blockDim.x + threadIdx.x;
+  if (t >= num_tiles) {
+    return;
+  }
+  const int tx = tile_coords[t * 3 + 0];
+  const int ty = tile_coords[t * 3 + 1];
+  const int tz = tile_coords[t * 3 + 2];
+  const uint64_t key = d_pack_tile_key(tx, ty, tz);
+  uint32_t slot = uint32_t(d_hash_u64(key)) & hash_mask;
+  for (uint32_t probe = 0; probe <= hash_mask; ++probe) {
+    const unsigned long long old = atomicCAS(
+        reinterpret_cast<unsigned long long *>(&hash_keys[slot]),
+        static_cast<unsigned long long>(PYRO_DEV_EMPTY_KEY),
+        static_cast<unsigned long long>(key));
+    if (old == static_cast<unsigned long long>(PYRO_DEV_EMPTY_KEY) ||
+        old == static_cast<unsigned long long>(key))
+    {
+      hash_vals[slot] = t;
+      return;
+    }
+    slot = (slot + 1u) & hash_mask;
+  }
+}
+
+__device__ __forceinline__ int32_t d_pyro_foreign_find_tile(const DevicePyroForeignFieldView &fv,
+                                                            const int tx,
+                                                            const int ty,
+                                                            const int tz)
+{
+  if (fv.num_tiles <= 0 || fv.hash_keys == nullptr) {
+    return -1;
+  }
+  const uint64_t key = d_pack_tile_key(tx, ty, tz);
+  uint32_t slot = uint32_t(d_hash_u64(key)) & fv.hash_mask;
+  const uint32_t max_probe = (fv.hash_mask < 256u) ? fv.hash_mask : 256u;
+  for (uint32_t probe = 0; probe <= max_probe; ++probe) {
+    const uint64_t k = __ldg(&fv.hash_keys[slot]);
+    if (k == key) {
+      return __ldg(&fv.hash_vals[slot]);
+    }
+    if (k == PYRO_DEV_EMPTY_KEY) {
+      return -1;
+    }
+    slot = (slot + 1u) & fv.hash_mask;
+  }
+  return -1;
+}
+
+__device__ __forceinline__ float d_pyro_foreign_fetch(const DevicePyroForeignFieldView &fv,
+                                                      const float *ch,
+                                                      const int gx,
+                                                      const int gy,
+                                                      const int gz,
+                                                      const float bg)
+{
+  if (ch == nullptr) {
+    return bg;
+  }
+  const int32_t tid = d_pyro_foreign_find_tile(
+      fv, d_floor_div8(gx), d_floor_div8(gy), d_floor_div8(gz));
+  if (tid < 0) {
+    return bg;
+  }
+  const float v = __ldg(&ch[(tid << 9) | d_loc_idx(d_mod8(gx), d_mod8(gy), d_mod8(gz))]);
+  return isfinite(v) ? v : bg;
+}
+
+__device__ __forceinline__ float d_pyro_foreign_trilinear(const DevicePyroForeignFieldView &fv,
+                                                          const float *ch,
+                                                          const float gx,
+                                                          const float gy,
+                                                          const float gz,
+                                                          const float bg)
+{
+  if (ch == nullptr) {
+    return bg;
+  }
+  const int i0 = int(floorf(gx));
+  const int j0 = int(floorf(gy));
+  const int k0 = int(floorf(gz));
+  const float fx = gx - float(i0);
+  const float fy = gy - float(j0);
+  const float fz = gz - float(k0);
+  const float c000 = d_pyro_foreign_fetch(fv, ch, i0, j0, k0, bg);
+  const float c100 = d_pyro_foreign_fetch(fv, ch, i0 + 1, j0, k0, bg);
+  const float c010 = d_pyro_foreign_fetch(fv, ch, i0, j0 + 1, k0, bg);
+  const float c110 = d_pyro_foreign_fetch(fv, ch, i0 + 1, j0 + 1, k0, bg);
+  const float c001 = d_pyro_foreign_fetch(fv, ch, i0, j0, k0 + 1, bg);
+  const float c101 = d_pyro_foreign_fetch(fv, ch, i0 + 1, j0, k0 + 1, bg);
+  const float c011 = d_pyro_foreign_fetch(fv, ch, i0, j0 + 1, k0 + 1, bg);
+  const float c111 = d_pyro_foreign_fetch(fv, ch, i0 + 1, j0 + 1, k0 + 1, bg);
+  const float c00 = c000 + fx * (c100 - c000);
+  const float c10 = c010 + fx * (c110 - c010);
+  const float c01 = c001 + fx * (c101 - c001);
+  const float c11 = c011 + fx * (c111 - c011);
+  const float c0 = c00 + fy * (c10 - c00);
+  const float c1 = c01 + fy * (c11 - c01);
+  return c0 + fz * (c1 - c0);
+}
+
+/**
+ * GPU-to-GPU FLIP -> Pyro moving liquid boundary coupling:
+ * Samples FLIP `phi_surface` & `vel` directly from VRAM without OpenVDB conversion,
+ * enforcing liquid displacement, flame quenching, and hot-contact steam emission.
+ */
+__global__ void k_pyro_apply_flip_liquid_boundary(const DevicePyroTopo topo,
+                                                  const DevicePyroForeignFieldView flip_fv,
+                                                  const float dt_sub,
+                                                  DevicePyroFields f)
+{
+  const int tid = blockIdx.x;
+  if (tid >= topo.num_tiles || flip_fv.num_tiles <= 0 || flip_fv.phi_surface == nullptr) {
+    return;
+  }
+  const int3 tc = topo.tile_coords[tid];
+  const int64_t base = int64_t(tid) << 9;
+  const float phi_bg = 4.0f * flip_fv.dx;
+
+  for (int loc = threadIdx.x; loc < PYRO_DEV_TILE_V; loc += blockDim.x) {
+    const int lx = loc & 7;
+    const int ly = (loc >> 3) & 7;
+    const int lz = (loc >> 6) & 7;
+    const int gx = (tc.x << 3) + lx;
+    const int gy = (tc.y << 3) + ly;
+    const int gz = (tc.z << 3) + lz;
+    const int64_t cid = base + loc;
+
+    const float wx = topo.origin.x + (float(gx) + 0.5f) * topo.dx;
+    const float wy = topo.origin.y + (float(gy) + 0.5f) * topo.dx;
+    const float wz = topo.origin.z + (float(gz) + 0.5f) * topo.dx;
+
+    const float ix = (wx - flip_fv.origin.x) * flip_fv.inv_dx;
+    const float iy = (wy - flip_fv.origin.y) * flip_fv.inv_dx;
+    const float iz = (wz - flip_fv.origin.z) * flip_fv.inv_dx;
+    const int32_t ftid = d_pyro_foreign_find_tile(
+        flip_fv, d_floor_div8(int(floorf(ix))), d_floor_div8(int(floorf(iy))), d_floor_div8(int(floorf(iz))));
+    if (ftid < 0) {
+      continue;
+    }
+
+    const float cx = ix - 0.5f;
+    const float cy = iy - 0.5f;
+    const float cz = iz - 0.5f;
+    const float phi_flip = d_pyro_foreign_trilinear(flip_fv, flip_fv.phi_surface, cx, cy, cz, phi_bg);
+    if (phi_flip >= topo.dx * 1.5f) {
+      continue;
+    }
+
+    float vx = 0.0f, vy = 0.0f, vz = 0.0f;
+    if (flip_fv.vel_x != nullptr && flip_fv.vel_y != nullptr && flip_fv.vel_z != nullptr) {
+      if (flip_fv.vel_is_mac) {
+        vx = d_pyro_foreign_trilinear(flip_fv, flip_fv.vel_x, ix, cy, cz, 0.0f);
+        vy = d_pyro_foreign_trilinear(flip_fv, flip_fv.vel_y, cx, iy, cz, 0.0f);
+        vz = d_pyro_foreign_trilinear(flip_fv, flip_fv.vel_z, cx, cy, iz, 0.0f);
+      }
+      else {
+        vx = d_pyro_foreign_trilinear(flip_fv, flip_fv.vel_x, cx, cy, cz, 0.0f);
+        vy = d_pyro_foreign_trilinear(flip_fv, flip_fv.vel_y, cx, cy, cz, 0.0f);
+        vz = d_pyro_foreign_trilinear(flip_fv, flip_fv.vel_z, cx, cy, cz, 0.0f);
+      }
+    }
+
+    if (phi_flip < f.phi_solid[cid]) {
+      f.phi_solid[cid] = phi_flip;
+      f.svel_x[cid] = vx;
+      f.svel_y[cid] = vy;
+      f.svel_z[cid] = vz;
+    }
+
+    if (phi_flip <= 0.0f) {
+      f.flame[cid] = 0.0f;
+      f.fuel[cid] *= 0.25f;
+      f.temperature[cid] = fminf(f.temperature[cid], 0.15f);
+    }
+    else if (phi_flip < topo.dx && f.temperature[cid] > 1.0f && dt_sub > 0.0f) {
+      f.density[cid] += fminf(1.0f, 0.25f * dt_sub * (f.temperature[cid] - 1.0f));
+      f.temperature[cid] = fmaxf(0.15f, f.temperature[cid] - 0.5f * dt_sub);
+    }
+  }
+}
+
+/**
+ * Inject Vellum/FLIP thermal, smoke, fuel, and momentum deposits into Pyro sparse bricks.
+ */
+__global__ void k_pyro_apply_thermal_deposits(const DevicePyroTopo topo,
+                                              const coupling::CouplingMomentumDeposit *deposits,
+                                              const int32_t num_deposits,
+                                              const float dt_sub,
+                                              const float sub_weight,
+                                              DevicePyroFields f)
+{
+  const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+  if (idx >= num_deposits) {
+    return;
+  }
+  const coupling::CouplingMomentumDeposit dep = deposits[idx];
+  const float rad = fmaxf(dep.radius, topo.dx);
+  const int r_cells = min(3, max(0, int(ceilf(rad * topo.inv_dx))));
+  const int ci = int(floorf((dep.pos.x - topo.origin.x) * topo.inv_dx));
+  const int cj = int(floorf((dep.pos.y - topo.origin.y) * topo.inv_dx));
+  const int ck = int(floorf((dep.pos.z - topo.origin.z) * topo.inv_dx));
+
+  float w_sum = 0.0f;
+  for (int dz = -r_cells; dz <= r_cells; ++dz) {
+    for (int dy = -r_cells; dy <= r_cells; ++dy) {
+      for (int dx_i = -r_cells; dx_i <= r_cells; ++dx_i) {
+        const float d = sqrtf(float(dx_i * dx_i + dy * dy + dz * dz)) * topo.dx;
+        w_sum += fmaxf(0.0f, 1.0f - d / (rad + 1.0e-5f));
+      }
+    }
+  }
+  const float inv_w = (w_sum > 1.0e-6f) ? (1.0f / w_sum) : 1.0f;
+  const float cell_mass = fmaxf(1.225f * topo.dx * topo.dx * topo.dx, 1.0e-5f);
+  float3 dv = make_float3((dep.impulse.x * sub_weight) / cell_mass,
+                          (dep.impulse.y * sub_weight) / cell_mass,
+                          (dep.impulse.z * sub_weight) / cell_mass);
+  const float dv_len = sqrtf(dv.x * dv.x + dv.y * dv.y + dv.z * dv.z);
+  if (dv_len > 20.0f) {
+    const float sc = 20.0f / dv_len;
+    dv.x *= sc;
+    dv.y *= sc;
+    dv.z *= sc;
+  }
+
+  for (int dz = -r_cells; dz <= r_cells; ++dz) {
+    for (int dy = -r_cells; dy <= r_cells; ++dy) {
+      for (int dx_i = -r_cells; dx_i <= r_cells; ++dx_i) {
+        const int gx = ci + dx_i;
+        const int gy = cj + dy;
+        const int gz = ck + dz;
+        const int cid = d_find_voxel(topo, gx, gy, gz);
+        if (cid < 0 || !d_cell_in_domain(topo, gx, gy, gz) || f.phi_solid[cid] <= 0.0f) {
+          continue;
+        }
+        const float d = sqrtf(float(dx_i * dx_i + dy * dy + dz * dz)) * topo.dx;
+        const float w = fmaxf(0.0f, 1.0f - d / (rad + 1.0e-5f)) * inv_w;
+        if (w <= 0.0f) {
+          continue;
+        }
+        if (dep.smoke_emit > 0.0f) {
+          atomicAdd(&f.density[cid], dep.smoke_emit * w * sub_weight);
+        }
+        if (dep.heat_emit != 0.0f) {
+          atomicAdd(&f.temperature[cid], dep.heat_emit * w * sub_weight);
+        }
+        if (dep.fuel_emit > 0.0f) {
+          atomicAdd(&f.fuel[cid], dep.fuel_emit * w * sub_weight);
+        }
+        if (dv_len > 1.0e-6f) {
+          atomicAdd(&f.vel_x[cid], dv.x * w);
+          atomicAdd(&f.vel_y[cid], dv.y * w);
+          atomicAdd(&f.vel_z[cid], dv.z * w);
+        }
+      }
+    }
+  }
+  (void)dt_sub;
+}
+
+__device__ __forceinline__ float d_pyro_fetch_voxel(const DevicePyroTopo &topo,
+                                                    const float *ch,
+                                                    const int x,
+                                                    const int y,
+                                                    const int z)
+{
+  const int cid = d_find_voxel(topo, x, y, z);
+  if (cid < 0) {
+    return 0.0f;
+  }
+  const float v = __ldg(&ch[cid]);
+  return isfinite(v) ? v : 0.0f;
+}
+
+__device__ __forceinline__ float d_pyro_sample_trilinear(const DevicePyroTopo &topo,
+                                                         const float *ch,
+                                                         const float gx,
+                                                         const float gy,
+                                                         const float gz)
+{
+  if (ch == nullptr) {
+    return 0.0f;
+  }
+  const int i0 = int(floorf(gx));
+  const int j0 = int(floorf(gy));
+  const int k0 = int(floorf(gz));
+  const float fx = gx - float(i0);
+  const float fy = gy - float(j0);
+  const float fz = gz - float(k0);
+  const float c000 = d_pyro_fetch_voxel(topo, ch, i0, j0, k0);
+  const float c100 = d_pyro_fetch_voxel(topo, ch, i0 + 1, j0, k0);
+  const float c010 = d_pyro_fetch_voxel(topo, ch, i0, j0 + 1, k0);
+  const float c110 = d_pyro_fetch_voxel(topo, ch, i0 + 1, j0 + 1, k0);
+  const float c001 = d_pyro_fetch_voxel(topo, ch, i0, j0, k0 + 1);
+  const float c101 = d_pyro_fetch_voxel(topo, ch, i0 + 1, j0, k0 + 1);
+  const float c011 = d_pyro_fetch_voxel(topo, ch, i0, j0 + 1, k0 + 1);
+  const float c111 = d_pyro_fetch_voxel(topo, ch, i0 + 1, j0 + 1, k0 + 1);
+  const float c00 = c000 + fx * (c100 - c000);
+  const float c10 = c010 + fx * (c110 - c010);
+  const float c01 = c001 + fx * (c101 - c001);
+  const float c11 = c011 + fx * (c111 - c011);
+  const float c0 = c00 + fy * (c10 - c00);
+  const float c1 = c01 + fy * (c11 - c01);
+  return c0 + fz * (c1 - c0);
+}
+
+/**
+ * Compute Pyro -> RBD blast (-grad(p)) & aerodynamic drag 6-DOF wrenches on GPU
+ * (7 sample points per body: COM + 6 face centers; downloads only `N_bodies * 44` bytes).
+ */
+__global__ void k_pyro_compute_rbd_blast_wrenches(const DevicePyroTopo topo,
+                                                  const DevicePyroFields f,
+                                                  const coupling::CouplingVec3 *body_coms,
+                                                  const coupling::CouplingVec3 *body_extents,
+                                                  const coupling::CouplingVec3 *body_vels,
+                                                  const int32_t num_bodies,
+                                                  const float blast_scale,
+                                                  const float drag_coeff,
+                                                  const float dt_eff,
+                                                  coupling::CouplingBodyWrench *out_wrenches)
+{
+  const int b = blockIdx.x * blockDim.x + threadIdx.x;
+  if (b >= num_bodies) {
+    return;
+  }
+  const coupling::CouplingVec3 com = body_coms[b];
+  const coupling::CouplingVec3 ext = (body_extents != nullptr) ?
+                                         body_extents[b] :
+                                         coupling::CouplingVec3{0.25f, 0.25f, 0.25f};
+  const coupling::CouplingVec3 v_body = (body_vels != nullptr) ? body_vels[b] :
+                                                                 coupling::CouplingVec3{};
+  const float ex = fmaxf(ext.x, 0.02f);
+  const float ey = fmaxf(ext.y, 0.02f);
+  const float ez = fmaxf(ext.z, 0.02f);
+  const float volume = 8.0f * ex * ey * ez;
+  const float area_avg = (4.0f * (ex * ey + ey * ez + ez * ex)) / 3.0f;
+  const float rho = 1.225f;
+  const float cd = fmaxf(drag_coeff, 0.0f);
+  /* Convert Pyro velocity-potential pressure gradient to physical Pa/m: rho / dt. */
+  const float bscale_phys = fmaxf(blast_scale, 0.0f) * (rho / fmaxf(dt_eff, 1.0e-3f));
+  const float inv_2h = 0.5f * topo.inv_dx;
+
+  const float3 offsets[7] = {make_float3(0.0f, 0.0f, 0.0f),
+                             make_float3(ex, 0.0f, 0.0f),
+                             make_float3(-ex, 0.0f, 0.0f),
+                             make_float3(0.0f, ey, 0.0f),
+                             make_float3(0.0f, -ey, 0.0f),
+                             make_float3(0.0f, 0.0f, ez),
+                             make_float3(0.0f, 0.0f, -ez)};
+
+  coupling::CouplingBodyWrench w{};
+  w.collider_id = b;
+  w.com = com;
+
+  for (int s = 0; s < 7; ++s) {
+    const float3 r = offsets[s];
+    const float px = com.x + r.x;
+    const float py = com.y + r.y;
+    const float pz = com.z + r.z;
+    const float ix = (px - topo.origin.x) * topo.inv_dx;
+    const float iy = (py - topo.origin.y) * topo.inv_dx;
+    const float iz = (pz - topo.origin.z) * topo.inv_dx;
+    const float cx = ix - 0.5f;
+    const float cy = iy - 0.5f;
+    const float cz = iz - 0.5f;
+
+    const float vx = d_pyro_sample_trilinear(topo, f.vel_x, ix, cy, cz);
+    const float vy = d_pyro_sample_trilinear(topo, f.vel_y, cx, iy, cz);
+    const float vz = d_pyro_sample_trilinear(topo, f.vel_z, cx, cy, iz);
+
+    const float gpx = (d_pyro_sample_trilinear(topo, f.pressure, cx + 1.0f, cy, cz) -
+                       d_pyro_sample_trilinear(topo, f.pressure, cx - 1.0f, cy, cz)) *
+                      inv_2h;
+    const float gpy = (d_pyro_sample_trilinear(topo, f.pressure, cx, cy + 1.0f, cz) -
+                       d_pyro_sample_trilinear(topo, f.pressure, cx, cy - 1.0f, cz)) *
+                      inv_2h;
+    const float gpz = (d_pyro_sample_trilinear(topo, f.pressure, cx, cy, cz + 1.0f) -
+                       d_pyro_sample_trilinear(topo, f.pressure, cx, cy, cz - 1.0f)) *
+                      inv_2h;
+
+    const float rvx = vx - v_body.x;
+    const float rvy = vy - v_body.y;
+    const float rvz = vz - v_body.z;
+    const float speed = sqrtf(rvx * rvx + rvy * rvy + rvz * rvz);
+
+    const float drag_f = (0.5f * rho * cd * area_avg * speed) / 7.0f;
+    const float pres_f = -(volume * bscale_phys) / 7.0f;
+    const float fx = rvx * drag_f + gpx * pres_f;
+    const float fy = rvy * drag_f + gpy * pres_f;
+    const float fz = rvz * drag_f + gpz * pres_f;
+
+    if (fx * fx + fy * fy + fz * fz > 1.0e-12f) {
+      w.contact_count++;
+      w.force.x += fx;
+      w.force.y += fy;
+      w.force.z += fz;
+      w.torque.x += r.y * fz - r.z * fy;
+      w.torque.y += r.z * fx - r.x * fz;
+      w.torque.z += r.x * fy - r.y * fx;
+    }
+  }
+
+  out_wrenches[b] = w;
+}
+
+/**
+ * Compact a sparse subsample of FLIP liquid free-surface band cells (`|phi_surface| < 0.75 dx`)
+ * and their velocities into a tiny device buffer (6 floats per sample: position xyz, velocity xyz).
+ * Only `count * 24` bytes ever leave VRAM, letting the brick-pool Pyro path (which cannot read
+ * foreign device fields) be driven by the moving liquid surface.
+ */
+__global__ void k_pyro_compact_flip_surface_samples(const int32_t *tile_coords,
+                                                    const int32_t num_tiles,
+                                                    const float *phi_surface,
+                                                    const float *vel_x,
+                                                    const float *vel_y,
+                                                    const float *vel_z,
+                                                    const float dx,
+                                                    const float3 origin,
+                                                    const int32_t stride,
+                                                    float *out_samples,
+                                                    int32_t *out_count,
+                                                    const int32_t max_samples)
+{
+  const int64_t g = int64_t(blockIdx.x) * int64_t(blockDim.x) + int64_t(threadIdx.x);
+  if (g >= int64_t(num_tiles) * 512) {
+    return;
+  }
+  const float phi = phi_surface[g];
+  if (!(fabsf(phi) < 0.75f * dx)) {
+    return;
+  }
+  const int tid = int(g >> 9);
+  const int local = int(g & 511);
+  const int lx = local & 7;
+  const int ly = (local >> 3) & 7;
+  const int lz = (local >> 6) & 7;
+  if (((lx + ly + lz + tid) % max(stride, 1)) != 0) {
+    return;
+  }
+  const float3 v = make_float3(vel_x[g], vel_y[g], vel_z[g]);
+  if (!isfinite(v.x) || !isfinite(v.y) || !isfinite(v.z)) {
+    return;
+  }
+  const int slot = atomicAdd(out_count, 1);
+  if (slot >= max_samples) {
+    return;
+  }
+  const int gx = (tile_coords[tid * 3 + 0] << 3) + lx;
+  const int gy = (tile_coords[tid * 3 + 1] << 3) + ly;
+  const int gz = (tile_coords[tid * 3 + 2] << 3) + lz;
+  out_samples[slot * 6 + 0] = origin.x + (float(gx) + 0.5f) * dx;
+  out_samples[slot * 6 + 1] = origin.y + (float(gy) + 0.5f) * dx;
+  out_samples[slot * 6 + 2] = origin.z + (float(gz) + 0.5f) * dx;
+  out_samples[slot * 6 + 3] = v.x;
+  out_samples[slot * 6 + 4] = v.y;
+  out_samples[slot * 6 + 5] = v.z;
 }
 
 }  // namespace blender::geometry

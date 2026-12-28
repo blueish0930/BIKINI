@@ -42,7 +42,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalAutorefine"_ustr, GEO_NODE_CGAL_AUTOREFINE);
-  ntype.ui_name = "Autorefine";
+  ntype.ui_name = "CGAL Autorefine";
   ntype.ui_description =
       "Refine a mesh at self-intersections so intersection curves become explicit edges (PMP autorefine). Helps before booleans/cleanup.";
   ntype.enum_name_legacy = "CGAL_AUTOREFINE";

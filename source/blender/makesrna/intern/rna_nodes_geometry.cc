@@ -2806,7 +2806,6 @@ void RNA_def_nodes_geometry(BlenderRNA *brna)
   /* GeometryNodeSupportPolygon deleted */
   /* GeometryNodeBalanceCheck deleted */
   /* GeometryNodeInnerCarve deleted */
-  define("GeometryNode", "GeometryNodeMakeItStand");
   define("GeometryNode", "GeometryNodeRestingBodies");
   define("GeometryNode", "GeometryNodeCgalSuper4pcs");
   /* GeometryNodeCgalRegularizeSegments2 deleted */
@@ -2890,7 +2889,6 @@ void RNA_def_nodes_geometry(BlenderRNA *brna)
   define("GeometryNode", "GeometryNodeSelectElements");
   define("GeometryNode", "GeometryNodeEditElements");
   define("GeometryNode", "GeometryNodeEditArmature");
-  define("GeometryNode", "GeometryNodePython", def_geo_python);
   define("GeometryNode", "GeometryNodeWindingNumber");
   define("GeometryNode", "GeometryNodeWrangle", def_geo_wrangle);
   define("GeometryNode", "GeometryNodeGeometryToInstance");
@@ -3141,24 +3139,25 @@ void RNA_def_nodes_geometry(BlenderRNA *brna)
   define("GeometryNode", "GeometryNodeWarning");
   define("GeometryNode", "GeometryNodeXPBDSolver");
   define("GeometryNode", "GeometryNodeVoronoiFracture");
-  define("GeometryNode", "GeometryNodeBoxEngineSolver");
-  define("GeometryNode", "GeometryNodeBoxEngineSetRigidBody");
-  define("GeometryNode", "GeometryNodeBoxEngineSetConstraint");
   define("GeometryNode", "GeometryNodeJoltSolver");
-  define("GeometryNode", "GeometryNodeJoltFollowAnimation");
   define("GeometryNode", "GeometryNodeJoltSetRigidBody");
   define("GeometryNode", "GeometryNodeJoltSetConstraint");
   define("GeometryNode", "GeometryNodeFlipSource");
   define("GeometryNode", "GeometryNodeFlipBoundary");
-  define("GeometryNode", "GeometryNodeFlipCollide");
   define("GeometryNode", "GeometryNodeFlipSolver");
   define("GeometryNode", "GeometryNodeFlipDomain");
-  define("GeometryNode", "GeometryNodeFlipForce");
   define("GeometryNode", "GeometryNodeFlipViscosity");
   define("GeometryNode", "GeometryNodeFlipSurfaceTension");
   define("GeometryNode", "GeometryNodeFlipParticleControl");
   define("GeometryNode", "GeometryNodeFlipExtractFluid");
   define("GeometryNode", "GeometryNodeFlipSurface");
+  define("GeometryNode", "GeometryNodeVellumConstraints");
+  define("GeometryNode", "GeometryNodeVellumSolver");
+  define("GeometryNode", "GeometryNodeVellumPostProcess");
+  define("GeometryNode", "GeometryNodeVellumRestBlend");
+  define("GeometryNode", "GeometryNodeVellumReferenceFrame");
+  define("GeometryNode", "GeometryNodeVellumTransformPieces");
+  define("GeometryNode", "GeometryNodeVellumConstraintProperties");
   define("GeometryNode", "GeometryNodePyroDomain");
   define("GeometryNode", "GeometryNodePyroSource");
   define("GeometryNode", "GeometryNodePyroBurstSource");
@@ -3169,10 +3168,20 @@ void RNA_def_nodes_geometry(BlenderRNA *brna)
   define("GeometryNode", "GeometryNodePyroTurbulence");
   define("GeometryNode", "GeometryNodePyroDisturbance");
   define("GeometryNode", "GeometryNodePyroDissipation");
-  define("GeometryNode", "GeometryNodePyroCollider");
   define("GeometryNode", "GeometryNodePyroSolver");
   define("GeometryNode", "GeometryNodePyroExtractVolume");
   define("GeometryNode", "GeometryNodePyroBakeVolume");
+  define("GeometryNode", "GeometryNodeMultiPhysicsSolver");
+  define("GeometryNode", "GeometryNodeMultiPhysicsForce");
+  define("GeometryNode", "GeometryNodeMultiPhysicsExtract");
+  define("GeometryNode", "GeometryNodePhysicsCollider");
+  define("GeometryNode", "GeometryNodePhysicsProperty");
+  define("GeometryNode", "GeometryNodePhysicsCustomEffector");
+  define("GeometryNode", "GeometryNodeMpmContainer");
+  define("GeometryNode", "GeometryNodeMpmMaterial");
+  define("GeometryNode", "GeometryNodeMpmSource");
+  define("GeometryNode", "GeometryNodeMpmSolver");
+  define("GeometryNode", "GeometryNodeMpmExtract");
   define("GeometryNode", "GeometryNodeCurveInterpolate");
   define("GeometryNode", "GeometryNodeCurveConic");
   define("GeometryNode", "GeometryNodeCurveBlend");

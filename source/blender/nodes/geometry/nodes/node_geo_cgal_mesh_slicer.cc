@@ -47,15 +47,12 @@ static Curves *polylines_to_curves(const Span<Vector<float3>> polylines)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Mesh"_ustr)
       .only_realized_data()
       .supported_type(GeometryComponent::Type::Mesh)
       .description("Triangle mesh to slice.");
   b.add_output<decl::Geometry>("Curves"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Intersection polylines as Curves (one spline per connected slice).");
   b.add_input<decl::Vector>("Origin"_ustr)
       .default_value(float3(0.0f))
@@ -96,7 +93,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalMeshSlicer"_ustr, GEO_NODE_CGAL_MESH_SLICER);
-  ntype.ui_name = "Mesh Slicer";
+  ntype.ui_name = "CGAL Mesh Slicer";
   ntype.ui_description =
       "Slice a triangle mesh with an infinite plane and output the cut as Curves "
       "(CGAL Polygon_mesh_slicer). How to use: plug a Mesh → set Origin on the "

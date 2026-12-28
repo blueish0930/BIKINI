@@ -32,15 +32,12 @@ static Span<float3> positions_from_geometry(const GeometrySet &geometry)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("Ball centers (point cloud or mesh verts). Keep sparse.");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Outer surface of the union of balls.");
   b.add_input<decl::Float>("Radius"_ustr)
       .default_value(0.1f)
@@ -133,7 +130,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalUnionOfBalls"_ustr, GEO_NODE_CGAL_UNION_OF_BALLS);
-  ntype.ui_name = "Union of Balls";
+  ntype.ui_name = "CGAL Union of Balls";
   ntype.ui_description =
       "Mesh the outer surface of the union of balls (CGAL make_union_of_balls_mesh_3). "
       "No shrink (unlike Skin Surface). Use sparse points; dense sets are subsampled.";

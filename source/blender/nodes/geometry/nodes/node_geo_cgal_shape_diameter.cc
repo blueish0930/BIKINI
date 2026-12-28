@@ -73,7 +73,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalShapeDiameter"_ustr, GEO_NODE_CGAL_SHAPE_DIAMETER);
-  ntype.ui_name = "Shape Diameter";
+  ntype.ui_name = "CGAL Shape Diameter";
   ntype.ui_description =
       "Field node: Shape Diameter Function (local thickness) per face of a closed mesh. Larger values mean thicker regions.";
   ntype.enum_name_legacy = "CGAL_SHAPE_DIAMETER";

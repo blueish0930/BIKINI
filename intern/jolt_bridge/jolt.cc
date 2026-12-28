@@ -2140,7 +2140,25 @@ int JOLT_step(const JoltStepSettings *settings,
   const int min_60hz = int(std::ceil(double(settings->dt) * 60.0 - 1.0e-4));
   const int steps = std::clamp(std::max(settings->collision_steps, min_60hz), 1, 16);
   const float h = settings->dt / float(steps);
+  BodyInterface &bi_step = eng.physics->GetBodyInterface();
   for (int s = 0; s < steps; s++) {
+    for (int i = 0; i < n_bodies && i < int(eng.bodies.size()); i++) {
+      if (bodies[i].motion_type != JOLT_MOTION_DYNAMIC) {
+        continue;
+      }
+      const BodyID id = eng.bodies[uint(i)];
+      if (id.IsInvalid()) {
+        continue;
+      }
+      const JoltVec3 f = bodies[i].force;
+      const JoltVec3 t = bodies[i].torque;
+      if (f.x * f.x + f.y * f.y + f.z * f.z > 1e-12f) {
+        bi_step.AddForce(id, Vec3(f.x, f.y, f.z), EActivation::Activate);
+      }
+      if (t.x * t.x + t.y * t.y + t.z * t.z > 1e-12f) {
+        bi_step.AddTorque(id, Vec3(t.x, t.y, t.z), EActivation::Activate);
+      }
+    }
     eng.physics->Update(h, 1, g_temp.get(), g_jobs.get());
   }
 

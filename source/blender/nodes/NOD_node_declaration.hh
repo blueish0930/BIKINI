@@ -200,6 +200,8 @@ class SocketDeclaration : public ItemDeclaration {
   bool is_default_link_socket = false;
   /** Puts this socket on the same line as the previous one in the UI. */
   bool align_with_previous_socket = false;
+  /** Optional relative row width fraction (0..1) when sharing a row with the previous socket. */
+  float align_width_factor = 0.0f;
   /** This socket is used as a toggle for the parent panel. */
   bool is_panel_toggle = false;
   bool is_layer_name = false;
@@ -439,6 +441,12 @@ class BaseSocketDeclarationBuilder {
    * an input and the other is an output.
    */
   BaseSocketDeclarationBuilder &align_with_previous(bool value = true);
+  /**
+   * Optional width fraction (0.05..0.95) for this socket when sharing a row with the previous
+   * input via align_with_previous(). For example, 0.25 allocates 1/4 of the row to a compact
+   * exponent dropdown and 3/4 to the preceding value slider.
+   */
+  BaseSocketDeclarationBuilder &align_width_factor(float factor);
 
   /**
    * Set a function that retrieves an RNA pointer to the name of the socket. This can be used to be

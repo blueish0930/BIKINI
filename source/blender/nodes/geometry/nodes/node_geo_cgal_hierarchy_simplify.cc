@@ -72,7 +72,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalHierarchySimplify"_ustr, GEO_NODE_CGAL_HIERARCHY_SIMPLIFY);
-  ntype.ui_name = "Hierarchy Simplify";
+  ntype.ui_name = "CGAL Hierarchy Simplify";
   ntype.ui_description =
       "Hierarchical cluster simplification: recursively merge nearby points until clusters reach Cluster Size / variation limit.";
   ntype.enum_name_legacy = "CGAL_HIERARCHY_SIMPLIFY";

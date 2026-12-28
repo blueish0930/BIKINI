@@ -76,7 +76,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalPolygonOffset2"_ustr, GEO_NODE_CGAL_POLYGON_OFFSET_2);
-  ntype.ui_name = "Polygon Offset 2D";
+  ntype.ui_name = "CGAL Polygon Offset 2D";
   ntype.ui_description =
       "Offset filled face borders (skeleton), or expand pure edge wires "
       "to both sides when the mesh has no faces (cyclic → hollow frame).";

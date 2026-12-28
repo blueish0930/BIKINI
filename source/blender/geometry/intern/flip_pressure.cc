@@ -1831,6 +1831,201 @@ bool flip_solve_variational_pressure(FlipSparseMacGrid &grid,
   return true;
 }
 
+void flip_reduce_cpu_collider_wrenches(const FlipSparseMacGrid &grid,
+                                       const FlipMultiColliderSystem &colliders,
+                                       const Span<int32_t> tri_collider_ids,
+                                       const coupling::CouplingVec3 *collider_coms,
+                                       const int32_t num_collider_bodies,
+                                       const float fluid_density,
+                                       const float total_dt,
+                                       const float sub_weight,
+                                       std::vector<coupling::CouplingBodyWrench> &io_wrenches)
+{
+  if (num_collider_bodies <= 0 || grid.num_tiles <= 0 || grid.pressure.is_empty() ||
+      grid.phi_solid.is_empty() || grid.phi_surface.is_empty() || sub_weight <= 0.0f)
+  {
+    return;
+  }
+
+  if (int32_t(io_wrenches.size()) < num_collider_bodies) {
+    io_wrenches.resize(size_t(num_collider_bodies));
+    for (int32_t b = 0; b < num_collider_bodies; ++b) {
+      io_wrenches[size_t(b)].collider_id = b;
+      if (collider_coms != nullptr) {
+        io_wrenches[size_t(b)].com = collider_coms[b];
+      }
+    }
+  }
+
+  /* Build tight per-body AABBs from collider triangles so multi-body faces map cleanly to `rbd_body_id`. */
+  Vector<float3> body_bmin(num_collider_bodies, float3(1.0e30f));
+  Vector<float3> body_bmax(num_collider_bodies, float3(-1.0e30f));
+  Vector<bool> body_has_tris(num_collider_bodies, false);
+  const PreparedFlipCollider &pm = colliders.prepared_mesh();
+  if (pm.enabled && !pm.triangles.is_empty() && tri_collider_ids.size() == pm.triangles.size()) {
+    float max_thick = pm.thickness;
+    for (const float t : pm.tri_thickness) {
+      max_thick = std::max(max_thick, t);
+    }
+    const float pad = grid.dx * 1.5f + max_thick;
+    for (int64_t ti = 0; ti < pm.triangles.size(); ++ti) {
+      const int32_t bid = tri_collider_ids[ti];
+      if (bid < 0 || bid >= num_collider_bodies) {
+        continue;
+      }
+      const int3 tri = pm.triangles[ti];
+      const float3 p0 = pm.current_positions[tri.x];
+      const float3 p1 = pm.current_positions[tri.y];
+      const float3 p2 = pm.current_positions[tri.z];
+      body_bmin[bid] = math::min(body_bmin[bid], math::min(p0, math::min(p1, p2)));
+      body_bmax[bid] = math::max(body_bmax[bid], math::max(p0, math::max(p1, p2)));
+      body_has_tris[bid] = true;
+    }
+    for (int32_t b = 0; b < num_collider_bodies; ++b) {
+      if (body_has_tris[b]) {
+        body_bmin[b] -= float3(pad);
+        body_bmax[b] += float3(pad);
+      }
+    }
+  }
+
+  auto resolve_body_at_pos = [&](const float3 &p) -> int32_t {
+    int32_t best = -1;
+    float best_d2 = 1.0e30f;
+    for (int32_t b = 0; b < num_collider_bodies; ++b) {
+      if (body_has_tris[b]) {
+        if (p.x < body_bmin[b].x || p.x > body_bmax[b].x || p.y < body_bmin[b].y ||
+            p.y > body_bmax[b].y || p.z < body_bmin[b].z || p.z > body_bmax[b].z)
+        {
+          continue;
+        }
+      }
+      else if (num_collider_bodies > 1) {
+        continue;
+      }
+      const float3 c = (collider_coms != nullptr) ?
+                           float3(collider_coms[b].x, collider_coms[b].y, collider_coms[b].z) :
+                           0.5f * (body_bmin[b] + body_bmax[b]);
+      const float d2 = math::distance_squared(p, c);
+      if (d2 < best_d2) {
+        best_d2 = d2;
+        best = b;
+      }
+    }
+    return best;
+  };
+
+  auto sample_cell_vel = [&](const int cell_idx) -> float3 {
+    const int t_f = cell_idx >> 9;
+    const int l_f = cell_idx & 511;
+    float3 v(0.0f);
+    for (int ax = 0; ax < 3; ++ax) {
+      const int u_idx = grid.upper_face_index(ax, t_f, l_f);
+      const float v0 = grid.vel[ax][cell_idx];
+      const float v1 = (u_idx >= 0) ? grid.vel[ax][u_idx] : v0;
+      const float avg = 0.5f * (v0 + v1);
+      v[ax] = std::isfinite(avg) ? avg : 0.0f;
+    }
+    return v;
+  };
+
+  const float face_area = grid.dx * grid.dx;
+  const float rho_f = std::max(fluid_density, 1.0f);
+  constexpr float kDragCoeff = 1.05f;
+  const float tau_am = std::max(4.0f * total_dt, 0.08f);
+
+  for (int tid = 0; tid < grid.num_tiles; ++tid) {
+    const int64_t base = int64_t(tid) << 9;
+    for (int loc = 0; loc < FLIP_TILE_VOXELS; ++loc) {
+      const int64_t v = base + loc;
+      const float ps_c = grid.phi_solid[v];
+      const float pf_c = grid.phi_surface[v];
+      const bool solid_c = (ps_c <= 0.0f);
+      const bool fluid_c = (ps_c > 0.0f) && ((pf_c < 0.0f) || (grid.pressure[v] > 0.0f));
+      const float p_c = std::max(0.0f, grid.pressure[v]);
+
+      for (int a = 0; a < 3; ++a) {
+        const int n = grid.neighbor_voxel(tid, loc, -int(a == 0), -int(a == 1), -int(a == 2));
+        if (n < 0) {
+          continue;
+        }
+        const float ps_n = grid.phi_solid[n];
+        const float pf_n = grid.phi_surface[n];
+        const bool solid_n = (ps_n <= 0.0f);
+        const bool fluid_n = (ps_n > 0.0f) && ((pf_n < 0.0f) || (grid.pressure[n] > 0.0f));
+
+        /* Full cell-face area on closed voxelized solid boundary ensures exact Archimedes integral. */
+        const float dA = face_area;
+        if (dA <= 1.0e-8f) {
+          continue;
+        }
+
+        int solid_idx = -1;
+        int fluid_idx = -1;
+        float signed_p = 0.0f;
+        if (solid_c && fluid_n) {
+          const float p_n = std::max(0.0f, grid.pressure[n]);
+          solid_idx = int(v);
+          fluid_idx = n;
+          signed_p = std::isfinite(p_n) ? (p_n * dA * sub_weight) : 0.0f;
+        }
+        else if (solid_n && fluid_c) {
+          solid_idx = n;
+          fluid_idx = int(v);
+          signed_p = std::isfinite(p_c) ? (-p_c * dA * sub_weight) : 0.0f;
+        }
+        else {
+          continue;
+        }
+
+        const float3 fpos = grid.face_position_world(a, tid, loc);
+        const int32_t bid = resolve_body_at_pos(fpos);
+        if (bid < 0 || bid >= num_collider_bodies) {
+          continue;
+        }
+
+        float3 F(0.0f);
+        F[a] = signed_p;
+
+        const float3 v_f = sample_cell_vel(fluid_idx);
+        const float3 v_s = (!grid.solid_vel_cell.is_empty()) ? grid.solid_vel_cell[solid_idx] :
+                                                               float3(0.0f);
+        const float3 v_rel(
+            (std::isfinite(v_f.x) ? v_f.x : 0.0f) - (std::isfinite(v_s.x) ? v_s.x : 0.0f),
+            (std::isfinite(v_f.y) ? v_f.y : 0.0f) - (std::isfinite(v_s.y) ? v_s.y : 0.0f),
+            (std::isfinite(v_f.z) ? v_f.z : 0.0f) - (std::isfinite(v_s.z) ? v_s.z : 0.0f));
+        const float v_rel_mag = math::length(v_rel);
+        const float m_added_face = 0.25f * rho_f * (grid.dx * dA);
+        const float k_tot =
+            (0.5f * rho_f * kDragCoeff * dA * v_rel_mag + (m_added_face / tau_am)) * sub_weight;
+        F += v_rel * k_tot;
+
+        if (math::length_squared(F) <= 1.0e-12f || !std::isfinite(F.x) || !std::isfinite(F.y) ||
+            !std::isfinite(F.z))
+        {
+          continue;
+        }
+        const float3 com = (collider_coms != nullptr) ?
+                               float3(collider_coms[bid].x,
+                                      collider_coms[bid].y,
+                                      collider_coms[bid].z) :
+                               float3(0.0f);
+        const float3 T = math::cross(fpos - com, F);
+        coupling::CouplingBodyWrench &w = io_wrenches[size_t(bid)];
+        w.collider_id = bid;
+        w.com = {com.x, com.y, com.z};
+        w.contact_count += 1;
+        w.force.x += F.x;
+        w.force.y += F.y;
+        w.force.z += F.z;
+        w.torque.x += std::isfinite(T.x) ? T.x : 0.0f;
+        w.torque.y += std::isfinite(T.y) ? T.y : 0.0f;
+        w.torque.z += std::isfinite(T.z) ? T.z : 0.0f;
+      }
+    }
+  }
+}
+
 /** \} */
 
 }  // namespace blender::geometry

@@ -65,7 +65,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalPolylineSimplify2"_ustr, GEO_NODE_CGAL_POLYLINE_SIMPLIFY_2);
-  ntype.ui_name = "Shape Simplify 2D";
+  ntype.ui_name = "CGAL Shape Simplify 2D";
   ntype.ui_description =
       "Simplify an XY polygon/shape with squared-distance cost "
       "(CGAL Polyline_simplification_2). Distinct from Simplify Polyline 3D on Curves.";

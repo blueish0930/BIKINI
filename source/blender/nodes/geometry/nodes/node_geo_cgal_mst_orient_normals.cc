@@ -87,7 +87,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalMstOrientNormals"_ustr, GEO_NODE_CGAL_MST_ORIENT_NORMALS);
-  ntype.ui_name = "MST Orient Normals";
+  ntype.ui_name = "CGAL MST Orient Normals";
   ntype.ui_description =
       "Flip existing normals so they are consistent via a minimum spanning tree. Does not compute normals from scratch — run Estimate/PCA/VCM first.";
   ntype.enum_name_legacy = "CGAL_MST_ORIENT_NORMALS";

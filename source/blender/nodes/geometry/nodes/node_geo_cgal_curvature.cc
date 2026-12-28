@@ -220,7 +220,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalCurvature"_ustr, GEO_NODE_CGAL_CURVATURE);
-  ntype.ui_name = "Curvature";
+  ntype.ui_name = "CGAL Curvature";
   ntype.ui_description =
       "Field node: evaluate mean, Gaussian, and total curvature on the context mesh.";
   ntype.enum_name_legacy = "CGAL_CURVATURE";

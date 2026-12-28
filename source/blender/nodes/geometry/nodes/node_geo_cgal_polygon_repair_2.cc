@@ -56,7 +56,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalPolygonRepair2"_ustr, GEO_NODE_CGAL_POLYGON_REPAIR_2);
-  ntype.ui_name = "Polygon Repair 2D";
+  ntype.ui_name = "CGAL Polygon Repair 2D";
   ntype.ui_description =
       "Repair self-intersecting or invalid XY border polygons via even-odd "
       "reconstruction (CGAL Polygon_repair).";

@@ -16,15 +16,12 @@ namespace blender::nodes::node_geo_cgal_largest_inscribed_circle_2_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Mesh"_ustr)
       .only_realized_data()
       .supported_type(GeometryComponent::Type::Mesh)
       .description("XY polygon (open border or filled). Closed 3D meshes use the XY silhouette.");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Disk tangent to the XY boundary (largest inscribed circle).");
   b.add_output<decl::Vector>("Center"_ustr)
       .description("Center of the largest circle that fits inside the polygon.");
@@ -78,7 +75,7 @@ static void node_register()
   geo_node_type_base(&ntype,
                      "GeometryNodeCgalLargestInscribedCircle2"_ustr,
                      GEO_NODE_CGAL_LARGEST_INSCRIBED_CIRCLE_2);
-  ntype.ui_name = "Largest Inscribed Circle 2D";
+  ntype.ui_name = "CGAL Largest Inscribed Circle 2D";
   ntype.ui_description =
       "Largest circle that fits inside the XY polygon and is tangent to the boundary "
       "(segment Voronoi / medial-axis vertex). Holes are obstacles. "

@@ -27,7 +27,34 @@ inline cudaMemPool_t get()
       props.location.type=cudaMemLocationTypeDevice;
       props.location.id=dev;
       if(cudaMemPoolCreate(&pool,&props)==cudaSuccess){
-        unsigned long long retain=512ull<<20;
+        unsigned long long retain = 256ull << 20;
+        if (const char *env_mb = std::getenv("GN_FLUID_POOL_RETAIN_MB")) {
+          const long long mb = std::atoll(env_mb);
+          if (mb >= 0) {
+            retain = static_cast<unsigned long long>(mb) << 20;
+          }
+        }
+        else {
+          size_t free_b = 0;
+          size_t total_b = 0;
+          if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess && total_b > 0) {
+            if (total_b <= (size_t(8) << 30)) {
+              /* On 6-8 GiB WDDM GPUs (where Vulkan/display already takes ~1.4 GiB),
+               * keeping >256 MiB retained in the CUDA mempool starves sibling pools
+               * (FLIP Surface / Pyro snapshots) and triggers multi-second PCIe paging. */
+              retain = 256ull << 20;
+            }
+            else if (total_b <= (size_t(12) << 30)) {
+              retain = 512ull << 20;
+            }
+            else {
+              retain = 1024ull << 20;
+            }
+          }
+          else {
+            cudaGetLastError();
+          }
+        }
         cudaMemPoolSetAttribute(pool,cudaMemPoolAttrReleaseThreshold,&retain);
       }
       else cudaGetLastError();
@@ -35,6 +62,16 @@ inline cudaMemPool_t get()
   }
   last=dev;
   return current=pool;
+}
+
+inline void trim(const size_t min_bytes = 0)
+{
+  cudaMemPool_t p = get();
+  if (p != nullptr) {
+    if (cudaMemPoolTrimTo(p, min_bytes) != cudaSuccess) {
+      cudaGetLastError();
+    }
+  }
 }
 struct Batch {
   cudaStream_t stream;

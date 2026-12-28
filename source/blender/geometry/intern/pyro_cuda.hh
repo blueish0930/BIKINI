@@ -13,6 +13,9 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
+
+#include "../GEO_multi_physics_coupling.hh"
 
 namespace blender::geometry {
 
@@ -255,6 +258,16 @@ struct PyroCudaHostOutBuffers {
 };
 
 bool pyro_cuda_check_available(std::string *r_error = nullptr);
+
+/**
+ * Compact a bounded subsample of FLIP liquid free-surface band samples (6 floats each:
+ * position xyz, velocity xyz) from a device `MultiCudaFieldView` and download only that tiny
+ * buffer (<= 64Ki samples). Lets the brick-pool Pyro path be driven by the moving liquid
+ * surface without a full-field D2H copy.
+ */
+bool pyro_cuda_extract_flip_surface_samples(const coupling::MultiCudaFieldView &ff,
+                                            int max_samples,
+                                            std::vector<float> &r_samples);
 void pyro_cuda_reset_session(uint64_t cache_key);
 void pyro_cuda_free_all_sessions();
 
@@ -281,7 +294,9 @@ bool pyro_cuda_step_gn(uint64_t cache_key,
                        bool export_div_pressure,
                        const PyroCudaHostOutBuffers *host_out,
                        PyroCudaRunStats &r_stats,
-                       uint64_t *r_snapshot_id = nullptr);
+                       uint64_t *r_snapshot_id = nullptr,
+                       const PyroCouplingInputs *coupling_in = nullptr,
+                       PyroCouplingOutputs *coupling_out = nullptr);
 
 /* GPU-Resident CoW Frame Snapshot Handle + Direct GL PBO / Lazy OpenVDB Export. */
 struct PyroCudaDisplaySnapshotDesc {

@@ -62,7 +62,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalAngleAreaSmooth"_ustr, GEO_NODE_CGAL_ANGLE_AREA_SMOOTH);
-  ntype.ui_name = "Angle Area Smooth";
+  ntype.ui_name = "CGAL Angle Area Smooth";
   ntype.ui_description =
       "Improve triangle quality by sliding vertices (CGAL angle_and_area_smoothing). "
       "How to use: plug a triangle Mesh → raise Iterations until skinny faces look even. "

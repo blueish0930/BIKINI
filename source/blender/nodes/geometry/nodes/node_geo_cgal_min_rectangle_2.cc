@@ -29,15 +29,12 @@ static Span<float3> positions_from_geometry(const GeometrySet &geometry)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("Points to enclose (point cloud or mesh verts).");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Oriented rectangle (quad) mesh on the projection plane.");
   b.add_output<decl::Vector>("Center"_ustr).description("Rectangle center in 3D (dropped axis = mean).");
   b.add_output<decl::Float>("Half Diagonal"_ustr).description("Half of the rectangle diagonal length.");
@@ -82,7 +79,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalMinRectangle2"_ustr, GEO_NODE_CGAL_MIN_RECTANGLE_2);
-  ntype.ui_name = "Min Rectangle 2D";
+  ntype.ui_name = "CGAL Min Rectangle 2D";
   ntype.ui_description =
       "Minimum-area oriented rectangle of points on the XY plane (CGAL min_rectangle_2). "
       "Outputs a quad mesh, Center, Half Diagonal.";

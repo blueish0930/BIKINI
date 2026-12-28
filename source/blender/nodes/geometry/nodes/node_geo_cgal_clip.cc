@@ -55,7 +55,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalClip"_ustr, GEO_NODE_CGAL_CLIP);
-  ntype.ui_name = "Clip";
+  ntype.ui_name = "CGAL Clip";
   ntype.ui_description =
       "Cut a mesh with an infinite plane and keep one side "
       "(CGAL PMP clip). How to use: plug a Mesh → set Plane Point on the cut "

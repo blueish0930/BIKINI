@@ -98,7 +98,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalExactGeodesic"_ustr, GEO_NODE_CGAL_EXACT_GEODESIC);
-  ntype.ui_name = "Exact Geodesic Distance";
+  ntype.ui_name = "CGAL Exact Geodesic Distance";
   ntype.ui_description =
       "Exact multi-source geodesic distance on the mesh surface (CGAL Surface_mesh_shortest_path). "
       "Field node: mark Source verts → Distance per point. Unreachable = -1. "

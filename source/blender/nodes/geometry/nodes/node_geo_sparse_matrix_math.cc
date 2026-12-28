@@ -24,8 +24,6 @@ using sparse_matrix::Operation;
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_default_layout();
 
   const bNode *node = b.node_or_null();
@@ -33,14 +31,13 @@ static void node_declare(NodeDeclarationBuilder &b)
   const bool is_scale = operation == Operation::Scale;
   const bool is_transpose = operation == Operation::Transpose;
 
-  b.add_input<decl::Bundle>("A"_ustr)
-      .create_signature([](const bNode &) { return BundleSignature::sparse_coo(); })
-      .description("Left sparse COO matrix bundle (weight/row/col lists)");
   b.add_output<decl::Bundle>("Result"_ustr)
       .create_signature([](const bNode &) { return BundleSignature::sparse_coo(); })
       .description("Sparse COO result (weight/row/col, zeros omitted)")
-      .align_with_previous()
       .propagate_all();
+  b.add_input<decl::Bundle>("A"_ustr)
+      .create_signature([](const bNode &) { return BundleSignature::sparse_coo(); })
+      .description("Left sparse COO matrix bundle (weight/row/col lists)");
   auto &b_in = b.add_input<decl::Bundle>("B"_ustr)
                    .create_signature([](const bNode &) { return BundleSignature::sparse_coo(); })
                    .description("Right sparse COO matrix bundle (weight/row/col lists)");

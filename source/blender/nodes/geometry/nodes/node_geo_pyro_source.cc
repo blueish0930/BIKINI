@@ -26,7 +26,6 @@ static const EnumPropertyItem source_mode_items[] = {
 static void node_declare(NodeDeclarationBuilder &b)
 {
   b.use_custom_socket_order();
-  b.allow_any_socket_order();
 
   b.add_output<decl::Bundle>("Source"_ustr)
       .description("Emitter configuration bundle to join into the Pyro World");
@@ -36,9 +35,6 @@ static void node_declare(NodeDeclarationBuilder &b)
                        GeometryComponent::Type::Volume})
       .description("Emitter PointCloud, Mesh, or OpenVDB Volume")
       .usage_by_menu("Shape"_ustr, 0);
-  b.add_output<decl::Geometry>("Geometry"_ustr)
-      .align_with_previous()
-      .description("Realized emitter geometry passed through for visualization or chaining");
   b.add_input<decl::Bool>("Enable"_ustr)
       .default_value(true)
       .description("Enable this emitter in the simulation");
@@ -59,10 +55,6 @@ static void node_declare(NodeDeclarationBuilder &b)
       .subtype(PROP_XYZ)
       .description("Half-extents (semi-axes) of the parametric Sphere or Box emitter along each axis")
       .usage_by_menu("Shape"_ustr, Array<int>({1, 2}));
-  b.add_input<decl::Bool>("Continuous"_ustr)
-      .default_value(true)
-      .description("Emit every step when enabled, or only initialize on frame 1/reset")
-      .usage_by_bool("Enable"_ustr, true);
 
   {
     auto &fields = b.add_panel("Fields"_ustr)
@@ -160,8 +152,7 @@ static void node_geo_exec(GeoNodeExecParams params)
         inner, "Shape", SOCK_INT, params.extract_input<MenuValue>("Shape"_ustr).value);
     pyro_world::bundle_set_val<int>(
         inner, "Emission Mode", SOCK_INT, params.extract_input<MenuValue>("Emission Mode"_ustr).value);
-    pyro_world::bundle_set_val<bool>(
-        inner, "Continuous", SOCK_BOOLEAN, params.extract_input<bool>("Continuous"_ustr));
+    pyro_world::bundle_set_val<bool>(inner, "Continuous", SOCK_BOOLEAN, true);
     pyro_world::bundle_set_val<float3>(
         inner, "Center", SOCK_VECTOR, params.extract_input<float3>("Center"_ustr));
     pyro_world::bundle_set_val<float3>(
@@ -198,10 +189,6 @@ static void node_geo_exec(GeoNodeExecParams params)
     pyro_world::bundle_set_nested(outer, src_key, std::move(inner_ptr));
     outer.ensure_owns_direct_data();
     params.set_output("Source"_ustr, std::move(outer_ptr));
-  }
-
-  if (params.output_is_required("Geometry"_ustr)) {
-    params.set_output("Geometry"_ustr, geo);
   }
 }
 

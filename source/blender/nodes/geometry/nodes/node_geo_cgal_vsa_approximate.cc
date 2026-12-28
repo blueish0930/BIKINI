@@ -41,15 +41,12 @@ static const EnumPropertyItem seeding_items[] = {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Mesh"_ustr)
       .only_realized_data()
       .supported_type(GeometryComponent::Type::Mesh)
       .description("Triangle mesh to approximate with planar proxies.");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Simplified triangle mesh from VSA anchors.");
   b.add_output<decl::Int>("Proxies"_ustr).description("Number of plane proxies used.");
   b.add_input<decl::Int>("Max Proxies"_ustr)
@@ -108,7 +105,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalVsaApproximate"_ustr, GEO_NODE_CGAL_VSA_APPROXIMATE);
-  ntype.ui_name = "VSA Approximate";
+  ntype.ui_name = "CGAL VSA Approximate";
   ntype.ui_description =
       "Approximate a triangle mesh with planar proxies (CGAL Variational Shape Approximation). "
       "Outputs a simplified mesh and proxy count. Useful for CAD-like planarization.";

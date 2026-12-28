@@ -592,16 +592,13 @@ class PyroSimOutputOperation : public NodeOperation {
       const int64_t total_vox =
           out_vol ? (int64_t(out_vol->res.x) * out_vol->res.y * out_vol->res.z) : 0LL;
       pyro3d::prune_caches(out_vol ? out_vol->res : int3(0));
-      /* Flush and retire heavy (>= 20M voxel) 3D Pyro submissions to keep VMA safe on 6 GB GPUs
-       * while avoiding per-frame GPU_finish() pipeline stalls at <= 256 resolution. */
+      /* Flush 3D Pyro submissions without stalling the CPU-GPU pipeline via GPU_finish(). */
       GPU_texture_unbind_all();
       GPU_texture_image_unbind_all();
-      GPU_flush();
       if (total_vox >= 18000000LL) {
-        GPU_finish();
         GPU_render_step(true);
-        GPU_flush();
       }
+      GPU_flush();
       if (perf) {
         const double ms = std::chrono::duration<double, std::milli>(
                               std::chrono::steady_clock::now() - sync_t0)

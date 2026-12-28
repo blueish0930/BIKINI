@@ -59,7 +59,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalPointFeatures"_ustr, GEO_NODE_CGAL_POINT_FEATURES);
-  ntype.ui_name = "Point Features";
+  ntype.ui_name = "CGAL Point Features";
   ntype.ui_description =
       "Local PCA eigen-features (Weinmann). Writes only omnivariance, sphericity, and "
       "anisotropy (anisotropy = 1 − sphericity). Color by Named Attribute.";

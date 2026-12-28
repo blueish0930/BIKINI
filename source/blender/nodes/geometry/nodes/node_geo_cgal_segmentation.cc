@@ -57,7 +57,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalSegmentation"_ustr, GEO_NODE_CGAL_SEGMENTATION);
-  ntype.ui_name = "Segment Mesh";
+  ntype.ui_name = "CGAL Segment Mesh";
   ntype.ui_description =
       "Segment a closed mesh into parts using Shape Diameter Function (SDF) + clustering. Writes Face attributes \"Segment\" and \"SDF\".";
   ntype.enum_name_legacy = "CGAL_SEGMENTATION";

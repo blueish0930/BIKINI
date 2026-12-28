@@ -25,15 +25,12 @@ static Span<float3> positions_from_geometry(const GeometrySet &geometry)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("Sites on the XY plane. Sites are wrapped into the periodic domain.");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Delaunay triangulation inside one period of the XY torus.");
   b.add_input<decl::Float>("Domain X"_ustr)
       .default_value(0.0f)
@@ -78,7 +75,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalPeriodicDelaunay2"_ustr, GEO_NODE_CGAL_PERIODIC_DELAUNAY_2);
-  ntype.ui_name = "Periodic Delaunay 2D";
+  ntype.ui_name = "CGAL Periodic Delaunay 2D";
   ntype.ui_description =
       "Delaunay triangulation on a periodic XY domain (CGAL Periodic_2_Delaunay_triangulation_2). "
       "Points wrap into the domain; Domain 0 uses a padded bbox.";

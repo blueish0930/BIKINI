@@ -101,6 +101,10 @@ class PointCloudGpuDisplaySource {
   virtual ~PointCloudGpuDisplaySource() = default;
   virtual bool get_desc(PointCloudGpuDisplayDesc &r_desc) const = 0;
   virtual bool materialize_particles(PointCloudGpuMaterialized &r_out) const = 0;
+  virtual bool materialize_into_pointcloud(PointCloud & /*r_pc*/) const
+  {
+    return false;
+  }
   virtual PointCloudGpuInteropOps get_interop_ops() const
   {
     return PointCloudGpuInteropOps{};

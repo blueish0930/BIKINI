@@ -61,7 +61,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalSnapBorders"_ustr, GEO_NODE_CGAL_SNAP_BORDERS);
-  ntype.ui_name = "Snap Borders";
+  ntype.ui_name = "CGAL Snap Borders";
   ntype.ui_description =
       "Snap and stitch open borders of different islands only "
       "(CGAL PMP snap_borders, two-mesh). How to use: Join / Realize several "

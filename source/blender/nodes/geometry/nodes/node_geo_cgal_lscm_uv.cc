@@ -146,7 +146,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalLscmUV"_ustr, GEO_NODE_CGAL_LSCM_UV);
-  ntype.ui_name = "LSCM UV";
+  ntype.ui_name = "CGAL LSCM UV";
   ntype.ui_description =
       "Least Squares Conformal Map UV (CGAL LSCM). Field on context mesh → Corner UV. "
       "Each connected component is unwrapped as its own island (then packed if Normalize). "

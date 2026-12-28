@@ -136,6 +136,7 @@ struct BrickPoolSession {
   float3 domain_min = float3(0.0f);
   float3 domain_max = float3(0.0f);
   std::deque<LiveRingEntry> live_ring;
+  std::shared_ptr<BrickReadbackCache> last_coupling_cache;
 };
 
 static std::mutex &brick_session_mutex()
@@ -219,6 +220,20 @@ struct BrickReadbackCache {
   openvdb::FloatGrid::Ptr temp_grid;
   openvdb::FloatGrid::Ptr flame_grid;
   openvdb::Vec3SGrid::Ptr vel_grid;
+
+  bool host_fv_built = false;
+  float fv_dx = 0.05f;
+  coupling::CouplingVec3 fv_origin = {};
+  int32_t fv_bounds[6] = {0, 0, 0, 0, 0, 0};
+  int32_t fv_num_tiles = 0;
+  std::vector<int32_t> fv_tile_coords;
+  std::vector<float> fv_vel_x;
+  std::vector<float> fv_vel_y;
+  std::vector<float> fv_vel_z;
+  std::vector<float> fv_pressure;
+  std::vector<float> fv_density;
+  std::vector<float> fv_temperature;
+  std::vector<float> fv_flame;
 
   ~BrickReadbackCache()
   {
@@ -414,6 +429,227 @@ struct BrickReadbackCache {
     }
     raw_res = res;
     raw_pages = pages;
+  }
+
+  bool ensure_host_field_view_locked()
+  {
+    if (host_fv_built) {
+      return fv_num_tiles > 0;
+    }
+    ensure_raw_readback_locked();
+    const int res = raw_res;
+    const int pages = raw_pages;
+    if (pages <= 0 || res <= 0) {
+      host_fv_built = true;
+      fv_num_tiles = 0;
+      return false;
+    }
+
+    const float3 sz = math::max(domain_max - domain_min, float3(1.0e-4f));
+    const float max_dim = std::max({sz.x, sz.y, sz.z});
+    const float dx_iso = max_dim / float(res);
+    const float dx_x = sz.x / float(res);
+    const float dx_y = sz.y / float(res);
+    const float dx_z = sz.z / float(res);
+
+    fv_dx = dx_iso;
+    fv_origin = {domain_min.x, domain_min.y, domain_min.z};
+    fv_bounds[0] = 0;
+    fv_bounds[1] = 0;
+    fv_bounds[2] = 0;
+    fv_bounds[3] = std::max(1, int32_t(std::ceil(sz.x / dx_iso)));
+    fv_bounds[4] = std::max(1, int32_t(std::ceil(sz.y / dx_iso)));
+    fv_bounds[5] = std::max(1, int32_t(std::ceil(sz.z / dx_iso)));
+
+    const bool is_fast_cubic = ((res & 7) == 0) &&
+                               (std::abs(dx_x - dx_iso) <= 1.0e-5f * dx_iso) &&
+                               (std::abs(dx_y - dx_iso) <= 1.0e-5f * dx_iso) &&
+                               (std::abs(dx_z - dx_iso) <= 1.0e-5f * dx_iso);
+
+    if (is_fast_cubic) {
+      fv_num_tiles = pages;
+      const size_t nvox = size_t(pages) * 512u;
+      fv_tile_coords.resize(size_t(pages) * 3u);
+      fv_vel_x.assign(nvox, 0.0f);
+      fv_vel_y.assign(nvox, 0.0f);
+      fv_vel_z.assign(nvox, 0.0f);
+      fv_pressure.assign(nvox, 0.0f);
+      fv_density.assign(nvox, 0.0f);
+      fv_temperature.assign(nvox, 0.0f);
+      fv_flame.assign(nvox, 0.0f);
+
+      const int tiles_per_axis = res >> 3;
+      threading::parallel_for(IndexRange(pages), 64, [&](const IndexRange range) {
+        for (const int b : range) {
+          const int bx = raw_origins[size_t(b) * 3 + 0];
+          const int by = raw_origins[size_t(b) * 3 + 1];
+          const int bz = raw_origins[size_t(b) * 3 + 2];
+          fv_tile_coords[size_t(b) * 3 + 0] = bx;
+          fv_tile_coords[size_t(b) * 3 + 1] = tiles_per_axis - 1 - bz;
+          fv_tile_coords[size_t(b) * 3 + 2] = by;
+          const size_t src_base = size_t(b) * 512u * 4u;
+          const size_t dst_base = size_t(b) << 9u;
+          for (int loc = 0; loc < 512; ++loc) {
+            const size_t idx = src_base + size_t(loc) * 4u;
+            const int lx = loc & 7;
+            const int ly = (loc >> 3) & 7;
+            const int lz = loc >> 6;
+            const size_t dst = dst_base | size_t(lx | ((7 - lz) << 3) | (ly << 6));
+            const float d = half_to_float(raw_s_fp16[idx + 0]);
+            const float t = half_to_float(raw_s_fp16[idx + 1]);
+            const float fl = half_to_float(raw_s_fp16[idx + 2]);
+            const float vx = half_to_float(raw_v_fp16[idx + 0]) * sz.x;
+            const float vy = -half_to_float(raw_v_fp16[idx + 2]) * sz.y;
+            const float vz = half_to_float(raw_v_fp16[idx + 1]) * sz.z;
+            fv_density[dst] = d;
+            fv_temperature[dst] = t;
+            fv_flame[dst] = fl;
+            fv_vel_x[dst] = vx;
+            fv_vel_y[dst] = vy;
+            fv_vel_z[dst] = vz;
+            fv_pressure[dst] = 0.5f * 1.225f * (vx * vx + vy * vy + vz * vz);
+          }
+        }
+      });
+    }
+    else {
+      Map<int3, int> gte_brick_map;
+      gte_brick_map.reserve(pages);
+      Map<int3, int> iso_tile_map;
+      Vector<int3> iso_tiles;
+      const float inv_tile_w = 1.0f / (8.0f * dx_iso);
+
+      for (int b = 0; b < pages; ++b) {
+        const int bx = raw_origins[size_t(b) * 3 + 0];
+        const int by = raw_origins[size_t(b) * 3 + 1];
+        const int bz = raw_origins[size_t(b) * 3 + 2];
+        gte_brick_map.add_overwrite(int3(bx, by, bz), b);
+
+        const int gx0 = bx * 8;
+        const int gx1 = std::min(gx0 + 7, res - 1);
+        const int gy0 = std::max(0, res - 8 - bz * 8);
+        const int gy1 = std::min(res - 1, res - 1 - bz * 8);
+        const int gz0 = by * 8;
+        const int gz1 = std::min(gz0 + 7, res - 1);
+        if (gx0 > gx1 || gy0 > gy1 || gz0 > gz1) {
+          continue;
+        }
+        const int tx0 = std::max(0, int(std::floor(float(gx0) * dx_x * inv_tile_w)));
+        const int tx1 = std::max(tx0, int(std::floor(float(gx1 + 1) * dx_x * inv_tile_w)));
+        const int ty0 = std::max(0, int(std::floor(float(gy0) * dx_y * inv_tile_w)));
+        const int ty1 = std::max(ty0, int(std::floor(float(gy1 + 1) * dx_y * inv_tile_w)));
+        const int tz0 = std::max(0, int(std::floor(float(gz0) * dx_z * inv_tile_w)));
+        const int tz1 = std::max(tz0, int(std::floor(float(gz1 + 1) * dx_z * inv_tile_w)));
+        for (int tz = tz0; tz <= tz1; ++tz) {
+          for (int ty = ty0; ty <= ty1; ++ty) {
+            for (int tx = tx0; tx <= tx1; ++tx) {
+              const int3 tc(tx, ty, tz);
+              if (!iso_tile_map.contains(tc)) {
+                iso_tile_map.add_new(tc, int(iso_tiles.size()));
+                iso_tiles.append(tc);
+              }
+            }
+          }
+        }
+      }
+
+      fv_num_tiles = int32_t(iso_tiles.size());
+      const size_t nvox = size_t(fv_num_tiles) * 512u;
+      fv_tile_coords.resize(size_t(fv_num_tiles) * 3u);
+      fv_vel_x.assign(nvox, 0.0f);
+      fv_vel_y.assign(nvox, 0.0f);
+      fv_vel_z.assign(nvox, 0.0f);
+      fv_pressure.assign(nvox, 0.0f);
+      fv_density.assign(nvox, 0.0f);
+      fv_temperature.assign(nvox, 0.0f);
+      fv_flame.assign(nvox, 0.0f);
+
+      const float inv_dx_x = 1.0f / dx_x;
+      const float inv_dx_y = 1.0f / dx_y;
+      const float inv_dx_z = 1.0f / dx_z;
+      threading::parallel_for(IndexRange(fv_num_tiles), 32, [&](const IndexRange range) {
+        for (const int t_idx : range) {
+          const int3 tc = iso_tiles[t_idx];
+          fv_tile_coords[size_t(t_idx) * 3 + 0] = tc.x;
+          fv_tile_coords[size_t(t_idx) * 3 + 1] = tc.y;
+          fv_tile_coords[size_t(t_idx) * 3 + 2] = tc.z;
+          const size_t dst_base = size_t(t_idx) << 9u;
+          for (int lz = 0; lz < 8; ++lz) {
+            const float wz = (float(tc.z * 8 + lz) + 0.5f) * dx_iso;
+            const int gz = int(std::floor(wz * inv_dx_z));
+            if (gz < 0 || gz >= res) {
+              continue;
+            }
+            for (int ly = 0; ly < 8; ++ly) {
+              const float wy = (float(tc.y * 8 + ly) + 0.5f) * dx_iso;
+              const int gy = int(std::floor(wy * inv_dx_y));
+              if (gy < 0 || gy >= res) {
+                continue;
+              }
+              const int uz = res - 1 - gy;
+              const int bz = uz >> 3;
+              const int by = gz >> 3;
+              for (int lx = 0; lx < 8; ++lx) {
+                const float wx = (float(tc.x * 8 + lx) + 0.5f) * dx_iso;
+                const int gx = int(std::floor(wx * inv_dx_x));
+                if (gx < 0 || gx >= res) {
+                  continue;
+                }
+                const int *b_ptr = gte_brick_map.lookup_ptr(int3(gx >> 3, by, bz));
+                if (b_ptr == nullptr) {
+                  continue;
+                }
+                const size_t loc = size_t((gx & 7) | ((gz & 7) << 3) | ((uz & 7) << 6));
+                const size_t idx = size_t(*b_ptr) * 512u * 4u + loc * 4u;
+                const size_t dst = dst_base | size_t(lx | (ly << 3) | (lz << 6));
+                const float d = half_to_float(raw_s_fp16[idx + 0]);
+                const float t = half_to_float(raw_s_fp16[idx + 1]);
+                const float fl = half_to_float(raw_s_fp16[idx + 2]);
+                const float vx = half_to_float(raw_v_fp16[idx + 0]) * sz.x;
+                const float vy = -half_to_float(raw_v_fp16[idx + 2]) * sz.y;
+                const float vz = half_to_float(raw_v_fp16[idx + 1]) * sz.z;
+                fv_density[dst] = d;
+                fv_temperature[dst] = t;
+                fv_flame[dst] = fl;
+                fv_vel_x[dst] = vx;
+                fv_vel_y[dst] = vy;
+                fv_vel_z[dst] = vz;
+                fv_pressure[dst] = 0.5f * 1.225f * (vx * vx + vy * vy + vz * vz);
+              }
+            }
+          }
+        }
+      });
+    }
+
+    host_fv_built = true;
+    return fv_num_tiles > 0;
+  }
+
+  coupling::MultiCudaFieldView build_host_field_view_locked() const
+  {
+    coupling::MultiCudaFieldView fv{};
+    if (fv_num_tiles <= 0) {
+      return fv;
+    }
+    fv.valid = true;
+    fv.on_device = false;
+    fv.device_id = 0;
+    fv.num_tiles = fv_num_tiles;
+    fv.dx = fv_dx;
+    fv.origin = fv_origin;
+    std::copy_n(fv_bounds, 6, fv.bounds);
+    fv.fluid_density = 1.225f;
+    fv.vel_is_mac_staggered = false;
+    fv.tile_coords = fv_tile_coords.data();
+    fv.vel_x = fv_vel_x.data();
+    fv.vel_y = fv_vel_y.data();
+    fv.vel_z = fv_vel_z.data();
+    fv.pressure = fv_pressure.data();
+    fv.density = fv_density.data();
+    fv.temperature = fv_temperature.data();
+    fv.flame = fv_flame.data();
+    return fv;
   }
 
   /** Lazily materialize ONLY the requested channel (`0=density, 1=temp, 2=flame, 3=vel`)
@@ -726,6 +962,11 @@ class PyroBrickPoolDisplaySource final : public bke::volume_grid::VolumeGpuDispl
     return cache_->get_live_sim_state(expected_res);
   }
 
+  const std::shared_ptr<BrickReadbackCache> &cache() const
+  {
+    return cache_;
+  }
+
   bool get_brick_domain(float r_domain_min[3],
                         float r_domain_max[3],
                         int &r_resolution,
@@ -993,6 +1234,59 @@ struct HostColliderBvh {
   brickfx::ColliderMesh desc{};
 };
 
+struct CachedColliderEntry {
+  uint64_t hash = 0;
+  std::shared_ptr<const HostColliderBvh> bvh;
+};
+
+static std::mutex &collider_bvh_cache_mutex()
+{
+  static std::mutex m;
+  return m;
+}
+
+static std::deque<CachedColliderEntry> &collider_bvh_cache()
+{
+  static std::deque<CachedColliderEntry> cache;
+  return cache;
+}
+
+static uint64_t hash_static_collider(const Span<float3> pos,
+                                     const int64_t tri_count,
+                                     const float3 &bmin,
+                                     const float3 &bmax,
+                                     const int res,
+                                     const float solid_offset,
+                                     const float friction)
+{
+  uint64_t h = 14695981039346656037ULL;
+  auto mix_u64 = [&](const uint64_t v) { h = (h ^ v) * 1099511628211ULL; };
+  auto mix_bytes = [&](const void *ptr, const size_t nbytes) {
+    const uint8_t *p = static_cast<const uint8_t *>(ptr);
+    size_t i = 0;
+    for (; i + 8 <= nbytes; i += 8) {
+      uint64_t word = 0;
+      std::memcpy(&word, p + i, 8);
+      mix_u64(word);
+    }
+    for (; i < nbytes; ++i) {
+      h = (h ^ uint64_t(p[i])) * 1099511628211ULL;
+    }
+  };
+  const int64_t vcount = pos.size();
+  mix_u64(uint64_t(vcount));
+  mix_u64(uint64_t(tri_count));
+  mix_u64(uint64_t(res));
+  mix_bytes(&bmin, sizeof(bmin));
+  mix_bytes(&bmax, sizeof(bmax));
+  mix_bytes(&solid_offset, sizeof(solid_offset));
+  mix_bytes(&friction, sizeof(friction));
+  if (!pos.is_empty()) {
+    mix_bytes(pos.data(), size_t(pos.size()) * sizeof(float3));
+  }
+  return h ? h : 1ULL;
+}
+
 static int build_bvh_recursive(std::vector<brickfx::ColliderTri> &tris,
                                std::vector<brickfx::ColliderBvhNode> &nodes,
                                const int start,
@@ -1049,33 +1343,28 @@ static int build_bvh_recursive(std::vector<brickfx::ColliderTri> &tris,
   return node_idx;
 }
 
-static bool build_host_collider_bvh(const PyroColliderInput &in,
-                                    const float3 &bmin,
-                                    const float3 &bmax,
-                                    const int res,
-                                    const float vox,
-                                    const float dt_frame,
-                                    HostColliderBvh &r_out)
+static std::shared_ptr<const HostColliderBvh> build_host_collider_bvh(
+    const PyroColliderInput &in,
+    const float3 &bmin,
+    const float3 &bmax,
+    const int res,
+    const float vox,
+    const float dt_frame)
 {
   if (!in.enabled || in.mesh == nullptr || in.mesh->verts_num <= 0 || in.mesh->faces_num <= 0) {
-    return false;
+    return nullptr;
   }
   const Mesh &mesh = *in.mesh;
   const Span<float3> pos = mesh.vert_positions();
   const Span<int> corner_verts = mesh.corner_verts();
   const Span<int3> corner_tris = mesh.corner_tris();
   if (corner_tris.is_empty()) {
-    return false;
+    return nullptr;
   }
   const float3 dom_sz = math::max(bmax - bmin, float3(1.0e-4f));
   const float fres = float(res);
 
-  std::vector<float3> v_grid(pos.size());
-  for (const int64_t i : pos.index_range()) {
-    v_grid[i] = world_to_gte_norm(pos[i], bmin, bmax) * fres;
-  }
-
-  std::vector<float3> v_vel(pos.size(), float3(0.0f));
+  std::vector<float3> v_vel;
   float3 avg_vel(0.0f);
   constexpr float max_v_gte = 8.0f;
   const auto clamp_gte_vel = [](float3 vg) -> float3 {
@@ -1091,6 +1380,7 @@ static bool build_host_collider_bvh(const PyroColliderInput &in,
       const Span<float3> prev = in.previous_mesh->vert_positions();
       const float inv_dt = 1.0f / dt_frame;
       float max_v2 = 0.0f;
+      v_vel.assign(pos.size(), float3(0.0f));
       for (const int64_t i : pos.index_range()) {
         const float3 vw = (pos[i] - prev[i]) * inv_dt;
         const float3 vg = clamp_gte_vel(float3(vw.x / dom_sz.x, vw.z / dom_sz.z, -vw.y / dom_sz.y));
@@ -1102,12 +1392,16 @@ static bool build_host_collider_bvh(const PyroColliderInput &in,
       if (max_v2 > 1.0e-10f) {
         is_animated = true;
       }
+      else {
+        v_vel.clear();
+      }
     }
     else {
       const bke::AttributeAccessor attrs = mesh.attributes();
       if (const bke::GAttributeReader vel_r = attrs.lookup("velocity", bke::AttrDomain::Point)) {
         if (vel_r.varray.type().is<float3>()) {
           const VArray<float3> va = vel_r.varray.typed<float3>();
+          v_vel.assign(pos.size(), float3(0.0f));
           for (const int64_t i : pos.index_range()) {
             const float3 vw = va[i];
             const float3 vg = clamp_gte_vel(
@@ -1122,48 +1416,83 @@ static bool build_host_collider_bvh(const PyroColliderInput &in,
     }
   }
 
-  r_out.tris.clear();
-  r_out.tris.reserve(size_t(corner_tris.size()));
-  float3 mmin(1.0e30f), mmax(-1.0e30f);
-  for (const int3 ct : corner_tris) {
-    const int i0 = corner_verts[ct.x];
-    const int i1 = corner_verts[ct.y];
-    const int i2 = corner_verts[ct.z];
-    const float3 p0 = v_grid[i0];
-    const float3 p1 = v_grid[i1];
-    const float3 p2 = v_grid[i2];
-    const float3 tmin = math::min(p0, math::min(p1, p2));
-    const float3 tmax = math::max(p0, math::max(p1, p2));
-    mmin = math::min(mmin, tmin);
-    mmax = math::max(mmax, tmax);
-    brickfx::ColliderTri tr{};
-    tr.v0[0] = p0.x; tr.v0[1] = p0.y; tr.v0[2] = p0.z;
-    tr.v1[0] = p1.x; tr.v1[1] = p1.y; tr.v1[2] = p1.z;
-    tr.v2[0] = p2.x; tr.v2[1] = p2.y; tr.v2[2] = p2.z;
-    tr.vel0[0] = v_vel[i0].x; tr.vel0[1] = v_vel[i0].y; tr.vel0[2] = v_vel[i0].z;
-    tr.vel1[0] = v_vel[i1].x; tr.vel1[1] = v_vel[i1].y; tr.vel1[2] = v_vel[i1].z;
-    tr.vel2[0] = v_vel[i2].x; tr.vel2[1] = v_vel[i2].y; tr.vel2[2] = v_vel[i2].z;
-    tr.bmin[0] = tmin.x; tr.bmin[1] = tmin.y; tr.bmin[2] = tmin.z;
-    tr.bmax[0] = tmax.x; tr.bmax[1] = tmax.y; tr.bmax[2] = tmax.z;
-    r_out.tris.push_back(tr);
+  /* Static collider fast path: reuse cached Host BVH when mesh geometry & domain match. */
+  uint64_t static_hash = 0;
+  if (!is_animated && v_vel.empty()) {
+    static_hash = hash_static_collider(
+        pos, corner_tris.size(), bmin, bmax, res, in.solid_offset, in.friction);
+    std::lock_guard<std::mutex> guard(collider_bvh_cache_mutex());
+    for (const CachedColliderEntry &e : collider_bvh_cache()) {
+      if (e.hash == static_hash && e.bvh) {
+        return e.bvh;
+      }
+    }
   }
-  r_out.nodes.clear();
-  r_out.nodes.reserve(r_out.tris.size());
-  build_bvh_recursive(r_out.tris, r_out.nodes, 0, int(r_out.tris.size()));
 
-  r_out.desc.nodes = r_out.nodes.data();
-  r_out.desc.node_count = int(r_out.nodes.size());
-  r_out.desc.tris = r_out.tris.data();
-  r_out.desc.tri_count = int(r_out.tris.size());
-  r_out.desc.bmin[0] = mmin.x; r_out.desc.bmin[1] = mmin.y; r_out.desc.bmin[2] = mmin.z;
-  r_out.desc.bmax[0] = mmax.x; r_out.desc.bmax[1] = mmax.y; r_out.desc.bmax[2] = mmax.z;
-  r_out.desc.avg_vel[0] = avg_vel.x;
-  r_out.desc.avg_vel[1] = avg_vel.y;
-  r_out.desc.avg_vel[2] = avg_vel.z;
-  r_out.desc.solid_offset = in.solid_offset / std::max(vox, 1.0e-4f);
-  r_out.desc.friction = std::clamp(in.friction, 0.0f, 1.0f);
-  r_out.desc.animated = is_animated ? 1 : 0;
-  return true;
+  auto out = std::make_shared<HostColliderBvh>();
+  std::vector<float3> v_grid(pos.size());
+  threading::parallel_for(pos.index_range(), 4096, [&](const IndexRange range) {
+    for (const int64_t i : range) {
+      v_grid[i] = world_to_gte_norm(pos[i], bmin, bmax) * fres;
+    }
+  });
+
+  const int64_t n_tris = corner_tris.size();
+  out->tris.resize(size_t(n_tris));
+  const bool has_vel = !v_vel.empty();
+  threading::parallel_for(IndexRange(n_tris), 2048, [&](const IndexRange range) {
+    for (const int64_t t : range) {
+      const int3 ct = corner_tris[t];
+      const int i0 = corner_verts[ct.x];
+      const int i1 = corner_verts[ct.y];
+      const int i2 = corner_verts[ct.z];
+      const float3 p0 = v_grid[i0];
+      const float3 p1 = v_grid[i1];
+      const float3 p2 = v_grid[i2];
+      const float3 tmin = math::min(p0, math::min(p1, p2));
+      const float3 tmax = math::max(p0, math::max(p1, p2));
+      brickfx::ColliderTri tr{};
+      tr.v0[0] = p0.x; tr.v0[1] = p0.y; tr.v0[2] = p0.z;
+      tr.v1[0] = p1.x; tr.v1[1] = p1.y; tr.v1[2] = p1.z;
+      tr.v2[0] = p2.x; tr.v2[1] = p2.y; tr.v2[2] = p2.z;
+      if (has_vel) {
+        tr.vel0[0] = v_vel[i0].x; tr.vel0[1] = v_vel[i0].y; tr.vel0[2] = v_vel[i0].z;
+        tr.vel1[0] = v_vel[i1].x; tr.vel1[1] = v_vel[i1].y; tr.vel1[2] = v_vel[i1].z;
+        tr.vel2[0] = v_vel[i2].x; tr.vel2[1] = v_vel[i2].y; tr.vel2[2] = v_vel[i2].z;
+      }
+      tr.bmin[0] = tmin.x; tr.bmin[1] = tmin.y; tr.bmin[2] = tmin.z;
+      tr.bmax[0] = tmax.x; tr.bmax[1] = tmax.y; tr.bmax[2] = tmax.z;
+      out->tris[size_t(t)] = tr;
+    }
+  });
+  out->nodes.clear();
+  out->nodes.reserve(out->tris.size());
+  build_bvh_recursive(out->tris, out->nodes, 0, int(out->tris.size()));
+
+  out->desc.nodes = out->nodes.data();
+  out->desc.node_count = int(out->nodes.size());
+  out->desc.tris = out->tris.data();
+  out->desc.tri_count = int(out->tris.size());
+  if (!out->nodes.empty()) {
+    std::copy_n(out->nodes[0].bmin, 3, out->desc.bmin);
+    std::copy_n(out->nodes[0].bmax, 3, out->desc.bmax);
+  }
+  out->desc.avg_vel[0] = avg_vel.x;
+  out->desc.avg_vel[1] = avg_vel.y;
+  out->desc.avg_vel[2] = avg_vel.z;
+  out->desc.solid_offset = in.solid_offset / std::max(vox, 1.0e-4f);
+  out->desc.friction = std::clamp(in.friction, 0.0f, 1.0f);
+  out->desc.animated = is_animated ? 1 : 0;
+
+  if (static_hash != 0) {
+    std::lock_guard<std::mutex> guard(collider_bvh_cache_mutex());
+    auto &cache = collider_bvh_cache();
+    cache.push_back({static_hash, out});
+    while (cache.size() > 8) {
+      cache.pop_front();
+    }
+  }
+  return out;
 }
 
 }  // namespace
@@ -1189,6 +1518,10 @@ void pyro_brick_pool_free_all()
   {
     std::lock_guard<std::mutex> rguard(restored_ring_mutex());
     restored_display_ring().clear();
+  }
+  {
+    std::lock_guard<std::mutex> cguard(collider_bvh_cache_mutex());
+    collider_bvh_cache().clear();
   }
 }
 
@@ -1471,9 +1804,93 @@ bool pyro_brick_pool_step(const PyroSolverSettings &settings,
     effective_detail = 1.0f;
   }
 
+#ifdef WITH_OPENVDB
+  if (settings.force_upload_from_volume && in_state_vol != nullptr) {
+    /* Re-ingest modified OpenVDB grids (e.g. from a Pre-Solve Physics Custom Effector) back into
+     * GPU BrickPool as external points so user edits take effect immediately. */
+    const bke::VolumeGridData *d_gd = BKE_volume_grid_find(in_state_vol, "density");
+    const bke::VolumeGridData *t_gd = BKE_volume_grid_find(in_state_vol, "temperature");
+    const bke::VolumeGridData *f_gd = BKE_volume_grid_find(in_state_vol, "flame");
+    const bke::VolumeGridData *v_gd = BKE_volume_grid_find(in_state_vol, "vel");
+    const bke::VolumeGridData *primary_gd = d_gd ? d_gd : (t_gd ? t_gd : f_gd);
+    if (primary_gd != nullptr) {
+      bke::VolumeTreeAccessToken tok_p, tok_d, tok_t, tok_f, tok_v;
+      const openvdb::GridBase &base_p = primary_gd->grid(tok_p);
+      if (base_p.isType<openvdb::FloatGrid>()) {
+        const auto &p_vdb = static_cast<const openvdb::FloatGrid &>(base_p);
+        const auto *d_vdb = (d_gd && d_gd->grid(tok_d).isType<openvdb::FloatGrid>()) ?
+                                &static_cast<const openvdb::FloatGrid &>(d_gd->grid(tok_d)) :
+                                nullptr;
+        const auto *t_vdb = (t_gd && t_gd->grid(tok_t).isType<openvdb::FloatGrid>()) ?
+                                &static_cast<const openvdb::FloatGrid &>(t_gd->grid(tok_t)) :
+                                nullptr;
+        const auto *f_vdb = (f_gd && f_gd->grid(tok_f).isType<openvdb::FloatGrid>()) ?
+                                &static_cast<const openvdb::FloatGrid &>(f_gd->grid(tok_f)) :
+                                nullptr;
+        const auto *v_vdb = (v_gd && v_gd->grid(tok_v).isType<openvdb::Vec3fGrid>()) ?
+                                &static_cast<const openvdb::Vec3fGrid &>(v_gd->grid(tok_v)) :
+                                nullptr;
+
+        const int64_t active_n = int64_t(p_vdb.activeVoxelCount());
+        const int64_t stride = std::max<int64_t>(1, active_n / 131072);
+        const float inv_max = 1.0f / max_dim;
+        const float r_norm = std::max(vox * 1.25f * inv_max, 2.0f / float(res));
+        int64_t idx = 0;
+        for (auto it = p_vdb.cbeginValueOn(); it; ++it, ++idx) {
+          if ((idx % stride) != 0) {
+            continue;
+          }
+          const openvdb::Coord ijk = it.getCoord();
+          const openvdb::Vec3d wpos = p_vdb.indexToWorld(ijk);
+          const float3 wp(float(wpos.x()), float(wpos.y()), float(wpos.z()));
+          const float3 pn = world_to_gte_norm(wp, bmin, bmax);
+          if (pn.x < -0.1f || pn.x > 1.1f || pn.y < -0.1f || pn.y > 1.1f || pn.z < -0.1f ||
+              pn.z > 1.1f)
+          {
+            continue;
+          }
+          const float d_val =
+              d_vdb ? d_vdb->getConstAccessor().getValue(
+                          d_vdb->transform().worldToIndexCellCentered(wpos)) :
+                      0.0f;
+          const float t_val =
+              t_vdb ? t_vdb->getConstAccessor().getValue(
+                          t_vdb->transform().worldToIndexCellCentered(wpos)) :
+                      0.0f;
+          const float fl_val =
+              f_vdb ? f_vdb->getConstAccessor().getValue(
+                          f_vdb->transform().worldToIndexCellCentered(wpos)) :
+                      0.0f;
+          float3 vel_val(0.0f);
+          if (v_vdb != nullptr) {
+            const openvdb::Vec3f vv = v_vdb->getConstAccessor().getValue(
+                v_vdb->transform().worldToIndexCellCentered(wpos));
+            vel_val = float3(vv.x(), vv.y(), vv.z());
+          }
+          const float3 v_norm = dir_to_gte(vel_val) * (inv_max * 0.2f);
+          brickfx::ExternalPoint ep{};
+          ep.pos[0] = pn.x;
+          ep.pos[1] = pn.y;
+          ep.pos[2] = pn.z;
+          ep.pos[3] = r_norm;
+          ep.src[0] = std::max(0.0f, d_val);
+          ep.src[1] = std::max(0.0f, t_val);
+          ep.src[2] = std::max(0.0f, fl_val);
+          ep.src[3] = 1.0f;
+          ep.vel[0] = v_norm.x;
+          ep.vel[1] = v_norm.y;
+          ep.vel[2] = v_norm.z;
+          ep.vel[3] = 0.0f;
+          ext_points.push_back(ep);
+        }
+      }
+    }
+  }
+#endif
+
   std::shared_ptr<void> prior_state;
   const int step_frame = std::max(1, frame_index);
-  if (settings.reset_cache) {
+  if (settings.reset_cache || settings.force_upload_from_volume) {
     std::lock_guard<std::mutex> guard(brick_session_mutex());
     brick_session_map().remove(settings.cache_key);
   }
@@ -1506,21 +1923,16 @@ bool pyro_brick_pool_step(const PyroSolverSettings &settings,
     }
   }
 
-  std::vector<HostColliderBvh> built_colliders;
+  std::vector<std::shared_ptr<const HostColliderBvh>> built_colliders;
   std::vector<brickfx::ColliderMesh> collider_descs;
   if (!colliders.is_empty()) {
     built_colliders.reserve(size_t(colliders.size()));
     collider_descs.reserve(size_t(colliders.size()));
     for (const PyroColliderInput &c : colliders) {
-      HostColliderBvh bvh;
-      if (build_host_collider_bvh(c, bmin, bmax, res, vox, dt_frame, bvh)) {
+      if (auto bvh = build_host_collider_bvh(c, bmin, bmax, res, vox, dt_frame)) {
+        collider_descs.push_back(bvh->desc);
         built_colliders.push_back(std::move(bvh));
       }
-    }
-    for (HostColliderBvh &bvh : built_colliders) {
-      bvh.desc.nodes = bvh.nodes.data();
-      bvh.desc.tris = bvh.tris.data();
-      collider_descs.push_back(bvh.desc);
     }
   }
 
@@ -1597,6 +2009,7 @@ bool pyro_brick_pool_step(const PyroSolverSettings &settings,
     sess.domain_min = bmin;
     sess.domain_max = bmax;
 #ifdef WITH_OPENVDB
+    sess.last_coupling_cache = cache;
     /* If this frame is being re-evaluated (e.g. moving an animated collider on Frame N),
      * replace the prior Frame N entry in-place and drop its obsolete GPU state immediately
      * without evicting Frame N-1 or wasting a snapshot copy. */
@@ -1630,6 +2043,12 @@ bool pyro_brick_pool_step(const PyroSolverSettings &settings,
 
   const double elapsed_ms =
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  int info_res = res, info_pages = 0;
+  float info_det = effective_detail;
+  if (api->get_info && api->get_info(new_state.get(), &info_res, &info_pages, &info_det)) {
+    r_stats.active_tiles = info_pages;
+    r_stats.active_voxels = info_pages * 512;
+  }
   r_stats.grid_x = res;
   r_stats.grid_y = res;
   r_stats.grid_z = res;
@@ -1640,6 +2059,71 @@ bool pyro_brick_pool_step(const PyroSolverSettings &settings,
   r_stats.gpu_fallback = false;
   r_stats.total_ms = elapsed_ms;
   return true;
+}
+
+bool pyro_brick_pool_extract_coupling_outputs(const Volume &out_state_vol,
+                                              const PyroSolverSettings & /*settings*/,
+                                              const PyroCouplingInputs *coupling_in,
+                                              PyroCouplingOutputs *coupling_out)
+{
+  if (coupling_out == nullptr) {
+    return true;
+  }
+  coupling_out->rbd_blast_wrenches.clear();
+  coupling_out->field_view = coupling::MultiCudaFieldView{};
+
+  const bool want_fv = (coupling_in != nullptr && coupling_in->want_field_view);
+  const bool want_rbd = (coupling_in != nullptr && coupling_in->num_rbd_bodies > 0 &&
+                         coupling_in->rbd_body_coms != nullptr);
+  if (!want_fv && !want_rbd) {
+    /* Zero GPU->CPU brick readback when no solver consumes field view or RBD aerodynamic wrenches. */
+    return true;
+  }
+
+#ifdef WITH_OPENVDB
+  std::shared_ptr<BrickReadbackCache> cache;
+  if (const bke::VolumeGridData *d_grid = BKE_volume_grid_find(&out_state_vol, "density")) {
+    if (const std::shared_ptr<const bke::volume_grid::VolumeGpuDisplaySource> disp =
+            d_grid->gpu_display_source())
+    {
+      if (const auto *src = dynamic_cast<const PyroBrickPoolDisplaySource *>(
+              disp->unwrap_base_source()))
+      {
+        cache = src->cache();
+      }
+    }
+  }
+  if (!cache) {
+    return false;
+  }
+
+  coupling::MultiCudaFieldView host_fv{};
+  {
+    std::lock_guard<std::mutex> guard(cache->lock);
+    if (!cache->ensure_host_field_view_locked()) {
+      return true;
+    }
+    host_fv = cache->build_host_field_view_locked();
+  }
+
+  if (want_rbd && host_fv.valid) {
+    coupling::compute_rbd_blast_wrenches_on_cpu(host_fv,
+                                                coupling_in->rbd_body_coms,
+                                                coupling_in->rbd_body_extents,
+                                                coupling_in->rbd_body_vels,
+                                                coupling_in->num_rbd_bodies,
+                                                coupling_in->blast_scale,
+                                                coupling_in->drag_coeff,
+                                                coupling_out->rbd_blast_wrenches);
+  }
+  if (want_fv && host_fv.valid) {
+    coupling_out->field_view = host_fv;
+  }
+  return true;
+#else
+  (void)out_state_vol;
+  return false;
+#endif
 }
 
 }  // namespace blender::geometry

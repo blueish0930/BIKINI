@@ -58,7 +58,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalVerticalDecomp2"_ustr, GEO_NODE_CGAL_VERTICAL_DECOMP_2);
-  ntype.ui_name = "Vertical Decomposition 2D";
+  ntype.ui_name = "CGAL Vertical Decomposition 2D";
   ntype.ui_description =
       "Split an XY drawing into trapezoids by dropping a vertical line from every vertex. "
       "How to use: feed a Mesh of 2D edges or faces → get a mesh of non-overlapping "

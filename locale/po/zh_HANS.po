@@ -177073,6 +177073,39 @@ msgstr "IQ 距离估计"
 msgid "Geo SDF"
 msgstr "几何 SDF"
 
+msgid "Compute a per-pixel signed or unsigned distance field from geometry, either on the 0–1 XY texture grid (2D XY) or evaluated at per-pixel 3D query positions (3D Position)"
+msgstr "从几何体逐像素计算有符号或无符号距离场，可在 0–1 XY 纹理网格（2D XY）上切片计算，也可按每像素三维查询位置（3D 位置）在三维空间精确求值"
+
+msgid "2D XY"
+msgstr "2D XY"
+
+msgid "Compute a 2D signed/unsigned distance field on the [0,1] XY texture grid (3D solids are sliced at z=0)"
+msgstr "在 [0,1] XY 纹理网格上计算二维有符号 / 无符号距离场（三维实体在 z=0 切片）"
+
+msgid "Evaluate exact 3D distance from per-pixel 3D query positions against 3D meshes, point clouds, and instances"
+msgstr "根据每像素三维查询位置，对三维网格、点云与实例计算精确的三维距离"
+
+msgid "Geometry from Import Geo. Used in 2D XY mode (sliced at z=0) or queried in 3D space in 3D Position mode"
+msgstr "来自导入几何的几何体。在 2D XY 模式下于 z=0 切片，在 3D 位置模式下于三维空间直接查询"
+
+msgid "Evaluation space for the distance field: 2D XY texture grid or 3D query positions"
+msgstr "距离场的求值空间：2D XY 纹理网格或三维查询位置"
+
+msgid "Per-pixel 3D query position (for example, the Position output of Rasterize Geometry in UV mode)"
+msgstr "每像素三维查询位置（例如光栅化几何在 UV 模式下输出的“位置”）"
+
+msgid "Fallback sphere radius for point clouds and instances without a radius attribute, and mask thickness threshold for unsigned meshes"
+msgstr "用于缺少 radius 属性的点云与实例的默认球体半径，同时作为无符号网格的遮罩厚度阈值"
+
+msgid "Compute signed distance for closed meshes (negative inside, positive outside); when disabled, mesh distance is unsigned"
+msgstr "为闭合网格计算有符号距离（内部为负、外部为正）；关闭时网格距离为无符号"
+
+msgid "Signed or unsigned distance to the geometry. In 2D XY mode, distance is in unit-square UV ([0,1]²) space; in 3D Position mode, distance is in 3D geometry/world units (negative inside closed meshes or within point radii)"
+msgstr "到几何体的有符号或无符号距离。2D XY 模式下为单位正方形 UV（[0,1]²）空间距离；3D 位置模式下为三维几何 / 世界单位距离（闭合网格内部或点半径内为负）"
+
+msgid "1 inside filled regions or within surface/point threshold (Distance <= 0 for signed meshes and points, Distance <= Radius for unsigned meshes), 0 elsewhere"
+msgstr "填充区域内部或表面 / 点阈值内为 1（有符号网格与点满足距离 <= 0，无符号网格满足距离 <= 半径），其余为 0"
+
 msgid "Compute a per-pixel SDF on the 0–1 XY texture grid. 3D solids are sliced at z=0; closed contours are filled (signed), open curves and points are unsigned"
 msgstr "在 0–1 XY 纹理网格上逐像素计算 SDF。三维实体在 z=0 切片；闭合轮廓填充（有符号），开放曲线和点为无符号"
 
@@ -199424,3 +199457,4628 @@ msgstr "宽阔的贴地横向冲击波爆发"
 
 msgid "World-space detonation center of the burst emitter"
 msgstr "爆发发射器的世界空间起爆中心"
+
+msgid "Vellum"
+msgstr "Vellum"
+
+msgid "Vellum Cloth"
+msgstr "Vellum 布料"
+
+msgid "Vellum Softbody"
+msgstr "Vellum 软体"
+
+msgid "Vellum Balloon"
+msgstr "Vellum 气球"
+
+msgid "Vellum Hair"
+msgstr "Vellum 毛发"
+
+msgid "Vellum Grains"
+msgstr "Vellum 颗粒"
+
+msgid "Vellum Constraints"
+msgstr "Vellum 约束"
+
+msgid "Vellum Collider"
+msgstr "Vellum 碰撞体"
+
+msgid "Vellum Force"
+msgstr "Vellum 力场"
+
+msgid "Vellum Solver"
+msgstr "Vellum 求解器"
+
+msgid "Vellum Extract"
+msgstr "Vellum 提取"
+
+msgid "Vellum Tetrahedralize"
+msgstr "Vellum 四面体化"
+
+msgid "Vellum Post-Process"
+msgstr "Vellum 后处理"
+
+msgid "Configure a surface mesh as a Vellum cloth shell with membrane elasticity, dihedral bending, plasticity, and tearing"
+msgstr "将表面网格配置为 Vellum 布料壳体，支持薄膜弹性、二面角弯曲、塑性形变与撕裂"
+
+msgid "Configure a mesh as a volumetric Stable Neo-Hookean FEM or strut-reinforced Vellum softbody"
+msgstr "将网格配置为体积稳定 Neo-Hookean 有限元或内部支撑杆 Vellum 软体"
+
+msgid "Configure a closed mesh as an inflatable Vellum balloon with internal gas pressure"
+msgstr "将闭合网格配置为带内部气压约束的可充气 Vellum 气球"
+
+msgid "Configure curves as Vellum hair/strands coupled with cloth, softbodies, and grains"
+msgstr "将曲线配置为可与布料、软体和颗粒双向耦合的 Vellum 毛发/丝线"
+
+msgid "Configure granular sand/snow particles from a point cloud or mesh volume with friction and cohesion"
+msgstr "从点云或网格体积生成带摩擦与粘聚力的 Vellum 沙雪颗粒粒子"
+
+msgid "Define Pin, Attach, Stitch/Weld, or Distance/Strut constraints for Vellum bodies"
+msgstr "为 Vellum 物体定义固定、吸附、缝合/焊接或距离支撑约束"
+
+msgid "Configure a static or animated collider mesh with friction and thickness for Vellum Solver"
+msgstr "为 Vellum 求解器配置带摩擦与厚度的静态或动画碰撞体网格"
+
+msgid "Apply gravity, aerodynamic wind drag/lift, curl turbulence, or custom forces to Vellum bodies"
+msgstr "为 Vellum 物体施加重力、气动风阻/升力、旋度湍流或自定义外力"
+
+msgid "Unified multi-physics Vellum solver supporting real-time GPU CUDA AVBD/XPBD and offline exact IPC for cloth, softbodies, balloons, hair, and grains"
+msgstr "统一多物理场 Vellum 求解器，支持实时 GPU CUDA AVBD/XPBD 与离线精确 IPC，统一解算布料、软体、气球、毛发与颗粒"
+
+msgid "Extract simulated cloth, softbody, hair, grains geometry and solver diagnostics from a Vellum World bundle"
+msgstr "从 Vellum 世界数据包中提取解算后的布料、软体、毛发、颗粒几何与求解诊断数据"
+
+msgid "Generate a volumetric tetrahedral FEM cage from a closed surface mesh for Vellum Softbody"
+msgstr "从闭合表面网格生成用于 Vellum 软体有限元的体积四面体笼网格"
+
+msgid "Deform a high-resolution render mesh from a simulated Vellum cage, apply Taubin smoothing, or offset shell thickness"
+msgstr "利用解算后的 Vellum 笼网格驱动高精度渲染网格变形，并支持 Taubin 平滑或厚度偏移"
+
+msgid "Stretch & Bending"
+msgstr "拉伸与弯曲"
+
+msgid "Plasticity & Tearing"
+msgstr "塑性与撕裂"
+
+msgid "Collision & Motion"
+msgstr "碰撞与运动"
+
+msgid "Volume & Physical"
+msgstr "体积与物理"
+
+msgid "Fracture & Collision"
+msgstr "断裂与碰撞"
+
+msgid "Shell Material"
+msgstr "壳体材质"
+
+msgid "Packing & Motion"
+msgstr "填充与运动"
+
+msgid "Stiffness & Breaking"
+msgstr "刚度与断裂"
+
+msgid "IPC Exact"
+msgstr "IPC 精确模式"
+
+msgid "AVBD / XPBD (Real-Time)"
+msgstr "AVBD / XPBD（实时）"
+
+msgid "IPC (Offline Exact)"
+msgstr "IPC（离线精确零穿透）"
+
+msgid "Auto (CUDA / CPU)"
+msgstr "自动（CUDA / CPU）"
+
+msgid "CUDA GPU"
+msgstr "CUDA 显卡"
+
+msgid "Auto Tetrahedral FEM"
+msgstr "自动四面体有限元"
+
+msgid "Pre-Tetrahedralized"
+msgstr "预四面体网格"
+
+msgid "Surface + Struts"
+msgstr "表面壳体 + 内部支撑杆"
+
+msgid "Pin to Target"
+msgstr "固定到目标"
+
+msgid "Attach to Geometry"
+msgstr "吸附到几何体"
+
+msgid "Stitch / Weld"
+msgstr "缝合 / 焊接"
+
+msgid "Distance / Struts"
+msgstr "距离 / 支撑杆"
+
+msgid "Gravity & Wind"
+msgstr "重力与风场"
+
+msgid "Stretch Stiffness"
+msgstr "拉伸刚度"
+
+msgid "Bend Stiffness"
+msgstr "弯曲刚度"
+
+msgid "Bend Damping"
+msgstr "弯曲阻尼"
+
+msgid "Enable Plasticity"
+msgstr "启用塑性"
+
+msgid "Plastic Yield"
+msgstr "塑性屈服阈值"
+
+msgid "Plastic Rate"
+msgstr "塑性变形速率"
+
+msgid "Enable Tearing"
+msgstr "启用撕裂"
+
+msgid "Tear Threshold"
+msgstr "撕裂阈值"
+
+msgid "Friction Static"
+msgstr "静摩擦"
+
+msgid "Friction Dynamic"
+msgstr "动摩擦"
+
+msgid "Collision Group"
+msgstr "碰撞分组"
+
+msgid "Youngs Modulus"
+msgstr "杨氏模量"
+
+msgid "Poisson Ratio"
+msgstr "泊松比"
+
+msgid "Tet Voxel Size"
+msgstr "四面体体素尺寸"
+
+msgid "Enable Fracture"
+msgstr "启用断裂"
+
+msgid "Overpressure"
+msgstr "超压倍率"
+
+msgid "Pressure Stiffness"
+msgstr "气压刚度"
+
+msgid "Pin Roots"
+msgstr "固定发根"
+
+msgid "Twist Stiffness"
+msgstr "扭转刚度"
+
+msgid "Fill Mesh Volume"
+msgstr "填充网格体积"
+
+msgid "Cohesion"
+msgstr "粘聚力"
+
+msgid "Body Tag"
+msgstr "物体标签"
+
+msgid "Selection Attribute"
+msgstr "选区属性"
+
+msgid "Search Radius"
+msgstr "搜索半径"
+
+msgid "Rest Length Scale"
+msgstr "静止长度缩放"
+
+msgid "Slide On Surface"
+msgstr "允许表面滑动"
+
+msgid "Break Threshold"
+msgstr "断裂阈值"
+
+msgid "Sticky"
+msgstr "粘附力"
+
+msgid "Double Sided"
+msgstr "双面碰撞"
+
+msgid "Air Lift"
+msgstr "空气升力"
+
+msgid "Global Damping"
+msgstr "全局阻尼"
+
+msgid "Contact Stiffness"
+msgstr "接触刚度"
+
+msgid "Ground Plane"
+msgstr "地面平面"
+
+msgid "Ground Friction"
+msgstr "地面摩擦"
+
+msgid "Barrier Stiffness"
+msgstr "势垒刚度"
+
+msgid "Max Newton Iterations"
+msgstr "最大牛顿迭代次数"
+
+msgid "Newton Tolerance"
+msgstr "牛顿收敛容差"
+
+msgid "Torn Elements"
+msgstr "撕裂单元数"
+
+msgid "Step Time (ms)"
+msgstr "单步耗时 (ms)"
+
+msgid "Used CUDA"
+msgstr "使用 CUDA"
+
+msgid "Surface Conforming"
+msgstr "贴合表面"
+
+msgid "Tetrahedra Count"
+msgstr "四面体数量"
+
+msgid "Cage Deform"
+msgstr "笼网格变形"
+
+msgid "Render Mesh"
+msgstr "渲染网格"
+
+msgid "Thickness Offset"
+msgstr "厚度偏移"
+
+msgid "No Vellum bodies connected"
+msgstr "未连接任何 Vellum 物体"
+
+msgid "Vellum World bundle fragment containing this pressurized balloon body"
+msgstr "包含此充气气球物体的 Vellum 世界束片段"
+
+msgid "Input closed surface mesh to inflate and simulate as a balloon"
+msgstr "要充气并作为气球模拟的封闭表面网格"
+
+msgid "Pass-through balloon mesh geometry"
+msgstr "透传的气球网格几何体"
+
+msgid "Optional body tag used by Vellum Constraints and Vellum Extract"
+msgstr "供 Vellum 约束和 Vellum 提取使用的可选物体标签"
+
+msgid "Target internal volume multiplier relative to the rest volume"
+msgstr "相对于静止体积的目标内部体积倍率"
+
+msgid "Strength of the global ideal-gas volume preservation constraint"
+msgstr "全局理想气体体积保持约束的强度"
+
+msgid "Balloon membrane elasticity, bending, density, and damping"
+msgstr "气球膜弹性、弯曲、密度与阻尼"
+
+msgid "Membrane stretch resistance of the balloon skin"
+msgstr "气球表皮的面内拉伸抵抗强度"
+
+msgid "Dihedral bending stiffness of the balloon shell"
+msgstr "气球外壳的二面角弯曲刚度"
+
+msgid "Areal density of the balloon membrane in kg/m^2"
+msgstr "气球膜的面密度（kg/m^2）"
+
+msgid "Contact thickness radius"
+msgstr "碰撞接触厚度半径"
+
+msgid "Velocity damping factor"
+msgstr "速度阻尼系数"
+
+msgid "Initial linear velocity assigned on simulation start"
+msgstr "模拟开始时赋予的初始线速度"
+
+msgid "Vellum World bundle fragment containing this configured cloth body"
+msgstr "包含此已配置布料物体的 Vellum 世界束片段"
+
+msgid "Input surface mesh to simulate as cloth"
+msgstr "要作为布料模拟的输入表面网格"
+
+msgid "Pass-through cloth mesh geometry"
+msgstr "透传的布料网格几何体"
+
+msgid "Areal mass density of the cloth in kg/m^2"
+msgstr "布料的面质量密度（kg/m^2）"
+
+msgid "Collision thickness radius of the cloth shell"
+msgstr "布料壳体的碰撞厚度半径"
+
+msgid "Membrane stretch, shear, and discrete-shell dihedral bending stiffness"
+msgstr "薄膜拉伸、剪切与离散壳二面角弯曲刚度"
+
+msgid "In-plane membrane stretch stiffness (Young's modulus scale)"
+msgstr "面内薄膜拉伸刚度（杨氏模量缩放）"
+
+msgid "In-plane shear resistance preventing diamond distortion"
+msgstr "防止菱形畸变的面内剪切刚度"
+
+msgid "Dihedral bending resistance across shared triangle edges"
+msgstr "跨共享三角边的二面角弯曲刚度"
+
+msgid "Angular velocity damping applied to bending hinges"
+msgstr "施加于弯曲铰链的角速度阻尼"
+
+msgid "Per-body velocity damping factor"
+msgstr "单物体速度阻尼系数"
+
+msgid "Permanent plastic creasing and strain-driven cloth tearing"
+msgstr "永久塑性折痕与应变驱动布料撕裂"
+
+msgid "Allow the cloth rest shape to deform permanently beyond the yield threshold"
+msgstr "允许布料静止形状在超过屈服阈值后发生永久变形"
+
+msgid "Strain threshold above which permanent plastic deformation occurs"
+msgstr "触发永久塑性变形的应变阈值"
+
+msgid "Rate at which the rest shape adapts toward the deformed state"
+msgstr "静止形状向变形状态适应的速率"
+
+msgid "Split cloth triangles whose stretch ratio exceeds the tear threshold"
+msgstr "劈裂拉伸比超过撕裂阈值的布料三角形"
+
+msgid "Stretch ratio above which cloth triangles tear apart"
+msgstr "触发布料三角形撕裂的拉伸比阈值"
+
+msgid "Friction, self-collision group, and initial velocity"
+msgstr "摩擦、自碰撞分组与初始速度"
+
+msgid "Enable self-collision and cross-body particle contacts for this cloth"
+msgstr "为此布料启用自碰撞与跨物体粒子接触"
+
+msgid "Static Coulomb friction coefficient"
+msgstr "静库仑摩擦系数"
+
+msgid "Dynamic sliding friction coefficient"
+msgstr "动滑动摩擦系数"
+
+msgid "Collision layer identifier for grouping bodies"
+msgstr "用于物体分组的碰撞层标识"
+
+msgid "Automatically track collider motion across simulation frames"
+msgstr "在模拟帧之间自动追踪碰撞体运动"
+
+msgid "Treat collider as stationary with zero surface velocity"
+msgstr "将碰撞体视为表面速度为零的静止物体"
+
+msgid "Interpolate collider surface motion from Previous Geometry across substeps"
+msgstr "在子步间根据上一帧几何体插值碰撞体表面运动"
+
+msgid "Vellum World bundle fragment containing this collider"
+msgstr "包含此碰撞体的 Vellum 世界束片段"
+
+msgid "Collider surface mesh"
+msgstr "碰撞体表面网格"
+
+msgid "Pass-through collider mesh geometry"
+msgstr "透传的碰撞体网格几何体"
+
+msgid "Enable collision response against this mesh"
+msgstr "启用针对此网格的碰撞响应"
+
+msgid "How collider surface velocity is computed across substeps"
+msgstr "在子步间计算碰撞体表面速度的方式"
+
+msgid "Contact offset thickness added to the collider surface"
+msgstr "附加到碰撞体表面的接触偏移厚度"
+
+msgid "Static Coulomb friction coefficient of the collider surface"
+msgstr "碰撞体表面的静库仑摩擦系数"
+
+msgid "Dynamic friction, bounce, adhesion, and previous-frame mesh override"
+msgstr "动摩擦、弹性、粘附与上一帧网格覆盖"
+
+msgid "Normal bounce restitution coefficient"
+msgstr "法向反弹恢复系数"
+
+msgid "Surface adhesion factor resisting separation"
+msgstr "抵抗分离的表面粘附系数"
+
+msgid "Collide against both front and back faces of the mesh"
+msgstr "同时对网格的正反两面执行碰撞检测"
+
+msgid "Optional explicit previous-frame collider mesh for velocity interpolation"
+msgstr "用于速度插值的可选显式上一帧碰撞体网格"
+
+msgid "Pin selected vertices to their rest pose or animated target mesh positions"
+msgstr "将所选顶点固定到静止姿态或动画目标网格位置"
+
+msgid "Attach nearby vertices to the closest surface point of a target mesh"
+msgstr "将邻近顶点吸附到目标网格的最近表面点"
+
+msgid "Weld nearby vertices across different Vellum bodies with optional break threshold"
+msgstr "跨不同 Vellum 物体焊接邻近顶点（支持可选断裂阈值）"
+
+msgid "Create rest-length distance springs between nearby vertices"
+msgstr "在邻近顶点之间创建静止长度距离弹簧"
+
+msgid "Vellum World bundle fragment containing this constraint definition"
+msgstr "包含此约束定义的 Vellum 世界束片段"
+
+msgid "Enable or disable this constraint set"
+msgstr "启用或禁用此约束集"
+
+msgid "Type of bilateral or target constraint to generate"
+msgstr "要生成的双边或目标约束类型"
+
+msgid "Optional target mesh for Pin or Attach constraints"
+msgstr "用于固定或吸附约束的可选目标网格"
+
+msgid "Restrict constraints to bodies matching this tag (empty applies to all)"
+msgstr "仅将约束限制于匹配此标签的物体（留空则应用于全部）"
+
+msgid "Boolean point attribute name selecting constrained vertices"
+msgstr "用于选择受约束顶点的布尔点属性名称"
+
+msgid "Constraint stiffness, proximity search radius, and break threshold"
+msgstr "约束刚度、邻近搜索半径与断裂阈值"
+
+msgid "Base AVBD penalty stiffness for this constraint"
+msgstr "此约束的基础 AVBD 罚刚度"
+
+msgid "Maximum proximity distance used to match Attach, Stitch, or target vertices"
+msgstr "用于匹配吸附、缝合或目标顶点的最大邻近距离"
+
+msgid "Scale multiplier applied to rest length for Distance/Strut constraints"
+msgstr "应用于距离/支撑杆约束静止长度的缩放倍率"
+
+msgid "Allow attached points to slide along the target surface"
+msgstr "允许吸附点沿目标表面滑动"
+
+msgid "Allow constraints to break permanently when force exceeds Break Threshold"
+msgstr "当力超过断裂阈值时允许约束永久断开"
+
+msgid "AVBD dual force magnitude above which the constraint breaks"
+msgstr "触发约束断开的 AVBD 对偶力幅值阈值"
+
+msgid "Grains"
+msgstr "颗粒"
+
+msgid "Contacts"
+msgstr "接触数"
+
+msgid "Vellum World bundle emitted by Vellum Solver"
+msgstr "由 Vellum 求解器输出的 Vellum 世界束"
+
+msgid "Combined simulated geometry across all Vellum bodies"
+msgstr "合并所有 Vellum 物体的模拟几何体"
+
+msgid "Simulated cloth and balloon meshes with strain, stress, and torn attributes"
+msgstr "带有应变、应力与撕裂属性的模拟布料与气球网格"
+
+msgid "Simulated volumetric tetrahedral softbody meshes"
+msgstr "模拟的体积四面体软体网格"
+
+msgid "Simulated hair/strand curves"
+msgstr "模拟的毛发/发丝曲线"
+
+msgid "Simulated granular particle point cloud"
+msgstr "模拟的颗粒粒子点云"
+
+msgid "Live solver performance and contact statistics"
+msgstr "实时求解器性能与接触统计"
+
+msgid "Total unified particles active in the Vellum world"
+msgstr "Vellum 世界中活跃的统一粒子总数"
+
+msgid "Active collision contacts resolved during the last step"
+msgstr "上一帧步长内求解的有效碰撞接触数"
+
+msgid "Number of cloth triangles or tetrahedra torn during the last step"
+msgstr "上一帧步长内撕裂的布料三角形或四面体数量"
+
+msgid "Wall-clock solver duration in milliseconds for the last frame"
+msgstr "上一帧求解器的挂钟耗时（毫秒）"
+
+msgid "True when the step executed on NVIDIA CUDA GPU"
+msgstr "当步长在 NVIDIA CUDA GPU 上执行时为真"
+
+msgid "Apply gravity acceleration and triangle-normal aerodynamic wind drag and lift"
+msgstr "施加重力加速度以及基于三角形法线的空气动力阻力与升力"
+
+msgid "Apply animated 3D curl-noise turbulence acceleration"
+msgstr "施加动态 3D 旋度噪声湍流加速度"
+
+msgid "Apply a custom uniform force vector to all Vellum particles"
+msgstr "对所有 Vellum 粒子施加自定义均匀力向量"
+
+msgid "Vellum World bundle fragment containing this external force"
+msgstr "包含此外部力场的 Vellum 世界束片段"
+
+msgid "Enable or disable this external force"
+msgstr "启用或禁用此外部力场"
+
+msgid "Type of external force applied to Vellum bodies"
+msgstr "施加于 Vellum 物体的外部力类型"
+
+msgid "Gravity acceleration vector in m/s^2"
+msgstr "重力加速度向量（m/s^2）"
+
+msgid "Ambient air velocity for aerodynamic cloth and hair drag/lift"
+msgstr "用于布料与毛发空气动力阻力及升力的环境空气速度"
+
+msgid "Aerodynamic drag coefficient on cloth triangles and hair strands"
+msgstr "布料三角形与毛发发丝的空气动力阻力系数"
+
+msgid "Tangential aerodynamic lift coefficient for cloth flutter"
+msgstr "用于布料飘动的切向空气升力系数"
+
+msgid "Amplitude of 3D curl-noise turbulence acceleration"
+msgstr "3D 旋度噪声湍流加速度的振幅"
+
+msgid "Spatial frequency of the curl-noise field"
+msgstr "旋度噪声场的空间频率"
+
+msgid "Temporal evolution speed of the curl-noise field"
+msgstr "旋度噪声场的时间演化速度"
+
+msgid "Constant external force vector applied to each dynamic particle"
+msgstr "施加于每个动态粒子的恒定外部力向量"
+
+msgid "Vellum World bundle fragment containing these configured granular particles"
+msgstr "包含这些已配置颗粒粒子的 Vellum 世界束片段"
+
+msgid "Input point cloud or closed mesh volume to emit granular particles from"
+msgstr "用于发射颗粒粒子的输入点云或封闭网格体积"
+
+msgid "Pass-through source geometry"
+msgstr "透传的源几何体"
+
+msgid "When given a closed mesh, pack granular particles throughout its interior volume"
+msgstr "输入封闭网格时，在其内部体积中密集填充颗粒粒子"
+
+msgid "Radius of each granular sphere particle"
+msgstr "每个球形颗粒粒子的半径"
+
+msgid "Inter-particle wet sand / snow attraction strength"
+msgstr "粒子间的湿沙/雪粘聚力强度"
+
+msgid "Coulomb friction between grains and colliders"
+msgstr "颗粒之间以及与碰撞体之间的库仑摩擦系数"
+
+msgid "Density, jitter, random seed, damping, and initial velocity"
+msgstr "密度、抖动、随机种子、阻尼与初始速度"
+
+msgid "Material density of the grains in kg/m^3"
+msgstr "颗粒的材料密度（kg/m^3）"
+
+msgid "Random position jitter applied when packing a mesh volume"
+msgstr "填充网格体积时施加的随机位置抖动"
+
+msgid "Random seed for grain packing jitter"
+msgstr "颗粒填充抖动的随机种子"
+
+msgid "Vellum World bundle fragment containing these configured hair strands"
+msgstr "包含这些已配置毛发发丝的 Vellum 世界束片段"
+
+msgid "Input curves geometry to simulate as Vellum hair/strands"
+msgstr "要作为 Vellum 毛发/发丝模拟的输入曲线几何体"
+
+msgid "Pass-through curves geometry"
+msgstr "透传的曲线几何体"
+
+msgid "Automatically pin the first control point of each curve strand"
+msgstr "自动固定每根曲线发丝的首个控制点"
+
+msgid "Collision radius of each strand particle"
+msgstr "每个发丝粒子的碰撞半径"
+
+msgid "Longitudinal stretch stiffness along hair segments"
+msgstr "沿毛发分段的纵向拉伸刚度"
+
+msgid "Bending resistance across consecutive strand segments"
+msgstr "连续发丝分段之间的抗弯刚度"
+
+msgid "Linear density, twist stiffness, damping, and self-collision"
+msgstr "线密度、扭转刚度、阻尼与自碰撞"
+
+msgid "Torsional twist resistance along each strand"
+msgstr "沿每根发丝的抗扭转刚度"
+
+msgid "Linear mass density of the hair strands"
+msgstr "毛发发丝的线质量密度"
+
+msgid "Enable strand-to-strand and strand-to-cloth/grain collisions"
+msgstr "启用发丝间以及发丝与布料/颗粒之间的碰撞"
+
+msgid "Surface friction coefficient for strand contacts"
+msgstr "发丝接触的表面摩擦系数"
+
+msgid "Simulated Vellum cloth or tetrahedral softbody cage mesh"
+msgstr "已模拟的 Vellum 布料或四面体软体笼网格"
+
+msgid "Post-processed deformable surface mesh"
+msgstr "后处理后的可变形表面网格"
+
+msgid "Transfer deformation from a simulated softbody cage to a high-res Render Mesh"
+msgstr "将模拟软体笼的变形传递至高分辨率渲染网格"
+
+msgid "High-resolution surface mesh driven by the simulated tetrahedral cage"
+msgstr "由模拟四面体笼驱动的高分辨率表面网格"
+
+msgid "Number of volume-preserving Taubin smoothing iterations"
+msgstr "保体积 Taubin 平滑迭代次数"
+
+msgid "Normal-direction thickness offset applied to the simulated shell"
+msgstr "沿法线方向施加于模拟壳体的厚度偏移"
+
+msgid "Automatically generate a tetrahedral FEM cage from the input surface mesh"
+msgstr "从输入表面网格自动生成四面体有限元笼"
+
+msgid "Use a tetrahedral mesh created by Vellum Tetrahedralize directly"
+msgstr "直接使用由 Vellum 四面体化节点生成的四面体网格"
+
+msgid "Simulate surface shell reinforced with internal cross-volume struts"
+msgstr "模拟由内部跨体积支撑杆加固的表面壳体"
+
+msgid "Vellum World bundle fragment containing this configured softbody"
+msgstr "包含此已配置软体的 Vellum 世界束片段"
+
+msgid "Input closed surface mesh or tetrahedral cage to simulate as a softbody"
+msgstr "要作为软体模拟的封闭表面网格或四面体笼"
+
+msgid "Pass-through softbody mesh geometry"
+msgstr "透传的软体网格几何体"
+
+msgid "Internal volume representation used for softbody elasticity"
+msgstr "用于软体弹性的内部体积表示方式"
+
+msgid "Volumetric elastic stiffness (Stable Neo-Hookean FEM Young's modulus)"
+msgstr "体积弹性刚度（稳定 Neo-Hookean 有限元杨氏模量）"
+
+msgid "Incompressibility ratio (higher values resist volume change more strongly)"
+msgstr "不可压缩比（数值越高越抵抗体积变化）"
+
+msgid "Density, voxel resolution for auto-tet, volume preservation, and damping"
+msgstr "密度、自动四面体体素分辨率、体积保持与阻尼"
+
+msgid "Volumetric mass density in kg/m^3"
+msgstr "体积质量密度（kg/m^3）"
+
+msgid "Lattice cell size used when auto-tetrahedralizing the input mesh"
+msgstr "自动四面体化输入网格时使用的晶格单元尺寸"
+
+msgid "Multiplier on the volumetric Lamé parameter lambda"
+msgstr "体积拉梅参数 lambda 的倍率"
+
+msgid "Collision contact thickness margin"
+msgstr "碰撞接触厚度余量"
+
+msgid "Tearing/fracture threshold, friction, and initial velocity"
+msgstr "撕裂/断裂阈值、摩擦与初始速度"
+
+msgid "Break tetrahedra whose deformation gradient exceeds the tear threshold"
+msgstr "断裂变形梯度超过撕裂阈值的四面体"
+
+msgid "Frobenius stretch threshold above which tetrahedra fracture"
+msgstr "触发四面体断裂的 Frobenius 拉伸阈值"
+
+msgid "Enable self-collision and cross-body particle contacts"
+msgstr "启用自碰撞与跨物体粒子接触"
+
+msgid "Augmented Vertex Block Descent + XPBD hybrid solver with GPU CUDA real-time acceleration"
+msgstr "支持 GPU CUDA 实时加速的增广顶点块下降（AVBD）+ XPBD 混合求解器"
+
+msgid "Incremental Potential Contact with Tight-Inclusion CCD guaranteeing zero interpenetration"
+msgstr "带 Tight-Inclusion 连续碰撞检测的增量势能接触（IPC）求解器，保障零穿插"
+
+msgid "Automatically run on NVIDIA CUDA GPU when available, else multi-threaded CPU"
+msgstr "可用时自动在 NVIDIA CUDA GPU 上运行，否则回退至多线程 CPU"
+
+msgid "Run real-time AVBD/XPBD kernels on NVIDIA CUDA GPU"
+msgstr "在 NVIDIA CUDA GPU 上运行实时 AVBD/XPBD 内核"
+
+msgid "Force multi-threaded CPU execution"
+msgstr "强制使用多线程 CPU 执行"
+
+msgid "Combined Vellum bodies, constraints, colliders, and forces bundle"
+msgstr "组合的 Vellum 物体、约束、碰撞体与力场束"
+
+msgid "Updated Vellum World bundle containing advanced simulation state"
+msgstr "包含推进后模拟状态的更新 Vellum 世界束"
+
+msgid "Simulation time step duration, typically connected from Simulation Input"
+msgstr "模拟时间步长，通常连接自模拟输入节点"
+
+msgid "Multiplier applied to Delta Time to speed up or slow down simulation"
+msgstr "应用于时间步长的倍率，用于加速或减慢模拟"
+
+msgid "Primary numerical solver backend (Real-Time AVBD/XPBD or Offline Exact IPC)"
+msgstr "主数值求解器后端（实时 AVBD/XPBD 或离线精确 IPC）"
+
+msgid "Compute device for real-time AVBD/XPBD simulation"
+msgstr "用于实时 AVBD/XPBD 模拟的计算设备"
+
+msgid "Reset cached Vellum simulation state back to initial rest geometry"
+msgstr "将缓存的 Vellum 模拟状态重置为初始静止几何体"
+
+msgid "Substeps, AVBD iterations, warm-start, and velocity damping"
+msgstr "子步数、AVBD 迭代次数、热启动与速度阻尼"
+
+msgid "Number of physics substeps per frame"
+msgstr "每帧的物理子步数量"
+
+msgid "AVBD color-batched local Newton iterations per substep"
+msgstr "每个子步内的 AVBD 图着色分批局部牛顿迭代次数"
+
+msgid "Adaptive inertial warm-start factor accelerating stiffness convergence"
+msgstr "加速刚度收敛的自适应惯性热启动系数"
+
+msgid "Global velocity damping applied every substep"
+msgstr "每个子步施加的全局速度阻尼"
+
+msgid "Safety clamp on maximum particle speed in m/s"
+msgstr "最大粒子速度安全钳位（m/s）"
+
+msgid "Self-collision, contact stiffness, margin, and ground plane"
+msgstr "自碰撞、接触刚度、余量与地面平面"
+
+msgid "Enable GPU spatial-hash self-collision and cross-body particle coupling"
+msgstr "启用 GPU 空间哈希自碰撞与跨物体粒子耦合"
+
+msgid "Penalty contact stiffness for AVBD collision response"
+msgstr "用于 AVBD 碰撞响应的罚接触刚度"
+
+msgid "Extra separation margin added to all contact pairs"
+msgstr "添加到所有接触对的额外分离余量"
+
+msgid "Enable an infinite horizontal ground collision plane"
+msgstr "启用无限大水平地面碰撞平面"
+
+msgid "World Z elevation of the ground plane"
+msgstr "地面平面的世界 Z 轴高度"
+
+msgid "Static friction coefficient of the ground plane"
+msgstr "地面平面的静摩擦系数"
+
+msgid "Barrier distance, stiffness, and Newton tolerances for Offline IPC"
+msgstr "离线精确 IPC 的屏障距离、刚度与牛顿收敛容差"
+
+msgid "IPC barrier activation distance d-hat"
+msgstr "IPC 屏障激活距离 d-hat"
+
+msgid "IPC barrier stiffness multiplier kappa"
+msgstr "IPC 屏障刚度倍率 kappa"
+
+msgid "Maximum projected Newton iterations per substep"
+msgstr "每个子步的最大投影牛顿迭代次数"
+
+msgid "Velocity residual convergence tolerance for IPC Newton solver"
+msgstr "IPC 牛顿求解器的速度残差收敛容差"
+
+msgid "Closed input surface mesh to convert into a volumetric tetrahedral FEM cage"
+msgstr "要转换为体积四面体有限元笼的封闭输入表面网格"
+
+msgid "Generated tetrahedral cage mesh tagged with deformable_tet_id attributes"
+msgstr "带有 deformable_tet_id 属性的生成四面体笼网格"
+
+msgid "Resolution of the underlying tetrahedral lattice cells"
+msgstr "底层四面体晶格单元的分辨率"
+
+msgid "Snap outer cage vertices toward the input surface boundary"
+msgstr "将外层笼顶点贴合吸附到输入表面边界"
+
+msgid "Total number of volumetric tetrahedra generated"
+msgstr "生成的体积四面体总数"
+
+msgid "Tether (Max Distance)"
+msgstr "牵引（最大距离限制）"
+
+msgid "Glue (Cluster)"
+msgstr "胶合（多邻域集群）"
+
+msgid "One-sided inextensible leash preventing over-stretch while allowing slack folds"
+msgstr "单向不可拉伸牵引约束，松弛时允许自然褶皱、拉紧时防止过度下垂"
+
+msgid "Create breakable multi-neighbor rest-length welds between nearby bodies or islands"
+msgstr "在邻近物体或区块之间创建可断裂的多邻域静止长度胶合约束"
+
+msgid "Optional static or animated target mesh for Pin, Attach, or Tether constraints"
+msgstr "用于固定、吸附或牵引约束的可选静态或动画目标网格"
+
+msgid "Optional boolean point attribute selecting constrained vertices (empty selects all matching vertices)"
+msgstr "可选布尔点属性，用于筛选施加约束的顶点（留空则选中全部匹配顶点）"
+
+msgid "Constraint stiffness, damping, proximity search radius, and break threshold"
+msgstr "约束刚度、阻尼、邻域搜索半径与断裂阈值"
+
+msgid "Implicit Rayleigh damping ratio suppressing high-frequency constraint oscillation"
+msgstr "用于抑制高频约束抖动的隐式瑞利阻尼系数"
+
+msgid "Maximum proximity distance used to match Attach, Stitch, Glue, Tether, or target vertices"
+msgstr "用于匹配吸附、缝合、胶合、牵引或目标顶点的最大邻域搜索距离"
+
+msgid "Scale multiplier applied to rest length for Distance, Tether, and Glue constraints"
+msgstr "应用于距离、牵引和胶合约束静止长度的缩放系数"
+
+msgid "Maximum neighbor connections created per vertex for Glue and Distance constraints"
+msgstr "胶合与距离约束中每个顶点最多连接的邻居数量"
+
+msgid "Allow attached points to slide freely along the target mesh surface"
+msgstr "允许吸附点在目标网格表面上自由滑动"
+
+msgid "Define Pin, Attach (Glue/Slide), Stitch/Weld, Distance/Struts, Tether, or breakable Glue constraints for Vellum bodies"
+msgstr "为 Vellum 物体定义固定、吸附（胶合/滑动）、缝合、距离支撑、单向牵引或可断裂胶合约束"
+
+msgid "Collision filter group (0 = collide all, >0 = collide with 0 and same group, <0 = ignore same negative group)"
+msgstr "碰撞过滤分组（0 = 与全部碰撞，>0 = 仅与 0 和同组碰撞，<0 = 忽略同负数组碰撞）"
+
+msgid "Scale multiplier on cloth rest edge lengths (< 1.0 shrinks tautly for shrinkwrap, > 1.0 grows ruffles)"
+msgstr "布料静止边长缩放倍率（小于 1.0 紧缩用于真空塑封，大于 1.0 扩张形成荷叶边）"
+
+msgid "Scale multiplier on balloon skin rest lengths (< 1.0 contracts tightly for vacuum shrinkwrap, > 1.0 expands slack)"
+msgstr "气球膜静止边长缩放倍率（小于 1.0 紧缩贴合用于真空塑封，大于 1.0 舒张松弛）"
+
+
+msgid "CGAL 4-Point Congruent Sets"
+msgstr "CGAL 四点全等集"
+
+msgid "CGAL ARAP Deform"
+msgstr "CGAL ARAP 变形"
+
+msgid "CGAL ARAP UV"
+msgstr "CGAL ARAP UV（尽可能刚性）"
+
+msgid "CGAL Advancing Front"
+msgstr "CGAL 推进前沿"
+
+msgid "CGAL Alpha Complex 3D"
+msgstr "CGAL Alpha 复形 3D"
+
+msgid "CGAL Alpha Shape"
+msgstr "CGAL Alpha 形状"
+
+msgid "CGAL Alpha Shape 2D"
+msgstr "CGAL Alpha 形状 2D"
+
+msgid "CGAL Alpha Wrap"
+msgstr "CGAL Alpha 包裹"
+
+msgid "CGAL Alpha Wrap 2D"
+msgstr "CGAL Alpha 包裹 2D"
+
+msgid "CGAL Angle Area Smooth"
+msgstr "CGAL 角度面积平滑"
+
+msgid "CGAL Approximate Convex Decomposition"
+msgstr "CGAL 近似凸分解"
+
+msgid "CGAL Autorefine"
+msgstr "CGAL 自细化"
+
+msgid "CGAL Average Spacing"
+msgstr "CGAL 平均间距"
+
+msgid "CGAL Bilateral Smooth"
+msgstr "CGAL 双边平滑"
+
+msgid "CGAL Boolean Ops 2D"
+msgstr "CGAL 布尔运算 2D"
+
+msgid "CGAL Cage Deform 3D"
+msgstr "CGAL 笼子变形 3D"
+
+msgid "CGAL Centroid"
+msgstr "CGAL 质心"
+
+msgid "CGAL Clip"
+msgstr "CGAL 剪辑"
+
+msgid "CGAL Cluster Point Set"
+msgstr "CGAL 点集聚类"
+
+msgid "CGAL Collapse Short Edges"
+msgstr "CGAL 塌缩短边"
+
+msgid "CGAL Constrained Delaunay 2D"
+msgstr "CGAL 约束德劳内 2D"
+
+msgid "CGAL Constraint Delaunay 3D"
+msgstr "CGAL 约束德劳内 3D"
+
+msgid "CGAL Contour Stack"
+msgstr "CGAL 等高线堆叠"
+
+msgid "CGAL Convex Decomposition 3D"
+msgstr "CGAL 凸分解 3D"
+
+msgid "CGAL Convex Layers 2D"
+msgstr "CGAL 凸包层 2D"
+
+msgid "CGAL Convex Layers 3D"
+msgstr "CGAL 凸包层 3D"
+
+msgid "CGAL Convex Minkowski Sum 3D"
+msgstr "CGAL 凸闵可夫斯基和 3D"
+
+msgid "CGAL Convex Partition 2D"
+msgstr "CGAL 凸划分 2D"
+
+msgid "CGAL Corefine"
+msgstr "CGAL 共细化"
+
+msgid "CGAL Crust 2D"
+msgstr "CGAL Crust 2D（二维外壳）"
+
+msgid "CGAL Curvature"
+msgstr "CGAL 曲率"
+
+msgid "CGAL Delaunay 2D"
+msgstr "CGAL 德劳内 2D"
+
+msgid "CGAL Delaunay 3D"
+msgstr "CGAL 德劳内 3D"
+
+msgid "CGAL Delaunay on Sphere"
+msgstr "CGAL 球面德劳内"
+
+msgid "CGAL Detect Features"
+msgstr "CGAL 探测特征"
+
+msgid "CGAL Do Intersect 2D"
+msgstr "CGAL 是否相交 2D"
+
+msgid "CGAL Do Intersect 3D"
+msgstr "CGAL 是否相交 3D"
+
+msgid "CGAL Does Self Intersect"
+msgstr "CGAL 是否自相交"
+
+msgid "CGAL Edge Aware Upsample"
+msgstr "CGAL 边缘感知加密"
+
+msgid "CGAL Euclidean MST 3D"
+msgstr "CGAL 欧氏最小生成树 3D"
+
+msgid "CGAL Exact Geodesic Distance"
+msgstr "CGAL 精确测地距离"
+
+msgid "CGAL Exterior Skeleton 2D"
+msgstr "CGAL 外直骨架 2D"
+
+msgid "CGAL Extrude Skeleton"
+msgstr "CGAL 骨架挤出"
+
+msgid "CGAL Fair"
+msgstr "CGAL 光顺"
+
+msgid "CGAL Fair Hole Fill"
+msgstr "CGAL 光顺补洞"
+
+msgid "CGAL Fill Polyline"
+msgstr "CGAL 折线补面"
+
+msgid "CGAL Find All Cells 2D"
+msgstr "CGAL 找出全部格子 2D"
+
+msgid "CGAL Geodesic Isolines"
+msgstr "CGAL 测地等值线"
+
+msgid "CGAL Geodesic Voronoi"
+msgstr "CGAL 测地 Voronoi"
+
+msgid "CGAL Graphcut Segment"
+msgstr "CGAL 图割分割"
+
+msgid "CGAL Hierarchy Simplify"
+msgstr "CGAL 层级简化"
+
+msgid "CGAL Implicit Surface"
+msgstr "CGAL 隐式曲面"
+
+msgid "CGAL Inscribed Sphere 3D"
+msgstr "CGAL 内切球 3D"
+
+msgid "CGAL Is Closed"
+msgstr "CGAL 是否封闭"
+
+msgid "CGAL Isotropic Remesh"
+msgstr "CGAL 各向同性重网格"
+
+msgid "CGAL Iterative Closest Point"
+msgstr "CGAL 迭代最近点 (ICP)"
+
+msgid "CGAL Jet Estimate Normals"
+msgstr "CGAL Jet 估计法线"
+
+msgid "CGAL Jet Smooth"
+msgstr "CGAL Jet 平滑"
+
+msgid "CGAL LSCM UV"
+msgstr "CGAL LSCM UV（最小二乘共形）"
+
+msgid "CGAL Laplace Deform"
+msgstr "CGAL 拉普拉斯变形"
+
+msgid "CGAL Largest Empty Circle 2D"
+msgstr "CGAL 最大空圆 2D"
+
+msgid "CGAL Largest Empty Iso Rectangle 2D"
+msgstr "CGAL 最大空轴对齐矩形 2D"
+
+msgid "CGAL Largest Empty Sphere 3D"
+msgstr "CGAL 最大空球 3D"
+
+msgid "CGAL Largest Inscribed Circle 2D"
+msgstr "CGAL 最大内切圆 2D"
+
+msgid "CGAL MST Orient Normals"
+msgstr "CGAL MST 定向法线"
+
+msgid "CGAL Mark Self Intersect"
+msgstr "CGAL 标记自相交"
+
+msgid "CGAL Max Area K-gon 2D"
+msgstr "CGAL 最大面积 K 边形 2D"
+
+msgid "CGAL Max Perimeter K-gon 2D"
+msgstr "CGAL 最大周长 K 边形 2D"
+
+msgid "CGAL Medial Axis 2D"
+msgstr "CGAL 中轴 2D"
+
+msgid "CGAL Merge Border Vertices"
+msgstr "CGAL 合并边界顶点"
+
+msgid "CGAL Mesh Boolean"
+msgstr "CGAL 网格布尔"
+
+msgid "CGAL Mesh Intersection"
+msgstr "CGAL 网格交线"
+
+msgid "CGAL Mesh Slicer"
+msgstr "CGAL 网格切片"
+
+msgid "CGAL Mesh Volume"
+msgstr "CGAL 网格体积"
+
+msgid "CGAL Min Annulus 2D"
+msgstr "CGAL 最小圆环 2D"
+
+msgid "CGAL Min Annulus 3D"
+msgstr "CGAL 最小球壳 3D"
+
+msgid "CGAL Min Circle 2D"
+msgstr "CGAL 最小圆 2D"
+
+msgid "CGAL Min Cylinder 3D"
+msgstr "CGAL 最小圆柱 3D"
+
+msgid "CGAL Min Ellipse 2D"
+msgstr "CGAL 最小椭圆 2D"
+
+msgid "CGAL Min Ellipsoid"
+msgstr "CGAL 最小椭球"
+
+msgid "CGAL Min Parallelogram 2D"
+msgstr "CGAL 最小平行四边形 2D"
+
+msgid "CGAL Min Rectangle 2D"
+msgstr "CGAL 最小矩形 2D"
+
+msgid "CGAL Min Sphere"
+msgstr "CGAL 最小包围球"
+
+msgid "CGAL Min Sphere of Spheres"
+msgstr "CGAL 球集最小包围球"
+
+msgid "CGAL Min Width 2D"
+msgstr "CGAL 最小宽度 2D"
+
+msgid "CGAL Minkowski Sum 2D"
+msgstr "CGAL 闵可夫斯基和 2D"
+
+msgid "CGAL Monge Jet Fit"
+msgstr "CGAL Monge Jet 拟合"
+
+msgid "CGAL Natural Neighbor 2D"
+msgstr "CGAL 自然邻点 2D"
+
+msgid "CGAL Natural Neighbor 3D"
+msgstr "CGAL 自然邻点 3D"
+
+msgid "CGAL Neighbor Graph 3D"
+msgstr "CGAL 邻接图 3D"
+
+msgid "CGAL Optimal Bounding Box"
+msgstr "CGAL 最优包围盒"
+
+msgid "CGAL Optimal Transport"
+msgstr "CGAL 最优传输"
+
+msgid "CGAL Orient Outward"
+msgstr "CGAL 朝外定向"
+
+msgid "CGAL PCA Estimate Normals"
+msgstr "CGAL PCA 估计法线"
+
+msgid "CGAL Periodic Delaunay 2D"
+msgstr "CGAL 周期德劳内 2D"
+
+msgid "CGAL Periodic Delaunay 3D"
+msgstr "CGAL 周期德劳内 3D"
+
+msgid "CGAL Periodic Voronoi 2D"
+msgstr "CGAL 周期 Voronoi 2D"
+
+msgid "CGAL Periodic Voronoi 3D"
+msgstr "CGAL 周期 Voronoi 3D"
+
+msgid "CGAL Point Features"
+msgstr "CGAL 点特征"
+
+msgid "CGAL Point Shape Fitting"
+msgstr "CGAL 点形状拟合"
+
+msgid "CGAL Poisson Reconstruct"
+msgstr "CGAL 泊松重建"
+
+msgid "CGAL Polygon Fill 2D"
+msgstr "CGAL 多边形填充 2D"
+
+msgid "CGAL Polygon Offset 2D"
+msgstr "CGAL 多边形偏移 2D"
+
+msgid "CGAL Polygon Repair 2D"
+msgstr "CGAL 多边形修复 2D"
+
+msgid "CGAL Principal Curvature"
+msgstr "CGAL 主曲率"
+
+msgid "CGAL QEM Simplify"
+msgstr "CGAL QEM 简化"
+
+msgid "CGAL Refine"
+msgstr "CGAL 改善"
+
+msgid "CGAL Refine Mesh 2D"
+msgstr "CGAL 细化网格 2D"
+
+msgid "CGAL Refine at Isolevel"
+msgstr "CGAL 等值线细化"
+
+msgid "CGAL Region Growing"
+msgstr "CGAL 区域生长"
+
+msgid "CGAL Regularize Open Contour 2D"
+msgstr "CGAL 规整开轮廓 2D"
+
+msgid "CGAL Remove Degenerate"
+msgstr "CGAL 去除退化"
+
+msgid "CGAL Remove Outliers"
+msgstr "CGAL 去除离群点"
+
+msgid "CGAL Repair"
+msgstr "CGAL 修复"
+
+msgid "CGAL Repair Degeneracies"
+msgstr "CGAL 修复退化"
+
+msgid "CGAL Repair Self Intersections"
+msgstr "CGAL 修复自相交"
+
+msgid "CGAL SSAB Partition 2D"
+msgstr "CGAL SSAB 划分 2D"
+
+msgid "CGAL Sample Points"
+msgstr "CGAL 采样点"
+
+msgid "CGAL Scale Space Reconstruct"
+msgstr "CGAL 尺度空间重建"
+
+msgid "CGAL Segment Mesh"
+msgstr "CGAL 网格分割"
+
+msgid "CGAL Self Intersection Curves"
+msgstr "CGAL 自相交曲线"
+
+msgid "CGAL Shape Diameter"
+msgstr "CGAL 形状直径"
+
+msgid "CGAL Shape Simplify 2D"
+msgstr "CGAL 形状简化 2D"
+
+msgid "CGAL Side Of Mesh"
+msgstr "CGAL 网格内外"
+
+msgid "CGAL Simple Polygon 2D"
+msgstr "CGAL 简单多边形 2D"
+
+msgid "CGAL Simplify Polyline 3D"
+msgstr "CGAL 简化折线 3D"
+
+msgid "CGAL Skeleton"
+msgstr "CGAL 骨架"
+
+msgid "CGAL Skeleton Spokes"
+msgstr "CGAL 骨架辐条"
+
+msgid "CGAL Skin Surface"
+msgstr "CGAL 蒙皮曲面"
+
+msgid "CGAL Smooth Shape"
+msgstr "CGAL 形状平滑"
+
+msgid "CGAL Snap Borders"
+msgstr "CGAL 吸附边界"
+
+msgid "CGAL Sphere Arrangement"
+msgstr "CGAL 球面排列"
+
+msgid "CGAL Sphere Intersect"
+msgstr "CGAL 球面相交"
+
+msgid "CGAL Split Long Edges"
+msgstr "CGAL 拆分长边"
+
+msgid "CGAL Straight Skeleton 2D"
+msgstr "CGAL 直骨架 2D"
+
+msgid "CGAL Subdivision"
+msgstr "CGAL 细分"
+
+msgid "CGAL Surface Delaunay Remesh"
+msgstr "CGAL 曲面德劳内重网格"
+
+msgid "CGAL Surface Shortest Path"
+msgstr "CGAL 曲面最短路径"
+
+msgid "CGAL Tet Remesh"
+msgstr "CGAL 四面体重网格"
+
+msgid "CGAL UV Distortion"
+msgstr "CGAL UV 畸变"
+
+msgid "CGAL Union of Balls"
+msgstr "CGAL 球并曲面"
+
+msgid "CGAL VCM Estimate Normals"
+msgstr "CGAL VCM 估计法线"
+
+msgid "CGAL VCM Feature Edges"
+msgstr "CGAL VCM 特征边"
+
+msgid "CGAL VSA Approximate"
+msgstr "CGAL VSA 近似"
+
+msgid "CGAL Vertical Decomposition 2D"
+msgstr "CGAL 垂直分解 2D"
+
+msgid "CGAL Visibility 2D"
+msgstr "CGAL 可见性 2D"
+
+msgid "CGAL Voronoi 2D"
+msgstr "CGAL Voronoi 2D（二维）"
+
+msgid "CGAL Voronoi 3D"
+msgstr "CGAL Voronoi 3D（三维）"
+
+msgid "CGAL Voronoi on Sphere"
+msgstr "CGAL 球面 Voronoi"
+
+msgid "CGAL WLOP"
+msgstr "CGAL WLOP（加权局部最优投影）"
+
+msgid "CGAL Width 3D"
+msgstr "CGAL 宽度 3D"
+
+msgid "CGAL Y-Monotone Partition 2D"
+msgstr "CGAL Y 单调剖分 2D"
+
+# Houdini 22 Vellum XPBD Parity UI Strings
+
+msgid "XPBD (Houdini Vellum)"
+msgstr "XPBD（Houdini Vellum）"
+
+msgid "VBD / AVBD (FEM)"
+msgstr "VBD / AVBD（有限元）"
+
+msgid "Second Order (BDF2)"
+msgstr "二阶（BDF2）"
+
+msgid "First Order (BDF1)"
+msgstr "一阶（BDF1）"
+
+msgid "Smoothing Iterations"
+msgstr "平滑迭代次数"
+
+msgid "Collision Passes"
+msgstr "碰撞遍历次数"
+
+msgid "Post Collision Passes"
+msgstr "后处理碰撞遍历次数"
+
+msgid "Velocity Damping"
+msgstr "速度阻尼"
+
+msgid "Air Resistance"
+msgstr "空气阻力"
+
+msgid "Max Acceleration"
+msgstr "最大加速度"
+
+msgid "Static Threshold"
+msgstr "静摩擦阈值"
+
+msgid "Dynamic Scale"
+msgstr "动摩擦缩放"
+
+msgid "Stretch Damping"
+msgstr "拉伸阻尼"
+
+msgid "Plastic Hardening"
+msgstr "塑性硬化"
+
+msgid "Damping Ratio"
+msgstr "阻尼比"
+
+msgid "Attraction Weight"
+msgstr "吸附权重"
+
+msgid "Repulsion Stiffness"
+msgstr "排斥刚度"
+
+msgid "Repulsion Weight"
+msgstr "排斥权重"
+
+msgid "Attraction Stiffness"
+msgstr "吸附刚度"
+
+msgid "Mass Shock"
+msgstr "质量冲击传播"
+
+msgid "Mass Shock Power"
+msgstr "质量冲击强度"
+
+msgid "Houdini 22-faithful GPU/CPU XPBD Gauss-Seidel + Jacobi Smoothing + BDF2 solver for cloth, balloons, TetARAP softbodies, hair, and mass-shock grains"
+msgstr "兼容 Houdini 22 的 GPU/CPU XPBD 高斯-赛德尔 + 雅可比平滑 + BDF2 求解器，支持布料、气球、TetARAP 软体、毛发与质量冲击颗粒"
+
+msgid "Augmented Vertex Block Descent FEM hybrid solver with GPU CUDA real-time acceleration"
+msgstr "支持 GPU CUDA 实时加速的增广顶点块下降（AVBD）有限元混合求解器"
+
+msgid "Houdini Vellum 2nd-order BDF2 integration with automatic 1st-order collision fallback"
+msgstr "Houdini Vellum 二阶 BDF2 积分，碰撞/高加速度时自动回退至一阶积分"
+
+msgid "Classic 1st-order Symplectic/BDF1 integration"
+msgstr "经典一阶辛欧拉 / BDF1 积分"
+
+msgid "Run real-time Vellum kernels on NVIDIA CUDA GPU"
+msgstr "在 NVIDIA CUDA GPU 上运行实时 Vellum 核函数"
+
+msgid "Primary numerical solver backend (Houdini XPBD, VBD FEM, or Offline IPC)"
+msgstr "主数值求解后端（Houdini XPBD、VBD 有限元或离线精确 IPC）"
+
+msgid "Compute device for real-time Vellum simulation"
+msgstr "实时 Vellum 模拟使用的计算设备"
+
+msgid "Substeps, constraint/smoothing iterations, integration order, and damping"
+msgstr "子步数、约束与平滑迭代次数、积分阶数和阻尼设置"
+
+msgid "Number of physics substeps per frame (Houdini Vellum default: 1; raise to 2-5 for fast motion)"
+msgstr "每帧物理子步数（Houdini Vellum 默认 1；高速运动建议提高至 2-5）"
+
+msgid "Gauss-Seidel XPBD constraint iterations per substep (Houdini default: 100)"
+msgstr "每个子步的高斯-赛德尔 XPBD 约束迭代次数（Houdini 默认 100）"
+
+msgid "Post-constraint Jacobi averaging iterations removing stretch artifacts (Houdini default: 10)"
+msgstr "约束求解后的雅可比平均平滑迭代次数，用于消除拉伸伪影（Houdini 默认 10）"
+
+msgid "Collision passes interleaved inside the constraint loop (Houdini default: 10)"
+msgstr "穿插在约束循环内部的碰撞检测与投影次数（Houdini 默认 10）"
+
+msgid "Collision polish passes interleaved inside the smoothing loop (Houdini default: 3)"
+msgstr "穿插在平滑循环内部的碰撞修整次数（Houdini 默认 3）"
+
+msgid "Time integration order (Houdini Vellum defaults to 2nd-order BDF2 with collision fallback)"
+msgstr "时间积分阶数（Houdini Vellum 默认采用带碰撞回退的二阶 BDF2）"
+
+msgid "Global velocity damping applied every substep (Houdini veldamping default: 0.0)"
+msgstr "每子步施加的全局速度阻尼（Houdini veldamping 默认 0.0）"
+
+msgid "Ambient quadratic air resistance applied to particle velocities (Houdini default: 0.1)"
+msgstr "作用于粒子速度的环境二次空气阻力（Houdini 默认 0.1）"
+
+msgid "Acceleration threshold triggering 1st-order fallback during collisions/grains (Houdini default: 30)"
+msgstr "碰撞或颗粒求解中触发一阶积分回退的加速度阈值（Houdini 默认 30）"
+
+msgid "Adaptive inertial warm-start factor for VBD FEM engine mode"
+msgstr "VBD 有限元引擎模式下的自适应惯性热启动系数"
+
+msgid "Self-collision, Coulomb friction thresholds, margin, and ground plane"
+msgstr "自碰撞、库仑摩擦阈值、碰撞边距与地面平面设置"
+
+msgid "Global static Coulomb friction threshold (Houdini Vellum default: 0.5)"
+msgstr "全局库仑静摩擦阈值（Houdini Vellum 默认 0.5）"
+
+msgid "Global dynamic sliding friction scale (Houdini Vellum default: 0.1)"
+msgstr "全局动摩擦滑动比例（Houdini Vellum 默认 0.1）"
+
+msgid "Penalty contact stiffness for VBD FEM collision response"
+msgstr "VBD 有限元碰撞响应的罚函数接触刚度"
+
+msgid "Areal mass density of the cloth in kg/m^2 (Houdini Vellum default: 0.1)"
+msgstr "布料面质量密度（kg/m²，Houdini Vellum 默认 0.1）"
+
+msgid "Collision thickness radius of the cloth shell (0 automatically uses 0.125 * average edge length matching Houdini Vellum)"
+msgstr "布料外壳碰撞厚度半径（0 表示自动取 0.125 × 平均边长，与 Houdini Vellum 一致）"
+
+msgid "XPBD edge stretch, compression, and dihedral bending stiffness"
+msgstr "XPBD 边拉伸、压缩与二面角弯曲刚度"
+
+msgid "Edge distance XPBD stretch stiffness (Houdini Vellum Cloth default: 1e10)"
+msgstr "边距离 XPBD 拉伸刚度（Houdini Vellum 布料默认 1e10）"
+
+msgid "Separate XPBD stiffness applied when cloth edges compress shorter than rest length (Houdini Vellum Cloth default: 1000)"
+msgstr "布料边压缩短于静止长度时使用的独立 XPBD 刚度（Houdini Vellum 布料默认 1000）"
+
+msgid "XPBD Rayleigh damping ratio applied to stretch edge constraints"
+msgstr "施加于拉伸边约束的 XPBD 瑞利阻尼比"
+
+msgid "Dihedral bending XPBD stiffness across shared triangle edges (Houdini default: 1e-4)"
+msgstr "共享三角形边的二面角弯曲 XPBD 刚度（Houdini 默认 1e-4）"
+
+msgid "XPBD Rayleigh damping ratio applied to dihedral bending hinges"
+msgstr "施加于二面角弯曲铰链的 XPBD 瑞利阻尼比"
+
+msgid "Bend angle (degrees) or stretch ratio threshold above which permanent creasing occurs"
+msgstr "超过该弯曲角（度）或拉伸比阈值后将产生永久塑性折痕"
+
+msgid "Adaptation rate per second controlling how fast rest shape yields"
+msgstr "每秒自适应速率，控制静止形状发生塑性屈服的快慢"
+
+msgid "Stiffness multiplier upon plastic yielding (> 1 hardens, < 1 softens)"
+msgstr "塑性屈服时的刚度倍增因子（> 1 硬化，< 1 软化）"
+
+msgid "Split cloth seams whose stretch ratio exceeds the tear threshold"
+msgstr "当布料拉伸比超过撕裂阈值时沿接缝拓扑撕裂"
+
+msgid "Stretch ratio above which cloth edges and triangles tear apart"
+msgstr "超过该拉伸比后布料边与三角形将发生撕裂"
+
+msgid "Target internal volume multiplier relative to the rest volume (Houdini default: 1.2)"
+msgstr "相对于静止体积的目标内部体积倍率（Houdini 默认 1.2）"
+
+msgid "XPBD pressure constraint stiffness (Houdini Vellum Balloon default: 600)"
+msgstr "XPBD 气压约束刚度（Houdini Vellum 气球默认 600）"
+
+msgid "Balloon membrane stretch, bending, density, and damping"
+msgstr "气球膜拉伸、弯曲、密度与阻尼参数"
+
+msgid "Edge distance XPBD stretch stiffness of the balloon skin (Houdini default: 600)"
+msgstr "气球表皮边距离 XPBD 拉伸刚度（Houdini 默认 600）"
+
+msgid "Dihedral bending XPBD stiffness of the balloon shell (Houdini default: 0.1)"
+msgstr "气球外壳二面角弯曲 XPBD 刚度（Houdini 默认 0.1）"
+
+msgid "XPBD Rayleigh damping ratio applied to balloon skin stretch and pressure"
+msgstr "施加于气球表皮拉伸与气压的 XPBD 瑞利阻尼比"
+
+msgid "XPBD Rayleigh damping ratio applied to balloon dihedral bending"
+msgstr "施加于气球二面角弯曲的 XPBD 瑞利阻尼比"
+
+msgid "Areal density of the balloon membrane in kg/m^2 (Houdini default: 0.1)"
+msgstr "气球薄膜面密度（kg/m²，Houdini 默认 0.1）"
+
+msgid "Contact thickness radius (0 automatically uses 0.125 * average edge length)"
+msgstr "碰撞厚度半径（0 表示自动取 0.125 × 平均边长）"
+
+msgid "Scale-invariant tetrahedral ARAP stiffness (Houdini Vellum Tet Softbody default: 1000)"
+msgstr "尺度不变四面体 ARAP 刚度（Houdini Vellum 四面体软体默认 1000）"
+
+msgid "Couple exact tetrahedral volume conservation with ARAP shape elasticity (Houdini TETARAPNORMVOL)"
+msgstr "将精确四面体体积守恒与 ARAP 形状弹性耦合求解（Houdini TETARAPNORMVOL）"
+
+msgid "Density, voxel resolution for auto-tet, damping, and FEM parameters"
+msgstr "密度、自动四面体体素精度、阻尼与有限元参数"
+
+msgid "Volumetric mass density in kg/m^3 (Houdini Vellum Tet Softbody default: 100)"
+msgstr "体积质量密度（kg/m³，Houdini Vellum 四面体软体默认 100）"
+
+msgid "XPBD Rayleigh damping ratio applied to tetrahedral elasticity (Houdini default: 0.01)"
+msgstr "施加于四面体弹性约束的 XPBD 瑞利阻尼比（Houdini 默认 0.01）"
+
+msgid "Collision contact thickness margin (0 automatically uses 0.125 * average edge length)"
+msgstr "碰撞接触厚度边距（0 表示自动取 0.125 × 平均边长）"
+
+msgid "Incompressibility ratio used when Solver Engine is set to VBD FEM or IPC"
+msgstr "当求解引擎设为 VBD 有限元或 IPC 时使用的不可压缩泊松比"
+
+msgid "Inter-particle wet sand / snow attraction weight (Houdini Vellum Grains wa)"
+msgstr "颗粒间湿沙/积雪吸附权重（Houdini Vellum 颗粒 wa）"
+
+msgid "Static Coulomb friction threshold between grains (Houdini default: 0.5)"
+msgstr "颗粒间库仑静摩擦阈值（Houdini 默认 0.5）"
+
+msgid "Dynamic sliding friction scale between grains (Houdini default: 0.1)"
+msgstr "颗粒间库仑动摩擦滑动比例（Houdini 默认 0.1）"
+
+msgid "Density, stiffness, mass shock stacking, jitter, and initial velocity"
+msgstr "密度、刚度、质量冲击堆叠、抖动与初始速度"
+
+msgid "Material density of the grains in kg/m^3 (Houdini default: 1000)"
+msgstr "颗粒材质密度（kg/m³，Houdini 默认 1000）"
+
+msgid "Grain contact repulsion stiffness kr (Houdini pbd_sand default: 10000)"
+msgstr "颗粒接触排斥刚度 kr（Houdini pbd_sand 默认 10000）"
+
+msgid "Weight applied to grain repulsion forces wr (Houdini default: 1.0)"
+msgstr "颗粒排斥力权重 wr（Houdini 默认 1.0）"
+
+msgid "Grain clumping attraction stiffness ka (Houdini pbd_sand default: 10)"
+msgstr "颗粒结块吸附刚度 ka（Houdini pbd_sand 默认 10）"
+
+msgid "Enable Houdini vertical mass shock propagation for rock-solid deep grain piles"
+msgstr "启用 Houdini 垂直质量冲击传播，显著提升深层颗粒堆叠稳定性"
+
+msgid "Vertical mass shock weighting scale along gravity axis (Houdini default: 1.0)"
+msgstr "沿重力轴的垂直质量冲击加权强度（Houdini 默认 1.0）"
+
+msgid "Extra contact offset thickness added to the collider surface"
+msgstr "附加到碰撞体表面的额外接触偏移厚度"
+
+msgid "Optional boolean selection field pinning selected cloth vertices to their rest positions (alternative to Vellum Constraints Pin)"
+msgstr "可选的布尔选择场，将选中的布料顶点固定在其初始静止位置（Vellum 约束固定模式的快捷替代方式）"
+
+msgid "XPBD constraint stiffness (Houdini Vellum Pin/Attach default: 1e8)"
+msgstr "XPBD 约束刚度（Houdini Vellum 固定/附着默认值：1e8）"
+
+msgid "XPBD Rayleigh damping ratio suppressing high-frequency constraint oscillation"
+msgstr "用于抑制高频约束振荡的 XPBD 瑞利阻尼比"
+
+msgid "XPBD constraint stress magnitude above which the constraint breaks permanently"
+msgstr "超过此 XPBD 约束应力阈值时，约束将永久断裂"
+
+msgid "Simulation Zone force effector applying gravity, aerodynamic wind, curl turbulence, vortex swirl, radial push/pull, localized drag, or custom forces to Vellum bodies"
+msgstr "模拟区域力效应器，对 Vellum 物体施加重力、气动风场、旋度湍流、涡旋旋转、径向推拉、局部阻尼或自定义力"
+
+msgid "Inward Pull"
+msgstr "向心拉力"
+
+msgid "Vellum Effector bundle fragment for Join Bundle or Vellum Solver Effectors input"
+msgstr "用于连接至合并包或 Vellum 求解器“效应器”输入端的 Vellum 效应器包片段"
+
+msgid "Enable or disable this force effector"
+msgstr "启用或禁用此力效应器"
+
+msgid "Type of external force effector applied to Vellum bodies"
+msgstr "施加到 Vellum 物体的外部力效应器类型"
+
+msgid "Restrict force to bodies matching this tag (empty affects all bodies)"
+msgstr "将力限制为仅作用于匹配该标签的物体（留空则作用于所有物体）"
+
+msgid "World-space center origin of the Vortex, Radial, or Drag effector"
+msgstr "涡旋、径向或阻尼效应器在世界空间中的中心位置"
+
+msgid "Spin axis direction for Vortex swirl acceleration"
+msgstr "涡旋旋转加速度的旋转轴方向"
+
+msgid "Acceleration magnitude for Vortex swirl, Radial push (+)/attract (-), or Drag damping rate"
+msgstr "涡旋旋转、径向推力(+)/引力(-) 的加速度大小，或阻尼衰减率"
+
+msgid "Radial suction pulling particles toward the Vortex axis"
+msgstr "将粒子拉向涡旋轴心的径向吸力"
+
+msgid "Spherical falloff radius around Center (0 applies infinitely everywhere)"
+msgstr "围绕中心的球形衰减半径（0 表示全局无限范围作用）"
+
+msgid "Constant external force vector applied to each matching dynamic particle"
+msgstr "施加到每个匹配动态粒子的恒定外力矢量"
+
+msgid "Swirl particles around an axis with optional inward suction and spherical falloff"
+msgstr "使粒子绕指定轴线旋转，支持可选向心吸力与球形衰减"
+
+msgid "Radial / Attractor"
+msgstr "径向 / 吸引场"
+
+msgid "Push particles outward (positive strength) or pull inward (negative strength) from a center point"
+msgstr "从中心点向外推开粒子（正强度）或向内吸引粒子（负强度）"
+
+msgid "Drag / Damping"
+msgstr "阻力 / 阻尼"
+
+msgid "Apply linear velocity damping globally or inside a falloff radius"
+msgstr "在全局或球形衰减半径内施加线性速度阻尼"
+
+msgid "Apply a custom uniform force vector to matching Vellum particles"
+msgstr "对匹配的 Vellum 粒子施加自定义均匀力矢量"
+
+msgid "Vellum Property"
+msgstr "Vellum 属性"
+
+msgid "Dynamically animate Vellum constraint properties (rest length scale, overpressure, stiffness, damping, tearing) per frame inside a Simulation Zone"
+msgstr "在模拟区域内按帧动态驱动 Vellum 约束属性（静止长度缩放、超压、刚度、阻尼与撕裂阈值）"
+
+msgid "Set Rest Length Scale"
+msgstr "设置静止长度缩放"
+
+msgid "Set Overpressure"
+msgstr "设置超压"
+
+msgid "Set Stretch Stiffness"
+msgstr "设置拉伸刚度"
+
+msgid "Set Bend Stiffness"
+msgstr "设置弯曲刚度"
+
+msgid "Set Damping"
+msgstr "设置阻尼"
+
+msgid "Set Tear Threshold"
+msgstr "设置撕裂阈值"
+
+msgid "Rest Shape & Pressure"
+msgstr "静止形态与气压"
+
+msgid "Vellum Property effector bundle for Vellum Solver Effectors input inside Simulation Zone"
+msgstr "用于在模拟区域内连接到 Vellum 求解器“效应器”输入端的 Vellum 属性效应器包"
+
+msgid "Enable or disable this per-frame constraint property override"
+msgstr "启用或禁用此逐帧约束属性覆盖"
+
+msgid "Target body tag to modify (empty modifies all matching Vellum bodies)"
+msgstr "要修改的目标物体标签（留空则修改所有匹配的 Vellum 物体）"
+
+msgid "Animate cloth rest length scale (shrink/grow) or balloon overpressure during simulation"
+msgstr "在模拟过程中动态调整布料静止长度缩放（收缩/膨胀）或气球内部超压"
+
+msgid "Override edge rest length scale every frame without resetting simulation"
+msgstr "每帧动态覆盖边静止长度缩放，而不重置模拟状态"
+
+msgid "Target multiplier on original rest edge lengths (< 1 shrinks tautly, > 1 grows ruffles)"
+msgstr "相对于原始静止边长的目标缩放倍率（< 1 紧绷收缩，> 1 膨胀起褶）"
+
+msgid "Override balloon target overpressure multiplier every frame"
+msgstr "每帧动态覆盖气球目标超压倍率"
+
+msgid "Target internal volume multiplier relative to rest volume"
+msgstr "相对于静止体积的目标内部体积倍率"
+
+msgid "Animate stretch/bend stiffness, per-body velocity damping, or tearing threshold mid-simulation"
+msgstr "在模拟中途动态调整拉伸/弯曲刚度、单物体速度阻尼或撕裂阈值"
+
+msgid "Override XPBD edge stretch stiffness every frame"
+msgstr "每帧动态覆盖 XPBD 边拉伸刚度"
+
+msgid "New XPBD edge stretch stiffness applied to matching bodies"
+msgstr "应用于匹配物体的新 XPBD 边拉伸刚度"
+
+msgid "Override XPBD dihedral bending stiffness every frame"
+msgstr "每帧动态覆盖 XPBD 二面角弯曲刚度"
+
+msgid "New XPBD dihedral bending stiffness applied to matching bodies"
+msgstr "应用于匹配物体的新 XPBD 二面角弯曲刚度"
+
+msgid "Override per-body velocity damping factor every frame"
+msgstr "每帧动态覆盖单物体速度阻尼系数"
+
+msgid "New per-body velocity damping factor"
+msgstr "新的单物体速度阻尼系数"
+
+msgid "Override cloth/softbody tearing threshold every frame"
+msgstr "每帧动态覆盖布料/软体撕裂阈值"
+
+msgid "Stretch ratio above which matching cloth or softbody elements tear"
+msgstr "超过此拉伸比阈值时，匹配的布料或软体单元将发生撕裂"
+
+msgid "Configure a mesh as a volumetric Tetrahedral ARAP (XPBD) or strut-reinforced Vellum softbody"
+msgstr "将网格配置为体积四面体 ARAP（XPBD）或内部支撑杆增强的 Vellum 软体"
+
+msgid "Real-time GPU/CPU XPBD Vellum solver for cloth, balloons, tetrahedral softbodies, hair, and granular grains with Simulation Zone Effectors"
+msgstr "实时 GPU/CPU XPBD Vellum 求解器，支持布料、气球、四面体软体、毛发、颗粒模拟及模拟区域效应器"
+
+msgid "Layer Shock"
+msgstr "层冲击传播"
+
+msgid "Vellum World bundle carrying configured bodies, constraints, colliders, forces, and persistent simulation state"
+msgstr "携带已配置物体、约束、碰撞体、力场与持久模拟状态的 Vellum 世界包"
+
+msgid "Optional per-frame effectors evaluated inside the Simulation Zone (Vellum Force, Vellum Collider, Vellum Property, animated Vellum Constraints, or Blender Dynamics Collider / Collection Effector bundles joined via Join Bundle)"
+msgstr "模拟区域内逐帧求值的可选效应器（支持通过合并包接入 Vellum 力、Vellum 碰撞体、Vellum 属性、动态 Vellum 约束，或官方 Blender 动力学碰撞体/集合效应器包）"
+
+msgid "Compute device for real-time Vellum XPBD simulation"
+msgstr "实时 Vellum XPBD 模拟的计算设备"
+
+msgid "Substeps, XPBD constraint and Jacobi smoothing iterations, BDF2 integration, and global damping"
+msgstr "子步数、XPBD 约束与雅可比平滑迭代、BDF2 积分及全局阻尼设置"
+
+msgid "Number of physics substeps per frame (Houdini Vellum default: 1; raise to 2-5 for fast motion or tight self-collision)"
+msgstr "每帧物理子步数（Houdini Vellum 默认值：1；高速运动或紧密自碰撞时可提高至 2-5）"
+
+msgid "Time integration order (Houdini Vellum defaults to 2nd-order BDF2 with automatic 1st-order collision fallback)"
+msgstr "时间积分阶数（Houdini Vellum 默认使用二阶 BDF2 并在碰撞时自动回退至一阶）"
+
+msgid "Point-Triangle & Edge-Edge self-collision, Layer Shock stacking, Coulomb friction, margin, and ground plane"
+msgstr "点-面与边-边自碰撞、层冲击堆叠传播、库仑摩擦、安全边距与地面平面设置"
+
+msgid "Enable GPU Point-Triangle and Edge-Edge self-collision and cross-body coupling"
+msgstr "启用 GPU 点-面与边-边自碰撞及跨物体耦合碰撞"
+
+msgid "Vertical mass shock propagation factor for multi-layer cloth stacking (Houdini layershock default: 4.0)"
+msgstr "用于多层布料稳定堆叠的垂直质量冲击传播因子（Houdini layershock 默认值：4.0）"
+
+msgid "Run real-time Vellum XPBD kernels on NVIDIA CUDA GPU"
+msgstr "在 NVIDIA CUDA GPU 上运行实时 Vellum XPBD 核心"
+
+msgid "Cloth areal density, thickness, stretch/compression, and dihedral bending stiffness"
+msgstr "布料面密度、厚度、拉伸/压缩刚度与二面角弯曲刚度"
+
+msgid "Edge distance XPBD/FEM stretch stiffness (Houdini Vellum Cloth default: 1e10)"
+msgstr "边距离 XPBD/FEM 拉伸刚度（Houdini Vellum 布料默认：1e10）"
+
+msgid "Separate stiffness applied when cloth edges compress shorter than rest length (Houdini Vellum Cloth default: 1000)"
+msgstr "布料边压缩短于静止长度时使用的独立刚度（Houdini Vellum 布料默认：1000）"
+
+msgid "Rayleigh damping ratio applied to stretch constraints"
+msgstr "应用于拉伸约束的瑞利阻尼比"
+
+msgid "Dihedral bending stiffness across shared triangle edges (Houdini default: 1e-4)"
+msgstr "跨共享三角形边的二面角弯曲刚度（Houdini 默认：1e-4）"
+
+msgid "Rayleigh damping ratio applied to dihedral bending hinges"
+msgstr "应用于二面角弯曲铰链的瑞利阻尼比"
+
+msgid "Permanent plastic creasing beyond the yield threshold"
+msgstr "超过屈服阈值后的永久塑性折痕变形"
+
+msgid "Strain-driven cloth seam tearing"
+msgstr "由应变驱动的布料接缝撕裂"
+
+msgid "Self-collision, friction, collision group, and initial velocity"
+msgstr "自碰撞、摩擦、碰撞组与初始速度"
+
+msgid "Selection & Stiffness"
+msgstr "选区与刚度"
+
+msgid "Breaking"
+msgstr "断裂"
+
+msgid "Vertex selection attribute, constraint stiffness, damping, and proximity search radius"
+msgstr "顶点选区属性、约束刚度、阻尼与邻近搜索半径"
+
+msgid "Constraint stiffness (Houdini Vellum Pin/Attach default: 1e8)"
+msgstr "约束刚度（Houdini Vellum 固定/附着默认：1e8）"
+
+msgid "Rayleigh damping ratio suppressing high-frequency constraint oscillation"
+msgstr "抑制高频约束振荡的瑞利阻尼比"
+
+msgid "Stress-driven permanent breaking of bilateral constraints"
+msgstr "由应力驱动的双边约束永久断裂"
+
+msgid "Constraint stress magnitude above which the constraint breaks permanently"
+msgstr "超过此应力幅值时约束将永久断裂"
+
+msgid "Wind & Aerodynamics"
+msgstr "风力与空气动力学"
+
+msgid "Field Shaping"
+msgstr "力场形态"
+
+msgid "Ambient wind velocity, cloth drag, and flutter lift coefficients"
+msgstr "环境风速、布料阻力与飘动升力系数"
+
+msgid "Spatial center, axis, falloff radius, and curl-noise scale/speed"
+msgstr "空间中心、轴向、衰减半径与旋度噪波缩放/速度"
+
+msgid "Friction, attraction, density, stiffness, mass shock stacking, jitter, and initial velocity"
+msgstr "摩擦、吸附、密度、刚度、质量冲击堆叠、抖动与初始速度"
+
+msgid "Animate cloth rest length scale (shrink/grow) without resetting simulation"
+msgstr "在不重置模拟的情况下动态调节布料静止边长缩放（收缩/生长）"
+
+msgid "Animate balloon internal target overpressure mid-simulation"
+msgstr "在模拟过程中动态调节气球内部目标超压倍率"
+
+msgid "Animate cloth stretch stiffness mid-simulation"
+msgstr "在模拟过程中动态调节布料拉伸刚度"
+
+msgid "Override stretch stiffness every frame"
+msgstr "每帧覆盖拉伸刚度"
+
+msgid "New stretch stiffness applied to matching bodies"
+msgstr "应用于匹配物体的新拉伸刚度"
+
+msgid "Animate dihedral bending stiffness mid-simulation"
+msgstr "在模拟过程中动态调节二面角弯曲刚度"
+
+msgid "Override dihedral bending stiffness every frame"
+msgstr "每帧覆盖二面角弯曲刚度"
+
+msgid "New dihedral bending stiffness applied to matching bodies"
+msgstr "应用于匹配物体的新二面角弯曲刚度"
+
+msgid "Animate per-body velocity damping mid-simulation"
+msgstr "在模拟过程中动态调节单物体速度阻尼"
+
+msgid "Animate tearing stretch threshold mid-simulation"
+msgstr "在模拟过程中动态调节撕裂拉伸阈值"
+
+msgid "Fracture"
+msgstr "碎裂"
+
+msgid "Volume preservation, density, voxel size for auto-tet, and damping"
+msgstr "体积保持、密度、自动四面体化体素尺寸与阻尼"
+
+msgid "Rayleigh damping ratio applied to tetrahedral elasticity (Houdini default: 0.01)"
+msgstr "应用于四面体弹性的瑞利阻尼比（Houdini 默认：0.01）"
+
+msgid "Strain-driven tetrahedral fracture"
+msgstr "由应变驱动的四面体碎裂"
+
+msgid "Self-collision, friction, and initial velocity"
+msgstr "自碰撞、摩擦与初始速度"
+
+msgid "Solver algorithm (Real-Time GPU AVBD or Houdini XPBD), compute device, substeps, iterations, and damping"
+msgstr "求解算法（实时 GPU AVBD 或 Houdini XPBD）、计算设备、子步数、迭代次数与阻尼"
+
+msgid "GPU solver engine: Real-Time AVBD or Houdini 22-faithful XPBD"
+msgstr "GPU 求解引擎：实时 AVBD 或与 Houdini 22 一致的 XPBD"
+
+msgid "Compute device for Vellum simulation (defaults to NVIDIA CUDA GPU)"
+msgstr "Vellum 模拟的计算设备（默认使用 NVIDIA CUDA GPU）"
+
+msgid "Number of physics substeps per frame (default: 2 for real-time stability; raise to 3-5 for very fast motion)"
+msgstr "每帧物理子步数（默认 2 以兼顾实时与稳定；高速运动可提高至 3-5）"
+
+msgid "Solver iterations per substep (12-20 recommended for Real-Time GPU AVBD; 60-100 for Houdini XPBD)"
+msgstr "每子步求解迭代次数（实时 GPU AVBD 推荐 12-20；Houdini XPBD 推荐 60-100）"
+
+msgid "Post-constraint Jacobi averaging iterations removing stretch artifacts in XPBD mode"
+msgstr "XPBD 模式下在约束求解后消除拉伸伪影的雅可比平滑迭代次数"
+
+msgid "Time integration order for XPBD (2nd-order BDF2 with automatic 1st-order collision fallback)"
+msgstr "XPBD 模式的时间积分阶数（2 阶 BDF2，碰撞时自动回退至 1 阶）"
+
+msgid "AVBD inertial acceleration warm-start factor for faster Newton convergence"
+msgstr "AVBD 惯性加速度热启动系数，加速牛顿法收敛"
+
+msgid "Acceleration threshold triggering 1st-order fallback during collisions/grains"
+msgstr "碰撞或颗粒求解期间触发 1 阶积分回退的加速度阈值"
+
+msgid "Compact GPU Point-Triangle & Edge-Edge self-collision, Layer Shock stacking, Coulomb friction, and contact margin"
+msgstr "紧凑 GPU 点-面与边-边自碰撞、层冲击堆叠、库仑摩擦与接触边距"
+
+msgid "Self-collision passes interleaved inside the solver loop"
+msgstr "交错执行在求解循环内部的自碰撞次数"
+
+msgid "Post-solve self-collision polish passes preventing residual clipping"
+msgstr "求解后消除残余穿插的自碰撞精修次数"
+
+msgid "Supported vertical mass shock propagation factor for multi-layer cloth stacking (Houdini layershock default: 4.0)"
+msgstr "多层布料堆叠的受支撑垂直质量冲击传播系数（Houdini layershock 默认：4.0）"
+
+msgid "Infinite horizontal floor collision plane"
+msgstr "无限大水平地面碰撞平面"
+
+msgid "AVBD (Real-Time GPU)"
+msgstr "AVBD（实时 GPU）"
+
+msgid "Real-time Vertex-Block Descent (3x3 local Newton-Hessian FEM) on CUDA GPU with compact PT+EE self-collision and Layer Shock (60-200+ FPS)"
+msgstr "基于 CUDA GPU 的实时顶点块下降（3x3 局部牛顿-海森 FEM）求解器，带紧凑点-面/边-边自碰撞与层冲击（60-200+ FPS）"
+
+msgid "Houdini 22-faithful GPU CUDA Graph XPBD solver (BDF2 + colored GS + Jacobi smoothing + compact PT+EE self-collision)"
+msgstr "与 Houdini 22 一致的 GPU CUDA Graph XPBD 求解器（BDF2 + 着色 GS + 雅可比平滑 + 紧凑点-面/边-边自碰撞）"
+
+msgid "Run real-time Vellum GPU kernels on NVIDIA CUDA"
+msgstr "在 NVIDIA CUDA 上运行实时 Vellum GPU 内核"
+
+msgid "Number of physics substeps per frame (default: 1 for 60-200 FPS real-time GPU; raise to 2-4 for extreme high-speed collisions)"
+msgstr "每帧物理子步数（默认 1，实现 60-200 FPS GPU 实时解算；极端高速碰撞可提高至 2-4）"
+
+msgid "Solver iterations per substep (60 default for real-time CUDA Graph XPBD; 12-20 recommended for AVBD)"
+msgstr "每子步求解迭代次数（实时 CUDA Graph XPBD 默认 60；AVBD 模式推荐 12-20）"
+
+msgid "Stretch Scale"
+msgstr "拉伸量级"
+
+msgid "Compression Scale"
+msgstr "压缩量级"
+
+msgid "Bend Scale"
+msgstr "弯曲量级"
+
+msgid "Stiffness Scale"
+msgstr "刚度量级"
+
+msgid "×1e-10"
+msgstr "×1e-10"
+
+msgid "×1e-9"
+msgstr "×1e-9"
+
+msgid "×1e-8"
+msgstr "×1e-8"
+
+msgid "×1e-7"
+msgstr "×1e-7"
+
+msgid "×1e-6"
+msgstr "×1e-6"
+
+msgid "×1e-5"
+msgstr "×1e-5"
+
+msgid "×1e-4"
+msgstr "×1e-4"
+
+msgid "×1e-3"
+msgstr "×1e-3"
+
+msgid "×1e-2"
+msgstr "×1e-2"
+
+msgid "×1e-1"
+msgstr "×1e-1"
+
+msgid "×1"
+msgstr "×1"
+
+msgid "×1e+1"
+msgstr "×1e+1"
+
+msgid "×1e+2"
+msgstr "×1e+2"
+
+msgid "×1e+3"
+msgstr "×1e+3"
+
+msgid "×1e+4"
+msgstr "×1e+4"
+
+msgid "×1e+5"
+msgstr "×1e+5"
+
+msgid "×1e+6"
+msgstr "×1e+6"
+
+msgid "×1e+7"
+msgstr "×1e+7"
+
+msgid "×1e+8"
+msgstr "×1e+8"
+
+msgid "×1e+9"
+msgstr "×1e+9"
+
+msgid "×1e+10"
+msgstr "×1e+10"
+
+msgid "Multiply stiffness by 10^-10 (ultra-sheer liquid silk)"
+msgstr "将刚度乘以 10^-10（超轻薄流体丝绸）"
+
+msgid "Multiply stiffness by 10^-9"
+msgstr "将刚度乘以 10^-9"
+
+msgid "Multiply stiffness by 10^-8 (liquid silk)"
+msgstr "将刚度乘以 10^-8（流体丝绸）"
+
+msgid "Multiply stiffness by 10^-7 (soft silk)"
+msgstr "将刚度乘以 10^-7（柔软丝绸）"
+
+msgid "Multiply stiffness by 10^-6 (fine silk / chiffon)"
+msgstr "将刚度乘以 10^-6（轻柔丝绸 / 雪纺）"
+
+msgid "Multiply stiffness by 10^-5 (soft cotton)"
+msgstr "将刚度乘以 10^-5（柔软棉布）"
+
+msgid "Multiply stiffness by 10^-4 (medium cotton / linen)"
+msgstr "将刚度乘以 10^-4（中等棉麻）"
+
+msgid "Multiply stiffness by 10^-3 (heavy denim / canvas)"
+msgstr "将刚度乘以 10^-3（厚牛仔 / 帆布）"
+
+msgid "Multiply stiffness by 10^-2 (leather / felt)"
+msgstr "将刚度乘以 10^-2（皮革 / 毛毡）"
+
+msgid "Multiply stiffness by 10^-1 (stiff rubber / foam)"
+msgstr "将刚度乘以 10^-1（硬橡胶 / 泡棉）"
+
+msgid "Multiply stiffness by 1 (10^0)"
+msgstr "将刚度乘以 1（10^0）"
+
+msgid "Multiply stiffness by 10^1"
+msgstr "将刚度乘以 10^1"
+
+msgid "Multiply stiffness by 10^2"
+msgstr "将刚度乘以 10^2"
+
+msgid "Multiply stiffness by 10^3"
+msgstr "将刚度乘以 10^3"
+
+msgid "Multiply stiffness by 10^4"
+msgstr "将刚度乘以 10^4"
+
+msgid "Multiply stiffness by 10^5"
+msgstr "将刚度乘以 10^5"
+
+msgid "Multiply stiffness by 10^6"
+msgstr "将刚度乘以 10^6"
+
+msgid "Multiply stiffness by 10^7"
+msgstr "将刚度乘以 10^7"
+
+msgid "Multiply stiffness by 10^8 (inextensible fabric / pins)"
+msgstr "将刚度乘以 10^8（不可拉伸布料 / 钉扎约束）"
+
+msgid "Multiply stiffness by 10^9"
+msgstr "将刚度乘以 10^9"
+
+msgid "Multiply stiffness by 10^10 (rigid XPBD limit)"
+msgstr "将刚度乘以 10^10（刚性 XPBD 极限）"
+
+msgid "Collision thickness radius of the cloth shell (0 automatically computes thin 1.2-3.2 mm fabric thickness from mesh edge length)"
+msgstr "布料壳体碰撞厚度半径（0 自动按网格边长计算 1.2-3.2 mm 薄布料厚度）"
+
+msgid "Edge distance XPBD/FEM stretch stiffness base value multiplied by Stretch Scale (default: 1.0 × 1e+8)"
+msgstr "边距离 XPBD/FEM 拉伸刚度基值，与拉伸量级相乘（默认：1.0 × 1e+8）"
+
+msgid "Power-of-10 exponent multiplier for Stretch Stiffness"
+msgstr "拉伸刚度的 10 的幂次倍乘量级"
+
+msgid "Separate stiffness base value when cloth edges compress shorter than rest length, multiplied by Compression Scale (default: 1.0 × 1e+2)"
+msgstr "布料边压缩短于静止长度时的独立刚度基值，与压缩量级相乘（默认：1.0 × 1e+2）"
+
+msgid "Power-of-10 exponent multiplier for Compression Stiffness"
+msgstr "压缩刚度的 10 的幂次倍乘量级"
+
+msgid "Dihedral bending stiffness base value multiplied by Bend Scale (default: 1.0 × 1e-6 for soft silk/cotton; use ×1e-8 for ultra-fluid silk)"
+msgstr "二面角弯曲刚度基值，与弯曲量级相乘（默认 1.0 × 1e-6 柔顺丝棉；×1e-8 为流体丝绸）"
+
+msgid "Power-of-10 exponent multiplier for Bend Stiffness"
+msgstr "弯曲刚度的 10 的幂次倍乘量级"
+
+msgid "XPBD pressure constraint stiffness base value multiplied by Pressure Scale (default: 6.0 × 1e+2)"
+msgstr "XPBD 气压约束刚度基值，与气压量级相乘（默认：6.0 × 1e+2）"
+
+msgid "Power-of-10 exponent multiplier for Pressure Stiffness"
+msgstr "气压刚度的 10 的幂次倍乘量级"
+
+msgid "Edge distance XPBD stretch stiffness base value multiplied by Stretch Scale (default: 6.0 × 1e+2)"
+msgstr "气球表皮边距离 XPBD 拉伸刚度基值，与拉伸量级相乘（默认：6.0 × 1e+2）"
+
+msgid "Power-of-10 exponent multiplier for balloon Stretch Stiffness"
+msgstr "气球拉伸刚度的 10 的幂次倍乘量级"
+
+msgid "Dihedral bending XPBD stiffness base value multiplied by Bend Scale (default: 1.0 × 1e-5)"
+msgstr "气球表皮二面角弯曲刚度基值，与弯曲量级相乘（默认：1.0 × 1e-5）"
+
+msgid "Power-of-10 exponent multiplier for balloon Bend Stiffness"
+msgstr "气球弯曲刚度的 10 的幂次倍乘量级"
+
+msgid "Constraint stiffness base value multiplied by Stiffness Scale (default: 1.0 × 1e+8)"
+msgstr "约束刚度基值，与刚度量级相乘（默认：1.0 × 1e+8）"
+
+msgid "Power-of-10 exponent multiplier for constraint Stiffness"
+msgstr "约束刚度的 10 的幂次倍乘量级"
+
+msgid "New stretch stiffness base value multiplied by Stretch Scale"
+msgstr "新的拉伸刚度基值，与拉伸量级相乘"
+
+msgid "Power-of-10 exponent multiplier for Stretch Stiffness override"
+msgstr "拉伸刚度覆写的 10 的幂次倍乘量级"
+
+msgid "New dihedral bending stiffness base value multiplied by Bend Scale"
+msgstr "新的二面角弯曲刚度基值，与弯曲量级相乘"
+
+msgid "Power-of-10 exponent multiplier for Bend Stiffness override"
+msgstr "弯曲刚度覆写的 10 的幂次倍乘量级"
+
+msgid "Scale-invariant tetrahedral ARAP stiffness base value multiplied by Stiffness Scale (default: 1.0 × 1e+3)"
+msgstr "尺度不变四面体 ARAP 刚度基值，与刚度量级相乘（默认：1.0 × 1e+3）"
+
+msgid "Power-of-10 exponent multiplier for tetrahedral softbody Stiffness"
+msgstr "四面体软体刚度的 10 的幂次倍乘量级"
+
+msgid "Longitudinal stretch stiffness base value along hair segments multiplied by Stretch Scale (default: 5.0 × 1e+3)"
+msgstr "沿毛发段的纵向拉伸刚度基值，与拉伸量级相乘（默认：5.0 × 1e+3）"
+
+msgid "Power-of-10 exponent multiplier for hair Stretch Stiffness"
+msgstr "毛发拉伸刚度的 10 的幂次倍乘量级"
+
+msgid "Bending resistance base value across consecutive strand segments multiplied by Bend Scale (default: 5.0 × 1e+1)"
+msgstr "相邻毛发段之间的弯曲抗性基值，与弯曲量级相乘（默认：5.0 × 1e+1）"
+
+msgid "Power-of-10 exponent multiplier for hair Bend Stiffness"
+msgstr "毛发弯曲刚度的 10 的幂次倍乘量级"
+
+msgid "Second-order bicubic MacCormack advection for sharp vortices and volume preservation"
+msgstr "二阶双三次 MacCormack 平流，兼顾清晰涡旋与体积守恒"
+
+msgid "Second-order energy-preserving Advection-Reflection with bicubic interpolation for near-zero vorticity dissipation and crisp shear sheets"
+msgstr "二阶保能量平流-反射 (Advection-Reflection) 结合双三次插值，近乎无涡量耗散，呈现极细剪切涡层"
+
+msgid "Unconditionally stable CFL-substepped RK2 bicubic semi-Lagrangian advection"
+msgstr "无条件稳定的 CFL 子步 RK2 双三次半拉格朗日平流"
+
+# Vellum 22 Ecosystem & Unified Constraints Nodes
+msgid "Vellum Attach Constraints"
+msgstr "Vellum 附加约束"
+
+msgid "Attach one or more Vellum Constraints, Collider, Force, or Property bundles onto a Vellum World with optional body tag routing"
+msgstr "将一个或多个 Vellum 约束、碰撞体、力场或属性包附加到 Vellum 世界环境中，并支持可选物体标签路由"
+
+msgid "Primary Vellum World bundle to attach additional constraints or effectors onto"
+msgstr "要附加额外约束或效应器的主 Vellum 世界环境包"
+
+msgid "Updated Vellum World bundle with all attached constraints merged"
+msgstr "合并了所有附加约束后的更新 Vellum 世界环境包"
+
+msgid "One or more Vellum Constraints, Collider, Force, or Property bundles to attach"
+msgstr "要附加的一个或多个 Vellum 约束、碰撞体、力场或属性包"
+
+msgid "Enable or bypass attaching the connected constraint bundles"
+msgstr "启用或跳过附加已连接的约束包"
+
+msgid "Optional body tag applied to attached constraint bundles whose Body Tag is empty"
+msgstr "为物体标签为空的附加约束包自动赋予的可选物体标签"
+
+msgid "Override Body Tag"
+msgstr "覆盖物体标签"
+
+msgid "Unified Houdini-style Vellum configuration node supporting Cloth, Hair, String, Grains, Softbody Struts, Tetrahedral Stretch/Volume/Fiber, Pressure, Shape Match, Pin, Attach, Stitch, Weld, Distance, Tether, and Glue constraints via a single Constraint Type menu"
+msgstr "统一的 Houdini 风格 Vellum 配置节点，通过单个约束类型菜单即可完整切换布料、毛发、绳索、颗粒、软体支撑杆、四面体拉伸/体积/纤维、气压气球、形状匹配、固定、附着、缝合、焊接、距离、牵引与胶水约束"
+
+msgid "Configure a surface mesh as Vellum cloth with stretch, compression, and dihedral bend constraints"
+msgstr "将表面网格配置为包含拉伸、压缩与二面角弯曲约束的 Vellum 布料"
+
+msgid "Configure curves as Vellum hair strands with stretch, bend, twist, and root pinning"
+msgstr "将曲线配置为包含拉伸、弯曲、扭转与根部固定的 Vellum 毛发"
+
+msgid "Configure curves as flexible 1D Vellum strings or ropes with stretch and soft bend"
+msgstr "将曲线配置为具备拉伸与柔和弯曲的 1D Vellum 绳索/细线"
+
+msgid "Configure a point cloud or closed mesh as granular sand or snow particles"
+msgstr "将点云或封闭网格配置为沙粒/积雪等 Vellum 颗粒体"
+
+msgid "Softbody (Struts)"
+msgstr "软体（内部支撑）"
+
+msgid "Configure a closed mesh as a strut-reinforced Vellum softbody with interior raycast struts"
+msgstr "将封闭网格配置为带有内部射线支撑杆加固的 Vellum 软体"
+
+msgid "Tetrahedral Stretch"
+msgstr "四面体拉伸"
+
+msgid "Configure a closed mesh or tet cage with volumetric Tetrahedral ARAP elasticity"
+msgstr "将封闭网格或四面体笼配置为体积四面体 ARAP 弹性软体"
+
+msgid "Tetrahedral Volume"
+msgstr "四面体体积"
+
+msgid "Configure a volumetric tetrahedral softbody focused on strict volume conservation"
+msgstr "配置专注于严格体积守恒的体积四面体软体"
+
+msgid "Tetrahedral Fiber"
+msgstr "四面体纤维"
+
+msgid "Configure a tetrahedral softbody with directional anisotropic fiber contraction"
+msgstr "配置具备各向异性定向纤维收缩的肌肉/纤维四面体软体"
+
+msgid "Pressure (Balloon)"
+msgstr "气压（气球）"
+
+msgid "Configure a closed mesh with internal gas overpressure and membrane elasticity"
+msgstr "为封闭网格配置内部气体超压与薄膜弹性（气球）"
+
+msgid "Triangle Stretch"
+msgstr "三角形拉伸"
+
+msgid "Configure a membrane mesh with stretch constraints only (zero bending stiffness)"
+msgstr "仅配置薄膜网格拉伸约束（零弯曲刚度）"
+
+msgid "Distance Along Edges"
+msgstr "沿边距离"
+
+msgid "Configure edge distance constraints along mesh edges or curve segments"
+msgstr "沿网格边或曲线段配置距离约束"
+
+msgid "Bend Across Triangles"
+msgstr "跨三角形弯曲"
+
+msgid "Configure dihedral bending constraints across shared mesh edges with optional plasticity"
+msgstr "跨共享网格边配置二面角弯曲约束，支持可选塑性折痕"
+
+msgid "Shape Match"
+msgstr "形状匹配"
+
+msgid "Configure a stiff co-rotational shape-matching softbody preserving rest silhouette"
+msgstr "配置保持静止轮廓的刚性共旋形状匹配软体"
+
+msgid "Stitch Points"
+msgstr "缝合点"
+
+msgid "Stitch nearby seam vertices across different Vellum bodies with optional break threshold"
+msgstr "将不同 Vellum 物体之间的相邻接缝顶点缝合在一起，支持可选断裂阈值"
+
+msgid "Weld Points"
+msgstr "焊接点"
+
+msgid "Zero-length ultra-stiff breakable vertex welds across nearby islands or seams"
+msgstr "在相邻拓扑岛或接缝之间创建零长度超刚性可断裂顶点焊接"
+
+msgid "Create proximity rest-length distance springs between nearby vertices"
+msgstr "在相邻顶点之间创建基于静止长度的距离弹簧约束"
+
+msgid "Vellum World bundle fragment containing the configured Vellum body or bilateral constraint set"
+msgstr "包含已配置 Vellum 物体或双边约束集的 Vellum 世界环境包片段"
+
+msgid "Enable or disable this Vellum constraint configuration"
+msgstr "启用或禁用此 Vellum 约束配置"
+
+msgid "Houdini-style Vellum constraint preset: switches full configuration for Cloth, Hair, String, Grains, Softbody/Tet, Pressure, Shape Match, Pin, Attach, Stitch, Weld, Glue, or Tether"
+msgstr "Houdini 风格 Vellum 约束预设：切换布料、毛发、绳索、颗粒、软体/四面体、气压、形状匹配、固定、附着、缝合、焊接、胶水或牵引的完整参数配置"
+
+msgid "Input mesh, curves, or point cloud configured by Cloth, Hair, String, Grains, Softbody, Tet, Pressure, or Shape Match modes"
+msgstr "供布料、毛发、绳索、颗粒、软体、四面体、气压或形状匹配模式配置的输入网格、曲线或点云"
+
+msgid "Optional static or animated target mesh for Pin, Attach, Stitch, Weld, or Tether constraints"
+msgstr "用于固定、附着、缝合、焊接或牵引约束的可选静态或动画目标网格"
+
+msgid "Optional boolean field pinning selected vertices to their rest positions"
+msgstr "将所选顶点固定在静止位置的可选布尔场"
+
+msgid "Body tag assigned to created Vellum bodies or used to filter target bodies for bilateral constraints (empty applies to all)"
+msgstr "赋予新建 Vellum 物体的标签，或用于筛选双边约束目标物体的标签（留空则应用至全部）"
+
+msgid "Vertex selection attribute, constraint stiffness, damping, and proximity search radius for Pin, Attach, Stitch, Weld, Distance, Tether, and Glue"
+msgstr "固定、附着、缝合、焊接、距离、牵引和胶水约束的顶点选择属性、刚度、阻尼与邻近搜索半径"
+
+msgid "Maximum proximity distance used to match Attach, Stitch, Weld, Glue, Tether, or target vertices"
+msgstr "用于匹配附着、缝合、焊接、胶水、牵引或目标顶点的最大邻近搜索距离"
+
+msgid "Scale multiplier applied to rest lengths (< 1.0 shrinks tautly, > 1.0 expands slack)"
+msgstr "应用于静止长度的缩放乘数（< 1.0 紧绷收缩，> 1.0 舒张起褶）"
+
+msgid "Membrane stretch, compression, and dihedral bending stiffness for Cloth, Pressure, Struts, and Shape Match modes"
+msgstr "布料、气压、内部支撑与形状匹配模式的薄膜拉伸、压缩与二面角弯曲刚度"
+
+msgid "Membrane stretch stiffness base value multiplied by Stretch Scale"
+msgstr "薄膜拉伸刚度基准值（与拉伸倍率相乘）"
+
+msgid "Separate compression band stiffness when edges compress shorter than rest length"
+msgstr "当边被压缩短于静止长度时使用的独立压缩刚度"
+
+msgid "XPBD Rayleigh damping ratio applied to stretch constraints"
+msgstr "应用于拉伸约束的 XPBD 瑞利阻尼比"
+
+msgid "Dihedral bending stiffness base value multiplied by Bend Scale"
+msgstr "二面角弯曲刚度基准值（与弯曲倍率相乘）"
+
+msgid "Volumetric tetrahedral elasticity, volume preservation, voxel size, fiber contraction, and shape matching"
+msgstr "体积四面体弹性、体积守恒、体素尺寸、纤维收缩与形状匹配参数"
+
+msgid "Scale-invariant Tetrahedral ARAP / Strut stiffness base value"
+msgstr "尺度无关的四面体 ARAP / 内部支撑刚度基准值"
+
+msgid "Power-of-10 exponent multiplier for Softbody Stiffness"
+msgstr "软体刚度的 10 的幂次倍率"
+
+msgid "Enforce exact coupled tetrahedral volume conservation (TETARAPNORMVOL)"
+msgstr "启用精确耦合的四面体体积守恒（TETARAPNORMVOL）"
+
+msgid "Lattice voxel size used when auto-tetrahedralizing closed surface meshes"
+msgstr "自动四面体化封闭表面网格时使用的晶格体素尺寸"
+
+msgid "Anisotropic muscle/fiber contraction factor along the fiber axis (< 1.0 contracts and bulges laterally)"
+msgstr "沿纤维轴向的各向异性肌肉/纤维收缩因子（< 1.0 时轴向收缩且侧向隆起）"
+
+msgid "Rigidity factor controlling shape-matching rest silhouette recovery"
+msgstr "控制形状匹配恢复静止轮廓强度的刚性系数"
+
+msgid "Internal gas overpressure and pressure stiffness for balloons"
+msgstr "气球内部气体超压与气压刚度参数"
+
+msgid "XPBD global gas pressure stiffness base value multiplied by Pressure Scale"
+msgstr "XPBD 全局气压刚度基准值（与气压倍率相乘）"
+
+msgid "Curve strand stiffness, bending, twisting, and root pinning"
+msgstr "曲线发丝的拉伸刚度、弯曲、扭转与根部固定参数"
+
+msgid "Longitudinal stretch stiffness base value along curve segments"
+msgstr "沿曲线段的纵向拉伸刚度基准值"
+
+msgid "Power-of-10 exponent multiplier for Strand Stretch"
+msgstr "发丝拉伸刚度的 10 的幂次倍率"
+
+msgid "Angular bend resistance base value across consecutive curve segments"
+msgstr "相邻曲线段之间的角度弯曲阻力基准值"
+
+msgid "Power-of-10 exponent multiplier for Strand Bend"
+msgstr "发丝弯曲刚度的 10 的幂次倍率"
+
+msgid "Torsional twist resistance along each hair strand"
+msgstr "沿每根发丝的扭转阻力刚度"
+
+msgid "Granular particle packing, radius, cohesion, and mass shock"
+msgstr "颗粒体填充、粒子半径、内聚力与质量冲击稳定参数"
+
+msgid "Pack granular particles throughout the interior of a closed mesh volume"
+msgstr "在封闭网格的内部体积中均匀填充颗粒粒子"
+
+msgid "Collision sphere radius of each granular particle"
+msgstr "每个颗粒粒子的碰撞球半径"
+
+msgid "Wet sand or snow inter-particle cohesion weight (Houdini wa)"
+msgstr "湿沙或积雪颗粒间内聚吸引权重（Houdini wa）"
+
+msgid "Granular contact repulsion stiffness kr (Houdini pbd_sand default: 10000)"
+msgstr "颗粒接触排斥刚度 kr（Houdini pbd_sand 默认：10000）"
+
+msgid "Granular clumping attraction stiffness ka"
+msgstr "颗粒结块吸引刚度 ka"
+
+msgid "Enable vertical mass shock propagation for deep granular pile stability"
+msgstr "启用垂直质量冲击传播，提升深层颗粒堆积稳定性"
+
+msgid "Vertical mass shock weighting scale along gravity axis"
+msgstr "沿重力轴方向的垂直质量冲击权重倍率"
+
+msgid "Random seed for granular volume packing jitter"
+msgstr "颗粒体积填充随机抖动种子"
+
+msgid "Permanent plastic creasing and strain-driven seam tearing"
+msgstr "永久塑性折痕与应变驱动的接缝撕裂参数"
+
+msgid "Allow the rest shape to crease or yield permanently beyond the threshold"
+msgstr "允许静止形状在超过屈服阈值后产生永久塑性折痕或变形"
+
+msgid "Bend angle (degrees) or strain threshold for permanent plastic yielding"
+msgstr "触发永久塑性屈服的弯曲角度（度）或应变阈值"
+
+msgid "Rate per second controlling how quickly the rest shape yields"
+msgstr "控制静止形状每秒塑性屈服速率的系数"
+
+msgid "Tear cloth seams or fracture tetrahedra exceeding the stretch threshold"
+msgstr "撕裂超过拉伸阈值的布料接缝或断裂软体四面体"
+
+msgid "Stretch ratio above which cloth edges or softbody tetrahedra tear"
+msgstr "触发布料边撕裂或软体四面体断裂的拉伸比率阈值"
+
+msgid "Material density, contact thickness, self-collision, friction, damping, and initial velocity"
+msgstr "材质密度、接触厚度、自碰撞、摩擦、阻尼与初始速度"
+
+msgid "Material mass density (kg/m^2 for cloth, kg/m^3 for softbody/grains, kg/m for hair)"
+msgstr "材质质量密度（布料为 kg/m²，软体/颗粒为 kg/m³，毛发为 kg/m）"
+
+msgid "Contact thickness radius (0 automatically computes thin radius from mesh)"
+msgstr "碰撞接触厚度半径（为 0 时根据网格边长自动计算薄布半径）"
+
+msgid "Enable self-collision and cross-body particle contacts for this body"
+msgstr "为此物体启用自碰撞及跨物体粒子接触"
+
+msgid "Softbody & Tetrahedra"
+msgstr "软体与四面体"
+
+msgid "Softbody Stiffness"
+msgstr "软体刚度"
+
+msgid "Softbody Scale"
+msgstr "软体倍率"
+
+msgid "Fiber Contraction"
+msgstr "纤维收缩"
+
+msgid "Shape Match Stiffness"
+msgstr "形状匹配刚度"
+
+msgid "Hair & String"
+msgstr "毛发与绳索"
+
+msgid "Strand Stretch"
+msgstr "发丝拉伸"
+
+msgid "Strand Stretch Scale"
+msgstr "发丝拉伸倍率"
+
+msgid "Strand Bend"
+msgstr "发丝弯曲"
+
+msgid "Strand Bend Scale"
+msgstr "发丝弯曲倍率"
+
+msgid "Physical & Collision"
+msgstr "物理与碰撞"
+
+msgid "Body Damping"
+msgstr "物体阻尼"
+
+msgid "Vellum Drape"
+msgstr "Vellum 悬垂预解算"
+
+msgid "Run stateless pre-roll settling frames on a Vellum World to drape garments or cloth onto colliders without requiring a Simulation Zone"
+msgstr "无需模拟区域即可对 Vellum 世界运行无状态预解算帧，将服装或布料自然悬垂贴合到碰撞体上"
+
+msgid "Pre-draped combined simulated geometry after settling"
+msgstr "经过预解算静置悬垂后的合并几何体"
+
+msgid "Updated Vellum World bundle with draped rest geometry ready for simulation"
+msgstr "已更新悬垂静止几何体、可直接进入后续模拟的 Vellum 世界环境包"
+
+msgid "Input Vellum World bundle containing garments, constraints, and colliders"
+msgstr "包含服装、约束和碰撞体的输入 Vellum 世界环境包"
+
+msgid "Optional additional Vellum Collider or Force bundles used during pre-roll drape"
+msgstr "悬垂预解算期间使用的可选额外 Vellum 碰撞体或力场包"
+
+msgid "Number of pre-roll drape frames to simulate before outputting the settled pose"
+msgstr "输出悬垂稳定姿态前要预解算的帧数"
+
+msgid "Pre-roll solver substeps, iterations, damping, and ground plane"
+msgstr "悬垂预解算的子步数、迭代次数、阻尼与地面设置"
+
+msgid "Time step duration per pre-roll drape frame"
+msgstr "每帧悬垂预解算的时间步长"
+
+msgid "Physics substeps per pre-roll drape frame"
+msgstr "每帧悬垂预解算的物理子步数"
+
+msgid "XPBD constraint iterations per substep during draping"
+msgstr "悬垂预解算期间每子步的 XPBD 约束迭代次数"
+
+msgid "Extra velocity damping helping draped cloth settle rapidly without bounce"
+msgstr "帮助悬垂布料快速稳定而不反弹的额外速度阻尼"
+
+msgid "Enable self-collision during pre-roll garment draping"
+msgstr "在服装悬垂预解算期间启用自碰撞"
+
+msgid "Enable horizontal ground plane collision during pre-roll draping"
+msgstr "在悬垂预解算期间启用水平地面碰撞"
+
+msgid "World Z elevation of the drape ground plane"
+msgstr "悬垂预解算地面的世界 Z 高度"
+
+msgid "Drape Settings"
+msgstr "悬垂设置"
+
+msgid "Vellum Pack"
+msgstr "Vellum 打包"
+
+msgid "Pack Vellum bodies, constraints, colliders, and forces into a single Vellum World bundle stream for clean transport across Simulation Zones and node groups"
+msgstr "将 Vellum 物体、约束、碰撞体和力场打包为单一 Vellum 世界环境包流，便于在模拟区域与节点组间整洁传输"
+
+msgid "Packed single-wire Vellum World bundle containing bodies, constraints, and colliders"
+msgstr "包含物体、约束与碰撞体的单线打包 Vellum 世界环境包"
+
+msgid "One or more Vellum body or constraint World bundles to pack"
+msgstr "要打包的一个或多个 Vellum 物体或约束世界包"
+
+msgid "Optional bilateral Vellum Constraints bundles to pack into the Vellum World"
+msgstr "要打包进 Vellum 世界的可选双边 Vellum 约束包"
+
+msgid "Optional Vellum Collider bundles to pack into the Vellum World"
+msgstr "要打包进 Vellum 世界的可选 Vellum 碰撞体包"
+
+msgid "Optional Vellum Force or Vellum Property bundles to pack into the Vellum World"
+msgstr "要打包进 Vellum 世界的可选 Vellum 力场或属性包"
+
+msgid "Bodies"
+msgstr "物体"
+
+msgid "Normal-direction surface detangle polish iterations removing sharp micro-pokes"
+msgstr "沿法线方向消除微小尖锐穿插的表面去缠绕平滑迭代次数"
+
+msgid "Normal-direction thickness offset or shell extrusion thickness"
+msgstr "沿法线方向的厚度偏移量或双面壳体挤出厚度"
+
+msgid "Extrude Thickness Offset into a double-sided solidified cloth shell"
+msgstr "将厚度偏移挤出为双面实体化布料壳体"
+
+msgid "Detangle Iterations"
+msgstr "去缠绕迭代"
+
+msgid "Solidify Shell"
+msgstr "实体化壳体"
+
+msgid "Animate cloth edge compression stiffness mid-simulation"
+msgstr "在模拟过程中动态调节布料边压缩刚度"
+
+msgid "Override edge compression stiffness every frame"
+msgstr "每帧覆盖布料边压缩刚度"
+
+msgid "New compression stiffness base value multiplied by Compression Scale"
+msgstr "新的压缩刚度基准值（与压缩倍率相乘）"
+
+msgid "Power-of-10 exponent multiplier for Compression Stiffness override"
+msgstr "压缩刚度覆盖值的 10 的幂次倍率"
+
+msgid "Animate surface Coulomb friction and granular cohesion mid-simulation"
+msgstr "在模拟过程中动态调节表面库仑摩擦与颗粒内聚力"
+
+msgid "Override static and dynamic friction coefficients every frame"
+msgstr "每帧覆盖静摩擦与动摩擦系数"
+
+msgid "New static Coulomb friction threshold"
+msgstr "新的静库仑摩擦阈值"
+
+msgid "New dynamic sliding friction coefficient"
+msgstr "新的动态滑动摩擦系数"
+
+msgid "Override wet sand or snow inter-particle cohesion weight every frame"
+msgstr "每帧覆盖湿沙或积雪颗粒间内聚吸引权重"
+
+msgid "New granular attraction weight (0 = dry sand, 1 = sticky wet clumps)"
+msgstr "新的颗粒吸引权重（0 = 干沙，1 = 强粘性湿块）"
+
+msgid "Animate tearing threshold or permanently remove matching constraints"
+msgstr "动态调节撕裂阈值，或永久释放移除匹配的约束"
+
+msgid "Disable and release all matching Pin, Attach, Stitch, Weld, Tether, or Glue constraints on this frame"
+msgstr "在此帧禁用并释放所有匹配的固定、附着、缝合、焊接、牵引或胶水约束"
+
+msgid "Set Compress Stiffness"
+msgstr "设置压缩刚度"
+
+msgid "Friction & Cohesion"
+msgstr "摩擦与内聚"
+
+msgid "Set Friction"
+msgstr "设置摩擦"
+
+msgid "Set Grain Cohesion"
+msgstr "设置颗粒内聚"
+
+msgid "Grain Cohesion"
+msgstr "颗粒内聚"
+
+msgid "Tear & Release"
+msgstr "撕裂与释放"
+
+msgid "Remove Constraints"
+msgstr "移除约束"
+
+msgid "Vellum Reference Frame"
+msgstr "Vellum 参考坐标系"
+
+msgid "Stabilize fast-moving character cloth or hair by transforming geometry into a local rigid reference frame before simulation and back to world space afterward"
+msgstr "通过将高速运动角色的布料或毛发在模拟前变换至局部刚性参考系、模拟后再变换回世界空间来保持模拟稳定"
+
+msgid "To Local Frame"
+msgstr "转至局部参考系"
+
+msgid "Transform animated geometry back into the stable rest reference frame before simulation"
+msgstr "在模拟前将动画几何体变换回稳定的静止参考坐标系"
+
+msgid "To World Frame"
+msgstr "转回世界空间"
+
+msgid "Transform simulated geometry from the local reference frame back into animated world space"
+msgstr "将模拟后的几何体从局部参考坐标系变换回动画世界空间"
+
+msgid "Geometry to transform into or out of the stable local reference frame"
+msgstr "要变换进入或离开局部刚性参考坐标系的几何体"
+
+msgid "Geometry transformed by the computed rigid reference frame"
+msgstr "经计算得到的刚性参考坐标系变换后的几何体"
+
+msgid "Direction of the reference frame transformation (To Local or To World)"
+msgstr "参考坐标系变换方向（转至局部参考系或转回世界空间）"
+
+msgid "Static rest-pose reference geometry (e.g. character torso or root points)"
+msgstr "静态静止姿态参考几何体（如角色躯干或根部点）"
+
+msgid "Animated reference geometry with matching point order to Rest Reference"
+msgstr "点序与静止参考一致的动画参考几何体"
+
+msgid "Blend translation and rotation compensation strength"
+msgstr "混合平移与旋转惯性补偿强度"
+
+msgid "Fraction of rigid reference translation removed or restored"
+msgstr "移除或恢复刚性参考平移的比例"
+
+msgid "Fraction of rigid reference rotation removed or restored"
+msgstr "移除或恢复刚性参考旋转的比例"
+
+msgid "Rest Reference"
+msgstr "静止参考"
+
+msgid "Animated Reference"
+msgstr "动画参考"
+
+msgid "Inertial Blending"
+msgstr "惯性混合"
+
+msgid "Translation Weight"
+msgstr "平移权重"
+
+msgid "Vellum Rest Blend"
+msgstr "Vellum 静止形态混合"
+
+msgid "Smoothly morph Vellum constraint rest lengths and dihedral bend angles toward an animated Target Geometry per frame inside a Simulation Zone"
+msgstr "在模拟区域内每帧将 Vellum 约束的静止边长与二面角弯曲角度平滑混合至动画目标几何体"
+
+msgid "Vellum Rest Blend effector bundle for Vellum Solver Effectors input inside a Simulation Zone"
+msgstr "用于接入模拟区域内 Vellum 求解器效应器接口的静止形态混合效应器包"
+
+msgid "Enable or disable rest-shape blending on this frame"
+msgstr "在此帧启用或禁用静止形态混合"
+
+msgid "Target mesh or curves whose vertex positions define the new rest lengths and bend angles"
+msgstr "以其顶点位置定义新静止边长和弯曲角度的目标网格或曲线"
+
+msgid "Target Vellum body tag to blend (empty applies to matching bodies)"
+msgstr "要混合的目标 Vellum 物体标签（留空则应用至匹配的物体）"
+
+msgid "Blend factor per frame moving constraint rest lengths and angles toward Target Geometry"
+msgstr "每帧将约束静止长度与弯曲角推向目标几何体的混合系数"
+
+msgid "Select which rest-state properties are blended toward target"
+msgstr "选择要向目标形态混合的静止状态属性"
+
+msgid "Update stretch edge rest lengths from the blended rest positions"
+msgstr "根据混合后的静止位置更新拉伸边静止长度"
+
+msgid "Update dihedral bending rest angles from the blended rest positions"
+msgstr "根据混合后的静止位置更新二面角弯曲静止角度"
+
+msgid "Also gently pull live simulated positions toward Target Geometry for direct shape morphing"
+msgstr "同时将实时模拟顶点柔和拉向目标几何体以实现直接形态变形"
+
+msgid "Update Edge Lengths"
+msgstr "更新边静止长度"
+
+msgid "Update Bend Angles"
+msgstr "更新弯曲静止角"
+
+msgid "Blend Positions"
+msgstr "混合实时位置"
+
+msgid "Vellum Source"
+msgstr "Vellum 发射源"
+
+msgid "Emit Vellum cloth, grains, softbody, balloon, or hair bodies continuously, on a single impulse frame, or every N frames inside a Simulation Zone"
+msgstr "在模拟区域内持续发射、单帧脉冲发射或每隔 N 帧周期发射 Vellum 布料、颗粒、软体、气球或毛发物体"
+
+msgid "Emit the source Vellum bodies on every frame while Activation is enabled"
+msgstr "启用激活时每帧持续发射源 Vellum 物体"
+
+msgid "Single Frame Impulse"
+msgstr "单帧脉冲"
+
+msgid "Emit once strictly when Frame equals Start Frame"
+msgstr "仅当当前帧等于起始帧时发射一次"
+
+msgid "Every N Frames"
+msgstr "每隔 N 帧"
+
+msgid "Emit periodically every Interval frames starting at Start Frame"
+msgstr "从起始帧开始每隔指定间隔帧周期发射"
+
+msgid "Vellum Source effector bundle for Vellum Solver Effectors input inside a Simulation Zone"
+msgstr "用于接入模拟区域内 Vellum 求解器效应器接口的发射源效应器包"
+
+msgid "Configured Vellum body bundle (Cloth, Grains, Softbody, Balloon, or Hair) to emit"
+msgstr "要发射的已配置 Vellum 物体包（布料、颗粒、软体、气球或毛发）"
+
+msgid "Master toggle enabling or pausing live Vellum emission"
+msgstr "启用或暂停实时 Vellum 发射的总开关"
+
+msgid "Schedule controlling which frames emit new Vellum geometry"
+msgstr "控制发射新 Vellum 几何体时机的发射模式"
+
+msgid "Current scene frame (connect from Scene Time Frame socket)"
+msgstr "当前场景帧（连接场景时间节点的帧输出）"
+
+msgid "First frame on which emission begins"
+msgstr "开始发射的起始帧"
+
+msgid "Last frame on which emission is allowed (0 = unlimited)"
+msgstr "允许发射的结束帧（0 表示不限）"
+
+msgid "Number of frames between periodic emissions in Every N Frames mode"
+msgstr "在每隔 N 帧模式下两次发射之间的帧间隔"
+
+msgid "Additional emission velocity offset and body tag override"
+msgstr "发射附加初始速度偏移与物体标签覆盖"
+
+msgid "Extra initial linear velocity added to each newly emitted Vellum body"
+msgstr "叠加到每个新发射 Vellum 物体的额外初始线速度"
+
+msgid "Optional body tag overriding emitted bodies (empty keeps source tag)"
+msgstr "覆盖新发射物体标签的可选字符串（留空保留源标签）"
+
+msgid "Activation"
+msgstr "激活发射"
+
+msgid "Interval"
+msgstr "发射间隔"
+
+msgid "Velocity & Tag"
+msgstr "速度与标签"
+
+msgid "Velocity Offset"
+msgstr "速度偏移"
+
+msgid "Tag Override"
+msgstr "标签覆盖"
+
+msgid "Vellum Transform Pieces"
+msgstr "Vellum 刚体碎块变换"
+
+msgid "Transfer rigid per-piece Kabsch/SVD rotation and translation from a simulated Vellum proxy onto high-resolution render geometry"
+msgstr "通过逐块 Kabsch/SVD 刚性拟合，将模拟 Vellum 代理体的旋转与平移传递给高精度渲染几何体"
+
+msgid "High-resolution render pieces driven by the simulated Vellum proxy"
+msgstr "由模拟 Vellum 代理体驱动的高精度渲染碎块几何体"
+
+msgid "Render pieces rigidly transformed to match the simulated Vellum proxy"
+msgstr "按模拟 Vellum 代理体刚性变换后的高精度渲染碎块"
+
+msgid "Un-simulated rest-pose proxy mesh or points matching Simulated Proxy"
+msgstr "与模拟代理体匹配的未模拟静止姿态代理网格或点云"
+
+msgid "Simulated proxy mesh or points emitted by Vellum Solver / Extract"
+msgstr "由 Vellum 求解器或提取节点输出的已模拟代理网格或点云"
+
+msgid "Integer point attribute matching render pieces to proxy pieces (empty uses connected mesh islands)"
+msgstr "将渲染碎块与代理碎块匹配的整数点属性（留空则自动按连通网格岛匹配）"
+
+msgid "Rest Proxy"
+msgstr "静止代理"
+
+msgid "Simulated Proxy"
+msgstr "模拟代理"
+
+msgid "Piece Attribute"
+msgstr "碎块属性"
+
+msgid "Vellum Unpack"
+msgstr "Vellum 解包"
+
+msgid "Unpack a Vellum World bundle into combined geometry, cloth, softbody, hair, grains, and collider streams"
+msgstr "将 Vellum 世界环境包解包为合并几何体、布料、软体、毛发、颗粒与碰撞体流"
+
+msgid "Combined geometry unpacked from the Vellum World bundle"
+msgstr "从 Vellum 世界环境包解包出的合并几何体"
+
+msgid "Unpacked cloth and balloon surface meshes"
+msgstr "解包出的布料与气球表面网格"
+
+msgid "Unpacked tetrahedral or strut softbody meshes"
+msgstr "解包出的四面体或支撑杆软体网格"
+
+msgid "Unpacked hair and string curves"
+msgstr "解包出的毛发与绳索曲线"
+
+msgid "Unpacked granular particle point clouds"
+msgstr "解包出的颗粒粒子点云"
+
+msgid "Combined rigid collider meshes packed inside the Vellum World"
+msgstr "打包在 Vellum 世界中的合并刚性碰撞体网格"
+
+msgid "Pass-through Vellum World bundle for further downstream processing"
+msgstr "供下游节点继续处理的透传 Vellum 世界环境包"
+
+msgid "Packed Vellum World bundle to unpack into separate geometry streams"
+msgstr "要解包为独立几何体流的 Vellum 世界环境包"
+
+msgid "Optional body tag filter when unpacking pre-simulation input bodies (empty unpacks all)"
+msgstr "解包模拟前输入物体时的可选物体标签筛选（留空解包全部）"
+
+
+msgid "Apply directional viewport lighting to the debug color overlay instead of flat unlit emission so surface depth and folds stay clearly visible"
+msgstr "为调试颜色叠加层应用方向性视口光照着色，替代纯自发光平涂，使表面层次与褶皱清晰可辨"
+
+msgid "RBD Follow Animation"
+msgstr "RBD 跟随动画"
+
+msgid "RBD Set Constraint"
+msgstr "RBD 设置约束"
+
+msgid "RBD Set Rigid Body"
+msgstr "RBD 设置刚体"
+
+msgid "RBD Solver"
+msgstr "RBD 求解器"
+
+msgid "Unified rigid body solver supporting Jolt (3D), Box3D (3D), and Box2D (2D XY) with custom per-body Force/Torque fields and full constraints"
+msgstr "统一刚体求解器，支持 Jolt (3D)、Box3D (3D) 与 Box2D (2D XY) 引擎切换、逐刚体自定义力/力矩场及完整约束"
+
+msgid "Torque"
+msgstr "力矩"
+
+msgid "Select rigid body physics backend: Jolt (3D), Box3D (3D), or Box2D (2D XY)"
+msgstr "选择刚体物理引擎后端：Jolt (3D)、Box3D (3D) 或 Box2D (2D XY)"
+
+msgid "Custom per-body external force field (N) applied each substep (added to any 'force' attribute on bodies)"
+msgstr "每个子步施加到逐刚体的自定义外力场（N），会与刚体上的 'force' 属性叠加"
+
+msgid "Custom per-body external torque field (N*m) applied each substep (added to any 'torque' attribute on bodies)"
+msgstr "每个子步施加到逐刚体的自定义外力矩场（N·m），会与刚体上的 'torque' 属性叠加"
+
+msgid "Physics substeps per frame (higher = stiffer stacks and less drift)"
+msgstr "每帧物理子步数（越高堆叠越硬且漂移越小）"
+
+msgid "Solver iterations, contact stiffness, sleeping, penetration slop, and reset controls"
+msgstr "求解器迭代次数、接触刚度、休眠、穿透容差及重置控制"
+
+msgid "Jolt constraint velocity iterations (higher = stiffer stacks, less drift)"
+msgstr "Jolt 约束速度迭代次数（越高堆叠越稳、漂移越小）"
+
+msgid "Jolt constraint position iterations (higher = less stack creep)"
+msgstr "Jolt 约束位置迭代次数（越高堆叠蠕变越小）"
+
+msgid "Box2D/Box3D contact damping ratio (1.0 = critically damped)"
+msgstr "Box2D/Box3D 接触阻尼比（1.0 为临界阻尼）"
+
+msgid "Continuous collision detection on dynamic bodies (slower, fewer tunnels)"
+msgstr "对动态刚体启用连续碰撞检测（略慢但可避免高速穿透）"
+
+msgid "Jolt allowed contact overlap (m) before position correction"
+msgstr "Jolt 在位置校正前允许的接触穿透容差（米）"
+
+msgid "Force a clean rebuild of the physics world from current inputs"
+msgstr "强制根据当前输入重新构建整个物理世界"
+
+msgid "Jolt (3D)"
+msgstr "Jolt (3D)"
+
+msgid "Jolt Physics 3D rigid body engine with full 3D constraints, motors, and CCD"
+msgstr "Jolt Physics 3D 刚体引擎，支持完整 3D 约束、马达与连续碰撞检测"
+
+msgid "Box3D (3D)"
+msgstr "Box3D (3D)"
+
+msgid "Box3D TGS soft-contact 3D rigid body engine"
+msgstr "Box3D TGS 软接触 3D 刚体引擎"
+
+msgid "Box2D (2D XY)"
+msgstr "Box2D (2D XY)"
+
+msgid "Box2D high-speed 2D rigid body engine on the XY plane"
+msgstr "Box2D 高速 XY 平面 2D 刚体引擎"
+
+msgid "Constraint Name"
+msgstr "约束名称"
+
+msgid "Optional name identifying this constraint set for selective wildcard removal in Vellum Property (e.g. 'seam_left', 'pin_top')"
+msgstr "可选的约束集合名称，用于在 Vellum 属性节点中通过通配符精准移除（如 'seam_left'、'pin_top'）"
+
+msgid "Membrane stretch stiffness base value (or per-vertex Field) multiplied by Stretch Scale"
+msgstr "薄膜拉伸刚度基值（支持逐顶点场输入），与拉伸倍率相乘"
+
+msgid "Separate compression band stiffness (or per-vertex Field) when edges compress shorter than rest length"
+msgstr "边压缩短于静止长度时使用的独立压缩刚度（支持逐顶点场输入）"
+
+msgid "Dihedral bending stiffness base value (or per-vertex Field) multiplied by Bend Scale"
+msgstr "二面角弯曲刚度基值（支持逐顶点场输入），与弯曲倍率相乘"
+
+msgid "Wet sand or snow inter-particle cohesion weight (or per-point Field)"
+msgstr "湿沙或积雪颗粒间黏聚权重（支持逐点场输入）"
+
+msgid "Stretch ratio (or per-vertex Field) above which cloth edges or softbody tetrahedra tear"
+msgstr "超过该拉伸比阈值时布料边或软体四面体发生撕裂（支持逐顶点场输入）"
+
+msgid "Material mass density or per-vertex Field (kg/m^2 for cloth, kg/m^3 for softbody/grains, kg/m for hair)"
+msgstr "材质质量密度或逐顶点场（布料 kg/m²、软体/颗粒 kg/m³、毛发 kg/m）"
+
+msgid "Contact thickness radius or per-vertex Field (0 automatically computes thin radius from mesh)"
+msgstr "碰撞接触厚度半径或逐顶点场（为 0 时根据网格自动计算薄半径）"
+
+msgid "Per-body or per-vertex velocity damping factor"
+msgstr "逐物体或逐顶点速度阻尼系数"
+
+msgid "Static Coulomb friction coefficient (or per-vertex Field)"
+msgstr "静库仑摩擦系数（支持逐顶点场输入）"
+
+msgid "Dynamic sliding friction coefficient (or per-vertex Field)"
+msgstr "动滑动摩擦系数（支持逐顶点场输入）"
+
+msgid "Initial linear velocity (or per-vertex Field) assigned on simulation start"
+msgstr "模拟开始时赋予的初始线速度（支持逐顶点场输入）"
+
+msgid "Wildcard pattern (*, ?) matching Constraint Name, Body Tag, or type (pin, attach, stitch, weld, tether, glue) to permanently remove on this frame (empty = none, * = all)"
+msgstr "通配符匹配模式（支持 *、?），按约束名称、物体标签或类型（pin、attach、stitch、weld、tether、glue）在当前帧永久移除匹配的约束（留空不移除，* 移除全部）"
+
+msgid "How target positions are sampled from Target Geometry: 1-to-1 Vertex Index or BVH Closest Surface"
+msgstr "从目标几何体采样静止位置的方式：按顶点索引一一对应，或通过 BVH 最近表面采样"
+
+msgid "Match target positions 1-to-1 by vertex index (fast, requires matching topology)"
+msgstr "按顶点索引一一对应匹配目标位置（速度最快，要求拓扑一致）"
+
+msgid "Closest Surface"
+msgstr "最近表面"
+
+msgid "Sample the closest point on Target Geometry triangles via BVH (works across different topologies)"
+msgstr "通过 BVH 采样目标几何体三角面上的最近点（支持不同拓扑之间形变混合）"
+
+msgid "Target Body Tag"
+msgstr "目标物体标签"
+
+msgid "Body tag assigned to created Vellum bodies or filter for bilateral constraints (supports comma-separated tags and * ? wildcards; empty applies to all)"
+msgstr "分配给新建 Vellum 物体的标签，或双边约束的过滤标签（支持逗号分隔与 *、? 通配符；留空作用于全部）"
+
+msgid "Optional second body tag filter for cross-cloth Stitch, Weld, Glue, or Distance (supports commas and * ? wildcards; empty matches any other body)"
+msgstr "跨布料 Stitch、Weld、Glue 或 Distance 约束的可选第二物体标签过滤（支持逗号分隔与 *、? 通配符；留空匹配任意其它物体）"
+
+msgid "Affect Target"
+msgstr "影响目标物体"
+
+msgid "Apply equal-and-opposite reaction force to Target Body (off = one-way: only Body Tag moves, Target Body simulates unaffected)"
+msgstr "是否对目标物体施加等大反向的反作用力（关闭时为单向约束：仅 Body Tag 被拉动，目标物体按自身物理正常模拟不受影响）"
+
+msgid "String (Rope)"
+msgstr "细绳"
+
+msgid "Optional unpacked Vellum geometry carrying updated Point attributes (e.g. selection masks, pin, stiffness) written back to live particles by vellum_vert_id"
+msgstr "可选的解包后 Vellum 几何体，用于按 vellum_vert_id 将修改后的点属性（如遮罩、固定点、刚度）写回实时模拟粒子"
+
+msgid "Optional static or animated target mesh for Pin, Attach, or Tether constraints"
+msgstr "可选的静态或动画目标网格，用于固定（Pin）、附着（Attach）或牵引（Tether）约束"
+
+msgid "Constraint tension force (N) above which the constraint breaks permanently (lower = easier to break, e.g. 0.05–2.0 for light cloth)"
+msgstr "约束永久断裂的拉力阈值（N，越小越容易拉断，轻质布料建议 0.05–2.0）"
+
+msgid "Remove Attribute"
+msgstr "移除属性"
+
+msgid "Optional Point boolean/float attribute name (e.g. 'unzip') restricting constraint removal to masked vertices for animated zipper release (empty = remove all matched)"
+msgstr "可选的点布尔/浮点属性名（如 'unzip'），仅移除该属性遮罩为真的顶点上的匹配约束，用于逐点动画拉链释放（留空表示移除全部匹配项）"
+
+msgid "Vellum Pack"
+msgstr "Vellum 打包"
+
+msgid "Merge modified Geometry attributes and Constraints edge geometry back into a Vellum World bundle inside a Simulation Zone"
+msgstr "在模拟区内将修改后的几何体属性与约束边几何体重新打包回 Vellum 世界环境（World）数据包"
+
+msgid "Existing Vellum World bundle (from Simulation Input or Vellum Unpack) to merge modified Geometry and Constraints back into"
+msgstr "要合并写入的 Vellum 世界环境数据包（来自模拟输入或 Vellum 解包）"
+
+msgid "Updated Vellum World bundle ready to feed into Vellum Solver"
+msgstr "合并更新后的 Vellum 世界环境数据包，可直接连入 Vellum 求解器"
+
+msgid "Optional modified unpacked geometry (writes Point bool/float attributes back onto the simulated bodies by vellum_vert_id)"
+msgstr "可选的修改后解包几何体（按 vellum_vert_id 将点布尔/浮点属性写回模拟物体）"
+
+msgid "Optional modified constraint edge mesh from Vellum Unpack: deleted edges release those constraints, edited Edge attributes (stiffness, damping, restlength, breakthreshold) update live, and newly joined edges create new constraints by snapping endpoints to nearest particles"
+msgstr "可选的修改后约束边网格（来自 Vellum 解包）：删除边即可释放对应约束，修改边属性（stiffness、damping、restlength、breakthreshold）实时生效，并入的新线段自动吸附端点创建新约束"
+
+msgid "Live constraint edges (Stitch, Weld, Glue, Pin, Attach, Distance, Tether) with per-edge attributes for visualization, Delete Geometry release, or attribute editing"
+msgstr "实时约束边网格（缝合、焊接、胶合、固定、吸附、距离、牵引），携带逐边属性，可直接可视化、用删除几何体释放约束或修改属性"
+
+msgid "Animate cloth or softbody tearing threshold mid-simulation"
+msgstr "在模拟过程中动态调整布料或软体的撕裂阈值"
+
+msgid "Vellum Constraint Properties"
+msgstr "Vellum 约束属性"
+
+msgid "Configure Edge attributes (constraint_type, constraint_name, stiffness, damping, restlength, breakthreshold) on custom or unpacked Vellum constraint edges"
+msgstr "在自定义或解包的 Vellum 约束边上批量设置边属性（constraint_type、constraint_name、stiffness、damping、restlength、breakthreshold）"
+
+msgid "Constraint edge mesh (newly created edges or unpacked Constraints from Vellum Unpack)"
+msgstr "约束边网格（新建的边或从 Vellum 解包输出的约束边）"
+
+msgid "Constraint edge mesh with updated Edge attributes ready for Join Geometry / Vellum Pack"
+msgstr "已更新边属性的约束边网格，可直接接入合并几何或 Vellum 打包"
+
+msgid "Edge selection mask specifying which constraint edges to update"
+msgstr "边选择遮罩，指定要更新属性的约束边"
+
+msgid "Set constraint type string and optional name on selected edges"
+msgstr "为选中的约束边设置约束类型字符串与可选名称"
+
+msgid "Write constraint_type string attribute onto selected edges"
+msgstr "向选中的约束边写入 constraint_type 字符串属性"
+
+msgid "Vellum constraint type written to the Edge 'constraint_type' string attribute"
+msgstr "写入到边域 constraint_type 字符串属性的 Vellum 约束类型"
+
+msgid "Optional name written to the Edge 'constraint_name' string attribute (empty leaves existing names unchanged)"
+msgstr "写入到边域 constraint_name 字符串属性的可选名称（留空则保持原有名称）"
+
+msgid "Set per-edge constraint stiffness and damping"
+msgstr "设置每条约束边的刚度与阻尼"
+
+msgid "Write stiffness and damping attributes onto selected edges"
+msgstr "向选中的约束边写入 stiffness 与 damping 属性"
+
+msgid "Base constraint stiffness multiplied by Stiffness Scale"
+msgstr "基础约束刚度，将与刚度倍率相乘"
+
+msgid "Power-of-10 exponent multiplier for Stiffness"
+msgstr "刚度的 10 次幂指数倍率"
+
+msgid "Constraint velocity damping ratio written to Edge 'damping'"
+msgstr "写入到边域 damping 属性的约束速度阻尼比"
+
+msgid "Set or scale target rest length on selected constraint edges"
+msgstr "设置或缩放选中约束边的目标静止长度"
+
+msgid "Write target restlength attribute onto selected edges"
+msgstr "向选中的约束边写入 restlength 目标静止长度属性"
+
+msgid "How to compute the Edge 'restlength' attribute"
+msgstr "计算边域 restlength 属性的方式"
+
+msgid "Current Length"
+msgstr "当前长度"
+
+msgid "Set restlength to each edge's current geometric length"
+msgstr "将 restlength 设为每条边当前的几何长度"
+
+msgid "Explicit"
+msgstr "指定数值"
+
+msgid "Set restlength to an explicit target distance (e.g. 0.01 for zippers)"
+msgstr "将 restlength 设为明确的目标距离（例如拉链设为 0.01）"
+
+msgid "Multiply existing restlength (or current edge length) by a scale factor"
+msgstr "将已有 restlength（或当前边长）乘以缩放系数"
+
+msgid "Explicit target rest length in meters (used when Mode is Explicit)"
+msgstr "指定的目标静止长度（米，仅在模式为指定数值时生效）"
+
+msgid "Multiplier applied to existing restlength or edge length (used when Mode is Scale)"
+msgstr "应用于已有 restlength 或当前边长的缩放系数（仅在模式为缩放时生效）"
+
+msgid "Configure breakable constraint threshold on selected edges"
+msgstr "设置选中约束边的断裂阈值"
+
+msgid "Write breakthreshold attribute onto selected edges"
+msgstr "向选中的约束边写入 breakthreshold 断裂阈值属性"
+
+msgid "Break threshold (0 = unbreakable, > 0 = break when stretch exceeds threshold)"
+msgstr "断裂阈值（0 = 不断裂，> 0 = 拉伸超过阈值时断开）"
+
+msgid "Set Type"
+msgstr "设置类型"
+
+msgid "Set Stiffness"
+msgstr "设置刚度"
+
+msgid "Set Rest Length"
+msgstr "设置静止长度"
+
+msgid "Set Breaking"
+msgstr "设置断裂"
+
+msgid "Stiffness & Damping"
+msgstr "刚度与阻尼"
+
+msgid "Rest Length"
+msgstr "静止长度"
+
+msgid "Structural cloth, hair, or softbody edge stretch constraint"
+msgstr "布料、毛发或软体的结构边拉伸约束"
+
+msgid "Structural dihedral bending hinge constraint between adjacent triangles"
+msgstr "相邻三角形之间的结构二面角弯曲铰链约束"
+
+msgid "Strut"
+msgstr "支撑杆"
+
+msgid "Internal softbody strut distance constraint resisting compression"
+msgstr "抵抗压缩的软体内部支撑杆距离约束"
+
+msgid "Hair Bend"
+msgstr "毛发弯曲"
+
+msgid "Hair strand angular bending constraint"
+msgstr "毛发丝束的角度弯曲约束"
+
+msgid "Rest Angle"
+msgstr "静息角度"
+
+msgid "Set Rest Angle"
+msgstr "设置静息角度"
+
+msgid "Set target dihedral bend rest angle on selected bend constraints"
+msgstr "为选中的弯曲约束设置目标二面角静息角度"
+
+msgid "Write target rest angle (in radians) to the Edge 'restlength' attribute"
+msgstr "将目标静息角度（弧度）写入边的 'restlength' 属性"
+
+msgid "Target rest dihedral bend angle (radians)"
+msgstr "目标静息二面角弯曲角度（弧度）"
+
+msgid "Optional Vellum World bundle used to resolve exact solver particle indices (pt0, pt1) and body_tag on newly created constraint edges immediately on the current frame"
+msgstr "可选的 Vellum 世界捆绑，用于在当前帧立即解析新建约束边的精确求解器粒子编号（pt0、pt1）与 body_tag"
+
+# NeDO (Neural Deformable Optimizer) Vellum Solver UI Strings
+
+msgid "NeDO (Neural GPU)"
+msgstr "NeDO（神经网络 GPU）"
+
+msgid "Neural Deformable Optimizer (pretrained GNN + analytical Neo-Hookean FEM + Divide-and-Truncate collision) on CUDA GPU or CPU"
+msgstr "神经可变形优化器（预训练图神经网络 + 解析 Neo-Hookean 有限元 + 分割截断 DAT 碰撞），支持 CUDA GPU 与 CPU 回退"
+
+msgid "Solver algorithm (Real-Time GPU AVBD, Houdini XPBD, or Neural NeDO), compute device, substeps, iterations, and damping"
+msgstr "求解器算法（实时 GPU AVBD、Houdini XPBD 或神经网络 NeDO）、计算设备、子步数、迭代次数与阻尼"
+
+msgid "Solver engine: Real-Time AVBD, Houdini 22-faithful XPBD, or Neural NeDO"
+msgstr "求解器引擎：实时 AVBD、高保真 Houdini 22 XPBD 或神经网络 NeDO"
+
+msgid "NeDO Iterations"
+msgstr "NeDO 迭代次数"
+
+msgid "Neural optimizer iterations per substep in NeDO mode (5-15 recommended for real-time to high accuracy)"
+msgstr "NeDO 模式下每个子步的神经优化器迭代次数（实时至高精度推荐 5-15）"
+
+msgid "Divide & Truncate (DAT)"
+msgstr "分割截断（DAT）"
+
+msgid "Enable NeDO Divide-and-Truncate separating-plane step truncation to prevent self-intersection"
+msgstr "启用 NeDO 分割截断分离平面步长截断，以防止布料与软体自穿透"
+
+msgid "DAT Query Radius"
+msgstr "DAT 查询半径"
+
+msgid "Broadphase spatial query radius and trust-region bound for NeDO self-collision and DAT truncation"
+msgstr "NeDO 自碰撞与 DAT 步长截断的粗相空间查询半径及信赖域上限"
+
+msgid "Weights Path"
+msgstr "权重路径"
+
+msgid "Path to NeDO binary GNN weights file (nedo_weights.bin); leave empty to automatically load bundled official weights"
+msgstr "NeDO 二进制图神经网络权重文件（nedo_weights.bin）路径；留空时自动加载内置官方权重"
+
+msgid "Real-time GPU/CPU Vellum solver (XPBD, AVBD, and Neural NeDO) for cloth, balloons, tetrahedral softbodies, hair, and granular grains with Simulation Zone Effectors"
+msgstr "实时 GPU/CPU Vellum 求解器（XPBD、AVBD 与神经网络 NeDO），支持布料、气球、四面体软体、毛发、颗粒模拟及模拟区域效应器"
+
+# Multi-Physics Coupled Solver Nodes (Pack, Unpack, Solver)
+
+msgid "Multi-Physics"
+msgstr "多物理场"
+
+msgid "Pack Multi-World"
+msgstr "打包多物理世界"
+
+msgid "Pack multiple single-domain physics worlds (RBD, Vellum, XPBD, FLIP, Pyro) and typed sub-bundles into a unified Multi-Physics World bundle"
+msgstr "将多个单域物理世界（RBD、Vellum、XPBD、FLIP、Pyro）及带类型的子捆绑打包为统一的多物理场世界捆绑"
+
+msgid "Unified Multi-Physics World bundle containing packed RBD, Vellum, XPBD, FLIP, and Pyro sub-worlds ready for Multi-Physics Solver"
+msgstr "包含已打包的 RBD、Vellum、XPBD、FLIP 与 Pyro 子世界的统一多物理场世界捆绑，可直接输入多物理场求解器"
+
+msgid "Physics worlds, typed domain sub-bundles, or existing Multi-World bundles automatically routed by type into RBD, Vellum, XPBD, FLIP, and Pyro sub-worlds"
+msgstr "物理世界、带类型的域子捆绑或现有多物理世界捆绑，将按类型自动路由至 RBD、Vellum、XPBD、FLIP 与 Pyro 子世界"
+
+msgid "RBD World"
+msgstr "RBD 世界"
+
+msgid "Optional explicit RBD World bundle merged into the RBD domain"
+msgstr "可选的显式 RBD 世界捆绑，将合并至 RBD 刚体域"
+
+msgid "Vellum World"
+msgstr "Vellum 世界"
+
+msgid "Optional explicit Vellum World bundle merged into the Vellum domain"
+msgstr "可选的显式 Vellum 世界捆绑，将合并至 Vellum 柔体域"
+
+msgid "XPBD World"
+msgstr "XPBD 世界"
+
+msgid "Optional explicit Blender XPBD World bundle merged into the XPBD domain"
+msgstr "可选的显式 Blender XPBD 世界捆绑，将合并至 XPBD 域"
+
+msgid "FLIP World"
+msgstr "FLIP 世界"
+
+msgid "Optional explicit FLIP World bundle merged into the FLIP domain"
+msgstr "可选的显式 FLIP 世界捆绑，将合并至 FLIP 流体域"
+
+msgid "Pyro World"
+msgstr "Pyro 世界"
+
+msgid "Optional explicit Pyro World bundle merged into the Pyro domain"
+msgstr "可选的显式 Pyro 世界捆绑，将合并至 Pyro 烟火域"
+
+msgid "Unpack Multi-World"
+msgstr "解包多物理世界"
+
+msgid "Unpack a unified Multi-Physics World bundle into its individual RBD, Vellum, XPBD, FLIP, and Pyro sub-worlds plus coupling state"
+msgstr "将统一的多物理场世界捆绑解包为独立的 RBD、Vellum、XPBD、FLIP、Pyro 子世界及耦合状态信息"
+
+msgid "Unpacked RBD World bundle for rigid body extraction or further processing"
+msgstr "解包后的 RBD 世界捆绑，用于刚体几何提取或后续处理"
+
+msgid "Unpacked Vellum World bundle for Vellum Unpack or deformable post-processing"
+msgstr "解包后的 Vellum 世界捆绑，用于 Vellum 解包或可变形体后处理"
+
+msgid "Unpacked Blender XPBD World bundle containing simulated XPBD geometry"
+msgstr "解包后的 Blender XPBD 世界捆绑，包含模拟后的 XPBD 几何体"
+
+msgid "Unpacked FLIP World bundle for FLIP Extract Fluid or surface meshing"
+msgstr "解包后的 FLIP 世界捆绑，用于 FLIP 提取流体或液面网格重建"
+
+msgid "Unpacked Pyro World bundle for Pyro Extract Volume or VDB baking"
+msgstr "解包后的 Pyro 世界捆绑，用于 Pyro 提取体积或 VDB 烘焙"
+
+msgid "Multi State"
+msgstr "多物理状态"
+
+msgid "Multi-Physics coupling telemetry bundle (step index, simulation time, macro-step count, active domain mask, and per-domain timings)"
+msgstr "多物理场耦合诊断状态捆绑（步进索引、模拟时间、宏观步数、活动域掩码及各域耗时统计）"
+
+msgid "Unified Multi-Physics World bundle to unpack into individual domain worlds and coupling state"
+msgstr "要解包为各独立域世界与耦合状态的统一多物理场世界捆绑"
+
+msgid "Multi-Physics Solver"
+msgstr "多物理场求解器"
+
+msgid "Coupled multi-physics solver orchestrating RBD, Vellum, XPBD, FLIP liquid, and Pyro fire/smoke domains with two-way fluid-solid, porous cloth, buoyancy, blast, and thermal coupling"
+msgstr "协同调度 RBD 刚体、Vellum 柔体、XPBD、FLIP 液体与 Pyro 烟火的双向耦合多物理场求解器，支持流固双向耦合、多孔布料阻力、浮力、冲击波与热力学燃烧耦合"
+
+msgid "Unified Multi-Physics World bundle (from Pack Multi-World or Simulation Input) carrying RBD, Vellum, XPBD, FLIP, and Pyro domains"
+msgstr "来自打包多物理世界或模拟输入的统一多物理场世界捆绑，包含 RBD、Vellum、XPBD、FLIP 与 Pyro 域"
+
+msgid "Updated Multi-Physics World bundle containing coupled advanced states for all domains"
+msgstr "更新后的多物理场世界捆绑，包含所有域耦合推进后的最新模拟状态"
+
+msgid "Optional per-frame effectors, animated colliders, forces, or emitters automatically routed by type to their target physics domains"
+msgstr "可选的逐帧效应器、动画碰撞体、力场或发射器，将按类型自动路由至目标物理域"
+
+msgid "Simulation time step duration in seconds, typically connected from Simulation Input"
+msgstr "以秒为单位的模拟时间步长，通常连接自模拟输入节点"
+
+msgid "Global multiplier applied to Delta Time across all coupled domains"
+msgstr "应用于所有耦合域时间步长的全局时间缩放倍率"
+
+msgid "Domains"
+msgstr "物理域"
+
+msgid "Enable or disable individual physics domains and control whether inactive domains act as static colliders"
+msgstr "启用或禁用各个独立物理域，并控制未启用的域是否仍作为静态碰撞体参与耦合"
+
+msgid "Enable RBD"
+msgstr "启用 RBD"
+
+msgid "Simulate the Rigid Body Dynamics (RBD) domain"
+msgstr "模拟刚体动力学（RBD）域"
+
+msgid "Enable Vellum"
+msgstr "启用 Vellum"
+
+msgid "Simulate the Vellum cloth, softbody, hair, and grains domain"
+msgstr "模拟 Vellum 布料、软体、毛发与颗粒域"
+
+msgid "Enable XPBD"
+msgstr "启用 XPBD"
+
+msgid "Simulate the Blender XPBD constraints and cloth/rod domain"
+msgstr "模拟 Blender XPBD 约束与布料/杆件域"
+
+msgid "Enable FLIP"
+msgstr "启用 FLIP"
+
+msgid "Simulate the FLIP liquid particle-grid domain"
+msgstr "模拟 FLIP 液体粒子-网格混合域"
+
+msgid "Enable Pyro"
+msgstr "启用 Pyro"
+
+msgid "Simulate the Pyro sparse smoke, fire, and combustion domain"
+msgstr "模拟 Pyro 稀疏烟雾、火焰与燃烧域"
+
+msgid "Inactive as Static Collider"
+msgstr "禁用域作为静态碰撞体"
+
+msgid "When a solid domain is disabled, still pass its geometry as a static collider to active fluid, gas, and deformable domains"
+msgstr "当固体域被禁用时，仍将其几何体作为静态碰撞体传递给活动中的液体、气体与柔体域"
+
+msgid "Coupling"
+msgstr "双向耦合"
+
+msgid "Two-way multi-physics coupling substeps, stability relaxation, porous cloth drag, buoyancy, blast, and thermal transfer"
+msgstr "多物理场双向耦合子步、稳定性松弛、多孔布料阻力、液体浮力、爆炸冲击波与热力学传递参数"
+
+msgid "Coupling Substeps"
+msgstr "耦合子步数"
+
+msgid "Number of staggered macro-steps per frame exchanging forces, colliders, and fields across active domains"
+msgstr "每帧在各活动域之间交错交换作用力、碰撞体与速度/压力场的宏观耦合步数"
+
+msgid "Solid-Fluid Feedback"
+msgstr "流固双向反馈"
+
+msgid "Enable two-way momentum feedback from FLIP, Pyro, Vellum, and XPBD back onto RBD rigid bodies and porous liquid deposits"
+msgstr "启用从 FLIP、Pyro、Vellum 与 XPBD 回传至 RBD 刚体及多孔液体的双向动量反馈"
+
+msgid "Feedback Relaxation"
+msgstr "反馈松弛系数"
+
+msgid "Under-relaxation factor applied to coupled reaction wrenches to stabilize light bodies interacting with dense fluids"
+msgstr "应用于耦合反作用力矩的欠松弛系数，用于稳定轻质刚体与高密度流体交互时的数值表现"
+
+msgid "Max Delta V"
+msgstr "最大速度变化"
+
+msgid "Maximum velocity change (m/s) per macro-step allowed from coupled feedback wrenches (0 disables clamping)"
+msgstr "单个宏观步中允许由耦合反馈力矩产生的最大速度变化量（m/s，设为 0 禁用限幅）"
+
+msgid "Porous Cloth-Liquid Drag"
+msgstr "多孔布料-液体阻力"
+
+msgid "Drag coefficient coupling FLIP liquid velocity to Vellum and XPBD porous cloth and deformable surfaces"
+msgstr "将 FLIP 液体速度耦合至 Vellum 与 XPBD 多孔布料及柔体表面的阻力系数"
+
+msgid "Liquid Buoyancy"
+msgstr "液体浮力"
+
+msgid "Buoyancy force multiplier applied to submerged deformable and solid elements inside FLIP liquid"
+msgstr "作用于浸入 FLIP 液体中的柔体与固体元素的浮力倍率"
+
+msgid "Gas-Solid Aerodynamics"
+msgstr "气固空气动力学"
+
+msgid "Aerodynamic wind drag and lift coefficient coupling Pyro gas velocity to Vellum, XPBD, and RBD solids"
+msgstr "将 Pyro 气体速度耦合至 Vellum、XPBD 与 RBD 固体的空气动力风阻与升力系数"
+
+msgid "Gas Blast Scale"
+msgstr "气体冲击波缩放"
+
+msgid "Multiplier for Pyro pressure-gradient explosion blast impulses acting on RBD rigid bodies and FLIP liquid"
+msgstr "作用于 RBD 刚体与 FLIP 液体的 Pyro 压力梯度爆炸冲击波冲量倍率"
+
+msgid "Liquid-Gas Coupling"
+msgstr "液气耦合"
+
+msgid "Exchange velocity fields, blast pressure, and spray emissions between FLIP liquid and Pyro gas domains"
+msgstr "在 FLIP 液体域与 Pyro 气体域之间双向交换速度场、爆炸压力与飞溅发射"
+
+msgid "Thermal & Combustion Coupling"
+msgstr "热力与燃烧耦合"
+
+msgid "Couple Pyro temperature and flame with Vellum burning/thermal emissions and FLIP evaporation/steam generation"
+msgstr "将 Pyro 温度与火焰与 Vellum 燃烧热发射以及 FLIP 液体蒸发/蒸汽生成相耦合"
+
+msgid "Compute device selection, adaptive CFL substep precision, and simulation cache reset"
+msgstr "计算设备选择、自适应 CFL 子步精度与模拟缓存重置控制"
+
+msgid "Preferred compute device (Auto, CUDA, or CPU) for multi-physics stepping"
+msgstr "多物理场求解优先使用的计算设备（自动、CUDA 或 CPU）"
+
+msgid "Automatically run GPU-accelerated solvers on NVIDIA CUDA when available, else CPU"
+msgstr "在支持 NVIDIA CUDA 时自动使用 GPU 加速求解，否则回退至 CPU"
+
+msgid "Prefer NVIDIA CUDA GPU execution across GPU-capable solvers"
+msgstr "在支持 GPU 的求解器中优先使用 NVIDIA CUDA 执行"
+
+msgid "Force multi-threaded CPU execution where supported"
+msgstr "在支持的求解器中强制使用多线程 CPU 执行"
+
+msgid "Exact CFL Substeps"
+msgstr "精确 CFL 子步"
+
+msgid "Use stricter CFL limits and higher internal substep caps across coupled domains for high-velocity impacts and blasts"
+msgstr "在各耦合域中采用更严格的 CFL 限制与更高的内部子步上限，以精确处理高速冲击与爆炸"
+
+msgid "Reset persistent cross-frame coupling wrenches and sub-solver caches on the current evaluation"
+msgstr "在当前求值时重置跨帧持久化耦合力矩与各子求解器缓存"
+
+msgid "Last Macro Steps"
+msgstr "上次宏观步数"
+
+msgid "Coupling Iterations"
+msgstr "耦合迭代次数"
+
+msgid "Active Domains Mask"
+msgstr "活动域掩码"
+
+msgid "Total Step MS"
+msgstr "总步进耗时 (ms)"
+
+msgid "RBD Step MS"
+msgstr "RBD 步进耗时 (ms)"
+
+msgid "Vellum Step MS"
+msgstr "Vellum 步进耗时 (ms)"
+
+msgid "XPBD Step MS"
+msgstr "XPBD 步进耗时 (ms)"
+
+msgid "FLIP Step MS"
+msgstr "FLIP 步进耗时 (ms)"
+
+msgid "Pyro Step MS"
+msgstr "Pyro 步进耗时 (ms)"
+
+msgid "World Token"
+msgstr "世界令牌"
+
+msgid "Step Index"
+msgstr "步进索引"
+
+msgid "Sim Time"
+msgstr "模拟时间"
+
+# --- MPM Simulation Nodes ---
+
+msgid "MPM"
+msgstr "MPM"
+
+msgid "MPM Container"
+msgstr "MPM 容器"
+
+msgid "MPM Material"
+msgstr "MPM 材质"
+
+msgid "MPM Source"
+msgstr "MPM 发射源"
+
+msgid "MPM Collider"
+msgstr "MPM 碰撞体"
+
+msgid "MPM Force"
+msgstr "MPM 力场"
+
+msgid "MPM Solver"
+msgstr "MPM 解算器"
+
+msgid "MPM Extract"
+msgstr "MPM 提取"
+
+msgid "Define the sparse MPM simulation grid spacing, domain bounds, closed walls, and boundary friction"
+msgstr "定义稀疏 MPM 模拟网格间距、域边界、闭合壁面及边界摩擦"
+
+msgid "Configure physical constitutive properties for MPM Liquid, Granular Sand, Snow, Hyperelastic, or Elastoplastic materials"
+msgstr "配置 MPM 液体、颗粒沙土、雪、超弹性或弹塑性材质的物理本构属性"
+
+msgid "Emit or drain MPM particles from mesh, point cloud, or volume geometry with an optional MPM Material"
+msgstr "使用可选的 MPM 材质从网格、点云或体积几何体发射或吸除 MPM 粒子"
+
+msgid "Convert a mesh into cached sparse 4x4x4 narrow-band SDF bricks for MPM collision"
+msgstr "将网格转换为缓存的稀疏 4x4x4 窄带 SDF 砖块以进行 MPM 碰撞"
+
+msgid "Apply gravity, wind, turbulence, vortex, radial, or drag forces globally or by Material Tag"
+msgstr "全局或按材质标签施加重力、风力、湍流、涡旋、径向力或阻力"
+
+msgid "Advance a multi-material sparse 4x4x4 MLS-MPM simulation on CUDA GPU or TBB CPU inside a Simulation Zone"
+msgstr "在模拟区域内使用 CUDA GPU 或 TBB CPU 推进多材质稀疏 4x4x4 MLS-MPM 模拟"
+
+msgid "Extract simulated MPM Particles, Colliders, Container bounds, and Active Bricks debug boxes from an MPM World bundle"
+msgstr "从 MPM 世界捆绑中提取模拟的 MPM 粒子、碰撞体、容器边界以及活动砖块调试框"
+
+msgid "Define sparse simulation domain bounds using explicit Domain Min and Domain Max coordinates"
+msgstr "使用显式的域最小值和域最大值坐标定义稀疏模拟域边界"
+
+msgid "Derive simulation domain bounds from the bounding box of input Geometry"
+msgstr "根据输入几何体的包围盒推导模拟域边界"
+
+msgid "Dynamic Unbounded"
+msgstr "动态无界"
+
+msgid "Expand the sparse 4x4x4 brick grid dynamically around active particles without a fixed box"
+msgstr "在活动粒子周围动态扩展稀疏 4x4x4 砖块网格，无需固定边界框"
+
+msgid "MPM Container configuration bundle for Join Bundle and MPM Solver"
+msgstr "用于合并捆绑与 MPM 解算器的 MPM 容器配置捆绑"
+
+msgid "How the sparse MPM simulation domain bounds are defined"
+msgstr "如何定义稀疏 MPM 模拟域边界"
+
+msgid "Minimum corner coordinates of the simulation domain box"
+msgstr "模拟域边界框的最小角坐标"
+
+msgid "Maximum corner coordinates of the simulation domain box"
+msgstr "模拟域边界框的最大角坐标"
+
+msgid "Geometry whose bounding box defines the simulation domain extents"
+msgstr "用于定义模拟域范围包围盒的几何体"
+
+msgid "Default particle spacing in meters; background grid spacing dx = Particle Separation * Grid Scale"
+msgstr "默认粒子间距（米）；背景网格间距 dx = 粒子间距 × 网格缩放"
+
+msgid "Sparse background grid cell size multiplier relative to Particle Separation"
+msgstr "稀疏背景网格单元尺寸相对于粒子间距的倍增系数"
+
+msgid "Delete particles that leave the active simulation domain bounds"
+msgstr "删除离开活动模拟域边界的粒子"
+
+msgid "Configure which faces of the domain box act as solid boundary walls"
+msgstr "配置域边界框的哪些面作为实体边界壁面"
+
+msgid "Domain wall friction and bounding box padding"
+msgstr "域壁面摩擦与包围盒内边距"
+
+msgid "Boundary Friction"
+msgstr "边界摩擦"
+
+msgid "Coulomb friction coefficient applied along closed container walls"
+msgstr "沿闭合容器壁面施加的库仑摩擦系数"
+
+msgid "Extra spatial margin added around resolved domain bounds"
+msgstr "在解析后的域边界周围添加的额外空间边距"
+
+msgid "Weakly compressible Tait EOS liquid with Newtonian viscosity (zero SVD overhead)"
+msgstr "带牛顿粘度的弱可压缩 Tait 状态方程液体（零 SVD 开销）"
+
+msgid "Granular Sand"
+msgstr "颗粒沙土"
+
+msgid "Drucker-Prager granular sand or soil with internal friction, cohesion, and breakable clumping"
+msgstr "具有内摩擦、内聚力与可断裂结块特性的 Drucker-Prager 颗粒沙土/土壤"
+
+msgid "Stomakhin clamped corotated elastoplastic snow with exponential compression hardening"
+msgstr "带指数压缩硬化的 Stomakhin 截断共旋弹塑性雪"
+
+msgid "Hyperelastic"
+msgstr "超弹性体"
+
+msgid "Rubber, jelly, or soft tissue using Neo-Hookean or Fixed Corotated elasticity"
+msgstr "采用 Neo-Hookean 或固定共旋弹性的橡胶、果冻或软组织"
+
+msgid "Elastoplastic"
+msgstr "弹塑性体"
+
+msgid "Ductile metal, clay, or mud governed by Hencky J2 Von Mises yield plasticity"
+msgstr "遵循 Hencky J2 冯·米塞斯屈服塑性的延展金属、粘土或泥浆"
+
+msgid "Neo-Hookean"
+msgstr "Neo-Hookean"
+
+msgid "Hybrid invertible Neo-Hookean model (SVD-free when det(F) > 0.1)"
+msgstr "混合可逆 Neo-Hookean 模型（当 det(F) > 0.1 时免除 SVD）"
+
+msgid "Corotated"
+msgstr "共旋弹性"
+
+msgid "Fixed Corotated elasticity using Signed 3x3 SVD"
+msgstr "使用带符号 3x3 SVD 的固定共旋弹性"
+
+msgid "MPM Material constitutive bundle for MPM Source or Join Bundle"
+msgstr "用于 MPM 发射源或合并捆绑的 MPM 材质本构捆绑"
+
+msgid "Physical constitutive material model used to simulate particles"
+msgstr "用于模拟粒子的物理本构材质模型"
+
+msgid "Rest material mass density in kg/m^3"
+msgstr "静止材质质量密度（kg/m³）"
+
+msgid "Optional tag name for filtering forces to particles using this material"
+msgstr "可选标签名称，用于将力场筛选作用于使用该材质的粒子"
+
+msgid "Elasticity"
+msgstr "弹性"
+
+msgid "Elastic constitutive model, stiffness, and compressibility"
+msgstr "弹性本构模型、刚度与可压缩性"
+
+msgid "Elasticity Model"
+msgstr "弹性模型"
+
+msgid "Elastic stress formulation for Hyperelastic materials"
+msgstr "超弹性材质的弹性应力公式"
+
+msgid "Young's Modulus"
+msgstr "杨氏模量"
+
+msgid "Elastic stiffness modulus (Pa) controlling resistance to deformation"
+msgstr "控制抗变形能力的弹性刚度模量（Pa）"
+
+msgid "Poisson's Ratio"
+msgstr "泊松比"
+
+msgid "Ratio of transverse strain to axial strain (0 to 0.495)"
+msgstr "横向应变与轴向应变之比（0 至 0.495）"
+
+msgid "Plasticity & Yield"
+msgstr "塑性与屈服"
+
+msgid "Yield criteria, internal friction, cohesion, and snow hardening"
+msgstr "屈服准则、内摩擦、内聚力与雪硬化"
+
+msgid "Friction Angle"
+msgstr "摩擦角"
+
+msgid "Drucker-Prager internal friction angle in degrees controlling angle of repose"
+msgstr "控制休止角的 Drucker-Prager 内摩擦角（度）"
+
+msgid "Tensile cohesion threshold allowing wet sand or soil to clump together"
+msgstr "允许湿沙或土壤结块的拉伸内聚阈值"
+
+msgid "Breakable Cohesion"
+msgstr "可断裂内聚力"
+
+msgid "Permanently break particle cohesion when tensile strain exceeds Cohesion Break Strain"
+msgstr "当拉伸应变超过内聚断裂应变时永久破坏粒子内聚力"
+
+msgid "Cohesion Break Strain"
+msgstr "内聚断裂应变"
+
+msgid "Tensile volumetric strain beyond which breakable cohesion permanently fractures"
+msgstr "超过该拉伸体积应变后可断裂内聚力永久失效"
+
+msgid "Volume Correction"
+msgstr "体积修正"
+
+msgid "Tampubolon dilation volume correction factor preserving granular bulk volume"
+msgstr "用于保持颗粒堆积体积的 Tampubolon 剪胀体积修正系数"
+
+msgid "Critical Compression"
+msgstr "临界压缩"
+
+msgid "Compressive principal stretch threshold before snow yields plastically"
+msgstr "雪发生塑性屈服前的压缩主伸长率阈值"
+
+msgid "Critical Stretch"
+msgstr "临界拉伸"
+
+msgid "Tensile principal stretch threshold before snow fractures"
+msgstr "雪发生断裂前的拉伸主伸长率阈值"
+
+msgid "Hardening"
+msgstr "硬化系数"
+
+msgid "Exponential hardening coefficient stiffening snow under plastic compression"
+msgstr "在塑性压缩下使雪变硬的指数硬化系数"
+
+msgid "Yield Stress"
+msgstr "屈服应力"
+
+msgid "Von Mises shear yield stress (Pa) for elastoplastic metal, clay, or mud"
+msgstr "弹塑性金属、粘土或泥浆的冯·米塞斯剪切屈服应力（Pa）"
+
+msgid "Fluid & Viscosity"
+msgstr "流体与粘度"
+
+msgid "Equation-of-state stiffness, viscosity, and tension clamping for Liquid"
+msgstr "液体的状态方程刚度、粘度与张力钳制"
+
+msgid "Bulk Modulus"
+msgstr "体积模量"
+
+msgid "Tait equation-of-state bulk modulus controlling liquid incompressibility"
+msgstr "控制液体不可压缩性的 Tait 状态方程体积模量"
+
+msgid "Dynamic Viscosity"
+msgstr "动力粘度"
+
+msgid "Newtonian shear viscosity resisting velocity gradients in liquid"
+msgstr "抵抗液体速度梯度的牛顿剪切粘度"
+
+msgid "Tensile Clamp"
+msgstr "张力钳制"
+
+msgid "Maximum allowed negative pressure before liquid separates cleanly"
+msgstr "液体干净分离前允许的最大负压"
+
+msgid "Sleeping"
+msgstr "休眠"
+
+msgid "Per-material block sleeping velocity threshold and hysteresis"
+msgstr "按材质的砖块休眠速度阈值与滞后帧数"
+
+msgid "Enable Sleeping"
+msgstr "启用休眠"
+
+msgid "Allow particles of this material to sleep inside settled 4x4x4 bricks"
+msgstr "允许此材质的粒子在静止的 4x4x4 砖块内休眠"
+
+msgid "Sleep Velocity"
+msgstr "休眠速度"
+
+msgid "Speed threshold in m/s below which particles accumulate sleep frames"
+msgstr "低于该速率阈值（m/s）时粒子累计休眠帧数"
+
+msgid "Sleep Frames"
+msgstr "休眠帧数"
+
+msgid "Consecutive calm frames required before particles enter sleep state"
+msgstr "粒子进入休眠状态所需的连续静止帧数"
+
+msgid "Seed particles once on the initial simulation frame inside the source geometry"
+msgstr "在初始模拟帧于发射源几何体内部一次性生成粒子"
+
+msgid "Emit new particles into the simulation every active frame"
+msgstr "在每个活动帧向模拟中持续发射新粒子"
+
+msgid "Delete particles that enter the source geometry volume each step"
+msgstr "在每个步长删除进入发射源几何体体积内的粒子"
+
+msgid "Fill the closed interior volume of the source geometry uniformly with particles"
+msgstr "使用粒子均匀填充发射源几何体的闭合内部体积"
+
+msgid "Seed a shell of particles along the source surface within Surface Thickness"
+msgstr "沿发射源表面在表面厚度范围内生成粒子外壳"
+
+msgid "Ingest existing vertices or point cloud points directly as MPM particles"
+msgstr "直接将现有顶点或点云点作为 MPM 粒子输入"
+
+msgid "Uniform Cartesian lattice with deterministic random jitter"
+msgstr "带确定性随机抖动的均匀笛卡尔晶格"
+
+msgid "BCC Lattice"
+msgstr "BCC 体心立方晶格"
+
+msgid "Body-centered cubic lattice packing for isotropic particle distribution"
+msgstr "用于各向同性粒子分布的体心立方晶格填充"
+
+msgid "MPM Source bundle fragment for Join Bundle and MPM Solver"
+msgstr "用于合并捆绑与 MPM 解算器的 MPM 发射源捆绑片段"
+
+msgid "Preview point cloud of sampled source particles or drain sink geometry"
+msgstr "采样的发射源粒子预览点云或吸除几何体"
+
+msgid "Source mesh, point cloud, or SDF volume defining the emission or drain region"
+msgstr "定义发射或吸除区域的网格、点云或 SDF 体积"
+
+msgid "Optional MPM Material bundle assigning constitutive behavior to emitted particles"
+msgstr "可选 MPM 材质捆绑，为发射的粒子指定本构行为"
+
+msgid "Whether this source seeds initially, emits continuously, or acts as a drain"
+msgstr "该发射源是初始填充、持续发射还是作为吸除器"
+
+msgid "How particles are sampled from the input source geometry"
+msgstr "如何从输入发射源几何体中采样粒子"
+
+msgid "Lattice arrangement used when sampling volume or surface particles"
+msgstr "采样体积或表面粒子时使用的晶格排列方式"
+
+msgid "Initial velocity vector assigned to newly emitted particles"
+msgstr "分配给新发射粒子的初始速度矢量"
+
+msgid "Particle spacing override in meters (0 = inherit Particle Separation from MPM Container)"
+msgstr "粒子间距覆盖值（米，0 表示继承 MPM 容器的粒子间距）"
+
+msgid "Jitter, surface shell thickness, random seed, and particle budget"
+msgstr "抖动、表面壳层厚度、随机种子与粒子数量上限"
+
+msgid "Random positional perturbation relative to particle spacing"
+msgstr "相对于粒子间距的随机位置扰动"
+
+msgid "Shell thickness in meters when Fill Method is set to Surface"
+msgstr "当填充方式设为表面时的壳层厚度（米）"
+
+msgid "Random seed controlling jittered particle placement"
+msgstr "控制抖动粒子分布的随机种子"
+
+msgid "Max Particles"
+msgstr "最大粒子数"
+
+msgid "Maximum number of particles this source may generate per emission"
+msgstr "此发射源每次发射允许生成的最大粒子数"
+
+msgid "Automatically detect static vs moving collider meshes across frames"
+msgstr "跨帧自动检测静态或运动碰撞体网格"
+
+msgid "Treat collider as stationary and cache its sparse SDF bricks across frames"
+msgstr "将碰撞体视为静止，并跨帧缓存其稀疏 SDF 砖块"
+
+msgid "Animated Rigid"
+msgstr "动画刚体"
+
+msgid "Track rigid-body transforms of a constant-shape collider without rebuilding SDF bricks"
+msgstr "在不重建 SDF 砖块的情况下追踪恒定形状碰撞体的刚体变换"
+
+msgid "Animated Deforming"
+msgstr "动画变形体"
+
+msgid "Rebuild world-space narrow-band SDF and surface velocity bricks when the mesh deforms"
+msgstr "当网格变形时重建世界空间窄带 SDF 与表面速度砖块"
+
+msgid "Separating"
+msgstr "分离"
+
+msgid "Prevent penetration while allowing particles to separate freely under tension"
+msgstr "阻止穿透并允许粒子在受拉时自由分离"
+
+msgid "Enforce zero normal relative velocity with free tangential sliding"
+msgstr "强制法向相对速度为零并允许切向自由滑动"
+
+msgid "Stick contacting grid nodes fully to the collider surface velocity"
+msgstr "将接触的网格节点完全粘附至碰撞体表面速度"
+
+msgid "MPM Collider bundle fragment for Join Bundle and MPM Solver"
+msgstr "用于合并捆绑与 MPM 解算器的 MPM 碰撞体捆绑片段"
+
+msgid "Realized collider mesh geometry passed through for downstream visualization"
+msgstr "直通输出的实体化碰撞体网格几何体，用于下游可视化"
+
+msgid "Collider surface mesh converted into sparse 4x4x4 narrow-band SDF bricks"
+msgstr "转换为稀疏 4x4x4 窄带 SDF 砖块的碰撞体表面网格"
+
+msgid "Enable or disable collision response against this collider"
+msgstr "启用或禁用针对此碰撞体的碰撞响应"
+
+msgid "How collider motion and SDF caching are handled across frames"
+msgstr "跨帧处理碰撞体运动与 SDF 缓存的方式"
+
+msgid "Normal and tangential contact constraint behavior on the grid"
+msgstr "网格上的法向与切向接触约束行为"
+
+msgid "Coulomb friction coefficient applied during separating contact"
+msgstr "分离接触期间施加的库仑摩擦系数"
+
+msgid "Restitution bounce, adhesion, and particle killing on contact"
+msgstr "接触时的回弹恢复、粘附及粒子清除"
+
+msgid "Normal velocity restitution factor for bouncing impacts"
+msgstr "用于弹跳碰撞的法向速度恢复系数"
+
+msgid "Adhesion"
+msgstr "粘附"
+
+msgid "Surface adhesion resisting separation when particles contact the collider"
+msgstr "粒子接触碰撞体时抵抗分离的表面粘附力"
+
+msgid "Delete particles that penetrate inside this collider"
+msgstr "删除穿透进入此碰撞体内部的粒子"
+
+msgid "SDF & Margin"
+msgstr "SDF 与边距"
+
+msgid "Narrow-band SDF voxel size, surface offset margin, and previous geometry"
+msgstr "窄带 SDF 体素尺寸、表面偏移边距及上一帧几何体"
+
+msgid "Thickness Margin"
+msgstr "厚度边距"
+
+msgid "Extra contact thickness offset added outside the collider SDF surface"
+msgstr "在碰撞体 SDF 表面外侧添加的额外接触厚度偏移"
+
+msgid "SDF voxel resolution override in meters (0 = match solver grid spacing dx)"
+msgstr "SDF 体素分辨率覆盖值（米，0 表示匹配解算器网格间距 dx）"
+
+msgid "Optional previous-frame collider mesh used to compute surface velocity"
+msgstr "用于计算表面速度的可选上一帧碰撞体网格"
+
+msgid "Apply uniform directional acceleration (gravity or wind force)"
+msgstr "施加均匀方向加速度（重力或风力）"
+
+msgid "Swirl material around an axis passing through Center"
+msgstr "绕通过中心点的轴线旋转搅动材质"
+
+msgid "Push outward (positive strength) or attract inward (negative strength) relative to Center"
+msgstr "相对于中心点向外推斥（正强度）或向内吸引（负强度）"
+
+msgid "Apply linear velocity drag damping globally or within the falloff radius"
+msgstr "全局或在衰减半径内施加线性速度阻尼"
+
+msgid "MPM Force bundle fragment for Join Bundle or MPM Solver Effectors"
+msgstr "用于合并捆绑或 MPM 解算器效应器的 MPM 力场捆绑片段"
+
+msgid "Force Type"
+msgstr "力场类型"
+
+msgid "Type of external force field applied to MPM grid nodes or tagged particles"
+msgstr "施加到 MPM 网格节点或带标签粒子的外力场类型"
+
+msgid "Enable or disable this MPM force effector"
+msgstr "启用或禁用此 MPM 力场效应器"
+
+msgid "Directional acceleration vector in m/s^2 for Gravity & Wind mode"
+msgstr "重力与风力模式下的方向加速度矢量（m/s²）"
+
+msgid "Force strength or damping coefficient for Turbulence, Vortex, Radial, or Drag"
+msgstr "湍流、涡旋、径向或阻尼模式下的力强度或阻尼系数"
+
+msgid "Spatial noise frequency for 3D Turbulence"
+msgstr "3D 湍流的空间噪波频率"
+
+msgid "Material Tag"
+msgstr "材质标签"
+
+msgid "Restrict this force to particles matching this Material Tag (empty = global grid force)"
+msgstr "将此力限制为仅作用于匹配此材质标签的粒子（留空则为全局网格力）"
+
+msgid "Spatial origin, vortex axis, and turbulence animation speed"
+msgstr "空间原点、涡旋轴线及湍流动画速度"
+
+msgid "World-space origin for Vortex, Radial, or spherical Falloff"
+msgstr "涡旋、径向或球形衰减的世界空间原点"
+
+msgid "Rotation axis vector for Vortex swirl"
+msgstr "涡旋旋转的轴向矢量"
+
+msgid "Time evolution speed of the 3D turbulence field"
+msgstr "3D 湍流场的时间演化速度"
+
+msgid "Spherical distance attenuation around Center"
+msgstr "围绕中心点的球形距离衰减"
+
+msgid "Enable Falloff"
+msgstr "启用衰减"
+
+msgid "Attenuate force strength smoothly to zero at Max Distance from Center"
+msgstr "在距中心最大距离处将力强度平滑衰减至零"
+
+msgid "Radius around Center beyond which the force falls off to zero"
+msgstr "围绕中心点超出后力衰减为零的半径"
+
+msgid "Exponent controlling the sharpness of the spherical falloff curve"
+msgstr "控制球形衰减曲线锐度的幂指数"
+
+msgid "Use NVIDIA CUDA GPU when available, else deterministic multi-threaded TBB CPU"
+msgstr "可用时使用 NVIDIA CUDA GPU，否则使用确定性多线程 TBB CPU"
+
+msgid "Prefer NVIDIA CUDA GPU execution (falls back to CPU with warning if unavailable)"
+msgstr "优先使用 NVIDIA CUDA GPU 执行（不可用时发出警告并回退到 CPU）"
+
+msgid "Force deterministic multi-threaded TBB CPU execution"
+msgstr "强制使用确定性多线程 TBB CPU 执行"
+
+msgid "MPM World bundle carrying MPM Container, Sources, Colliders, Forces, Materials, and persistent simulation state"
+msgstr "携带 MPM 容器、发射源、碰撞体、力场、材质与持久化模拟状态的 MPM 世界捆绑"
+
+msgid "Updated MPM World bundle containing advanced sparse MLS-MPM simulation state"
+msgstr "包含推进后稀疏 MLS-MPM 模拟状态的更新 MPM 世界捆绑"
+
+msgid "Optional per-frame effectors evaluated inside the Simulation Zone (MPM Force, MPM Collider, MPM Source, or Blender Dynamics Effector bundles joined via Join Bundle)"
+msgstr "模拟区域内每帧评估的可选效应器（通过合并捆绑连接的 MPM 力场、MPM 碰撞体、MPM 发射源或 Blender 动力学效应器捆绑）"
+
+msgid "Simulation time step duration in seconds, typically from Simulation Input"
+msgstr "模拟时间步长（秒），通常连接自模拟输入节点"
+
+msgid "Compute device, APIC/RPIC damping, time scale, and substepping"
+msgstr "计算设备、APIC/RPIC 阻尼、时间缩放与子步设置"
+
+msgid "Compute device used to advance the sparse MLS-MPM solver"
+msgstr "用于推进稀疏 MLS-MPM 解算器的计算设备"
+
+msgid "APIC Damping"
+msgstr "APIC 阻尼"
+
+msgid "RPIC symmetric strain-rate damping during P2G transfer (0 = full APIC, 1 = rigid PIC)"
+msgstr "P2G 传递期间的 RPIC 对称应变率阻尼（0 = 完全 APIC，1 = 刚性 PIC）"
+
+msgid "Fixed Substeps"
+msgstr "固定子步数"
+
+msgid "Fixed number of substeps per frame when Adaptive Substeps is disabled"
+msgstr "禁用自适应子步时每帧使用的固定子步数"
+
+msgid "Safety speed clamp in m/s applied to particles and grid nodes"
+msgstr "应用于粒子与网格节点的安全速度上限（m/s）"
+
+msgid "Adaptive Substeps"
+msgstr "自适应子步"
+
+msgid "CFL-driven adaptive substepping limits"
+msgstr "基于 CFL 条件的自适应子步限制"
+
+msgid "Automatically adjust substep count per frame from CFL particle and acoustic wave speed"
+msgstr "根据 CFL 粒子速度与声波波速自动调整每帧子步数"
+
+msgid "Maximum fraction of a grid cell traversed per substep under CFL"
+msgstr "CFL 条件下每个子步允许穿越的最大网格单元比例"
+
+msgid "Minimum number of adaptive substeps per frame"
+msgstr "每帧最小自适应子步数"
+
+msgid "Maximum number of adaptive substeps per frame"
+msgstr "每帧最大自适应子步数"
+
+msgid "Gravity & Damping"
+msgstr "重力与阻尼"
+
+msgid "Global gravitational acceleration and velocity damping"
+msgstr "全局重力加速度与速度阻尼"
+
+msgid "Global gravitational acceleration vector in m/s^2"
+msgstr "全局重力加速度矢量（m/s²）"
+
+msgid "Global linear velocity damping applied each substep"
+msgstr "每个子步应用的全局线性速度阻尼"
+
+msgid "Sparse block sleeping, deterministic reduction, particle cap, and VRAM cache"
+msgstr "稀疏砖块休眠、确定性归约、粒子上限与显存缓存"
+
+msgid "Enable Block Sleeping"
+msgstr "启用砖块休眠"
+
+msgid "Skip settled 4x4x4 sparse bricks with a 1-brick hydrostatic cushion shell"
+msgstr "使用单层砖块静水缓冲壳跳过已静止的 4x4x4 稀疏砖块"
+
+msgid "Deterministic Mode"
+msgstr "确定性模式"
+
+msgid "Use deterministic fixed-point P2G accumulation for repeatable results"
+msgstr "使用确定性定点 P2G 累加以确保结果可完全复现"
+
+msgid "Max Particles Cap"
+msgstr "最大粒子上限"
+
+msgid "Global upper limit on simulated particle count"
+msgstr "模拟粒子总数的全局上限"
+
+msgid "Base random seed passed to source sampling and procedural forces"
+msgstr "传递给发射源采样与程序化力场的基础随机种子"
+
+msgid "Keep simulation state resident in CUDA VRAM across consecutive frames"
+msgstr "跨连续帧将模拟状态常驻保留在 CUDA 显存中"
+
+msgid "MPM Solver step failed"
+msgstr "MPM 解算器步进失败"
+
+msgid "MPM sparse brick pool overflowed; increase Particle Separation or Grid Scale"
+msgstr "MPM 稀疏砖块池溢出；请增大粒子间距或网格缩放"
+
+msgid "Maximum MPM substeps reached before satisfying the CFL condition"
+msgstr "在满足 CFL 条件前已达到最大 MPM 子步数"
+
+msgid "Simulated MPM particles (zero-readback GPU proxy or materialized PointCloud)"
+msgstr "模拟后的 MPM 粒子（零回读 GPU 代理或实体化点云）"
+
+msgid "Combined mesh geometry of all enabled MPM Colliders in World"
+msgstr "世界中所有已启用 MPM 碰撞体的合并网格几何体"
+
+msgid "Container bounding box wireframe or custom bounds geometry"
+msgstr "容器包围盒线框或自定义边界几何体"
+
+msgid "Active Bricks"
+msgstr "活动砖块"
+
+msgid "Debug wireframe boxes of active 4x4x4 sparse bricks with mpm_brick_state attribute"
+msgstr "带 mpm_brick_state 属性的活动 4x4x4 稀疏砖块调试线框盒"
+
+msgid "MPM World bundle output from MPM Solver"
+msgstr "来自 MPM 解算器的 MPM 世界捆绑输出"
+
+msgid "Material ID Filter"
+msgstr "材质 ID 筛选"
+
+msgid "Extract only particles matching this material ID (-1 extracts all materials without filtering)"
+msgstr "仅提取匹配此材质 ID 的粒子（-1 表示不筛选并提取全部材质）"
+
+msgid "Select which particle channels and debug bricks to materialize onto CPU"
+msgstr "选择要实体化回读到 CPU 的粒子通道与调试砖块"
+
+msgid "Include per-particle velocity vector attribute when materializing to CPU"
+msgstr "实体化到 CPU 时包含逐粒子速度矢量属性"
+
+msgid "Export Material ID"
+msgstr "导出材质 ID"
+
+msgid "Materialize integer mpm_material_id attribute onto extracted points"
+msgstr "在提取的点上实体化整型 mpm_material_id 属性"
+
+msgid "Export Volume Ratio J"
+msgstr "导出体积比 J"
+
+msgid "Materialize scalar mpm_volume_ratio (det F / J) attribute onto extracted points"
+msgstr "在提取的点上实体化标量 mpm_volume_ratio (det F / J) 属性"
+
+msgid "Export Plastic Strain"
+msgstr "导出塑性应变"
+
+msgid "Materialize scalar mpm_plastic_strain attribute onto extracted points"
+msgstr "在提取的点上实体化标量 mpm_plastic_strain 属性"
+
+msgid "Export Active Bricks"
+msgstr "导出活动砖块"
+
+msgid "Read back active 4x4x4 sparse bricks for Active Bricks wireframe visualization"
+msgstr "回读活动 4x4x4 稀疏砖块用于活动砖块线框可视化"
+
+msgid "Bundles"
+msgstr "捆绑列表"
+
+msgid "Physics worlds (RBD, Vellum, XPBD, FLIP, Pyro), typed domain setup bundles, or existing Multi-World bundles plugged in any order and automatically routed by type"
+msgstr "按任意顺序接入的物理世界（RBD、Vellum、XPBD、FLIP、Pyro）、带类型的域设置捆绑或现有多物理世界捆绑，将按类型自动路由至对应子世界"
+
+msgid "Any mix of Simulation Input Multi-World, deferred solver worlds (RBD, Vellum, XPBD, FLIP, Pyro), or per-frame effectors plugged in any order"
+msgstr "按任意顺序接入的模拟输入多物理世界、延迟执行的求解器世界（RBD、Vellum、XPBD、FLIP、Pyro）或逐帧效应器的任意组合"
+
+msgid "Updated Multi-Physics World bundle containing coupled advanced states for all active domains"
+msgstr "更新后的多物理场世界捆绑，包含所有活动域耦合推进后的最新模拟状态"
+
+msgid "Coupling macro-substep precision, compute device selection, and simulation cache reset"
+msgstr "耦合宏观子步精度、计算设备选择与模拟缓存重置控制"
+
+msgid "Number of staggered physical coupling macro-steps per frame across active domains"
+msgstr "每帧在各活动域之间交错执行物理耦合的宏观子步数"
+
+msgid "Pure-physics coupled multi-physics solver orchestrating RBD, Vellum, XPBD, FLIP liquid, and Pyro fire/smoke domains from any mix of solver worlds and effectors"
+msgstr "基于真实物理属性的双向耦合多物理场求解器，可从任意组合的求解器世界与效应器协同推进 RBD 刚体、Vellum 柔体、XPBD、FLIP 液体与 Pyro 烟火域"
+
+msgid "Multi-physics coupling substep controls"
+msgstr "多物理场耦合子步控制"
+
+msgid "Simulated fluid particles as a real point cloud (GPU-resident particles are materialized to CPU points)"
+msgstr "以真实点云形式输出的模拟流体粒子（GPU 常驻粒子会被实体化为 CPU 点）"
+
+msgid "Whether to output a polygon mesh, an OpenVDB level-set volume, both, or the zero-copy GPU real-time fluid preview"
+msgstr "输出多边形网格、OpenVDB 水平集体积、两者同时输出，还是零拷贝 GPU 实时流体预览"
+
+msgid "GPU Preview"
+msgstr "GPU 预览"
+
+msgid "Output the zero-copy GPU-resident real-time screen-space fluid preview proxy (no CPU mesh reconstruction)"
+msgstr "输出零拷贝的 GPU 常驻实时屏幕空间流体预览代理（不进行 CPU 网格重建）"
+
+msgid "GPU Preview requires GPU-resident FLIP particles"
+msgstr "GPU 预览需要 GPU 常驻的 FLIP 粒子"
+
+
+msgid "Physics Force"
+msgstr "物理力场"
+
+msgid "Create a universal physics force bundle (Gravity, Wind, Drag, Turbulence, Vortex, Radial) broadcast to all active Multi-Physics domains"
+msgstr "创建一个通用物理力场捆绑包（重力、风力、阻力、湍流、涡旋、径向），并广播到所有启用的多物理域"
+
+msgid "Extract Physics Geometry"
+msgstr "提取物理几何体"
+
+msgid "Extract and join renderable geometry from a Multi-Physics World or any individual physics solver World bundle"
+msgstr "从多物理世界或任意单个物理求解器世界捆绑包中提取并合并可渲染的几何体"
+
+msgid "Universal Multi-Physics Force bundle broadcast to active RBD, Vellum, XPBD, FLIP, and Pyro domains"
+msgstr "广播到已启用的刚体、Vellum、XPBD、FLIP 和烟火域的通用多物理力场捆绑包"
+
+msgid "Force field behavior applied across all active simulation domains"
+msgstr "应用于所有已启用模拟域的力场行为"
+
+msgid "Apply uniform directional gravity acceleration across all active physics domains"
+msgstr "对所有已启用的物理域应用均匀的方向重力加速度"
+
+msgid "Apply directional aerodynamic wind force to fluids, smoke, cloth, and rigid bodies"
+msgstr "对流体、烟雾、布料和刚体应用方向空气动力风力"
+
+msgid "Apply linear velocity damping to resist motion across all active physics domains"
+msgstr "在所有已启用的物理域中应用线性速度阻尼以阻碍运动"
+
+msgid "Apply 3D curl-noise turbulence perturbations to animate organic motion"
+msgstr "应用三维旋度噪波湍流扰动以产生自然动态"
+
+msgid "Swirl simulated elements around a spin axis within an optional spherical radius"
+msgstr "在可选球形半径内绕旋转轴旋转模拟元素"
+
+msgid "Push elements outward (positive strength) or pull inward (negative strength) from Position"
+msgstr "从“位置”向外推开元素（正强度）或向内吸引元素（负强度）"
+
+msgid "Overall force multiplier (or damping rate in Drag mode)"
+msgstr "整体力场倍率（或在“阻力”模式下作为阻尼率）"
+
+msgid "Direction vector for Gravity acceleration, Wind velocity, or Vortex spin axis"
+msgstr "用于重力加速度、风速或涡旋旋转轴的方向向量"
+
+msgid "World-space center origin for Vortex or Radial force fields"
+msgstr "涡旋或径向力场在世界空间中的中心原点"
+
+msgid "Spherical influence radius around Position (0 applies uniformly everywhere)"
+msgstr "围绕“位置”的球形影响半径（0 表示全局均匀生效）"
+
+msgid "Spatial noise frequency for 3D curl-noise Turbulence"
+msgstr "三维旋度噪波湍流的空间噪波频率"
+
+msgid "Random seed offsetting the Turbulence noise pattern"
+msgstr "用于偏移湍流噪波图案的随机种子"
+
+msgid "Combined renderable geometry extracted from selected physics domains in the World"
+msgstr "从“世界”中选定物理域提取并合并的可渲染几何体"
+
+msgid "Multi-Physics World or single-solver World bundle (RBD, Vellum, XPBD, FLIP, Pyro)"
+msgstr "多物理世界或单求解器世界捆绑包（刚体、Vellum、XPBD、FLIP、烟火）"
+
+msgid "Toggle which simulation domains are included in extraction"
+msgstr "切换提取时包含哪些模拟域"
+
+msgid "Include RBD"
+msgstr "包含刚体"
+
+msgid "Include realized Rigid Body meshes (stripping internal RBD point clouds)"
+msgstr "包含实例实现后的刚体网格（剔除内部刚体点云）"
+
+msgid "Include Vellum"
+msgstr "包含 Vellum"
+
+msgid "Include Vellum cloth, softbody, hair, and grain geometry"
+msgstr "包含 Vellum 布料、柔体、毛发和颗粒几何体"
+
+msgid "Include XPBD"
+msgstr "包含 XPBD"
+
+msgid "Include XPBD deformable geometry items"
+msgstr "包含 XPBD 可变形几何体项"
+
+msgid "Include FLIP"
+msgstr "包含 FLIP"
+
+msgid "Include FLIP fluid particles (materializing GPU-resident particles when needed)"
+msgstr "包含 FLIP 流体粒子（在需要时将 GPU 驻留粒子物化为点云）"
+
+msgid "Include Pyro"
+msgstr "包含烟火"
+
+msgid "Include Pyro smoke/fire Volume while preserving PyroBrickPoolDisplaySource for Pyro Lighting"
+msgstr "包含烟火烟雾/火焰体积并保留 PyroBrickPoolDisplaySource 以支持烟火光照"
+
+msgid "Auto (Viewport GPU / Render Mesh)"
+msgstr "自动（视口 GPU / 渲染网格）"
+
+msgid "Output zero-copy GPU real-time fluid preview in the viewport and full polygon mesh in final renders (falls back to Mesh if CPU-only)"
+msgstr "在视口中输出零拷贝 GPU 实时流体预览，在最终渲染中输出完整多边形网格（仅 CPU 时回退为网格）"
+
+msgid "Auto outputs GPU real-time fluid preview in the viewport and full polygon mesh in renders, or manually force Mesh, Surface VDB, Both, or GPU Preview"
+msgstr "自动模式在视口中输出 GPU 实时流体预览并在渲染中输出完整多边形网格，也可手动强制输出网格、表面 VDB、两者或 GPU 预览"
+
+
+msgid "Include MPM"
+msgstr "包含 MPM"
+
+msgid "Include MPM simulated particles (materializing GPU-resident particles when needed)"
+msgstr "包含 MPM 模拟粒子（在需要时将 GPU 驻留粒子物化为点云）"
+
+msgid "MPM World"
+msgstr "MPM 世界"
+
+msgid "Unpacked MPM World bundle for MPM particle extraction or post-processing"
+msgstr "用于 MPM 粒子提取或后处理的解包 MPM 世界捆绑包"
+
+# MPM UI Simplified & Artist-Friendly Descriptions
+
+msgid "Per-frame forces, moving colliders, or continuous emitters joined via Join Bundle (connect Physics Force here for Gravity, Wind, Turbulence, etc.)"
+msgstr "每帧更新的力场、运动碰撞体或连续发射器，可通过合并束接入（请在此接入物理力节点来设置重力、风场、湍流等）"
+
+msgid "Simulation time step in seconds, usually connected from Simulation Input"
+msgstr "模拟时间步长（秒），通常连接自模拟输入节点"
+
+msgid "Compute device, time speed, damping, and substep stability"
+msgstr "计算设备、时间倍率、阻尼与子步稳定性设置"
+
+msgid "Auto uses CUDA GPU when available and falls back to multi-threaded CPU"
+msgstr "自动模式优先使用 CUDA GPU，不可用时自动回退至多线程 CPU"
+
+msgid "Simulation speed multiplier (< 1 for slow motion, > 1 for fast motion)"
+msgstr "模拟速度倍率（小于 1 为慢动作，大于 1 为加速）"
+
+msgid "Internal strain damping (0 = lively bounce & spin; 0.05-0.20 = calmer, chunkier snow and sand with less stray scatter)"
+msgstr "内部形变阻尼（0 = 保留完整弹性与旋转；0.05–0.20 = 让雪、沙、泥更抱团沉稳，减少零碎飞散）"
+
+msgid "Global air drag slowing all particles down each frame (0 = no air drag)"
+msgstr "全局空气阻力，使所有粒子随时间减速（0 = 无空气阻力）"
+
+msgid "Fixed substeps per frame when Adaptive Substeps is turned off"
+msgstr "关闭自适应子步时每帧运行的固定子步数"
+
+msgid "Automatic substepping to keep fast or stiff materials stable"
+msgstr "自动调节子步数，确保高速或高刚度材质稳定不炸"
+
+msgid "Automatically choose substep count from particle speed and stiffness"
+msgstr "根据粒子速度与材质刚度自动决定每帧子步数"
+
+msgid "Stability factor (default 0.4; lower is more stable but slower)"
+msgstr "稳定性系数（默认 0.4；数值越小越稳但越慢，一般无需修改）"
+
+msgid "Safety cap on substeps per frame for very stiff or high-speed scenes"
+msgstr "高刚度或超高速场景下的每帧最大子步上限"
+
+msgid "Extract simulated MPM Particles, Colliders, and Container bounds from an MPM World bundle"
+msgstr "从 MPM 世界束中提取模拟粒子、碰撞体网格与容器边界"
+
+msgid "Simulated MPM particles (stays zero-readback on GPU for live viewport playback, and automatically materializes CPU PointCloud with velocity, material ID, volume ratio, and plastic strain when needed by downstream nodes or rendering)"
+msgstr "模拟后的 MPM 粒子（视口实时播放时保持 GPU 零回读；下游节点或渲染需要时自动实化为带速度、材质 ID、体积比和塑性应变的点云）"
+
+msgid "Combined mesh geometry of all enabled MPM Colliders in the World"
+msgstr "合并输出当前模拟世界中所有已启用 MPM 碰撞体的网格"
+
+msgid "Define physical material behavior (Liquid, Granular Sand, Snow, Hyperelastic, or Elastoplastic) for an MPM Source"
+msgstr "为 MPM 粒子源定义物理材质行为（液体、颗粒沙土、雪、超弹性体或弹塑性体）"
+
+msgid "MPM Material bundle to plug into MPM Source (each source can have its own material)"
+msgstr "连接到 MPM 源节点的材质束（不同发射源可各自连接不同材质实现多相耦合）"
+
+msgid "Selects the underlying physical solver model (each preset uses a different equation and shows only the parameters that affect it)"
+msgstr "选择底层物理本构模型（每个预设使用完全不同的物理方程，并只显示对当前材质生效的参数）"
+
+msgid "Water, honey, or lava: flows and splashes freely with configurable incompressibility and viscosity (fastest, no solid shear resistance)"
+msgstr "水、蜂蜜或岩浆：自由流动与飞溅，可调不可压缩性与粘稠度（计算最快，无固体抗剪力）"
+
+msgid "Dry sand, wet sand, soil, or dry mud blocks: piles up by friction angle, clumps with cohesion, and shatters into chunks when Breakable Cohesion is enabled"
+msgstr "干沙、湿沙、土壤或干泥块：按摩擦角形成沙堆休止角，调大内聚力可成团，开启可断裂内聚力可摔裂成块"
+
+msgid "Fluffy or packed snow: compacts and hardens into solid snow chunks on impact, and tears cleanly along cracks when stretched"
+msgstr "松软积雪或厚重雪球：受压时会压实硬化成硬雪块，受拉时沿裂纹撕裂成块"
+
+msgid "Jelly, rubber, or soft flesh: stretches and squashes elastically and bounces back to its original shape without permanent deformation"
+msgstr "果冻、橡胶或软组织：受力弹性拉伸与挤压，松开后完全回弹恢复原状，无永久变形"
+
+msgid "Clay, putty, or soft metal: behaves elastically under light loads, then permanently bends or dents once stress exceeds Yield Stress"
+msgstr "黏土、橡皮泥或软金属：轻受力时回弹，超过屈服应力后发生永久弯曲或凹陷塑形"
+
+msgid "Smooth, bouncy volume-preserving elasticity ideal for jelly, rubber, and soft tissue"
+msgstr "平滑且保体积的弹性模型，Q 弹感强，适合果冻、橡胶与软组织"
+
+msgid "Linearized corotated elasticity that stays softer under extreme compression"
+msgstr "线性化共旋弹性模型，在极端挤压下表现更柔和"
+
+msgid "Material weight in kg/m^3 (Snow ~400, Water ~1000, Sand ~1600, Mud ~1800). Heavier materials push lighter ones aside during multi-material collisions"
+msgstr "材质密度（kg/m³，雪约 400、水约 1000、沙约 1600、泥约 1800）。多材质碰撞时密度更大的材质会推开更轻的材质"
+
+msgid "Optional label (e.g. 'sand') so an MPM Force with the same tag only affects this material"
+msgstr "可选标签（如 sand），填好后带有相同标签的 MPM 力场将只作用于该材质"
+
+msgid "How stiff and bouncy the material feels before yielding"
+msgstr "控制材质在屈服或断裂前的硬度与回弹手感"
+
+msgid "Elastic law for Hyperelastic preset (Neo-Hookean is firmer and bouncier)"
+msgstr "超弹性预设使用的弹性方程（Neo-Hookean 更挺括 Q 弹）"
+
+msgid "Overall stiffness in Pa. Higher = harder and keeps shape better (needs more substeps); lower = softer and squishier (Jelly ~5e4-1.5e5, Snow ~1.4e5, Sand/Mud ~2e5-3e5)"
+msgstr "整体硬度（杨氏模量，Pa）。调大更硬更挺括（需要更多子步）；调小更软更易塌陷（果冻约 5e4–1.5e5，雪约 1.4e5，沙/泥约 2e5–3e5）"
+
+msgid "Sideways bulge when squashed (0 = compresses like foam; 0.2-0.25 = sand/snow; 0.35-0.45 = rubbery/jelly volume preservation)"
+msgstr "受压时的横向鼓胀程度（泊松比：0 = 像海绵直接压扁不外鼓；0.2–0.25 = 沙/雪；0.35–0.45 = 橡胶/果冻强保体积）"
+
+msgid "Controls sliding, clumping, hardening, cracking, and permanent dents"
+msgstr "控制滑坡坡度、成团粘性、压实硬化、裂纹碎裂与永久塑形"
+
+msgid "Steepness of sand piles in degrees. Higher (35-45) = tall steep mounds; lower (10-20) = slippery sand that spreads out flat"
+msgstr "沙堆堆积的陡峭程度（摩擦角，度）。调大（35–45）堆出高耸尖沙堆；调小（10–20）沙子更滑易摊平"
+
+msgid "Stickiness holding sand or mud together (0 = dry loose sand; 0.01-0.03 = wet sand; 0.04-0.08 = firm mud/soil chunks)"
+msgstr "把沙土粘成团的内聚力（0 = 松散干沙；0.01–0.03 = 湿沙结团；0.04–0.08 = 结实泥块/土块）"
+
+msgid "When enabled, cohesive blocks snap permanently along crack seams instead of re-sticking like wet sand (ideal for dry mud clods or frozen soil)"
+msgstr "开启后，土块在裂纹处一旦拉断就永久分离不再重新粘合（适合干结泥块、冻土块碎裂）"
+
+msgid "How easily mud blocks shatter when Breakable Cohesion is on. Lower (0.01-0.03) = brittle, breaks into many small crumbs; higher (0.05-0.12) = breaks into fewer large blocks"
+msgstr "开启可断裂内聚力后的脆裂阈值。调小（0.01–0.03）更脆易碎成小块碎屑；调大（0.05–0.12）更韧，裂成较少的大泥块"
+
+msgid "Preserves bulk sand pile volume during avalanches (0 = lets pile settle slightly; 0.3-0.7 = keeps deep fluffy pile volume)"
+msgstr "滑坡坍塌时保持沙堆整体体积不塌缩（0 = 允许轻微压实；0.3–0.7 = 保持饱满蓬松的沙堆厚度）"
+
+msgid "How easily snow crushes on impact (default 0.025). Lower = crushes and packs down immediately like powdery snow; higher = bounces more before packing"
+msgstr "雪受压坍缩的门槛（默认 0.025）。调小像松软粉雪一碰就压实；调大在压实前更有弹性回弹"
+
+msgid "How easily snow tears apart into chunks (default 0.0075). Lower (0.003-0.005) = crumbly dry snow; higher (0.008-0.012) = heavy wet snow that breaks into big solid chunks"
+msgstr "雪受拉撕裂成块的门槛（默认 0.0075）。调小（0.003–0.005）像松散干雪易碎裂；调大（0.008–0.012）像厚重湿雪，能拉扯成大块雪团"
+
+msgid "How much harder snow gets when packed down (default 10). Higher = packed snow becomes icy and rigid on impact; lower = stays soft and slushy"
+msgstr "雪被压实后的硬化强度（默认 10）。调大压实后变得像冰壳一样结实；调小保持松软雪泥手感"
+
+msgid "Force threshold in Pa before clay or metal permanently bends/dents. Lower = soft modeling clay; higher = stiff metal that resists denting"
+msgstr "黏土或金属发生永久弯曲/凹陷的受力门槛（屈服应力，Pa）。调小像软橡皮泥易捏扁；调大像硬金属抗凹陷"
+
+msgid "Incompressibility, thickness, and splash separation for Liquid"
+msgstr "控制液体的不可压缩性、粘稠度与飞溅分离手感"
+
+msgid "Resistance to liquid compression in Pa. Higher = holds water volume tightly with crisp waves (needs more substeps); lower = slightly squishy, faster simulation"
+msgstr "液体抗压缩刚度（体积模量，Pa）。调大水体更保体积、水波更利落（需更多子步）；调小略带弹性但模拟更快"
+
+msgid "Liquid thickness (0 = splashy water; 0.5-5 = syrup/oil; 20-200 = thick honey or lava)"
+msgstr "液体粘稠度（0 = 清爽飞溅的水；0.5–5 = 油或糖浆；20–200 = 浓稠蜂蜜或熔岩）"
+
+msgid "Surface stickiness when stretching (0 = clean water splashes; > 0 = stringy/sticky liquid that resists breaking apart)"
+msgstr "液体被拉扯时的粘连拉丝感（0 = 干脆飞溅断开；大于 0 = 产生拉丝粘附效果）"
+
+msgid "Override Density"
+msgstr "覆盖密度"
+
+msgid "Per-particle mass density override for emitted fluid"
+msgstr "覆盖发射流体的逐粒子质量密度"
+
+msgid "Assign a custom per-particle mass density attribute to emitted particles"
+msgstr "为发射的粒子指定自定义的逐粒子质量密度属性"
+
+msgid "Mass density in SI kg/m^3 assigned to particles emitted by this source (water = 1000)"
+msgstr "分配给此发射源粒子的国际单位制质量密度（kg/m³，水 = 1000）"
+
+msgid "Reconstruct a polygon surface mesh from fluid particle points"
+msgstr "从流体粒子点云重建多边形表面网格"
+
+msgid "Reconstructed triangle surface mesh of the fluid particles"
+msgstr "从流体粒子重建的三角化表面网格"
+
+msgid "Fluid particle point cloud (e.g. from Extract Physics Geometry or FLIP Extract Fluid)"
+msgstr "流体粒子点云（例如来自提取物理几何或 FLIP 提取流体）"
+
+msgid "Grid voxel size used for liquid surface reconstruction"
+msgstr "用于液体表面重建的网格体素大小"
+
+msgid "Particle Radius"
+msgstr "粒子半径"
+
+msgid "Base radius of each fluid particle when rasterizing the liquid surface"
+msgstr "光栅化液体表面时每个流体粒子的基础半径"
+
+msgid "Smoothing"
+msgstr "平滑"
+
+msgid "Surface smoothing and mesh simplification controls"
+msgstr "表面平滑与网格简化控制"
+
+msgid "Smoothing Iterations"
+msgstr "平滑迭代"
+
+msgid "Number of surface smoothing iterations applied to the reconstructed mesh"
+msgstr "应用于重建网格的表面平滑迭代次数"
+
+msgid "Mesh simplification tolerance during surface conversion"
+msgstr "表面转换期间的网格简化容差"
+
+
+msgid "Physics Collider"
+msgstr "物理碰撞体"
+
+msgid "Create a universal physics collider bundle for FLIP, Pyro, Vellum, RBD, MPM, and Multi-Physics Solvers with automatic motion tracking"
+msgstr "创建适用于 FLIP、烟火、Vellum、刚体、MPM 和多物理求解器的通用物理碰撞体捆绑包，支持自动运动追踪"
+
+msgid "Universal Physics Collider bundle for Effectors inputs of FLIP, Pyro, Vellum, RBD, MPM, and Multi-Physics Solvers"
+msgstr "用于 FLIP、烟火、Vellum、刚体、MPM 和多物理求解器效应器输入的通用物理碰撞体捆绑包"
+
+msgid "Collider mesh or volume geometry (surface velocity is tracked automatically across frames)"
+msgstr "碰撞体网格或体积几何体（跨帧自动追踪表面速度）"
+
+msgid "Restrict this collider to a specific physics domain or apply to All"
+msgstr "将此碰撞体限制为特定物理域，或应用于全部域"
+
+msgid "Optional tag filter expression restricting which simulated bodies collide with this collider (empty matches all)"
+msgstr "可选标签过滤表达式，限制哪些模拟物体与此碰撞体发生碰撞（留空匹配全部）"
+
+msgid "How collider surface velocity is tracked between simulation frames"
+msgstr "如何在模拟帧之间追踪碰撞体表面速度"
+
+msgid "Automatically track per-frame vertex/transform motion when geometry animates"
+msgstr "当几何体有动画时自动追踪逐帧顶点/变换运动"
+
+msgid "Track frame-to-frame surface velocity automatically for moving/deforming meshes"
+msgstr "为移动或变形的网格自动追踪帧间表面速度"
+
+msgid "Advanced surface thickness, adhesion, and particle culling"
+msgstr "高级表面厚度、粘附和粒子剔除设置"
+
+msgid "MPM Contact"
+msgstr "MPM 接触"
+
+msgid "Boundary condition applied to MPM grid nodes contacting this collider"
+msgstr "应用于接触此碰撞体的 MPM 网格节点的边界条件"
+
+msgid "Allow material to slide and separate freely from the collider surface"
+msgstr "允许材质沿碰撞体表面自由滑动并分离"
+
+msgid "Bind contacting MPM material to the collider velocity without slip or separation"
+msgstr "将接触的 MPM 材质绑定到碰撞体速度，无滑动且不分离"
+
+msgid "Enforce non-penetration along the surface normal with frictionless tangential slip"
+msgstr "沿表面法线强制无穿透，同时保持无摩擦切向滑动"
+
+msgid "Physics Property"
+msgstr "物理属性"
+
+msgid "Create a zero-readback GPU property override bundle to dynamically modify parameters of existing simulated bodies without re-spawning"
+msgstr "创建零回读 GPU 属性覆写捆绑包，可在不重新生成的前提下动态修改现有模拟物体的参数"
+
+msgid "Zero-readback GPU property override bundle applied per frame to matching simulated bodies without re-spawning"
+msgstr "每帧应用于匹配模拟物体的零回读 GPU 属性覆写捆绑包，不会重复生成物体"
+
+msgid "Select which physics domain's live properties to override"
+msgstr "选择要覆写哪个物理域的实时属性"
+
+msgid "Optional tag/name filter restricting which bodies or constraints receive these overrides (empty matches all)"
+msgstr "可选标签/名称过滤器，限制哪些物体或约束接收这些覆写（留空匹配全部）"
+
+msgid "Set Velocity Damping"
+msgstr "设置速度阻尼"
+
+msgid "Gravity Scale"
+msgstr "重力缩放"
+
+msgid "Set Gravity Scale"
+msgstr "设置重力缩放"
+
+msgid "Set Freeze"
+msgstr "设置冻结"
+
+msgid "Set Body Type"
+msgstr "设置物体类型"
+
+msgid "Linear Impulse"
+msgstr "线性冲量"
+
+msgid "Set Linear Impulse"
+msgstr "设置线性冲量"
+
+msgid "Angular Impulse"
+msgstr "角冲量"
+
+msgid "Set Angular Impulse"
+msgstr "设置角冲量"
+
+msgid "Vellum Damping"
+msgstr "Vellum 阻尼"
+
+msgid "Set Vellum Damping"
+msgstr "设置 Vellum 阻尼"
+
+msgid "Set Viscosity"
+msgstr "设置黏度"
+
+msgid "Set Surface Tension"
+msgstr "设置表面张力"
+
+msgid "Set Density"
+msgstr "设置密度"
+
+msgid "Set Buoyancy"
+msgstr "设置浮力"
+
+msgid "Set Turbulence"
+msgstr "设置湍流"
+
+msgid "Set Vorticity"
+msgstr "设置涡度"
+
+msgid "Set Dissipation"
+msgstr "设置耗散"
+
+msgid "Set Burn Rate"
+msgstr "设置燃烧率"
+
+msgid "Set Youngs Modulus"
+msgstr "设置杨氏模量"
+
+msgid "Set Cohesion"
+msgstr "设置内聚力"
+
+msgid "Set Friction Angle"
+msgstr "设置摩擦角"
+
+msgid "Set Yield Stress"
+msgstr "设置屈服应力"
+
+msgid "Physics Custom Effector"
+msgstr "物理自定义效应器"
+
+msgid "Run a custom Geometry Nodes Closure at Pre-Solve or Post-Solve to freely edit physics attributes, constraints, or World bundles"
+msgstr "在求解前或求解后阶段运行自定义几何节点闭包，以自由编辑物理属性、约束或世界捆绑包"
+
+msgid "Declarative custom closure effector bundle executed at Pre-Solve or Post-Solve in matching physics solvers"
+msgstr "在匹配的物理求解器中于求解前或求解后执行的声明式自定义闭包效应器捆绑包"
+
+msgid "Run closure immediately before the solver advances this simulation step"
+msgstr "在求解器推进当前模拟步之前立即运行闭包"
+
+msgid "Run closure immediately after the solver advances this simulation step"
+msgstr "在求解器推进当前模拟步之后立即运行闭包"
+
+msgid "Restrict custom effector execution to a specific physics domain or All"
+msgstr "将自定义效应器的执行限制为特定物理域或全部域"
+
+msgid "Closure graph editing simulation Geometry/Constraints or World bundle at the chosen Stage"
+msgstr "在选定阶段编辑模拟几何体/约束或世界捆绑包的闭包节点图"
+
+msgid "Evaluate a per-element Vector Field and Boolean Selection across matching simulation elements"
+msgstr "在匹配的模拟元素上求值逐元素矢量场和布尔选区"
+
+msgid "Apply Mode"
+msgstr "应用模式"
+
+msgid "Velocity Override"
+msgstr "覆写速度"
+
+msgid "Velocity Blend"
+msgstr "混合速度"
+
+msgid "Domain and tag filtering for this force"
+msgstr "此力场的域与标签过滤设置"
+
+msgid "Restrict this force to a specific physics domain or apply to All"
+msgstr "将此力场限制为特定物理域，或应用于全部域"
+
+msgid "Select which physics domain to extract (All combines all active domains)"
+msgstr "选择要提取的物理域（“全部”将合并所有启用的域）"
+
+msgid "Extract only Rigid Body instances (preserving clean Instances and all attributes)"
+msgstr "仅提取刚体实例（保留干净的实例和全部属性）"
+
+msgid "Extract only Vellum cloth, softbody, hair, and grain geometry"
+msgstr "仅提取 Vellum 布料、柔体、毛发和颗粒几何体"
+
+msgid "Extract only FLIP fluid particle point cloud (materialized to real CPU points)"
+msgstr "仅提取 FLIP 流体粒子点云（物化为真实 CPU 点）"
+
+msgid "Extract only Pyro Volume while preserving PyroBrickPoolDisplaySource"
+msgstr "仅提取烟火体积并保留 PyroBrickPoolDisplaySource"
+
+msgid "Extract only MPM simulated particle point cloud (materialized to real CPU points)"
+msgstr "仅提取 MPM 模拟粒子点云（物化为真实 CPU 点）"
+
+
+msgid "Per-frame Effectors: Physics Force, Physics Collider, Physics Property, Physics Custom Effector, dynamic sources, or animated targets (works with direct links, Join Bundle, and Combine Bundle)"
+msgstr "每帧效应器：物理力场、物理碰撞体、物理属性、物理自定义效应器、动态源或动画目标（支持直连、合并捆绑包与组合捆绑包）"
+
+msgid "Any mix of Simulation Input Multi-World, deferred solver worlds (RBD, Vellum, FLIP, Pyro, MPM), or per-frame effectors plugged in any order"
+msgstr "任意混合接入的模拟输入多物理世界、延迟求解器世界（刚体、Vellum、FLIP、烟火、MPM）或每帧效应器（连接顺序不限）"
+
+msgid "Track collider motion and surface velocity across frames (disable for strictly static colliders to cache collision structures)"
+msgstr "跨帧追踪碰撞体运动与表面速度（对于完全静止的碰撞体可禁用以缓存碰撞结构）"
+
+msgid "Enable Shredding"
+msgstr "启用撕裂"
+
+msgid "Enable flame-driven tangential shredding and procedural micro-detail"
+msgstr "启用火焰驱动的切向撕裂与程序化微细节"

@@ -90,7 +90,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalMongeJetFit"_ustr, GEO_NODE_CGAL_MONGE_JET_FIT);
-  ntype.ui_name = "Monge Jet Fit";
+  ntype.ui_name = "CGAL Monge Jet Fit";
   ntype.ui_description =
       "Local Monge form (k1/k2, principal directions, normal) via jet fitting on k nearest "
       "neighbors (double-precision kd-tree). Preserves input attributes; writes "

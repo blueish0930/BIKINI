@@ -564,7 +564,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalOptimalTransport"_ustr, GEO_NODE_CGAL_OPTIMAL_TRANSPORT);
-  ntype.ui_name = "Optimal Transport";
+  ntype.ui_name = "CGAL Optimal Transport";
   ntype.ui_description =
       "Assign each evaluated element (a person) to a unique target point (a task) by minimum "
       "total squared distance. Sample Position is read from the evaluation context. When there "

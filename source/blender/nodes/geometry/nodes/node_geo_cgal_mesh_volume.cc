@@ -37,7 +37,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalMeshVolume"_ustr, GEO_NODE_CGAL_MESH_VOLUME);
-  ntype.ui_name = "Mesh Volume";
+  ntype.ui_name = "CGAL Mesh Volume";
   ntype.ui_description =
       "Compute signed volume of a closed mesh. Open meshes may return 0 or unreliable values.";
   ntype.enum_name_legacy = "CGAL_MESH_VOLUME";

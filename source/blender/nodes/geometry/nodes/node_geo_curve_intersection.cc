@@ -124,20 +124,6 @@ static void node_declare(NodeDeclarationBuilder &b)
       .usage_by_menu("Mode"_ustr, int(IntersectionMode::Surface))
       .description("The normal of surface or plane intersection");
 
-  /* Menus. */
-  b.add_input<decl::Menu>("Mode"_ustr)
-      .static_items(mode_items)
-      .default_value(MenuValue(IntersectionMode::Curve))
-      .optional_label()
-      .description("Target geometry or plane to intersect the curves against");
-  b.add_input<decl::Menu>("Paired Data Mode"_ustr)
-      .static_items(pair_data_mode_items)
-      .default_value(MenuValue(PairData::PointsOnly))
-      .usage_by_menu("Mode"_ustr,
-                     {int(IntersectionMode::Curve), int(IntersectionMode::Curve_Project)})
-      .optional_label()
-      .description("Whether to output only intersection points or include opposing pair data");
-
   /* Pair data outputs. */
   PanelDeclarationBuilder &pair_data = b.add_panel("Pair Data"_ustr)
                                            .default_closed(true)
@@ -160,6 +146,20 @@ static void node_declare(NodeDeclarationBuilder &b)
       .anonymous_attribute_output()
       .usage_by_menu("Paired Data Mode"_ustr, {int(PairData::FullPair)})
       .description("Unique ID value for each pair");
+
+  /* Menus. */
+  b.add_input<decl::Menu>("Mode"_ustr)
+      .static_items(mode_items)
+      .default_value(MenuValue(IntersectionMode::Curve))
+      .optional_label()
+      .description("Target geometry or plane to intersect the curves against");
+  b.add_input<decl::Menu>("Paired Data Mode"_ustr)
+      .static_items(pair_data_mode_items)
+      .default_value(MenuValue(PairData::PointsOnly))
+      .usage_by_menu("Mode"_ustr,
+                     {int(IntersectionMode::Curve), int(IntersectionMode::Curve_Project)})
+      .optional_label()
+      .description("Whether to output only intersection points or include opposing pair data");
 
   /* Inputs. */
   b.add_input<decl::Geometry>("Curve"_ustr)

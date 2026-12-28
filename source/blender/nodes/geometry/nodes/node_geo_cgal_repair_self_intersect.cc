@@ -50,7 +50,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalRepairSelfIntersect"_ustr, GEO_NODE_CGAL_REPAIR_SELF_INTERSECT);
-  ntype.ui_name = "Repair Self Intersections";
+  ntype.ui_name = "CGAL Repair Self Intersections";
   ntype.ui_description =
       "Attempt to remove self-intersections (CGAL PMP). Not always perfect on severe tangles.";
   ntype.enum_name_legacy = "CGAL_REPAIR_SELF_INTERSECT";

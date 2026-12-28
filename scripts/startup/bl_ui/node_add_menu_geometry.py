@@ -889,7 +889,6 @@ class NODE_MT_gn_simulation_box_engine_base(node_add_menu.NodeMenu):
         self.node_operator(layout, "GeometryNodeBoxEngineSetRigidBody", label="Box Set Rigid Body")
         self.node_operator(layout, "GeometryNodeBoxEngineSetConstraint", label="Box Set Constraint")
         layout.separator()
-        self.node_operator(layout, "GeometryNodeJoltFollowAnimation", label="Follow Animation")
         self.node_operator(layout, "GeometryNodeBoxEngineSolver", label="Box Solver")
 
         self.draw_assets_for_catalog(layout, self.menu_path)
@@ -1321,12 +1320,14 @@ class NODE_MT_gn_bikini_input_base(node_add_menu.NodeMenu):
     bl_label = "Input"
     menu_path = "Bikini/Input"
 
-    def draw(self, _context):
+    def draw(self, context):
         layout = self.layout
         self.node_operator(layout, "NodeEnableInput")
         self.node_operator(layout, "GeometryNodeSetGroupInputDefault")
-        self.node_operator(layout, "GeometryNodeModalEvent")
-        self.node_operator(layout, "GeometryNodeModalTimer")
+        if context.space_data.node_tree_sub_type == 'TOOL':
+            layout.separator()
+            self.node_operator(layout, "GeometryNodeModalEvent")
+            self.node_operator(layout, "GeometryNodeModalTimer")
         self.draw_assets_for_catalog(layout, self.menu_path)
 
 
@@ -1393,6 +1394,8 @@ class NODE_MT_gn_bikini_geometry_base(node_add_menu.NodeMenu):
 
     def draw(self, _context):
         layout = self.layout
+        self.node_operator(layout, "GeometryNodeWrangle", search_weight=1.0)
+        layout.separator()
         self.draw_menu(layout, path="Bikini/Geometry/Read")
         self.draw_menu(layout, path="Bikini/Geometry/Sample")
         self.draw_menu(layout, path="Bikini/Geometry/Write")
@@ -1452,6 +1455,11 @@ class NODE_MT_gn_bikini_mesh_base(node_add_menu.NodeMenu):
     def draw(self, _context):
         layout = self.layout
         self.draw_menu(layout, path="Bikini/Mesh/Operations")
+        self.draw_menu(layout, path="Bikini/Mesh/Processing")
+        self.draw_menu(layout, path="Bikini/Mesh/Deform")
+        self.draw_menu(layout, path="Bikini/Mesh/Boolean")
+        self.draw_menu(layout, path="Bikini/Mesh/Analyze")
+        self.draw_menu(layout, path="Bikini/Mesh/UV")
         self.draw_assets_for_catalog(layout, self.menu_path)
 
 
@@ -1463,17 +1471,13 @@ class NODE_MT_gn_bikini_simulation_flip_base(node_add_menu.NodeMenu):
         layout = self.layout
         self.node_operator(layout, "GeometryNodeFlipDomain")
         self.node_operator(layout, "GeometryNodeFlipSource")
-        self.node_operator(layout, "GeometryNodeFlipForce")
         layout.separator()
         self.node_operator(layout, "GeometryNodeFlipViscosity")
         self.node_operator(layout, "GeometryNodeFlipSurfaceTension")
         self.node_operator(layout, "GeometryNodeFlipParticleControl")
         layout.separator()
-        self.node_operator(layout, "GeometryNodeFlipCollide")
-        layout.separator()
         self.node_operator(layout, "GeometryNodeFlipSolver")
         layout.separator()
-        self.node_operator(layout, "GeometryNodeFlipExtractFluid")
         self.node_operator(layout, "GeometryNodeFlipSurface")
         layout.separator()
         self.node_operator(layout, "GeometryNodeFlipBoundary")
@@ -1489,12 +1493,10 @@ class NODE_MT_gn_bikini_simulation_pyro_base(node_add_menu.NodeMenu):
         layout = self.layout
         self.node_operator(layout, "GeometryNodePyroDomain")
         self.node_operator(layout, "GeometryNodePyroSolver")
-        self.node_operator(layout, "GeometryNodePyroExtractVolume")
         self.node_operator(layout, "GeometryNodePyroBakeVolume")
         layout.separator()
         self.node_operator(layout, "GeometryNodePyroSource")
         self.node_operator(layout, "GeometryNodePyroBurstSource")
-        self.node_operator(layout, "GeometryNodePyroCollider")
         layout.separator()
         self.node_operator(layout, "GeometryNodePyroCombustion")
         self.node_operator(layout, "GeometryNodePyroBuoyancy")
@@ -1507,6 +1509,69 @@ class NODE_MT_gn_bikini_simulation_pyro_base(node_add_menu.NodeMenu):
         self.draw_assets_for_catalog(layout, self.menu_path)
 
 
+class NODE_MT_gn_bikini_simulation_vellum_base(node_add_menu.NodeMenu):
+    bl_label = "Vellum"
+    menu_path = "Bikini/Simulation/Vellum"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.node_operator(layout, "GeometryNodeVellumConstraints")
+        layout.separator()
+        self.node_operator(layout, "GeometryNodeVellumRestBlend")
+        layout.separator()
+        self.node_operator(layout, "GeometryNodeVellumSolver")
+        self.node_operator(layout, "GeometryNodeVellumConstraintProperties")
+        layout.separator()
+        self.node_operator(layout, "GeometryNodeVellumReferenceFrame")
+        self.node_operator(layout, "GeometryNodeVellumTransformPieces")
+        self.node_operator(layout, "GeometryNodeVellumPostProcess")
+        self.draw_assets_for_catalog(layout, self.menu_path)
+
+
+class NODE_MT_gn_bikini_simulation_rbd_base(node_add_menu.NodeMenu):
+    bl_label = "RBD"
+    menu_path = "Bikini/Simulation/RBD"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.node_operator(layout, "GeometryNodeJoltSetRigidBody")
+        self.node_operator(layout, "GeometryNodeJoltSetConstraint")
+        layout.separator()
+        self.node_operator(layout, "GeometryNodeJoltSolver")
+        self.draw_assets_for_catalog(layout, self.menu_path)
+
+
+class NODE_MT_gn_bikini_simulation_mpm_base(node_add_menu.NodeMenu):
+    bl_label = "MPM"
+    menu_path = "Bikini/Simulation/MPM"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.node_operator(layout, "GeometryNodeMpmContainer")
+        self.node_operator(layout, "GeometryNodeMpmMaterial")
+        self.node_operator(layout, "GeometryNodeMpmSource")
+        layout.separator()
+        self.node_operator(layout, "GeometryNodeMpmSolver")
+        layout.separator()
+        self.node_operator(layout, "NodeJoinBundle")
+        self.draw_assets_for_catalog(layout, self.menu_path)
+
+
+class NODE_MT_gn_bikini_simulation_multi_physics_base(node_add_menu.NodeMenu):
+    bl_label = "Multi-Physics"
+    menu_path = "Bikini/Simulation/Multi-Physics"
+
+    def draw(self, _context):
+        layout = self.layout
+        self.node_operator(layout, "GeometryNodeMultiPhysicsSolver")
+        self.node_operator(layout, "GeometryNodeMultiPhysicsForce")
+        self.node_operator(layout, "GeometryNodePhysicsCollider")
+        self.node_operator(layout, "GeometryNodePhysicsProperty")
+        self.node_operator(layout, "GeometryNodePhysicsCustomEffector")
+        self.node_operator(layout, "GeometryNodeMultiPhysicsExtract")
+        self.draw_assets_for_catalog(layout, self.menu_path)
+
+
 class NODE_MT_gn_bikini_simulation_base(node_add_menu.NodeMenu):
     bl_label = "Simulation"
     menu_path = "Bikini/Simulation"
@@ -1515,11 +1580,19 @@ class NODE_MT_gn_bikini_simulation_base(node_add_menu.NodeMenu):
         layout = self.layout
         self.node_operator(layout, "GeometryNodeTimeShift")
         layout.separator()
+        self.node_operator(layout, "GeometryNodeMultiPhysicsSolver")
+        self.node_operator(layout, "GeometryNodeMultiPhysicsForce")
+        self.node_operator(layout, "GeometryNodePhysicsCollider")
+        self.node_operator(layout, "GeometryNodePhysicsProperty")
+        self.node_operator(layout, "GeometryNodePhysicsCustomEffector")
+        self.node_operator(layout, "GeometryNodeMultiPhysicsExtract")
+        layout.separator()
         self.draw_menu(layout, path="Bikini/Simulation/FLIP")
         self.draw_menu(layout, path="Bikini/Simulation/Pyro")
-        self.node_operator(layout, "GeometryNodeFlipSolver")
-        self.node_operator(layout, "GeometryNodePyroSolver")
-        self.node_operator(layout, "GeometryNodeMakeItStand")
+        self.draw_menu(layout, path="Bikini/Simulation/Vellum")
+        self.draw_menu(layout, path="Bikini/Simulation/RBD")
+        self.draw_menu(layout, path="Bikini/Simulation/MPM")
+        layout.separator()
         self.node_operator(layout, "GeometryNodeRestingBodies")
         self.draw_assets_for_catalog(layout, self.menu_path)
 
@@ -1574,7 +1647,6 @@ class NODE_MT_gn_bikini_utilities_text_base(node_add_menu.NodeMenu):
     def draw(self, _context):
         layout = self.layout
         self.node_operator(layout, "NodeExpression")
-        self.node_operator(layout, "GeometryNodePython")
         self.draw_assets_for_catalog(layout, self.menu_path)
 
 
@@ -1594,7 +1666,7 @@ class NODE_MT_gn_bikini_utilities_base(node_add_menu.NodeMenu):
 
 class NODE_MT_gn_lib_cgal_mesh_processing_base(node_add_menu.NodeMenu):
     bl_label = "Processing"
-    menu_path = "Bikini/Lib/CGAL/Mesh/Processing"
+    menu_path = "Bikini/Mesh/Processing"
 
     def draw(self, _context):
         layout = self.layout
@@ -1642,7 +1714,7 @@ class NODE_MT_gn_lib_cgal_mesh_processing_base(node_add_menu.NodeMenu):
 
 class NODE_MT_gn_lib_cgal_mesh_deform_base(node_add_menu.NodeMenu):
     bl_label = "Deform"
-    menu_path = "Bikini/Lib/CGAL/Mesh/Deform"
+    menu_path = "Bikini/Mesh/Deform"
 
     def draw(self, _context):
         layout = self.layout
@@ -1654,7 +1726,7 @@ class NODE_MT_gn_lib_cgal_mesh_deform_base(node_add_menu.NodeMenu):
 
 class NODE_MT_gn_lib_cgal_mesh_boolean_base(node_add_menu.NodeMenu):
     bl_label = "Boolean"
-    menu_path = "Bikini/Lib/CGAL/Mesh/Boolean"
+    menu_path = "Bikini/Mesh/Boolean"
 
     def draw(self, _context):
         layout = self.layout
@@ -1672,7 +1744,7 @@ class NODE_MT_gn_lib_cgal_mesh_boolean_base(node_add_menu.NodeMenu):
 
 class NODE_MT_gn_lib_cgal_mesh_analyze_base(node_add_menu.NodeMenu):
     bl_label = "Analyze"
-    menu_path = "Bikini/Lib/CGAL/Mesh/Analyze"
+    menu_path = "Bikini/Mesh/Analyze"
 
     def draw(self, _context):
         layout = self.layout
@@ -1710,7 +1782,7 @@ class NODE_MT_gn_lib_cgal_mesh_analyze_base(node_add_menu.NodeMenu):
 
 class NODE_MT_gn_lib_cgal_mesh_uv_base(node_add_menu.NodeMenu):
     bl_label = "UV"
-    menu_path = "Bikini/Lib/CGAL/Mesh/UV"
+    menu_path = "Bikini/Mesh/UV"
 
     def draw(self, _context):
         layout = self.layout
@@ -1736,7 +1808,7 @@ class NODE_MT_gn_lib_cgal_mesh_base(node_add_menu.NodeMenu):
 
 class NODE_MT_gn_lib_cgal_points_reconstruction_base(node_add_menu.NodeMenu):
     bl_label = "Reconstruction"
-    menu_path = "Bikini/Lib/CGAL/Points/Reconstruction"
+    menu_path = "Bikini/Points/Reconstruction"
 
     def draw(self, _context):
         layout = self.layout
@@ -1755,7 +1827,7 @@ class NODE_MT_gn_lib_cgal_points_reconstruction_base(node_add_menu.NodeMenu):
 
 class NODE_MT_gn_lib_cgal_points_processing_base(node_add_menu.NodeMenu):
     bl_label = "Processing"
-    menu_path = "Bikini/Lib/CGAL/Points/Processing"
+    menu_path = "Bikini/Points/Processing"
 
     def draw(self, _context):
         layout = self.layout
@@ -1783,7 +1855,7 @@ class NODE_MT_gn_lib_cgal_points_processing_base(node_add_menu.NodeMenu):
 
 class NODE_MT_gn_lib_cgal_points_shape_base(node_add_menu.NodeMenu):
     bl_label = "Shape"
-    menu_path = "Bikini/Lib/CGAL/Points/Shape"
+    menu_path = "Bikini/Points/Shape"
 
     def draw(self, _context):
         layout = self.layout
@@ -1826,13 +1898,13 @@ class NODE_MT_gn_lib_cgal_points_shape_base(node_add_menu.NodeMenu):
 
 class NODE_MT_gn_lib_cgal_points_base(node_add_menu.NodeMenu):
     bl_label = "Points"
-    menu_path = "Bikini/Lib/CGAL/Points"
+    menu_path = "Bikini/Points"
 
     def draw(self, _context):
         layout = self.layout
-        self.draw_menu(layout, path="Bikini/Lib/CGAL/Points/Processing")
-        self.draw_menu(layout, path="Bikini/Lib/CGAL/Points/Reconstruction")
-        self.draw_menu(layout, path="Bikini/Lib/CGAL/Points/Shape")
+        self.draw_menu(layout, path="Bikini/Points/Processing")
+        self.draw_menu(layout, path="Bikini/Points/Reconstruction")
+        self.draw_menu(layout, path="Bikini/Points/Shape")
         self.draw_assets_for_catalog(layout, self.menu_path)
 
 
@@ -1856,7 +1928,6 @@ class NODE_MT_gn_lib_box_solver_base(node_add_menu.NodeMenu):
         self.node_operator(layout, "GeometryNodeBoxEngineSetRigidBody", label="Box Set Rigid Body")
         self.node_operator(layout, "GeometryNodeBoxEngineSetConstraint", label="Box Set Constraint")
         layout.separator()
-        self.node_operator(layout, "GeometryNodeJoltFollowAnimation", label="Follow Animation")
         self.node_operator(layout, "GeometryNodeBoxEngineSolver", label="Box Solver")
         self.draw_assets_for_catalog(layout, self.menu_path)
 
@@ -1870,7 +1941,6 @@ class NODE_MT_gn_lib_jolt_solver_base(node_add_menu.NodeMenu):
         self.node_operator(layout, "GeometryNodeJoltSetRigidBody", label="Jolt Set Rigid Body")
         self.node_operator(layout, "GeometryNodeJoltSetConstraint", label="Jolt Set Constraint")
         layout.separator()
-        self.node_operator(layout, "GeometryNodeJoltFollowAnimation", label="Jolt Follow Animation")
         self.node_operator(layout, "GeometryNodeJoltSolver", label="Jolt Solver")
         self.draw_assets_for_catalog(layout, self.menu_path)
 
@@ -1922,8 +1992,6 @@ class NODE_MT_gn_bikini_base(node_add_menu.NodeMenu):
 
     def draw(self, _context):
         layout = self.layout
-        self.node_operator(layout, "GeometryNodeWrangle", search_weight=1.0)
-        layout.separator()
         self.draw_menu(layout, path="Bikini/Input")
         self.draw_menu(layout, path="Bikini/Output")
         layout.separator()
@@ -1934,8 +2002,7 @@ class NODE_MT_gn_bikini_base(node_add_menu.NodeMenu):
         layout.separator()
         self.draw_menu(layout, path="Bikini/Curve")
         self.draw_menu(layout, path="Bikini/Mesh")
-        layout.separator()
-        self.draw_menu(layout, path="Bikini/Lib")
+        self.draw_menu(layout, path="Bikini/Points")
         layout.separator()
         self.draw_menu(layout, path="Bikini/Simulation")
         layout.separator()
@@ -2355,31 +2422,27 @@ add_menus = {
     "NODE_MT_geometry_node_bikini_mesh": NODE_MT_gn_bikini_mesh_base,
     "NODE_MT_geometry_node_bikini_mesh_operations": NODE_MT_gn_bikini_mesh_operations_base,
     "NODE_MT_geometry_node_bikini_simulation": NODE_MT_gn_bikini_simulation_base,
+    "NODE_MT_geometry_node_bikini_simulation_multi_physics": NODE_MT_gn_bikini_simulation_multi_physics_base,
     "NODE_MT_geometry_node_bikini_simulation_flip": NODE_MT_gn_bikini_simulation_flip_base,
     "NODE_MT_geometry_node_bikini_simulation_pyro": NODE_MT_gn_bikini_simulation_pyro_base,
+    "NODE_MT_geometry_node_bikini_simulation_vellum": NODE_MT_gn_bikini_simulation_vellum_base,
+    "NODE_MT_geometry_node_bikini_simulation_rbd": NODE_MT_gn_bikini_simulation_rbd_base,
+    "NODE_MT_geometry_node_bikini_simulation_mpm": NODE_MT_gn_bikini_simulation_mpm_base,
     "NODE_MT_geometry_node_bikini_utilities": NODE_MT_gn_bikini_utilities_base,
     "NODE_MT_geometry_node_bikini_utilities_field": NODE_MT_gn_bikini_utilities_field_base,
     "NODE_MT_geometry_node_bikini_utilities_vector": NODE_MT_gn_bikini_utilities_vector_base,
     "NODE_MT_geometry_node_bikini_utilities_matrix": NODE_MT_gn_bikini_utilities_matrix_base,
     "NODE_MT_geometry_node_bikini_utilities_closure": NODE_MT_gn_bikini_utilities_closure_base,
     "NODE_MT_geometry_node_bikini_utilities_text": NODE_MT_gn_bikini_utilities_text_base,
-    "NODE_MT_geometry_node_lib": NODE_MT_gn_lib_base,
-    "NODE_MT_geometry_node_lib_cgal": NODE_MT_gn_lib_cgal_base,
-    "NODE_MT_geometry_node_lib_cgal_mesh": NODE_MT_gn_lib_cgal_mesh_base,
-    "NODE_MT_geometry_node_lib_cgal_mesh_processing": NODE_MT_gn_lib_cgal_mesh_processing_base,
-    "NODE_MT_geometry_node_lib_cgal_mesh_deform": NODE_MT_gn_lib_cgal_mesh_deform_base,
-    "NODE_MT_geometry_node_lib_cgal_mesh_boolean": NODE_MT_gn_lib_cgal_mesh_boolean_base,
-    "NODE_MT_geometry_node_lib_cgal_mesh_analyze": NODE_MT_gn_lib_cgal_mesh_analyze_base,
-    "NODE_MT_geometry_node_lib_cgal_mesh_uv": NODE_MT_gn_lib_cgal_mesh_uv_base,
-    "NODE_MT_geometry_node_lib_cgal_points": NODE_MT_gn_lib_cgal_points_base,
-    "NODE_MT_geometry_node_lib_cgal_points_reconstruction": NODE_MT_gn_lib_cgal_points_reconstruction_base,
-    "NODE_MT_geometry_node_lib_cgal_points_processing": NODE_MT_gn_lib_cgal_points_processing_base,
-    "NODE_MT_geometry_node_lib_cgal_points_shape": NODE_MT_gn_lib_cgal_points_shape_base,
-    "NODE_MT_geometry_node_lib_box_solver": NODE_MT_gn_lib_box_solver_base,
-    "NODE_MT_geometry_node_lib_jolt_solver": NODE_MT_gn_lib_jolt_solver_base,
-    "NODE_MT_geometry_node_lib_deformable": NODE_MT_gn_lib_deformable_base,
-    "NODE_MT_geometry_node_lib_physics": NODE_MT_gn_lib_physics_base,
-    "NODE_MT_category_simulation_box_engine": NODE_MT_gn_lib_box_solver_base,
+    "NODE_MT_geometry_node_bikini_mesh_processing": NODE_MT_gn_lib_cgal_mesh_processing_base,
+    "NODE_MT_geometry_node_bikini_mesh_deform": NODE_MT_gn_lib_cgal_mesh_deform_base,
+    "NODE_MT_geometry_node_bikini_mesh_boolean": NODE_MT_gn_lib_cgal_mesh_boolean_base,
+    "NODE_MT_geometry_node_bikini_mesh_analyze": NODE_MT_gn_lib_cgal_mesh_analyze_base,
+    "NODE_MT_geometry_node_bikini_mesh_uv": NODE_MT_gn_lib_cgal_mesh_uv_base,
+    "NODE_MT_geometry_node_bikini_points": NODE_MT_gn_lib_cgal_points_base,
+    "NODE_MT_geometry_node_bikini_points_reconstruction": NODE_MT_gn_lib_cgal_points_reconstruction_base,
+    "NODE_MT_geometry_node_bikini_points_processing": NODE_MT_gn_lib_cgal_points_processing_base,
+    "NODE_MT_geometry_node_bikini_points_shape": NODE_MT_gn_lib_cgal_points_shape_base,
     "NODE_MT_category_GEO_VOLUME": NODE_MT_gn_volume_base,
     "NODE_MT_geometry_node_GEO_VOLUME_READ": NODE_MT_gn_volume_read_base,
     "NODE_MT_geometry_node_volume_sample": NODE_MT_gn_volume_sample_base,
@@ -2494,30 +2557,27 @@ swap_menus = {
     "NODE_MT_geometry_node_bikini_mesh_swap": NODE_MT_gn_bikini_mesh_base,
     "NODE_MT_geometry_node_bikini_mesh_operations_swap": NODE_MT_gn_bikini_mesh_operations_base,
     "NODE_MT_geometry_node_bikini_simulation_swap": NODE_MT_gn_bikini_simulation_base,
+    "NODE_MT_geometry_node_bikini_simulation_multi_physics_swap": NODE_MT_gn_bikini_simulation_multi_physics_base,
     "NODE_MT_geometry_node_bikini_simulation_flip_swap": NODE_MT_gn_bikini_simulation_flip_base,
     "NODE_MT_geometry_node_bikini_simulation_pyro_swap": NODE_MT_gn_bikini_simulation_pyro_base,
+    "NODE_MT_geometry_node_bikini_simulation_vellum_swap": NODE_MT_gn_bikini_simulation_vellum_base,
+    "NODE_MT_geometry_node_bikini_simulation_rbd_swap": NODE_MT_gn_bikini_simulation_rbd_base,
+    "NODE_MT_geometry_node_bikini_simulation_mpm_swap": NODE_MT_gn_bikini_simulation_mpm_base,
     "NODE_MT_geometry_node_bikini_utilities_swap": NODE_MT_gn_bikini_utilities_base,
     "NODE_MT_geometry_node_bikini_utilities_field_swap": NODE_MT_gn_bikini_utilities_field_base,
     "NODE_MT_geometry_node_bikini_utilities_vector_swap": NODE_MT_gn_bikini_utilities_vector_base,
     "NODE_MT_geometry_node_bikini_utilities_matrix_swap": NODE_MT_gn_bikini_utilities_matrix_base,
     "NODE_MT_geometry_node_bikini_utilities_closure_swap": NODE_MT_gn_bikini_utilities_closure_base,
     "NODE_MT_geometry_node_bikini_utilities_text_swap": NODE_MT_gn_bikini_utilities_text_base,
-    "NODE_MT_geometry_node_lib_swap": NODE_MT_gn_lib_base,
-    "NODE_MT_geometry_node_lib_cgal_swap": NODE_MT_gn_lib_cgal_base,
-    "NODE_MT_geometry_node_lib_cgal_mesh_swap": NODE_MT_gn_lib_cgal_mesh_base,
-    "NODE_MT_geometry_node_lib_cgal_mesh_processing_swap": NODE_MT_gn_lib_cgal_mesh_processing_base,
-    "NODE_MT_geometry_node_lib_cgal_mesh_deform_swap": NODE_MT_gn_lib_cgal_mesh_deform_base,
-    "NODE_MT_geometry_node_lib_cgal_mesh_boolean_swap": NODE_MT_gn_lib_cgal_mesh_boolean_base,
-    "NODE_MT_geometry_node_lib_cgal_mesh_analyze_swap": NODE_MT_gn_lib_cgal_mesh_analyze_base,
-    "NODE_MT_geometry_node_lib_cgal_mesh_uv_swap": NODE_MT_gn_lib_cgal_mesh_uv_base,
-    "NODE_MT_geometry_node_lib_cgal_points_swap": NODE_MT_gn_lib_cgal_points_base,
-    "NODE_MT_geometry_node_lib_cgal_points_reconstruction_swap": NODE_MT_gn_lib_cgal_points_reconstruction_base,
-    "NODE_MT_geometry_node_lib_cgal_points_processing_swap": NODE_MT_gn_lib_cgal_points_processing_base,
-    "NODE_MT_geometry_node_lib_cgal_points_shape_swap": NODE_MT_gn_lib_cgal_points_shape_base,
-    "NODE_MT_geometry_node_lib_box_solver_swap": NODE_MT_gn_lib_box_solver_base,
-    "NODE_MT_geometry_node_lib_jolt_solver_swap": NODE_MT_gn_lib_jolt_solver_base,
-    "NODE_MT_geometry_node_lib_deformable_swap": NODE_MT_gn_lib_deformable_base,
-    "NODE_MT_geometry_node_lib_physics_swap": NODE_MT_gn_lib_physics_base,
+    "NODE_MT_geometry_node_bikini_mesh_processing_swap": NODE_MT_gn_lib_cgal_mesh_processing_base,
+    "NODE_MT_geometry_node_bikini_mesh_deform_swap": NODE_MT_gn_lib_cgal_mesh_deform_base,
+    "NODE_MT_geometry_node_bikini_mesh_boolean_swap": NODE_MT_gn_lib_cgal_mesh_boolean_base,
+    "NODE_MT_geometry_node_bikini_mesh_analyze_swap": NODE_MT_gn_lib_cgal_mesh_analyze_base,
+    "NODE_MT_geometry_node_bikini_mesh_uv_swap": NODE_MT_gn_lib_cgal_mesh_uv_base,
+    "NODE_MT_geometry_node_bikini_points_swap": NODE_MT_gn_lib_cgal_points_base,
+    "NODE_MT_geometry_node_bikini_points_reconstruction_swap": NODE_MT_gn_lib_cgal_points_reconstruction_base,
+    "NODE_MT_geometry_node_bikini_points_processing_swap": NODE_MT_gn_lib_cgal_points_processing_base,
+    "NODE_MT_geometry_node_bikini_points_shape_swap": NODE_MT_gn_lib_cgal_points_shape_base,
     "NODE_MT_gn_volume_swap": NODE_MT_gn_volume_base,
     "NODE_MT_gn_volume_read_swap": NODE_MT_gn_volume_read_base,
     "NODE_MT_gn_volume_sample_swap": NODE_MT_gn_volume_sample_base,

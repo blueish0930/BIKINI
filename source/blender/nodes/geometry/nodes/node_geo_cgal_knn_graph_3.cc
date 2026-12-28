@@ -64,8 +64,6 @@ static void copy_input_point_attributes_to_mesh(const GeometrySet &geometry, Mes
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   static const EnumPropertyItem mode_items[] = {
       {int(Mode::Knn),
        "KNN",
@@ -90,7 +88,6 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description("3D sites. Output vertices match this point order.");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Wire mesh. Vertices are 1:1 with input points (attributes copied).");
   auto &k_in = b.add_input<decl::Int>("K"_ustr)
                    .default_value(8)
@@ -148,7 +145,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalKnnGraph3"_ustr, GEO_NODE_CGAL_KNN_GRAPH_3);
-  ntype.ui_name = "Neighbor Graph 3D";
+  ntype.ui_name = "CGAL Neighbor Graph 3D";
   ntype.ui_description =
       "Connect 3D points into a wire mesh. Mode K Nearest uses k neighbors "
       "(CGAL Orthogonal_k_neighbor_search); Mode Radius uses a distance threshold "

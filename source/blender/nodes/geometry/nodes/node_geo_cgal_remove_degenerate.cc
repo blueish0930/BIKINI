@@ -42,7 +42,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalRemoveDegenerate"_ustr, GEO_NODE_CGAL_REMOVE_DEGENERATE);
-  ntype.ui_name = "Remove Degenerate";
+  ntype.ui_name = "CGAL Remove Degenerate";
   ntype.ui_description =
       "Delete zero-area faces and zero-length edges that break CGAL algorithms.";
   ntype.enum_name_legacy = "CGAL_REMOVE_DEGENERATE";

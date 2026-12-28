@@ -190,9 +190,6 @@ static bke::GeometrySet geometry_from_points_links(const bNode &node)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
-
   b.add_input<decl::Geometry>("Points"_ustr)
       .structure_type(StructureType::Single)
       .compositor_realization_mode(CompositorInputRealizationMode::None)

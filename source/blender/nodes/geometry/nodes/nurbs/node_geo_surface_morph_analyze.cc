@@ -143,10 +143,8 @@ static void exec_cage(GeoNodeExecParams params)
 /* 70. GeometryNodeSurfaceUnroll */
 static void dec_unroll(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
+  b.add_output<decl::Geometry>("Flat Surface"_ustr).description("Flattened NURBS pattern on the XY plane preserving arc lengths");
   b.add_input<decl::Geometry>("Surface"_ustr).supported_type(GeometryComponent::Type::Surface).description("Developable NURBS surface (cylinder, cone, ruled strip) to unroll");
-  b.add_output<decl::Geometry>("Flat Surface"_ustr).description("Flattened NURBS pattern on the XY plane preserving arc lengths").align_with_previous();
 }
 static void exec_unroll(GeoNodeExecParams params)
 {

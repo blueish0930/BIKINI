@@ -435,7 +435,7 @@ static void register_jolt_set_constraint()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeJoltSetConstraint"_ustr, GEO_NODE_JOLT_SET_CONSTRAINT);
-  ntype.ui_name = "Jolt Set Constraint";
+  ntype.ui_name = "RBD Set Constraint";
   ntype.ui_description =
       "Add one Jolt constraint (fixed, distance, hinge, slider, swing-twist, six-DOF, gear, "
       "or pulley). Plug into Jolt Solver";

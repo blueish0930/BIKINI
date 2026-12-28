@@ -142,6 +142,9 @@ static RasterizeFitMode fit_mode_from_node(const bNode *node)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
+  b.use_custom_socket_order();
+  b.allow_any_socket_order();
+
   const bNode *node = b.node_or_null();
   const RasterizeSpace space = space_from_node(node);
   const RasterizeFitMode fit_mode = fit_mode_from_node(node);
@@ -150,6 +153,12 @@ static void node_declare(NodeDeclarationBuilder &b)
       .structure_type(StructureType::Single)
       .compositor_realization_mode(CompositorInputRealizationMode::None)
       .description("Geometry to attach the rasterize projection setup to");
+  b.add_output<decl::Geometry>("Geometry"_ustr)
+      .structure_type(StructureType::Single)
+      .align_with_previous()
+      .description(
+          "Geometry carrying the attached Rasterize Setup for Rasterize Geometry and Rasterize "
+          "Curves");
 
   b.add_input<decl::Menu>("Space"_ustr)
       .default_value(RasterizeSpace::World)
@@ -221,12 +230,6 @@ static void node_declare(NodeDeclarationBuilder &b)
         .structure_type(StructureType::Single)
         .description("Replace uses depth testing; Additive sums overlapping fragments linearly");
   }
-
-  b.add_output<decl::Geometry>("Geometry"_ustr)
-      .structure_type(StructureType::Single)
-      .description(
-          "Geometry carrying the attached Rasterize Setup for Rasterize Geometry and Rasterize "
-          "Curves");
 }
 
 static void node_update(bNodeTree *ntree, bNode *node)

@@ -79,10 +79,12 @@ static void exec_ssi(GeoNodeExecParams params)
 /* 47. GeometryNodeSurfaceProjectCurve */
 static void dec_proj(NodeDeclarationBuilder &b)
 {
+  b.use_custom_socket_order();
+  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Curves"_ustr).supported_type(GeometryComponent::Type::Curve).description("3D curves to project");
+  b.add_output<decl::Geometry>("Curves"_ustr).description("Projected curves lying on the surface").align_with_previous();
   b.add_input<decl::Geometry>("Surface"_ustr).supported_type(GeometryComponent::Type::Surface).description("Target NURBS surface");
   b.add_input<decl::Vector>("Direction"_ustr).default_value(float3(0, 0, -1)).description("Projection direction vector");
-  b.add_output<decl::Geometry>("Curves"_ustr).description("Projected curves lying on the surface");
 }
 static void exec_proj(GeoNodeExecParams params)
 {
@@ -105,9 +107,11 @@ static void exec_proj(GeoNodeExecParams params)
 /* 48. GeometryNodeSurfacePullCurve */
 static void dec_pull(NodeDeclarationBuilder &b)
 {
+  b.use_custom_socket_order();
+  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Curves"_ustr).supported_type(GeometryComponent::Type::Curve).description("3D curves to pull onto the surface");
+  b.add_output<decl::Geometry>("Curves"_ustr).description("Curves pulled onto the surface via closest-point inversion").align_with_previous();
   b.add_input<decl::Geometry>("Surface"_ustr).supported_type(GeometryComponent::Type::Surface).description("Target NURBS surface");
-  b.add_output<decl::Geometry>("Curves"_ustr).description("Curves pulled onto the surface via closest-point inversion");
 }
 static void exec_pull(GeoNodeExecParams params)
 {

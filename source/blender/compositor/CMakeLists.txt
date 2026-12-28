@@ -433,6 +433,7 @@ set(GLSL_SRC
   shaders/compositor_mac_grad.glsl
   shaders/compositor_mac_maccormack_color.glsl
   shaders/compositor_mac_maccormack_face.glsl
+  shaders/compositor_mac_reflect.glsl
   shaders/compositor_mac_to_collocated.glsl
   shaders/compositor_mac_viscosity.glsl
   shaders/compositor_mac_vorticity.glsl
@@ -530,6 +531,7 @@ set(GLSL_SRC
   shaders/compositor_geo_sdf_raster_vert.glsl
   shaders/compositor_geo_sdf_raster_frag.glsl
   shaders/compositor_geo_sdf_compute_distance.glsl
+  shaders/compositor_geo_sdf_3d.glsl
   shaders/compositor_realize_on_domain.glsl
   shaders/compositor_relative_to_pixel_float.glsl
   shaders/compositor_relative_to_pixel_float_per_dimension.glsl

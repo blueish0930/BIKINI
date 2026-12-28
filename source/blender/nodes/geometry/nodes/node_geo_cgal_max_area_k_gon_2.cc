@@ -29,15 +29,12 @@ static Span<float3> positions_from_geometry(const GeometrySet &geometry)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("Sites in XY (point cloud or mesh vertices).");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Maximum-area inscribed k-gon.");
   b.add_input<decl::Int>("K"_ustr).default_value(4).min(3).max(64)
       .description("Number of vertices (>= 3).");
@@ -72,7 +69,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalMaxAreaKGon2"_ustr, GEO_NODE_CGAL_MAX_AREA_K_GON_2);
-  ntype.ui_name = "Max Area K-gon 2D";
+  ntype.ui_name = "CGAL Max Area K-gon 2D";
   ntype.ui_description =
       "Maximum-area k-gon inscribed in the projected convex hull "
       "(CGAL maximum_area_inscribed_k_gon_2).";

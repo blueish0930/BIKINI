@@ -54,8 +54,6 @@ static Curves *polylines_to_curves(const Span<Vector<float3>> polylines)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Mesh 1"_ustr)
       .only_realized_data()
       .supported_type(GeometryComponent::Type::Mesh)
@@ -66,7 +64,6 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description("Second surface mesh.");
   b.add_output<decl::Geometry>("Curves"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Intersection polylines as poly curves.");
 }
 
@@ -101,7 +98,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalMeshIntersection"_ustr, GEO_NODE_CGAL_MESH_INTERSECTION);
-  ntype.ui_name = "Mesh Intersection";
+  ntype.ui_name = "CGAL Mesh Intersection";
   ntype.ui_description =
       "Compute surface intersection polylines of two meshes (CGAL surface_intersection). "
       "Output is Curves, not a solid boolean volume (use Mesh Boolean for that).";

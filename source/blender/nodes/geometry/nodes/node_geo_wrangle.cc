@@ -770,15 +770,15 @@ static bool wrangle_channel_is_list(const ChannelParmRef *parm)
 static void node_declare(NodeDeclarationBuilder &b)
 {
   b.use_custom_socket_order();
-  b.allow_any_socket_order();
+
+  b.add_output<decl::Geometry>("Geometry"_ustr)
+      .propagate_all_geometry()
+      .description("Geometry modified by the wrangle script");
+
   b.add_default_layout();
 
   b.add_input<decl::Geometry>("0"_ustr, "Geometry"_ustr)
       .description("Geometry to run the wrangle script over (geo 0)");
-  b.add_output<decl::Geometry>("Geometry"_ustr)
-      .propagate_all_geometry()
-      .align_with_previous()
-      .description("Geometry modified by the wrangle script");
 
   const bNode *node = b.node_or_null();
   const bNodeTree *tree = b.tree_or_null();

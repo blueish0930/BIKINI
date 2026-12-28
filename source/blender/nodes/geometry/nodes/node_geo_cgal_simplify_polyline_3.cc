@@ -164,7 +164,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalSimplifyPolyline3"_ustr, GEO_NODE_CGAL_SIMPLIFY_POLYLINE_3);
-  ntype.ui_name = "Simplify Polyline 3D";
+  ntype.ui_name = "CGAL Simplify Polyline 3D";
   ntype.ui_description =
       "Simplify each spline by dropping samples that stay within Max Distance of the "
       "original polyline (CGAL PMP experimental::simplify_polyline, Douglas–Peucker). "

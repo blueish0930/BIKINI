@@ -84,6 +84,8 @@ set(SRC
   intern/mesh_to_volume.cc
   intern/mesh_triangulate.cc
   intern/mix_geometries.cc
+  intern/multi_physics_coupling.cc
+  intern/mpm_solver.cc
   intern/point_merge.cc
   intern/points_to_volume.cc
   intern/pyro_brick_solver.cc
@@ -102,6 +104,11 @@ set(SRC
   intern/trim_curves.cc
   intern/uv_pack.cc
   intern/uv_parametrizer.cc
+  intern/deformable_coloring.cc
+  intern/deformable_ipc_solver.cc
+  intern/deformable_nedo_weights.cc
+  intern/deformable_solver.cc
+  intern/deformable_tetgen.cc
   intern/volume_grid_resample.cc
 
   xpbd/intern/xpbd_constraint_coloring.cc
@@ -116,6 +123,10 @@ set(SRC
   GEO_bone_heat_weighting.hh
   GEO_curve_constraints.hh
   GEO_curves_remove_and_split.hh
+  GEO_deformable_solver.hh
+  intern/deformable_cuda.hh
+  intern/deformable_nedo_weights.hh
+  intern/deformable_types.hh
   GEO_extend_curves.hh
   GEO_extract_elements.hh
   GEO_fillet_curves.hh
@@ -164,6 +175,9 @@ set(SRC
   GEO_mesh_to_volume.hh
   GEO_mesh_triangulate.hh
   GEO_mix_geometries.hh
+  GEO_mpm_solver.hh
+  GEO_multi_physics_coupling.hh
+  intern/mpm_cuda.hh
   GEO_point_merge.hh
   GEO_points_to_volume.hh
   GEO_randomize.hh
@@ -265,6 +279,7 @@ if(WIN32 AND CUDA_NVCC_EXECUTABLE)
       "${CMAKE_CURRENT_SOURCE_DIR}/intern/flip_cuda.hh"
       "${CMAKE_CURRENT_SOURCE_DIR}/intern/flip_sparse_grid.hh"
       "${CMAKE_CURRENT_SOURCE_DIR}/GEO_flip_solver.hh"
+      "${CMAKE_CURRENT_SOURCE_DIR}/GEO_multi_physics_coupling.hh"
     VERBATIM
   )
   set_source_files_properties("${FLIP_CUDA_OBJECT}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
@@ -285,12 +300,68 @@ if(WIN32 AND CUDA_NVCC_EXECUTABLE)
       "${CMAKE_CURRENT_SOURCE_DIR}/intern/pyro_cuda.hh"
       "${CMAKE_CURRENT_SOURCE_DIR}/intern/pyro_sparse_grid.hh"
       "${CMAKE_CURRENT_SOURCE_DIR}/GEO_pyro_solver.hh"
+      "${CMAKE_CURRENT_SOURCE_DIR}/GEO_multi_physics_coupling.hh"
     VERBATIM
   )
   set_source_files_properties("${PYRO_CUDA_OBJECT}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
   list(APPEND SRC "${PYRO_CUDA_OBJECT}")
+
+  set(DEFORMABLE_CUDA_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/deformable_solver_cuda.obj")
+  add_custom_command(
+    OUTPUT "${DEFORMABLE_CUDA_OBJECT}"
+    COMMAND "${CUDA_NVCC_EXECUTABLE}" -std=c++17 -O3 ${solver_cuda_flags} -use_fast_math -cudart static
+            -Xcompiler=/MD
+            -c "${CMAKE_CURRENT_SOURCE_DIR}/intern/deformable_solver_cuda.cu"
+            -o "${DEFORMABLE_CUDA_OBJECT}"
+    DEPENDS
+      "${CMAKE_CURRENT_LIST_FILE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/intern/deformable_solver_cuda.cu"
+      "${CMAKE_CURRENT_SOURCE_DIR}/intern/deformable_solver_cuda_kernels.cuh"
+      "${CMAKE_CURRENT_SOURCE_DIR}/intern/deformable_xpbd_kernels.cuh"
+      "${CMAKE_CURRENT_SOURCE_DIR}/intern/deformable_cuda.hh"
+      "${CMAKE_CURRENT_SOURCE_DIR}/GEO_multi_physics_coupling.hh"
+    VERBATIM
+  )
+  set_source_files_properties("${DEFORMABLE_CUDA_OBJECT}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
+  list(APPEND SRC "${DEFORMABLE_CUDA_OBJECT}")
+
+  set(DEFORMABLE_NEDO_CUDA_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/deformable_nedo_cuda.obj")
+  add_custom_command(
+    OUTPUT "${DEFORMABLE_NEDO_CUDA_OBJECT}"
+    COMMAND "${CUDA_NVCC_EXECUTABLE}" -std=c++17 -O3 ${solver_cuda_flags} -cudart static
+            -Xcompiler=/MD
+            -c "${CMAKE_CURRENT_SOURCE_DIR}/intern/deformable_nedo_cuda.cu"
+            -o "${DEFORMABLE_NEDO_CUDA_OBJECT}"
+    DEPENDS
+      "${CMAKE_CURRENT_LIST_FILE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/intern/deformable_nedo_cuda.cu"
+      "${CMAKE_CURRENT_SOURCE_DIR}/intern/deformable_nedo_kernels.cuh"
+      "${CMAKE_CURRENT_SOURCE_DIR}/intern/deformable_cuda.hh"
+    VERBATIM
+  )
+  set_source_files_properties("${DEFORMABLE_NEDO_CUDA_OBJECT}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
+  list(APPEND SRC "${DEFORMABLE_NEDO_CUDA_OBJECT}")
+
+  set(MPM_CUDA_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/mpm_solver_cuda.obj")
+  add_custom_command(
+    OUTPUT "${MPM_CUDA_OBJECT}"
+    COMMAND "${CUDA_NVCC_EXECUTABLE}" -std=c++17 -O3 ${solver_cuda_flags} -use_fast_math -cudart static
+            -Xcompiler=/MD
+            -c "${CMAKE_CURRENT_SOURCE_DIR}/intern/mpm_solver_cuda.cu"
+            -o "${MPM_CUDA_OBJECT}"
+    DEPENDS
+      "${CMAKE_CURRENT_LIST_FILE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/intern/mpm_solver_cuda.cu"
+      "${CMAKE_CURRENT_SOURCE_DIR}/intern/mpm_solver_cuda_kernels.cuh"
+      "${CMAKE_CURRENT_SOURCE_DIR}/intern/mpm_cuda.hh"
+      "${CMAKE_CURRENT_SOURCE_DIR}/GEO_multi_physics_coupling.hh"
+    VERBATIM
+  )
+  set_source_files_properties("${MPM_CUDA_OBJECT}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
+  list(APPEND SRC "${MPM_CUDA_OBJECT}")
+
   list(APPEND LIB "${CUDA_TOOLKIT_ROOT_DIR}/lib/x64/cudart_static.lib")
-  add_definitions(-DWITH_FLIP_CUDA)
+  add_definitions(-DWITH_FLIP_CUDA -DWITH_DEFORMABLE_CUDA -DWITH_MPM_CUDA)
 endif()
 
 if(WITH_INSTANT_MESHES)

@@ -25,13 +25,10 @@ namespace blender::nodes::node_geo_edge_to_armature_cc {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   auto &mesh = b.add_input<decl::Geometry>("Mesh"_ustr)
                    .supported_type(GeometryComponent::Type::Mesh)
                    .description("Mesh edges to turn into bones");
   b.add_output<decl::Geometry>("Armature"_ustr)
-      .align_with_previous()
       .description("Generated armature following the branching mesh edges");
   b.add_input<decl::Bool>("Selection"_ustr)
       .default_value(true)

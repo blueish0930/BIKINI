@@ -60,7 +60,7 @@ static void node_register()
 {
   static bke::bNodeType ntype;
   geo_node_type_base(&ntype, "GeometryNodeCgalMergeBorderVerts"_ustr, GEO_NODE_CGAL_MERGE_BORDER_VERTS);
-  ntype.ui_name = "Merge Border Vertices";
+  ntype.ui_name = "CGAL Merge Border Vertices";
   ntype.ui_description =
       "Weld duplicated vertices that already sit on the same open-border cycle "
       "(CGAL merge_duplicated_vertices_in_boundary_cycles). How to use: plug a mesh "

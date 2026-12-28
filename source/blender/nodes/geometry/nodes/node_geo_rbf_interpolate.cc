@@ -300,7 +300,16 @@ static void node_declare(NodeDeclarationBuilder &b)
   const bNode *node = b.node_or_null();
 
   b.use_custom_socket_order();
-  b.allow_any_socket_order();
+
+  if (node != nullptr) {
+    const eCustomDataType data_type = eCustomDataType(node->custom1);
+    b.add_output(data_type, "Value"_ustr)
+        .structure_type(StructureType::Field)
+        .propagate_references()
+        .description(
+            "Interpolated attribute; exact at sample positions, smooth elsewhere (RBF film)");
+  }
+
   b.add_default_layout();
 
   b.add_input<decl::Geometry>("Source"_ustr)
@@ -308,19 +317,12 @@ static void node_declare(NodeDeclarationBuilder &b)
       .supported_type({GeometryComponent::Type::Mesh, GeometryComponent::Type::PointCloud})
       .description("Sample points that carry the attribute to interpolate from");
 
-  /* Value in + Value out on the same row (output at top-right). */
   if (node != nullptr) {
     const eCustomDataType data_type = eCustomDataType(node->custom1);
     b.add_input(data_type, "Value"_ustr)
         .hide_value()
         .evaluated_geometry_field()
         .description("Attribute / field defined on the sample points");
-    b.add_output(data_type, "Value"_ustr)
-        .structure_type(StructureType::Field)
-        .propagate_references()
-        .align_with_previous()
-        .description(
-            "Interpolated attribute; exact at sample positions, smooth elsewhere (RBF film)");
   }
 
   b.add_input<decl::Vector>("Sample Position"_ustr)

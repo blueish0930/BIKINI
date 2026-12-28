@@ -25,15 +25,12 @@ static Span<float3> positions_from_geometry(const GeometrySet &geometry)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  b.use_custom_socket_order();
-  b.allow_any_socket_order();
   b.add_input<decl::Geometry>("Points"_ustr)
       .only_realized_data()
       .supported_type({GeometryComponent::Type::PointCloud, GeometryComponent::Type::Mesh})
       .description("Points to enclose (XY). Point cloud or mesh verts.");
   b.add_output<decl::Geometry>("Mesh"_ustr)
       .propagate_all_geometry()
-      .align_with_previous()
       .description("Minimum-area enclosing parallelogram as a quad mesh.");
   b.add_output<decl::Vector>("Center"_ustr)
       .description("Center of the parallelogram.");
@@ -77,7 +74,7 @@ static void node_register()
   static bke::bNodeType ntype;
   geo_node_type_base(
       &ntype, "GeometryNodeCgalMinParallelogram2"_ustr, GEO_NODE_CGAL_MIN_PARALLELOGRAM_2);
-  ntype.ui_name = "Min Parallelogram 2D";
+  ntype.ui_name = "CGAL Min Parallelogram 2D";
   ntype.ui_description =
       "Smallest-area parallelogram that contains the XY points "
       "(CGAL min_parallelogram_2). How to use: plug Points → get a quad Mesh "

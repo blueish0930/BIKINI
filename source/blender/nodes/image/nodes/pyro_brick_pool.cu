@@ -15,6 +15,8 @@
 #include <cuda_runtime.h>
 #include <cuda_gl_interop.h>
 #include <cuda_fp16.h>
+#include <atomic>
+#include <condition_variable>
 #include <thread>
 #include <vector>
 #include <cstring>
@@ -108,7 +110,7 @@ struct Grid {
   // count bounds reserved slots and launch sizes. Only *active slots are live.
   int n, m, ground, walls, count;
   int *active;
-  D int live() const { return *active; }
+  D int live() const { return __ldg(active); }
   D bool wallClosed(int face) const { return (walls & (1 << face)) != 0; }
   int *map;
   int *list;
@@ -131,22 +133,63 @@ struct Grid {
     else
       return solid1 != nullptr && solid1[idx] != 0;
   }
-  D int page(I b) const { return inside(b, m) ? map[linear(b, m)] - 1 : -1; }
+  D int page(I b) const { return inside(b, m) ? __ldg(&map[linear(b, m)]) - 1 : -1; }
   template <int B = 8> D I coord(int id) const {
-    constexpr int S = B * B * B;
-    return origins[id / S] * B + decode(id % S, B);
+    if constexpr (B == 8) {
+      return origins[id >> 9] * 8 + P(id & 7, (id >> 3) & 7, (id >> 6) & 7);
+    } else if constexpr (B == 4) {
+      return origins[id >> 6] * 4 + P(id & 3, (id >> 2) & 3, (id >> 4) & 3);
+    } else if constexpr (B == 2) {
+      return origins[id >> 3] * 2 + P(id & 1, (id >> 1) & 1, (id >> 2) & 1);
+    } else {
+      return origins[id];
+    }
   }
   template <int B = 8> D int index(I p) const {
-    I b = P(p.x / B, p.y / B, p.z / B);
     if ((p.x | p.y | p.z) < 0)
       return -1;
+    constexpr int sh = (B == 8) ? 3 : (B == 4 ? 2 : (B == 2 ? 1 : 0));
+    I b = P(p.x >> sh, p.y >> sh, p.z >> sh);
     int a = page(b);
-    return a < 0 ? -1 : a * B * B * B + linear(P(p.x & (B - 1), p.y & (B - 1), p.z & (B - 1)), B);
+    if (a < 0)
+      return -1;
+    if constexpr (B == 1)
+      return a;
+    return (a << (sh * 3)) | ((p.z & (B - 1)) << (sh * 2)) | ((p.y & (B - 1)) << sh) |
+           (p.x & (B - 1));
+  }
+  template <int Plane> D int nextFace(int i) const {
+    constexpr int ax = Plane >> 1;
+    constexpr int pos = Plane & 1;
+    constexpr int sh = ax * 3;
+    constexpr int stride = 1 << sh;
+    int loc = i & 511;
+    int u = (loc >> sh) & 7;
+    if (u != (pos ? 7 : 0))
+      return i + (pos ? stride : -stride);
+    int nbr = __ldg(&adj[Plane * count + (i >> 9)]);
+    return nbr < 0 ? -1 : (nbr << 9) + (loc + (pos ? -7 * stride : 7 * stride));
   }
   D int next(int i, I p, I d) const {
     I t = p + d;
-    if (((p.x ^ t.x) | (p.y ^ t.y) | (p.z ^ t.z)) >> 3)
+    if (((p.x ^ t.x) | (p.y ^ t.y) | (p.z ^ t.z)) >> 3) {
+      if ((d.y | d.z) == 0 && (d.x == -1 || d.x == 1)) {
+        int plane = d.x > 0 ? 1 : 0;
+        int nbr = __ldg(&adj[plane * count + (i >> 9)]);
+        return nbr < 0 ? -1 : (nbr << 9) + ((i & 511) + (d.x > 0 ? -7 : 7));
+      }
+      if ((d.x | d.z) == 0 && (d.y == -1 || d.y == 1)) {
+        int plane = d.y > 0 ? 3 : 2;
+        int nbr = __ldg(&adj[plane * count + (i >> 9)]);
+        return nbr < 0 ? -1 : (nbr << 9) + ((i & 511) + (d.y > 0 ? -56 : 56));
+      }
+      if ((d.x | d.y) == 0 && (d.z == -1 || d.z == 1)) {
+        int plane = d.z > 0 ? 5 : 4;
+        int nbr = __ldg(&adj[plane * count + (i >> 9)]);
+        return nbr < 0 ? -1 : (nbr << 9) + ((i & 511) + (d.z > 0 ? -448 : 448));
+      }
       return index(t);
+    }
     return i + d.x + 8 * d.y + 64 * d.z;
   }
 };
@@ -178,6 +221,54 @@ struct Runtime {
   float *d_gn_out = nullptr;
   size_t d_gn_out_cap = 0;
   int *d_gn_cnt = nullptr;
+  std::atomic<uint64_t> next_vol_uid{1};
+  /* Single-entry view-independent shading cache (zero extra VRAM across frames). */
+  uint64_t lit_cache_uid = 0;
+  uint64_t lit_cache_hash = 0;
+  uint2 *lit_cache_ptr = nullptr;
+  size_t lit_cache_cap = 0;
+  unsigned *mask_cache_ptr = nullptr;
+  size_t mask_cache_cap = 0;
+  /* Static device collider BVH cache to skip per-frame H2D uploads. */
+  uint64_t col_cache_hash = 0;
+  ColliderBvhNode *col_nodes_ptr = nullptr;
+  size_t col_nodes_cap = 0;
+  ColliderTri *col_tris_ptr = nullptr;
+  size_t col_tris_cap = 0;
+  void *col_descs_ptr = nullptr;
+  size_t col_descs_cap = 0;
+  int col_cache_count = 0;
+  void clear_transient_caches() {
+    lit_cache_uid = 0;
+    lit_cache_hash = 0;
+    if (lit_cache_ptr) {
+      cudaFreeAsync(lit_cache_ptr, stream);
+      lit_cache_ptr = nullptr;
+      lit_cache_cap = 0;
+    }
+    if (mask_cache_ptr) {
+      cudaFreeAsync(mask_cache_ptr, stream);
+      mask_cache_ptr = nullptr;
+      mask_cache_cap = 0;
+    }
+    col_cache_hash = 0;
+    col_cache_count = 0;
+    if (col_nodes_ptr) {
+      cudaFreeAsync(col_nodes_ptr, stream);
+      col_nodes_ptr = nullptr;
+      col_nodes_cap = 0;
+    }
+    if (col_tris_ptr) {
+      cudaFreeAsync(col_tris_ptr, stream);
+      col_tris_ptr = nullptr;
+      col_tris_cap = 0;
+    }
+    if (col_descs_ptr) {
+      cudaFreeAsync(col_descs_ptr, stream);
+      col_descs_ptr = nullptr;
+      col_descs_cap = 0;
+    }
+  }
   void ensure_gn_scratch(size_t pos_floats, size_t out_floats) {
     if (pos_floats > d_gn_pos_cap) {
       if (d_gn_pos) cudaFree(d_gn_pos);
@@ -298,8 +389,13 @@ template <class T> struct Buf {
   }
 };
 struct Volume {
+  uint64_t uid = 0;
   Buf<int> deviceCount;
+  int livePages = 0;
   int reserveNext = 0, debugPages = 0;
+  int binMultiplier = 1;
+  int minMainPages = 0, minMainRefs = 0;
+  int minTrailPages = 0, minTrailRefs = 0;
   Grid g{};
   Buf<Cell> data;
   Buf<int> map, list, adj;
@@ -309,6 +405,10 @@ struct Volume {
   int frame = 0;
   cudaEvent_t ready_event = nullptr;
   ~Volume() {
+    if (rt && uid != 0 && rt->lit_cache_uid == uid) {
+      rt->lit_cache_uid = 0;
+      rt->lit_cache_hash = 0;
+    }
     if (ready_event) {
       cudaEventDestroy(ready_event);
       ready_event = nullptr;
@@ -639,7 +739,7 @@ __global__ void compact(Grid g, int *count) {
 // The device decides which bricks run. The host observes a capacity change
 // request only after completion, never between compaction and dispatch.
 struct Status {
-  int next, retry;
+  int next, retry, live, mainPages, refs, trailPages, trailRefs;
   PageStats telemetry;
 };
 static_assert(sizeof(Status) <= 128);
@@ -661,6 +761,11 @@ __global__ void finishMap(Grid g, PageStats *s, Status *status, bool profile, in
   int roundUp = (n + spare + 255) & ~255;
   status->next = min(total, max(256, roundUp));
   status->retry = s->overflow ? -1 : (n > g.count ? n : 0);
+  status->live = error ? 0 : n;
+  status->mainPages = s->mainPages;
+  status->refs = s->refs;
+  status->trailPages = s->trailPages;
+  status->trailRefs = s->trailRefs;
   if (profile)
     status->telemetry = *s;
 }
@@ -877,76 +982,113 @@ __global__ void forces(Grid g, const Cell *src, Cell *out, Config cfg) {
   }
   F pos = (vec(p) + V(.5f, .5f, .5f)) * (1.f / g.n);
   float dt = cfg.st.dt;
-  F b = unit(vec(cfg.buoy + 3));
-  v = v + b * ((cfg.buoy[0] * fmaxf(heat - cfg.buoy[2], 0.f) - cfg.buoy[1] * den) * cfg.buoy[6] /
-               cfg.st.substeps);
-  float time = cfg.st.frame * (1.f / 24.f);
-  float gate = sm(.003f, .045f, den + .04f * heat + .08f * fl);
-  if (gate > 0) {
-    float phase = cfg.turb[4] + time * .9f;
-    float ctrl = cfg.turb[5] == 1   ? sm(.003f, .4f, den)
-                 : cfg.turb[5] == 2 ? sm(.06f, .8f, heat + .8f * fl)
-                                    : 1;
-    F q = pos * (6.2831853f * cfg.turb[1]);
-    F turb = wave(q, phase);
-    if (cfg.turb[2] > 1)
-      turb = turb + rotateBack(wave(rotate(q) * 1.93f, -phase)) * cfg.turb[3];
-    v = v + turb * (cfg.turb[0] * ctrl * cfg.turb[6] * .44f * gate / cfg.st.substeps);
-    F grad{};
-#pragma unroll
-    for (int j = 0; j < 3; j++) {
-      I u = axis(j);
-      (&grad.x)[j] = fireField(src, g.next(i, p, u)) - fireField(src, g.next(i, p, u * (-1)));
-    }
-    float fieldVal = den + .55f * fl + .28f * heat;
-    float edge = sm(.025f, .72f, len(grad) / (fieldVal + .016f));
-    float speed = sm(.03f, .8f, len(v));
-    float w = cfg.dist[4] == 3 ? (.12f + .88f * edge) : cfg.dist[4] == 2 ? sm(.02f, 1, heat) : 1;
-    float f = fminf(g.n * .133f, cfg.dist[1] * .79f);
-    F noiseP = pos * f + V(.6f * time, -time * 1.75f, cfg.dist[3]);
-    F grain = curlNoise(pos * (6.2831853f * f), cfg.dist[3] + time * 2.1f) * .44f +
-              noiseAt(cfg.noiseTex, noiseP) * .94f +
-              noiseAt(cfg.noiseTex, rotate(noiseP) * 1.91f) * .42f;
-    F gdir = unit(grad);
-    F roll = cross3(gdir, grain);
-    /* Gas Shred: stretch hot flame boundary into crisp jagged licking tongues along buoyancy. */
-    F shredDir = roll + b * (dp(grain, b) * .85f + .35f * edge) - gdir * (.25f * grain.y);
-    F kick = grain + roll * .5f;
-    float amp = fminf(2.15f / fmaxf(dt * g.n, 1.e-6f),
-                      cfg.dist[0] * cfg.dist[5] * .177f / cfg.st.substeps) *
-                w * gate * (.45f + .77f * speed);
-    float shred = cfg.shred * .095f * sm(.06f, .95f, fl) * dt;
-    F bent = v + kick * (amp * cfg.detail) + shredDir * shred;
-    v = cfg.dist[2] > 0 ? unit(bent) * len(v) : bent;
+  const bool need_buoy = (cfg.buoy[0] != 0.f || cfg.buoy[1] != 0.f) && cfg.buoy[6] != 0.f;
+  const bool need_turb = (cfg.turb[0] != 0.f && cfg.turb[6] != 0.f);
+  const bool need_dist = (cfg.dist[0] != 0.f && cfg.dist[5] != 0.f && cfg.detail != 0.f) ||
+                         (cfg.shred != 0.f);
+  const bool need_vort = (cfg.st.vort > .001f);
+  F b{};
+  if (need_buoy || need_dist) {
+    b = unit(vec(cfg.buoy + 3));
   }
-  if (cfg.st.vort > .001f && gate > 0.f) {
-    int il = g.next(i, p, P(-1, 0, 0)), ir = g.next(i, p, P(1, 0, 0));
-    int id = g.next(i, p, P(0, -1, 0)), iu = g.next(i, p, P(0, 1, 0));
-    int ik = g.next(i, p, P(0, 0, -1)), inf = g.next(i, p, P(0, 0, 1));
-    bool nearBoundary = (p.x <= 1 || p.x >= g.n - 2 || p.y <= max(g.ground, 0) + 1 ||
-                         p.y >= g.n - 2 || p.z <= 1 || p.z >= g.n - 2 || g.isSolidAt<8>(il) ||
-                         g.isSolidAt<8>(ir) || g.isSolidAt<8>(id) || g.isSolidAt<8>(iu) ||
-                         g.isSolidAt<8>(ik) || g.isSolidAt<8>(inf));
-    if (!nearBoundary) {
-      F l = velocity(src, il), r = velocity(src, ir);
-      F d = velocity(src, id), u = velocity(src, iu);
-      F k = velocity(src, ik), f = velocity(src, inf);
-      F dx = r - l, dy = u - d, dz = f - k;
-      F omega = V(dy.z - dz.y, dz.x - dx.z, dx.y - dy.x) * .5f;
-      float omLen = len(omega);
-      if (omLen > 1.e-5f) {
-        /* Soft-saturate |omega| and bound impulse to prevent exponential Nyquist blow-up
-         * over long simulations (200+ frames) while preserving crisp curls at normal speeds. */
-        F omegaSat = omega * (1.f / (1.f + omLen * .45f));
-        F shear = V(len(r - xyz(a.v)) - len(l - xyz(a.v)), len(u - xyz(a.v)) - len(d - xyz(a.v)),
-                    len(f - xyz(a.v)) - len(k - xyz(a.v)));
-        F dv = cross3(unit(shear), omegaSat) * (cfg.st.vort * dt * .7f * gate);
-        float dvLen = len(dv);
-        float maxDv = fminf(.45f, .12f + .22f * fminf(len(v), 3.5f)) * fminf(1.f, dt * 24.f);
-        if (dvLen > maxDv && dvLen > 1.e-6f) {
-          dv = dv * (maxDv / dvLen);
+  if (need_buoy) {
+    v = v + b * ((cfg.buoy[0] * fmaxf(heat - cfg.buoy[2], 0.f) - cfg.buoy[1] * den) * cfg.buoy[6] /
+                 cfg.st.substeps);
+  }
+  float gate = sm(.003f, .045f, den + .04f * heat + .08f * fl);
+  if (gate > 0.f) {
+    float time = cfg.st.frame * (1.f / 24.f);
+    if (need_turb) {
+      float phase = cfg.turb[4] + time * .9f;
+      float ctrl = cfg.turb[5] == 1   ? sm(.003f, .4f, den)
+                   : cfg.turb[5] == 2 ? sm(.06f, .8f, heat + .8f * fl)
+                                      : 1.f;
+      F q = pos * (6.2831853f * cfg.turb[1]);
+      F turb = wave(q, phase);
+      if (cfg.turb[2] > 1.f)
+        turb = turb + rotateBack(wave(rotate(q) * 1.93f, -phase)) * cfg.turb[3];
+      v = v + turb * (cfg.turb[0] * ctrl * cfg.turb[6] * .44f * gate / cfg.st.substeps);
+    }
+    int il = -1, ir = -1, id = -1, iu = -1, ik = -1, inf = -1;
+    Cell cl{}, cr{}, cd{}, cu{}, ck{}, cf{};
+    bool loaded_cells = false;
+    if (need_dist || need_vort) {
+      il = g.nextFace<0>(i);
+      ir = g.nextFace<1>(i);
+      id = g.nextFace<2>(i);
+      iu = g.nextFace<3>(i);
+      ik = g.nextFace<4>(i);
+      inf = g.nextFace<5>(i);
+    }
+    if (need_dist) {
+      if (need_vort) {
+        cl = il < 0 ? Cell{} : src[il];
+        cr = ir < 0 ? Cell{} : src[ir];
+        cd = id < 0 ? Cell{} : src[id];
+        cu = iu < 0 ? Cell{} : src[iu];
+        ck = ik < 0 ? Cell{} : src[ik];
+        cf = inf < 0 ? Cell{} : src[inf];
+        loaded_cells = true;
+      }
+      auto ff = [](const Cell &c) -> float {
+        float4 s = unpack(c.s);
+        return s.x + .55f * s.z + .28f * s.y;
+      };
+      F grad = loaded_cells
+                   ? V(ff(cr) - ff(cl), ff(cu) - ff(cd), ff(cf) - ff(ck))
+                   : V(fireField(src, ir) - fireField(src, il),
+                       fireField(src, iu) - fireField(src, id),
+                       fireField(src, inf) - fireField(src, ik));
+      float fieldVal = den + .55f * fl + .28f * heat;
+      float edge = sm(.025f, .72f, len(grad) / (fieldVal + .016f));
+      float speed = sm(.03f, .8f, len(v));
+      float w = cfg.dist[4] == 3 ? (.12f + .88f * edge) : cfg.dist[4] == 2 ? sm(.02f, 1, heat) : 1;
+      float f = fminf(g.n * .133f, cfg.dist[1] * .79f);
+      F noiseP = pos * f + V(.6f * time, -time * 1.75f, cfg.dist[3]);
+      F grain = curlNoise(pos * (6.2831853f * f), cfg.dist[3] + time * 2.1f) * .44f +
+                noiseAt(cfg.noiseTex, noiseP) * .94f +
+                noiseAt(cfg.noiseTex, rotate(noiseP) * 1.91f) * .42f;
+      F gdir = unit(grad);
+      F roll = cross3(gdir, grain);
+      /* Gas Shred: stretch hot flame boundary into crisp jagged licking tongues along buoyancy. */
+      F shredDir = roll + b * (dp(grain, b) * .85f + .35f * edge) - gdir * (.25f * grain.y);
+      F kick = grain + roll * .5f;
+      float amp = fminf(2.15f / fmaxf(dt * g.n, 1.e-6f),
+                        cfg.dist[0] * cfg.dist[5] * .177f / cfg.st.substeps) *
+                  w * gate * (.45f + .77f * speed);
+      float shred = cfg.shred * .095f * sm(.06f, .95f, fl) * dt;
+      F bent = v + kick * (amp * cfg.detail) + shredDir * shred;
+      v = cfg.dist[2] > 0 ? unit(bent) * len(v) : bent;
+    }
+    if (need_vort) {
+      bool nearBoundary = (p.x <= 1 || p.x >= g.n - 2 || p.y <= max(g.ground, 0) + 1 ||
+                           p.y >= g.n - 2 || p.z <= 1 || p.z >= g.n - 2 || g.isSolidAt<8>(il) ||
+                           g.isSolidAt<8>(ir) || g.isSolidAt<8>(id) || g.isSolidAt<8>(iu) ||
+                           g.isSolidAt<8>(ik) || g.isSolidAt<8>(inf));
+      if (!nearBoundary) {
+        F l = loaded_cells ? xyz(unpack(cl.v)) : velocity(src, il);
+        F r = loaded_cells ? xyz(unpack(cr.v)) : velocity(src, ir);
+        F d = loaded_cells ? xyz(unpack(cd.v)) : velocity(src, id);
+        F u = loaded_cells ? xyz(unpack(cu.v)) : velocity(src, iu);
+        F k = loaded_cells ? xyz(unpack(ck.v)) : velocity(src, ik);
+        F f = loaded_cells ? xyz(unpack(cf.v)) : velocity(src, inf);
+        F dx = r - l, dy = u - d, dz = f - k;
+        F omega = V(dy.z - dz.y, dz.x - dx.z, dx.y - dy.x) * .5f;
+        float omLen = len(omega);
+        if (omLen > 1.e-5f) {
+          /* Soft-saturate |omega| and bound impulse to prevent exponential Nyquist blow-up
+           * over long simulations (200+ frames) while preserving crisp curls at normal speeds. */
+          F omegaSat = omega * (1.f / (1.f + omLen * .45f));
+          F shear = V(len(r - xyz(a.v)) - len(l - xyz(a.v)), len(u - xyz(a.v)) - len(d - xyz(a.v)),
+                      len(f - xyz(a.v)) - len(k - xyz(a.v)));
+          F dv = cross3(unit(shear), omegaSat) * (cfg.st.vort * dt * .7f * gate);
+          float dvLen = len(dv);
+          float maxDv = fminf(.45f, .12f + .22f * fminf(len(v), 3.5f)) * fminf(1.f, dt * 24.f);
+          if (dvLen > maxDv && dvLen > 1.e-6f) {
+            dv = dv * (maxDv / dvLen);
+          }
+          v = v + dv;
         }
-        v = v + dv;
       }
     }
   }
@@ -1228,7 +1370,7 @@ __global__ void enforceSolidVelocity(Grid g, Cell *cells) {
   Fields a = get(cells[i]);
   F v = xyz(a.v);
   bool changed = false;
-  int nx = g.next(i, p, P(-1, 0, 0));
+  int nx = g.nextFace<0>(i);
   if (g.isSolidAt<8>(nx)) {
     float4 sv = unpack(g.solidVel[nx]);
     v.x = sv.x;
@@ -1239,7 +1381,7 @@ __global__ void enforceSolidVelocity(Grid g, Cell *cells) {
     }
     changed = true;
   }
-  int ny = g.next(i, p, P(0, -1, 0));
+  int ny = g.nextFace<2>(i);
   if (g.isSolidAt<8>(ny)) {
     float4 sv = unpack(g.solidVel[ny]);
     v.y = sv.y;
@@ -1250,7 +1392,7 @@ __global__ void enforceSolidVelocity(Grid g, Cell *cells) {
     }
     changed = true;
   }
-  int nz = g.next(i, p, P(0, 0, -1));
+  int nz = g.nextFace<4>(i);
   if (g.isSolidAt<8>(nz)) {
     float4 sv = unpack(g.solidVel[nz]);
     v.z = sv.z;
@@ -1267,29 +1409,368 @@ __global__ void enforceSolidVelocity(Grid g, Cell *cells) {
   }
 }
 
-__global__ void divergence(Grid g, const Cell *src, float *rhs) {
-  if (int(blockIdx.x) / 2 >= g.live())
+D int checker(int i) {
+  return (i & ~511) + (((i ^ (i >> 3) ^ (i >> 6)) & 1) << 8) + ((i & 511) >> 1);
+}
+template <int plane>
+D float face8_smem(const float * __restrict__ s,
+                   const float * __restrict__ opp,
+                   const int * __restrict__ s_adj,
+                   int opp_half_off,
+                   int t,
+                   int u,
+                   int step) {
+  if (u != ((plane & 1) ? 7 : 0))
+    return opp[t + step];
+  int b = s_adj[plane];
+  constexpr int delta = plane < 2 ? 4 : plane < 4 ? 32 : 256;
+  return b < 0 ? 0.f : __ldg(s + (b << 9) + opp_half_off + t + step + ((plane & 1) ? -delta : delta));
+}
+template <bool HasSolid>
+__global__ void divergence_cb(Grid g, const Cell * __restrict__ src, float * __restrict__ rhs_cb) {
+  int b = blockIdx.x;
+  if (b >= g.live())
     return;
-  int i = blockIdx.x * blockDim.x + threadIdx.x;
-  I p = g.coord(i);
-  if (p.y < g.ground || !inside(p, g.n) || g.isSolidAt<8>(i)) {
-    rhs[i] = 0.f;
+  int t = threadIdx.x;
+  __shared__ uint2 sv[512];
+  __shared__ float sr[512];
+  __shared__ int s_adj[6];
+  if (t < 6)
+    s_adj[t] = g.adj[t * g.count + b];
+  const int base = b << 9;
+  sv[t] = src[base + t].v;
+  sv[t + 256] = src[base + t + 256].v;
+  __syncthreads();
+  const I bo = g.origins[b] * 8;
+#pragma unroll
+  for (int k = 0; k < 512; k += 256) {
+    const int loc = t + k;
+    const int i = base + loc;
+    const int lx = loc & 7;
+    const int ly = (loc >> 3) & 7;
+    const int lz = loc >> 6;
+    const I p = bo + P(lx, ly, lz);
+    float val = 0.f;
+    if (p.y >= g.ground && inside(p, g.n) && (!HasSolid || !g.isSolidAt<8>(i))) {
+      const float4 a = unpack(sv[loc]);
+      const float vx_lo = (p.x == 0 && g.wallClosed(0)) ? 0.f : a.x;
+      const float vy_lo = ((p.y == g.ground && g.ground > 0) || (p.y == 0 && g.wallClosed(2))) ? 0.f : a.y;
+      const float vz_lo = (p.z == 0 && g.wallClosed(4)) ? 0.f : a.z;
+      float vx_hi;
+      if (p.x == g.n - 1) {
+        vx_hi = g.wallClosed(1) ? 0.f : a.x;
+      } else if (lx < 7) {
+        vx_hi = __half2float(__ushort_as_half(uint16_t(sv[loc + 1].x & 0xFFFFu)));
+      } else {
+        int nb = s_adj[1];
+        vx_hi = nb < 0 ? 0.f : __half2float(__ushort_as_half(uint16_t(__ldg(&src[(nb << 9) + (loc - 7)].v.x) & 0xFFFFu)));
+      }
+      float vy_hi;
+      if (p.y == g.n - 1) {
+        vy_hi = g.wallClosed(3) ? 0.f : a.y;
+      } else if (ly < 7) {
+        vy_hi = __half2float(__ushort_as_half(uint16_t(sv[loc + 8].x >> 16)));
+      } else {
+        int nb = s_adj[3];
+        vy_hi = nb < 0 ? 0.f : __half2float(__ushort_as_half(uint16_t(__ldg(&src[(nb << 9) + (loc - 56)].v.x) >> 16)));
+      }
+      float vz_hi;
+      if (p.z == g.n - 1) {
+        vz_hi = g.wallClosed(5) ? 0.f : a.z;
+      } else if (lz < 7) {
+        vz_hi = __half2float(__ushort_as_half(uint16_t(sv[loc + 64].y & 0xFFFFu)));
+      } else {
+        int nb = s_adj[5];
+        vz_hi = nb < 0 ? 0.f : __half2float(__ushort_as_half(uint16_t(__ldg(&src[(nb << 9) + (loc - 448)].v.y) & 0xFFFFu)));
+      }
+      val = a.w / g.n - ((vx_hi - vx_lo) + (vy_hi - vy_lo) + (vz_hi - vz_lo));
+    }
+    sr[checker(loc)] = val;
+  }
+  __syncthreads();
+  rhs_cb[base + t] = sr[t];
+  rhs_cb[base + t + 256] = sr[t + 256];
+}
+template <bool HasSolid>
+__global__ void firstSweep8_cb(Grid g, float * __restrict__ out_cb, const float * __restrict__ rhs_cb) {
+  int b = blockIdx.x;
+  if (b >= g.live())
+    return;
+  int t = threadIdx.x;
+  __shared__ float sr_even[256];
+  __shared__ int s_adj[6];
+  if (t < 6)
+    s_adj[t] = g.adj[t * g.count + b];
+  const int base = b << 9;
+  const float r_even = rhs_cb[base + t];
+  sr_even[t] = r_even;
+  __syncthreads();
+  const I bo = g.origins[b] * 8;
+  const int y = (t >> 2) & 7;
+  const int z = t >> 5;
+  {
+    const int odd0 = (y ^ z) & 1;
+    const int x0 = ((t & 3) << 1) | odd0;
+    const I p0 = bo + P(x0, y, z);
+    const int i_nat0 = base + (t << 1) + odd0;
+    if (p0.y < g.ground || !inside(p0, g.n) || (HasSolid && g.isSolidAt<8>(i_nat0)))
+      out_cb[base + t] = 0.f;
+    else
+      out_cb[base + t] = r_even * (1.f / 6.f);
+  }
+  {
+    const int odd1 = (y ^ z ^ 1) & 1;
+    const int x1 = ((t & 3) << 1) | odd1;
+    const I p1 = bo + P(x1, y, z);
+    const int i_nat1 = base + (t << 1) + odd1;
+    if (p1.y < g.ground || !inside(p1, g.n) || (HasSolid && g.isSolidAt<8>(i_nat1))) {
+      out_cb[base + 256 + t] = 0.f;
+    } else {
+      const bool cx_lo = (p1.x == 0 && g.wallClosed(0));
+      const bool cx_hi = (p1.x == g.n - 1 && g.wallClosed(1));
+      const bool cy_lo = ((p1.y == g.ground && g.ground > 0) || (p1.y == 0 && g.wallClosed(2)));
+      const bool cy_hi = (p1.y == g.n - 1 && g.wallClosed(3));
+      const bool cz_lo = (p1.z == 0 && g.wallClosed(4));
+      const bool cz_hi = (p1.z == g.n - 1 && g.wallClosed(5));
+      float sum;
+      if constexpr (!HasSolid) {
+        sum = (cx_hi ? 0.f : face8_smem<1>(rhs_cb, sr_even, s_adj, 0, t, x1, odd1)) +
+              (cx_lo ? 0.f : face8_smem<0>(rhs_cb, sr_even, s_adj, 0, t, x1, odd1 - 1)) +
+              (cy_hi ? 0.f : face8_smem<3>(rhs_cb, sr_even, s_adj, 0, t, y, 4)) +
+              (cy_lo ? 0.f : face8_smem<2>(rhs_cb, sr_even, s_adj, 0, t, y, -4)) +
+              (cz_hi ? 0.f : face8_smem<5>(rhs_cb, sr_even, s_adj, 0, t, z, 32)) +
+              (cz_lo ? 0.f : face8_smem<4>(rhs_cb, sr_even, s_adj, 0, t, z, -32));
+      } else {
+        sum = ((cx_hi || g.isSolidAt<8>(g.nextFace<1>(i_nat1))) ? 0.f : face8_smem<1>(rhs_cb, sr_even, s_adj, 0, t, x1, odd1)) +
+              ((cx_lo || g.isSolidAt<8>(g.nextFace<0>(i_nat1))) ? 0.f : face8_smem<0>(rhs_cb, sr_even, s_adj, 0, t, x1, odd1 - 1)) +
+              ((cy_hi || g.isSolidAt<8>(g.nextFace<3>(i_nat1))) ? 0.f : face8_smem<3>(rhs_cb, sr_even, s_adj, 0, t, y, 4)) +
+              ((cy_lo || g.isSolidAt<8>(g.nextFace<2>(i_nat1))) ? 0.f : face8_smem<2>(rhs_cb, sr_even, s_adj, 0, t, y, -4)) +
+              ((cz_hi || g.isSolidAt<8>(g.nextFace<5>(i_nat1))) ? 0.f : face8_smem<5>(rhs_cb, sr_even, s_adj, 0, t, z, 32)) +
+              ((cz_lo || g.isSolidAt<8>(g.nextFace<4>(i_nat1))) ? 0.f : face8_smem<4>(rhs_cb, sr_even, s_adj, 0, t, z, -32));
+      }
+      out_cb[base + 256 + t] = (rhs_cb[base + 256 + t] + sum * (1.f / 6.f)) * (1.f / 6.f);
+    }
+  }
+}
+template <int parity, bool HasSolid>
+__global__ void relax8_cb(Grid g, float * __restrict__ s, const float * __restrict__ rhs_cb,
+                          float omega) {
+  int b = blockIdx.x;
+  if (b >= g.live())
+    return;
+  int t = threadIdx.x;
+  __shared__ float opp[256];
+  __shared__ int s_adj[6];
+  if (t < 6)
+    s_adj[t] = g.adj[t * g.count + b];
+  const int base = b << 9;
+  constexpr int opp_off = (1 - parity) * 256;
+  opp[t] = s[base + opp_off + t];
+  __syncthreads();
+  const int y = (t >> 2) & 7;
+  const int z = t >> 5;
+  const int odd = (y ^ z ^ parity) & 1;
+  const int x = ((t & 3) << 1) | odd;
+  const I p = g.origins[b] * 8 + P(x, y, z);
+  const int i_cb = base + parity * 256 + t;
+  const int i_nat = base + (t << 1) + odd;
+  if (p.y < g.ground || !inside(p, g.n) || (HasSolid && g.isSolidAt<8>(i_nat))) {
+    s[i_cb] = 0.f;
     return;
   }
-  float4 a = unpack(src[i].v);
-  const float vx_lo = (p.x == 0 && g.wallClosed(0)) ? 0.f : a.x;
-  const float vy_lo = ((p.y == g.ground && g.ground > 0) || (p.y == 0 && g.wallClosed(2))) ? 0.f : a.y;
-  const float vz_lo = (p.z == 0 && g.wallClosed(4)) ? 0.f : a.z;
-  const float vx_hi = (p.x == g.n - 1) ? (g.wallClosed(1) ? 0.f : a.x)
-                                       : velocity(src, g.next(i, p, P(1, 0, 0))).x;
-  const float vy_hi = (p.y == g.n - 1) ? (g.wallClosed(3) ? 0.f : a.y)
-                                       : velocity(src, g.next(i, p, P(0, 1, 0))).y;
-  const float vz_hi = (p.z == g.n - 1) ? (g.wallClosed(5) ? 0.f : a.z)
-                                       : velocity(src, g.next(i, p, P(0, 0, 1))).z;
-  float dx = vx_hi - vx_lo;
-  float dy = vy_hi - vy_lo;
-  float dz = vz_hi - vz_lo;
-  rhs[i] = a.w / g.n - (dx + dy + dz);
+  const float old = s[i_cb];
+  const bool cx_lo = (p.x == 0 && g.wallClosed(0));
+  const bool cx_hi = (p.x == g.n - 1 && g.wallClosed(1));
+  const bool cy_lo = ((p.y == g.ground && g.ground > 0) || (p.y == 0 && g.wallClosed(2)));
+  const bool cy_hi = (p.y == g.n - 1 && g.wallClosed(3));
+  const bool cz_lo = (p.z == 0 && g.wallClosed(4));
+  const bool cz_hi = (p.z == g.n - 1 && g.wallClosed(5));
+  float val;
+  if constexpr (!HasSolid) {
+    val = (cx_hi ? old : face8_smem<1>(s, opp, s_adj, opp_off, t, x, odd)) +
+          (cx_lo ? old : face8_smem<0>(s, opp, s_adj, opp_off, t, x, odd - 1)) +
+          (cy_hi ? old : face8_smem<3>(s, opp, s_adj, opp_off, t, y, 4)) +
+          (cy_lo ? old : face8_smem<2>(s, opp, s_adj, opp_off, t, y, -4)) +
+          (cz_hi ? old : face8_smem<5>(s, opp, s_adj, opp_off, t, z, 32)) +
+          (cz_lo ? old : face8_smem<4>(s, opp, s_adj, opp_off, t, z, -32));
+  } else {
+    val = ((cx_hi || g.isSolidAt<8>(g.nextFace<1>(i_nat))) ? old : face8_smem<1>(s, opp, s_adj, opp_off, t, x, odd)) +
+          ((cx_lo || g.isSolidAt<8>(g.nextFace<0>(i_nat))) ? old : face8_smem<0>(s, opp, s_adj, opp_off, t, x, odd - 1)) +
+          ((cy_hi || g.isSolidAt<8>(g.nextFace<3>(i_nat))) ? old : face8_smem<3>(s, opp, s_adj, opp_off, t, y, 4)) +
+          ((cy_lo || g.isSolidAt<8>(g.nextFace<2>(i_nat))) ? old : face8_smem<2>(s, opp, s_adj, opp_off, t, y, -4)) +
+          ((cz_hi || g.isSolidAt<8>(g.nextFace<5>(i_nat))) ? old : face8_smem<5>(s, opp, s_adj, opp_off, t, z, 32)) +
+          ((cz_lo || g.isSolidAt<8>(g.nextFace<4>(i_nat))) ? old : face8_smem<4>(s, opp, s_adj, opp_off, t, z, -32));
+  }
+  s[i_cb] = mix(old, (val + rhs_cb[i_cb]) * (1.f / 6.f), omega);
+}
+template <bool HasSolid>
+__global__ void down8_cb(Grid g, const float * __restrict__ s, const float * __restrict__ rhs_cb,
+                         float * __restrict__ coarse) {
+  int b = blockIdx.x;
+  if (b >= g.live())
+    return;
+  int t = threadIdx.x;
+  __shared__ float sp0[256];
+  __shared__ float sp1[256];
+  __shared__ float s_res[512];
+  __shared__ int s_adj[6];
+  if (t < 6)
+    s_adj[t] = g.adj[t * g.count + b];
+  const int base = b << 9;
+  sp0[t] = s[base + t];
+  sp1[t] = s[base + 256 + t];
+  __syncthreads();
+  const I bo = g.origins[b] * 8;
+  const int y = (t >> 2) & 7;
+  const int z = t >> 5;
+#pragma unroll
+  for (int parity = 0; parity < 2; parity++) {
+    const int odd = (y ^ z ^ parity) & 1;
+    const int x = ((t & 3) << 1) | odd;
+    const I p = bo + P(x, y, z);
+    const int loc = (t << 1) + odd;
+    const int i_nat = base + loc;
+    const float *opp = parity ? sp0 : sp1;
+    const int opp_off = parity ? 0 : 256;
+    const float self_p = parity ? sp1[t] : sp0[t];
+    float res = 0.f;
+    if (p.y >= g.ground && (!HasSolid || !g.isSolidAt<8>(i_nat))) {
+      const bool cx_lo = (p.x == 0 && g.wallClosed(0));
+      const bool cx_hi = (p.x == g.n - 1 && g.wallClosed(1));
+      const bool cy_lo = ((p.y == g.ground && g.ground > 0) || (p.y == 0 && g.wallClosed(2)));
+      const bool cy_hi = (p.y == g.n - 1 && g.wallClosed(3));
+      const bool cz_lo = (p.z == 0 && g.wallClosed(4));
+      const bool cz_hi = (p.z == g.n - 1 && g.wallClosed(5));
+      float sum;
+      if constexpr (!HasSolid) {
+        sum = (cx_hi ? self_p : face8_smem<1>(s, opp, s_adj, opp_off, t, x, odd)) +
+              (cx_lo ? self_p : face8_smem<0>(s, opp, s_adj, opp_off, t, x, odd - 1)) +
+              (cy_hi ? self_p : face8_smem<3>(s, opp, s_adj, opp_off, t, y, 4)) +
+              (cy_lo ? self_p : face8_smem<2>(s, opp, s_adj, opp_off, t, y, -4)) +
+              (cz_hi ? self_p : face8_smem<5>(s, opp, s_adj, opp_off, t, z, 32)) +
+              (cz_lo ? self_p : face8_smem<4>(s, opp, s_adj, opp_off, t, z, -32));
+      } else {
+        sum = ((cx_hi || g.isSolidAt<8>(g.nextFace<1>(i_nat))) ? self_p : face8_smem<1>(s, opp, s_adj, opp_off, t, x, odd)) +
+              ((cx_lo || g.isSolidAt<8>(g.nextFace<0>(i_nat))) ? self_p : face8_smem<0>(s, opp, s_adj, opp_off, t, x, odd - 1)) +
+              ((cy_hi || g.isSolidAt<8>(g.nextFace<3>(i_nat))) ? self_p : face8_smem<3>(s, opp, s_adj, opp_off, t, y, 4)) +
+              ((cy_lo || g.isSolidAt<8>(g.nextFace<2>(i_nat))) ? self_p : face8_smem<2>(s, opp, s_adj, opp_off, t, y, -4)) +
+              ((cz_hi || g.isSolidAt<8>(g.nextFace<5>(i_nat))) ? self_p : face8_smem<5>(s, opp, s_adj, opp_off, t, z, 32)) +
+              ((cz_lo || g.isSolidAt<8>(g.nextFace<4>(i_nat))) ? self_p : face8_smem<4>(s, opp, s_adj, opp_off, t, z, -32));
+      }
+      res = rhs_cb[base + parity * 256 + t] + sum - 6.f * self_p;
+    }
+    s_res[loc] = res;
+  }
+  __syncthreads();
+  if (t < 64) {
+    const int cx = t & 3, cy = (t >> 2) & 3, cz = t >> 4;
+    const int o = (cz << 7) | (cy << 4) | (cx << 1);
+    const float a = s_res[o] + s_res[o + 1] + s_res[o + 8] + s_res[o + 9] +
+                    s_res[o + 64] + s_res[o + 65] + s_res[o + 72] + s_res[o + 73];
+    coarse[(b << 6) + t] = a * .5f;
+  }
+}
+__global__ void prolongFine_cb(Grid g, float * __restrict__ fine_cb, const float * __restrict__ coarse) {
+  int b = blockIdx.x;
+  if (b >= g.live())
+    return;
+  __shared__ float tile[216];
+  int t = threadIdx.x;
+  if (t < 216) {
+    I d = decode(t, 6);
+    I q = g.origins[b] * 4 + d + P(-1, -1, -1);
+    if (g.ground)
+      q.y = max(q.y, g.ground / 2);
+    int i = g.index<4>(q);
+    tile[t] = i < 0 ? 0.f : __ldg(&coarse[i]);
+  }
+  __syncthreads();
+  const int base = b << 9;
+  const int y = (t >> 2) & 7;
+  const int z = t >> 5;
+  const int dy = 6 * (2 * (y & 1) - 1);
+  const int dz = 36 * (2 * (z & 1) - 1);
+  const int yz_idx = 43 + 6 * (y >> 1) + 36 * (z >> 1);
+#pragma unroll
+  for (int parity = 0; parity < 2; parity++) {
+    const int odd = (y ^ z ^ parity) & 1;
+    const int x = ((t & 3) << 1) | odd;
+    const int dx = 2 * odd - 1;
+    const int idx = yz_idx + (x >> 1);
+    float v = tile[idx] * .421875f;
+#pragma unroll
+    for (int n = 1; n < 8; n++) {
+      int j = idx + ((n & 1) ? dx : 0) + ((n & 2) ? dy : 0) + ((n & 4) ? dz : 0);
+      float w = n == 7 ? .015625f : ((n & (n - 1)) ? .046875f : .140625f);
+      v += tile[j] * w;
+    }
+    fine_cb[base + parity * 256 + t] += v;
+  }
+}
+template <bool HasSolid>
+__global__ void project_cb(Grid g, const Cell * __restrict__ in, const float * __restrict__ s,
+                           Cell * __restrict__ out) {
+  int b = blockIdx.x;
+  if (b >= g.live())
+    return;
+  int t = threadIdx.x;
+  __shared__ float sp[512];
+  __shared__ int s_adj[6];
+  if (t < 6)
+    s_adj[t] = g.adj[t * g.count + b];
+  const int base = b << 9;
+  sp[t] = s[base + t];
+  sp[t + 256] = s[base + t + 256];
+  __syncthreads();
+  const I bo = g.origins[b] * 8;
+#pragma unroll
+  for (int k = 0; k < 512; k += 256) {
+    const int loc = t + k;
+    const int i = base + loc;
+    if constexpr (HasSolid) {
+      if (g.isSolidAt<8>(i)) {
+        Cell c{};
+        c.v = pack(Q(clean(xyz(unpack(g.solidVel[i]))), 0.f));
+        out[i] = c;
+        continue;
+      }
+    }
+    const int lx = loc & 7;
+    const int ly = (loc >> 3) & 7;
+    const int lz = loc >> 6;
+    const I p = bo + P(lx, ly, lz);
+    Cell a = in[i];
+    F v = xyz(unpack(a.v));
+    const int ci_loc = checker(loc);
+    const int parity = ci_loc >> 8;
+    const int ct = ci_loc & 255;
+    const int opp_off = (1 - parity) << 8;
+    const float *opp = sp + opp_off;
+    const float pc = sp[ci_loc];
+    const bool cx_lo = (p.x == 0 && g.wallClosed(0));
+    const bool cy_lo = ((p.y == g.ground && g.ground > 0) || (p.y == 0 && g.wallClosed(2)));
+    const bool cz_lo = (p.z == 0 && g.wallClosed(4));
+    if (!cx_lo && (!HasSolid || !g.isSolidAt<8>(g.nextFace<0>(i))))
+      v.x += face8_smem<0>(s, opp, s_adj, opp_off, ct, lx, (lx & 1) - 1) - pc;
+    if (!cy_lo && (!HasSolid || !g.isSolidAt<8>(g.nextFace<2>(i))))
+      v.y += face8_smem<2>(s, opp, s_adj, opp_off, ct, ly, -4) - pc;
+    if (!cz_lo && (!HasSolid || !g.isSolidAt<8>(g.nextFace<4>(i))))
+      v.z += face8_smem<4>(s, opp, s_adj, opp_off, ct, lz, -32) - pc;
+    if (cx_lo)
+      v.x = 0.f;
+    if (p.x == g.n - 1 && g.wallClosed(1) && v.x > 0.f)
+      v.x = 0.f;
+    if (cy_lo)
+      v.y = 0.f;
+    if (p.y == g.n - 1 && g.wallClosed(3) && v.y > 0.f)
+      v.y = 0.f;
+    if (cz_lo)
+      v.z = 0.f;
+    if (p.z == g.n - 1 && g.wallClosed(5) && v.z > 0.f)
+      v.z = 0.f;
+    a.v = pack(Q(clean(v), 0.f));
+    out[i] = a;
+  }
 }
 template <int B, bool neumann = true>
 D float neighbor(Grid g, const float *s, int i, I p, I d, int stride) {
@@ -1305,11 +1786,13 @@ D float neighbor(Grid g, const float *s, int i, I p, I d, int stride) {
   if (!(((p.x ^ q.x) | (p.y ^ q.y) | (p.z ^ q.z)) & B)) {
     nbrIdx = i + stride;
   } else {
+    constexpr int vsh = (B == 8) ? 9 : (B == 4 ? 6 : 3);
+    constexpr int vmask = (1 << vsh) - 1;
     int plane = (d.x != 0 ? 0 : (d.y != 0 ? 2 : 4)) + (stride > 0);
-    int j = g.adj[plane * g.count + (i / (B * B * B))];
+    int j = __ldg(&g.adj[plane * g.count + (i >> vsh)]);
     if (j < 0)
       return 0.f;
-    nbrIdx = j * B * B * B + i % (B * B * B) - stride * (B - 1);
+    nbrIdx = (j << vsh) + (i & vmask) - stride * (B - 1);
   }
   if (g.isSolidAt<B>(nbrIdx))
     return neumann ? s[i] : 0.f;
@@ -1374,66 +1857,24 @@ template <int B> __global__ void down(Grid g, const float *s, const float *rhs, 
   float a = r[t] + r[t + 1] + r[t + B] + r[t + B + 1];
   t += B * B;
   a += r[t] + r[t + 1] + r[t + B] + r[t + B + 1];
-  int u = id % (B * B * B);
-  int idx = (id / (B * B * B)) * (B * B * B / 8) + (u % B) / 2 + (u / B % B) / 2 * (B / 2) +
-            (u / (B * B)) / 2 * (B * B / 4);
+  constexpr int sh = (B == 8) ? 3 : (B == 4 ? 2 : 1);
+  constexpr int vsh = sh * 3;
+  constexpr int csh = sh - 1;
+  int u = id & ((1 << vsh) - 1);
+  int idx = ((id >> vsh) << (csh * 3)) + (((u & (B - 1)) >> 1)) +
+            ((((u >> sh) & (B - 1)) >> 1) << csh) + (((u >> (sh * 2)) >> 1) << (csh * 2));
   coarse[idx] = a * .5f;
-}
-// Reuse each coarse sample across the 8^3 children. Fetch the one-cell
-// halo once per brick, including edge and diagonal neighbors.
-// The final prolongation owns a whole brick. Transpose pressure into
-// two contiguous 256-float checkerboards before the four fine passes.
-// Coarser levels and any earlier V-cycles stay in natural order.
-D int checker(int i) {
-  return (i & ~511) + (((i ^ (i >> 3) ^ (i >> 6)) & 1) << 8) + ((i & 511) >> 1);
-}
-template <bool packLast> __global__ void prolongFine(Grid g, float *fine, const float *coarse) {
-  if (int(blockIdx.x) >= g.live())
-    return;
-  __shared__ float tile[216];
-  __shared__ float tmp[packLast ? 512 : 1];
-  (void)tmp;
-  int b = blockIdx.x, t = threadIdx.x;
-  if (t < 216) {
-    I d = decode(t, 6);
-    I q = g.origins[b] * 4 + d + P(-1, -1, -1);
-    if (g.ground)
-      q.y = max(q.y, g.ground / 2);
-    int i = g.index<4>(q);
-    tile[t] = i < 0 ? 0.f : coarse[i];
-  }
-  __syncthreads();
-#pragma unroll
-  for (int k = 0; k < 512; k += 256) {
-    I p = decode(t + k, 8);
-    int dx = 2 * (p.x & 1) - 1, dy = 6 * (2 * (p.y & 1) - 1), dz = 36 * (2 * (p.z & 1) - 1);
-    int idx = 43 + (p.x >> 1) + 6 * (p.y >> 1) + 36 * (p.z >> 1);
-    float v = tile[idx] * .421875f;
-#pragma unroll
-    for (int n = 1; n < 8; n++) {
-      int j = idx + ((n & 1) ? dx : 0) + ((n & 2) ? dy : 0) + ((n & 4) ? dz : 0);
-      float w = n == 7 ? .015625f : ((n & (n - 1)) ? .046875f : .140625f);
-      v += tile[j] * w;
-    }
-    int i = b * 512 + t + k;
-    if constexpr (packLast)
-      tmp[checker(t + k)] = fine[i] + v;
-    else
-      fine[i] += v;
-  }
-  if constexpr (packLast) {
-    __syncthreads();
-    fine[b * 512 + t] = tmp[t];
-    fine[b * 512 + t + 256] = tmp[t + 256];
-  }
 }
 template <int B> __global__ void up(Grid g, float *s, const float *coarse) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= g.live() * B * B * B)
     return;
-  int u = i % (B * B * B);
-  int j = i / (B * B * B) * (B * B * B / 8) + (u % B) / 2 + (u / B % B) / 2 * (B / 2) +
-          (u / (B * B)) / 2 * (B * B / 4);
+  constexpr int sh = (B == 8) ? 3 : (B == 4 ? 2 : 1);
+  constexpr int vsh = sh * 3;
+  constexpr int csh = sh - 1;
+  int u = i & ((1 << vsh) - 1);
+  int j = ((i >> vsh) << (csh * 3)) + (((u & (B - 1)) >> 1)) +
+          ((((u >> sh) & (B - 1)) >> 1) << csh) + (((u >> (sh * 2)) >> 1) << (csh * 2));
   // Cell-centred trilinear prolongation, with zero exterior pressure.
   I p = g.coord<B>(i);
   I q = P(p.x >> 1, p.y >> 1, p.z >> 1);
@@ -1447,95 +1888,9 @@ template <int B> __global__ void up(Grid g, float *s, const float *coarse) {
     int t = g.index<B / 2>(n);
     float w = k == 7 ? .015625f : ((k & (k - 1)) ? .046875f : .140625f);
     if (t >= 0)
-      v += coarse[t] * w;
+      v += __ldg(&coarse[t]) * w;
   }
   s[i] += v;
-}
-// Same-color threads write disjoint locations. Each stencil read is
-// from the opposite half, except for a solid boundary's own value.
-template <int plane> D float face8(Grid g, const float *s, int i, int u, int step) {
-  if (u != ((plane & 1) ? 7 : 0))
-    return s[i + step];
-  int b = g.adj[plane * g.count + (i >> 9)];
-  constexpr int delta = plane < 2 ? 4 : plane < 4 ? 32 : 256;
-  return b < 0 ? 0.f : s[b * 512 + (i & 511) + step + ((plane & 1) ? -delta : delta)];
-}
-template <int parity> __global__ void relax8(Grid g, float *s, const float *rhs) {
-  int b = blockIdx.x, t = threadIdx.x;
-  if (b >= g.live())
-    return;
-  int y = (t >> 2) & 7, z = t >> 5, odd = (y ^ z ^ parity) & 1, x = 2 * (t & 3) + odd;
-  I p = g.origins[b] * 8 + P(x, y, z);
-  int i = b * 512 + t + 256 * parity;
-  int i_nat = b * 512 + t * 2 + odd;
-  if (p.y < g.ground || !inside(p, g.n) || g.isSolidAt<8>(i_nat)) {
-    s[i] = 0.f;
-    return;
-  }
-  int j = i ^ 256;
-  float old = s[i];
-  float val;
-  const bool cx_lo = (p.x == 0 && g.wallClosed(0));
-  const bool cx_hi = (p.x == g.n - 1 && g.wallClosed(1));
-  const bool cy_lo = ((p.y == g.ground && g.ground > 0) || (p.y == 0 && g.wallClosed(2)));
-  const bool cy_hi = (p.y == g.n - 1 && g.wallClosed(3));
-  const bool cz_lo = (p.z == 0 && g.wallClosed(4));
-  const bool cz_hi = (p.z == g.n - 1 && g.wallClosed(5));
-  if (g.solid == nullptr) {
-    val = (cx_hi ? old : face8<1>(g, s, j, x, odd)) +
-          (cx_lo ? old : face8<0>(g, s, j, x, odd - 1)) +
-          (cy_hi ? old : face8<3>(g, s, j, y, 4)) +
-          (cy_lo ? old : face8<2>(g, s, j, y, -4)) +
-          (cz_hi ? old : face8<5>(g, s, j, z, 32)) +
-          (cz_lo ? old : face8<4>(g, s, j, z, -32));
-  } else {
-    val = ((cx_hi || g.isSolidAt<8>(g.next(i_nat, p, P(1, 0, 0)))) ? old : face8<1>(g, s, j, x, odd)) +
-          ((cx_lo || g.isSolidAt<8>(g.next(i_nat, p, P(-1, 0, 0)))) ? old : face8<0>(g, s, j, x, odd - 1)) +
-          ((cy_hi || g.isSolidAt<8>(g.next(i_nat, p, P(0, 1, 0)))) ? old : face8<3>(g, s, j, y, 4)) +
-          ((cy_lo || g.isSolidAt<8>(g.next(i_nat, p, P(0, -1, 0)))) ? old : face8<2>(g, s, j, y, -4)) +
-          ((cz_hi || g.isSolidAt<8>(g.next(i_nat, p, P(0, 0, 1)))) ? old : face8<5>(g, s, j, z, 32)) +
-          ((cz_lo || g.isSolidAt<8>(g.next(i_nat, p, P(0, 0, -1)))) ? old : face8<4>(g, s, j, z, -32));
-  }
-  s[i] = mix(old, (val + rhs[i_nat]) * (1.f / 6.f), 1.04f);
-}
-__global__ void project(Grid g, const Cell *in, const float *s, Cell *out) {
-  if (int(blockIdx.x) / 2 >= g.live())
-    return;
-  int i = blockIdx.x * blockDim.x + threadIdx.x;
-  I p = g.coord(i);
-  if (g.isSolidAt<8>(i)) {
-    Cell c{};
-    c.v = pack(Q(clean(xyz(unpack(g.solidVel[i]))), 0.f));
-    out[i] = c;
-    return;
-  }
-  Cell a = in[i];
-  F v = xyz(unpack(a.v));
-  int ci = checker(i), j = ci ^ 256;
-  float pc = s[ci];
-  const bool cx_lo = (p.x == 0 && g.wallClosed(0));
-  const bool cy_lo = ((p.y == g.ground && g.ground > 0) || (p.y == 0 && g.wallClosed(2)));
-  const bool cz_lo = (p.z == 0 && g.wallClosed(4));
-  if (!cx_lo && !g.isSolidAt<8>(g.next(i, p, P(-1, 0, 0))))
-    v.x += face8<0>(g, s, j, p.x & 7, (i & 1) - 1) - pc;
-  if (!cy_lo && !g.isSolidAt<8>(g.next(i, p, P(0, -1, 0))))
-    v.y += face8<2>(g, s, j, p.y & 7, -4) - pc;
-  if (!cz_lo && !g.isSolidAt<8>(g.next(i, p, P(0, 0, -1))))
-    v.z += face8<4>(g, s, j, p.z & 7, -32) - pc;
-  if (cx_lo)
-    v.x = 0.f;
-  if (p.x == g.n - 1 && g.wallClosed(1) && v.x > 0.f)
-    v.x = 0.f;
-  if (cy_lo)
-    v.y = 0.f;
-  if (p.y == g.n - 1 && g.wallClosed(3) && v.y > 0.f)
-    v.y = 0.f;
-  if (cz_lo)
-    v.z = 0.f;
-  if (p.z == g.n - 1 && g.wallClosed(5) && v.z > 0.f)
-    v.z = 0.f;
-  a.v = pack(Q(clean(v), 0.f));
-  out[i] = a;
 }
 template <int B> void sweep(Grid g, float *s, const float *r, int n, float w) {
   for (int k = 0; k < n; k++)
@@ -1546,7 +1901,7 @@ struct Quality {
   unsigned bad, valid;
   float before, after, smoke, flame, maxSpeed, materialBefore, materialAfter;
 };
-__global__ void checkProjection(Grid g, const Cell *src, const Cell *out, const float *rhs,
+__global__ void checkProjection(Grid g, const Cell *src, const Cell *out, const float *rhs_cb,
                                 Quality *stats) {
   if (int(blockIdx.x) / 2 >= g.live())
     return;
@@ -1556,12 +1911,13 @@ __global__ void checkProjection(Grid g, const Cell *src, const Cell *out, const 
       p.y > g.ground && p.y < g.n - 1 && p.x >= 1 && p.z >= 1 && p.x < g.n - 1 && p.z < g.n - 1;
   Fields a = get(src[i]);
   F v = velocity(out, i);
-  float residual = a.v.w / g.n + v.x + v.y + v.z - velocity(out, g.next(i, p, P(1, 0, 0))).x -
-                   velocity(out, g.next(i, p, P(0, 1, 0))).y -
-                   velocity(out, g.next(i, p, P(0, 0, 1))).z;
-  if (!isfinite(residual + rhs[i] + a.s.x + a.s.y + a.s.z + len(v)))
+  float residual = a.v.w / g.n + v.x + v.y + v.z - velocity(out, g.nextFace<1>(i)).x -
+                   velocity(out, g.nextFace<3>(i)).y -
+                   velocity(out, g.nextFace<5>(i)).z;
+  const float rval = rhs_cb[checker(i)];
+  if (!isfinite(residual + rval + a.s.x + a.s.y + a.s.z + len(v)))
     atomicAdd(&stats->bad, 1u);
-  float x = rhs[i] * rhs[i], y = residual * residual, d = a.s.x, f = a.s.z, s = len(v);
+  float x = rval * rval, y = residual * residual, d = a.s.x, f = a.s.z, s = len(v);
   if (!valid)
     x = y = d = f = s = 0;
   unsigned mask = 0xffffffffu;
@@ -1606,27 +1962,34 @@ __global__ void bottom(Grid g, float *out, const float *in, const float *rhs) {
   float sum = rhs[b];
 #pragma unroll
   for (int k = 0; k < 6; k++) {
-    int nbr = g.adj[k * g.count + b];
+    int nbr = __ldg(&g.adj[k * g.count + b]);
     if (nbr >= 0)
       sum += g.isSolidAt<1>(nbr) ? in[b] : in[nbr];
   }
   out[b] = mix(in[b], sum / 6.f, .84f);
 }
-void pressure(Grid g, const Cell *src, Cell *out, int cycles, int frame) {
-  Buf<float> p, r;
+template <bool HasSolid>
+void pressureImpl(Grid g, const Cell *src, Cell *out, int cycles, int frame, Buf<float> &p,
+                  Buf<float> &r) {
   size_t N = g.count;
-  p.alloc(N * (512 + 64 + 8 + 2));
-  r.alloc(N * (512 + 64 + 8 + 1));
+  const size_t p_need = N * (512 + 64 + 8 + 2);
+  const size_t r_need = N * (512 + 64 + 8 + 1);
+  if (p.bytes < p_need * sizeof(float))
+    p.alloc(p_need);
+  if (r.bytes < r_need * sizeof(float))
+    r.alloc(r_need);
   auto p0 = p.ptr, p1 = p0 + N * 512, p2 = p1 + N * 64, r0 = r.ptr, r1 = r0 + N * 512,
        r2 = r1 + N * 64;
-  divergence<<<N * 2, 256, 0, rt->stream>>>(g, src, r0);
+  divergence_cb<HasSolid><<<N, 256, 0, rt->stream>>>(g, src, r0);
   for (int k = 0; k < cycles; k++) {
     CHECK(cudaMemsetAsync(p2 + 8 * N, 0, N * sizeof(float), rt->stream));
-    if (k)
-      sweep<8>(g, p0, r0, 1, 1.f);
-    else
-      firstSweep<8><<<N * 2, 256, 0, rt->stream>>>(g, p0, r0);
-    down<8><<<N * 2, 256, 0, rt->stream>>>(g, p0, r0, r1);
+    if (k) {
+      relax8_cb<0, HasSolid><<<N, 256, 0, rt->stream>>>(g, p0, r0, 1.f);
+      relax8_cb<1, HasSolid><<<N, 256, 0, rt->stream>>>(g, p0, r0, 1.f);
+    } else {
+      firstSweep8_cb<HasSolid><<<N, 256, 0, rt->stream>>>(g, p0, r0);
+    }
+    down8_cb<HasSolid><<<N, 256, 0, rt->stream>>>(g, p0, r0, r1);
     firstSweep<4><<<(N + 3) / 4, 256, 0, rt->stream>>>(g, p1, r1);
     down<4><<<(N + 3) / 4, 256, 0, rt->stream>>>(g, p1, r1, r2);
     firstSweep<2><<<(N + 31) / 32, 256, 0, rt->stream>>>(g, p2, r2);
@@ -1640,18 +2003,13 @@ void pressure(Grid g, const Cell *src, Cell *out, int cycles, int frame) {
     sweep<2>(g, p2, r2, 2, 1.06f);
     up<4><<<(N + 3) / 4, 256, 0, rt->stream>>>(g, p1, p2);
     sweep<4>(g, p1, r1, 1, 1.f);
-    if (k + 1 == cycles) {
-      prolongFine<true><<<N, 256, 0, rt->stream>>>(g, p0, p1);
-      for (int pass = 0; pass < 2; pass++) {
-        relax8<0><<<N, 256, 0, rt->stream>>>(g, p0, r0);
-        relax8<1><<<N, 256, 0, rt->stream>>>(g, p0, r0);
-      }
-    } else {
-      prolongFine<false><<<N, 256, 0, rt->stream>>>(g, p0, p1);
-      sweep<8>(g, p0, r0, 2, 1.04f);
+    prolongFine_cb<<<N, 256, 0, rt->stream>>>(g, p0, p1);
+    for (int pass = 0; pass < 2; pass++) {
+      relax8_cb<0, HasSolid><<<N, 256, 0, rt->stream>>>(g, p0, r0, 1.04f);
+      relax8_cb<1, HasSolid><<<N, 256, 0, rt->stream>>>(g, p0, r0, 1.04f);
     }
   }
-  project<<<N * 2, 256, 0, rt->stream>>>(g, src, p0, out);
+  project_cb<HasSolid><<<N, 256, 0, rt->stream>>>(g, src, p0, out);
   if (getenv("GTE_POOL_CHECK")) {
     Buf<Quality> data;
     data.alloc(1, true);
@@ -1667,10 +2025,45 @@ void pressure(Grid g, const Cell *src, Cell *out, int cycles, int frame) {
             sqrtf(stats.materialAfter / fmaxf(stats.materialBefore, 1e-20f)));
   }
 }
-// Gather the eight interpolants. Fast path stays inside the current page.
-D int addr(Grid g, I p, int origin, bool local, int k) {
-  return local ? origin + (k & 1) + ((k & 2) << 2) + ((k & 4) << 4)
-               : g.index(p + P(k & 1, (k >> 1) & 1, k >> 2));
+void pressure(Grid g, const Cell *src, Cell *out, int cycles, int frame, Buf<float> &p,
+              Buf<float> &r) {
+  if (g.solid != nullptr)
+    pressureImpl<true>(g, src, out, cycles, frame, p, r);
+  else
+    pressureImpl<false>(g, src, out, cycles, frame, p, r);
+}
+D void fillCornerIndices(Grid g, I base, int idx[8]) {
+  int lx = base.x & 7, ly = base.y & 7, lz = base.z & 7;
+  int bx = base.x >> 3, by = base.y >> 3, bz = base.z >> 3;
+  int x0 = lx, x1 = (lx + 1) & 7;
+  int y0 = ly << 3, y1 = ((ly + 1) & 7) << 3;
+  int z0 = lz << 6, z1 = ((lz + 1) & 7) << 6;
+  bool cx = (lx == 7), cy = (ly == 7), cz = (lz == 7);
+  int p000 = g.page(P(bx, by, bz));
+  int p100 = cx ? g.page(P(bx + 1, by, bz)) : p000;
+  int p010 = cy ? g.page(P(bx, by + 1, bz)) : p000;
+  int p110 = (cx && cy) ? g.page(P(bx + 1, by + 1, bz)) : (cx ? p100 : p010);
+  int p001, p101, p011, p111;
+  if (cz) {
+    int bz1 = bz + 1;
+    p001 = g.page(P(bx, by, bz1));
+    p101 = cx ? g.page(P(bx + 1, by, bz1)) : p001;
+    p011 = cy ? g.page(P(bx, by + 1, bz1)) : p001;
+    p111 = (cx && cy) ? g.page(P(bx + 1, by + 1, bz1)) : (cx ? p101 : p011);
+  } else {
+    p001 = p000;
+    p101 = p100;
+    p011 = p010;
+    p111 = p110;
+  }
+  idx[0] = p000 < 0 ? -1 : (p000 << 9) | z0 | y0 | x0;
+  idx[1] = p100 < 0 ? -1 : (p100 << 9) | z0 | y0 | x1;
+  idx[2] = p010 < 0 ? -1 : (p010 << 9) | z0 | y1 | x0;
+  idx[3] = p110 < 0 ? -1 : (p110 << 9) | z0 | y1 | x1;
+  idx[4] = p001 < 0 ? -1 : (p001 << 9) | z1 | y0 | x0;
+  idx[5] = p101 < 0 ? -1 : (p101 << 9) | z1 | y0 | x1;
+  idx[6] = p011 < 0 ? -1 : (p011 << 9) | z1 | y1 | x0;
+  idx[7] = p111 < 0 ? -1 : (p111 << 9) | z1 | y1 | x1;
 }
 D float4 low4(float4 a, float4 b) {
   return make_float4(fminf(a.x, b.x), fminf(a.y, b.y), fminf(a.z, b.z), fminf(a.w, b.w));
@@ -1685,15 +2078,39 @@ template <bool bounds> D Fields sampleCells(Grid g, const Cell *src, F x, Range 
   I base = floor3(x);
   F t = x - vec(base);
   bool local = (base.x & 7) != 7 && (base.y & 7) != 7 && (base.z & 7) != 7;
-  int origin = g.index(base);
-  if (local && origin < 0) {
-    r = {};
-    return {};
+  if (local) {
+    int origin = g.index(base);
+    if (origin < 0) {
+      r = {};
+      return {};
+    }
+    Fields ab[4];
+#pragma unroll
+    for (int pair = 0; pair < 4; pair++) {
+      int k0 = pair * 2;
+      int m = origin + ((k0 & 2) << 2) + ((k0 & 4) << 4);
+      int n = m + 1;
+      Fields a = get(src[m]), b = get(src[n]);
+      if (bounds) {
+        Fields lo = {low4(a.s, b.s), low4(a.v, b.v)}, hi = {high4(a.s, b.s), high4(a.v, b.v)};
+        if (pair == 0) {
+          r.lo = lo;
+          r.hi = hi;
+        } else {
+          r.lo = {low4(r.lo.s, lo.s), low4(r.lo.v, lo.v)};
+          r.hi = {high4(r.hi.s, hi.s), high4(r.hi.v, hi.v)};
+        }
+      }
+      ab[pair] = mix(a, b, t.x);
+    }
+    return mix(mix(ab[0], ab[1], t.y), mix(ab[2], ab[3], t.y), t.z);
   }
+  int idx[8];
+  fillCornerIndices(g, base, idx);
   Fields ab[4];
 #pragma unroll
   for (int pair = 0; pair < 4; pair++) {
-    int m = addr(g, base, origin, local, pair * 2), n = addr(g, base, origin, local, pair * 2 + 1);
+    int m = idx[pair * 2], n = idx[pair * 2 + 1];
     Fields a = m < 0 ? Fields{} : get(src[m]), b = n < 0 ? Fields{} : get(src[n]);
     if (bounds) {
       Fields lo = {low4(a.s, b.s), low4(a.v, b.v)}, hi = {high4(a.s, b.s), high4(a.v, b.v)};
@@ -1713,18 +2130,32 @@ D F midVelocity(Grid g, const Cell *src, F x) {
   I b = floor3(x);
   F t = x - vec(b);
   bool local = (b.x & 7) != 7 && (b.y & 7) != 7 && (b.z & 7) != 7;
-  int origin = g.index(b);
-  if (local && origin < 0)
-    return {};
+  if (local) {
+    int origin = g.index(b);
+    if (origin < 0)
+      return {};
+    F a[4];
+#pragma unroll
+    for (int k = 0; k < 4; k++) {
+      int k0 = k * 2;
+      int i = origin + ((k0 & 2) << 2) + ((k0 & 4) << 4);
+      a[k] = mix(xyz(unpack(__ldg(&src[i].v))), xyz(unpack(__ldg(&src[i + 1].v))), t.x);
+    }
+    return mix(mix(a[0], a[1], t.y), mix(a[2], a[3], t.y), t.z);
+  }
+  int idx[8];
+  fillCornerIndices(g, b, idx);
   F a[4];
 #pragma unroll
   for (int k = 0; k < 4; k++) {
-    int i = addr(g, b, origin, local, k * 2), j = addr(g, b, origin, local, k * 2 + 1);
-    a[k] = mix(velocity(src, i), velocity(src, j), t.x);
+    int i = idx[k * 2], j = idx[k * 2 + 1];
+    F vi = i < 0 ? F{} : xyz(unpack(__ldg(&src[i].v)));
+    F vj = j < 0 ? F{} : xyz(unpack(__ldg(&src[j].v)));
+    a[k] = mix(vi, vj, t.x);
   }
   return mix(mix(a[0], a[1], t.y), mix(a[2], a[3], t.y), t.z);
 }
-D void store(Grid g, Cell *dst, int i, I p, Fields a, Step st, unsigned *occ) {
+D bool storeCell(Grid g, Cell *dst, int i, I p, Fields a, Step st) {
   float dt = st.dt;
   float d = fmaxf(0, safe(a.s.x)) * expf(-st.fade * dt);
   float heat = fmaxf(0, safe(a.s.y));
@@ -1752,107 +2183,117 @@ D void store(Grid g, Cell *dst, int i, I p, Fields a, Step st, unsigned *occ) {
     v.z = 0.f;
   a.v = Q(v, 0);
   Cell packed = put(a);
-  bool supported = material(unpack(packed.s));
-  if (occ && supported) {
-    int bit = (i & 4) / 4 + ((i & 32) >> 4) + ((i & 256) >> 6);
-    atomicOr(occ + (i >> 9) * 8 + bit, 1u);
-  }
   dst[i] = packed;
+  return material(unpack(packed.s));
 }
 template <int mode>
 __global__ void transport(Grid g, const Cell *src, Cell *dst, Step st, unsigned *occ,
                           const Cell *predictor) {
   if (int(blockIdx.x) / 2 >= g.live())
     return;
+  __shared__ unsigned s_occ[4];
+  if (occ && threadIdx.x < 4)
+    s_occ[threadIdx.x] = 0u;
+  if (occ)
+    __syncthreads();
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   I p = g.coord(i);
+  bool supported = false;
   if (p.y < g.ground || !inside(p, g.n)) {
     dst[i] = {};
-    return;
-  }
-  if (g.isSolidAt<8>(i)) {
+  } else if (g.isSolidAt<8>(i)) {
     Cell c{};
     c.v = pack(Q(clean(xyz(unpack(g.solidVel[i]))), 0.f));
     dst[i] = c;
-    return;
-  }
-  Fields a = get(src[i]);
-  F v = xyz(a.v);
-  float step = st.dt * g.n;
-  if (a.s.x < .0004f && a.s.y < .005f && a.s.z < .001f && dp(v, v) * step * step < .0324f) {
-    a.s = {};
-    a.v = Q(v * .86f, 0);
-    dst[i] = put(a);
-    return;
-  }
-  if (st.advect && dp(v, v) * step * step > 1.e-6f) {
-    F x = vec(p);
-    F mid = midVelocity(g, src, x - v * (.5f * step));
-    F foot = x - mid * step;
-    if (g.ground > 0)
-      foot.y = fmaxf(foot.y, float(g.ground));
-    if (g.wallClosed(0))
-      foot.x = fmaxf(foot.x, 0.f);
-    if (g.wallClosed(1))
-      foot.x = fminf(foot.x, float(g.n - 1));
-    if (g.wallClosed(2))
-      foot.y = fmaxf(foot.y, 0.f);
-    if (g.wallClosed(3))
-      foot.y = fminf(foot.y, float(g.n - 1));
-    if (g.wallClosed(4))
-      foot.z = fmaxf(foot.z, 0.f);
-    if (g.wallClosed(5))
-      foot.z = fminf(foot.z, float(g.n - 1));
-    bool hitSolid = false;
-    if (g.solid != nullptr) {
-      F delta = foot - x;
-      float dist = len(delta);
-      int steps = min(16, max(1, int(ceilf(dist))));
-      F prevPos = x;
-      for (int s = 1; s <= steps; ++s) {
-        F samplePos = x + delta * (float(s) / float(steps));
-        if (g.isSolidAt<8>(g.index(floor3(samplePos + V(.5f, .5f, .5f))))) {
-          hitSolid = true;
-          F lo = prevPos, hi = samplePos;
-          for (int it = 0; it < 3; it++) {
-            F m = (lo + hi) * .5f;
-            if (g.isSolidAt<8>(g.index(floor3(m + V(.5f, .5f, .5f)))))
-              hi = m;
-            else
-              lo = m;
+  } else {
+    Fields a = get(src[i]);
+    F v = xyz(a.v);
+    float step = st.dt * g.n;
+    if (a.s.x < .0004f && a.s.y < .005f && a.s.z < .001f && dp(v, v) * step * step < .0324f) {
+      a.s = {};
+      a.v = Q(v * .86f, 0);
+      dst[i] = put(a);
+    } else {
+      if (st.advect && dp(v, v) * step * step > 1.e-6f) {
+        F x = vec(p);
+        F mid = midVelocity(g, src, x - v * (.5f * step));
+        F foot = x - mid * step;
+        if (g.ground > 0)
+          foot.y = fmaxf(foot.y, float(g.ground));
+        if (g.wallClosed(0))
+          foot.x = fmaxf(foot.x, 0.f);
+        if (g.wallClosed(1))
+          foot.x = fminf(foot.x, float(g.n - 1));
+        if (g.wallClosed(2))
+          foot.y = fmaxf(foot.y, 0.f);
+        if (g.wallClosed(3))
+          foot.y = fminf(foot.y, float(g.n - 1));
+        if (g.wallClosed(4))
+          foot.z = fmaxf(foot.z, 0.f);
+        if (g.wallClosed(5))
+          foot.z = fminf(foot.z, float(g.n - 1));
+        bool hitSolid = false;
+        if (g.solid != nullptr) {
+          F delta = foot - x;
+          float dist = len(delta);
+          int steps = min(16, max(1, int(ceilf(dist))));
+          F prevPos = x;
+          for (int s = 1; s <= steps; ++s) {
+            F samplePos = x + delta * (float(s) / float(steps));
+            if (g.isSolidAt<8>(g.index(floor3(samplePos + V(.5f, .5f, .5f))))) {
+              hitSolid = true;
+              F lo = prevPos, hi = samplePos;
+              for (int it = 0; it < 3; it++) {
+                F m = (lo + hi) * .5f;
+                if (g.isSolidAt<8>(g.index(floor3(m + V(.5f, .5f, .5f)))))
+                  hi = m;
+                else
+                  lo = m;
+              }
+              foot = lo;
+              break;
+            }
+            prevPos = samplePos;
           }
-          foot = lo;
-          break;
         }
-        prevPos = samplePos;
+        Range r;
+        if (mode == 2 && !hitSolid && dp(v, v) * step * step < 64.f) {
+          // Modified MacCormack. Trace the predictor in reverse and revert overshoots.
+          Fields pred = sampleCells<true>(g, src, foot, r);
+          F returning = x + midVelocity(g, src, x + v * (.5f * step)) * step;
+          Range dummy;
+          Fields back = sampleCells<false>(g, predictor, returning, dummy);
+          float w = .5f * (1 - sm(2, 8, len(v) * step));
+#pragma unroll
+          for (int j = 0; j < 4; j++) {
+            float val = (&pred.s.x)[j] + w * ((&a.s.x)[j] - (&back.s.x)[j]);
+            if (val >= (&r.lo.s.x)[j] && val <= (&r.hi.s.x)[j])
+              (&pred.s.x)[j] = val;
+            float vel = (&pred.v.x)[j] + w * ((&a.v.x)[j] - (&back.v.x)[j]);
+            if (vel >= (&r.lo.v.x)[j] && vel <= (&r.hi.v.x)[j])
+              (&pred.v.x)[j] = vel;
+          }
+          a = pred;
+        } else
+          a = sampleCells<false>(g, src, foot, r);
+      }
+      if (mode == 1) {
+        dst[i] = put(a);
+      } else {
+        supported = storeCell(g, dst, i, p, a, st);
       }
     }
-    Range r;
-    if (mode == 2 && !hitSolid && dp(v, v) * step * step < 64.f) {
-      // Modified MacCormack. Trace the predictor in reverse and revert overshoots.
-      Fields pred = sampleCells<true>(g, src, foot, r);
-      F returning = x + midVelocity(g, src, x + v * (.5f * step)) * step;
-      Range dummy;
-      Fields back = sampleCells<false>(g, predictor, returning, dummy);
-      float w = .5f * (1 - sm(2, 8, len(v) * step));
-#pragma unroll
-      for (int j = 0; j < 4; j++) {
-        float val = (&pred.s.x)[j] + w * ((&a.s.x)[j] - (&back.s.x)[j]);
-        if (val >= (&r.lo.s.x)[j] && val <= (&r.hi.s.x)[j])
-          (&pred.s.x)[j] = val;
-        float vel = (&pred.v.x)[j] + w * ((&a.v.x)[j] - (&back.v.x)[j]);
-        if (vel >= (&r.lo.v.x)[j] && vel <= (&r.hi.v.x)[j])
-          (&pred.v.x)[j] = vel;
-      }
-      a = pred;
-    } else
-      a = sampleCells<false>(g, src, foot, r);
   }
-  if (mode == 1) {
-    dst[i] = put(a);
-    return;
+  if (occ) {
+    if (supported) {
+      int sub_bit = ((i & 4) >> 2) + ((i & 32) >> 4);
+      atomicOr(&s_occ[sub_bit], 1u);
+    }
+    __syncthreads();
+    if (threadIdx.x < 4 && s_occ[threadIdx.x]) {
+      occ[((blockIdx.x >> 1) << 3) + ((blockIdx.x & 1) << 2) + threadIdx.x] = 1u;
+    }
   }
-  store(g, dst, i, p, a, st, occ);
 }
 
 bool logging() {
@@ -1908,7 +2349,10 @@ void *solveImpl(const void *handle, const Step *params, const Command *commands,
       throw std::runtime_error("invalid brick domain");
     if (prior && (!prior->g.count || prior->g.n != st.resolution))
       prior = nullptr;
+    if (prior && multiplier == 1 && prior->binMultiplier > 1)
+      multiplier = prior->binMultiplier;
     auto result = std::make_unique<Volume>();
+    result->uid = rt->next_vol_uid.fetch_add(1, std::memory_order_relaxed);
     auto &g = result->g;
     g.n = st.resolution;
     g.m = (g.n + 7) / 8;
@@ -1916,6 +2360,7 @@ void *solveImpl(const void *handle, const Step *params, const Command *commands,
     g.walls = st.walls;
     result->frame = st.frame;
     int mainCap = extCount > 0 ? extCount : 0, trailCap = 0;
+    int estEmitPages = 0;
     for (int k = 0; k < count; k++) {
       const float *a = commands[k].p;
       switch (commands[k].kind) {
@@ -1945,14 +2390,20 @@ void *solveImpl(const void *handle, const Step *params, const Command *commands,
       case FADE:
         std::copy_n(a, 8, cfg.fade);
         break;
-      case EMIT:
+      case EMIT: {
         mainCap++;
+        float rmax = std::max({a[3], a[4], a[5], 0.0f});
+        int span = std::min(g.m, std::max(1, int(std::ceil(2.0f * rmax * float(g.n) / 8.0f)) + 2));
+        int64_t box = int64_t(span) * int64_t(span) * int64_t(span);
+        estEmitPages = int(std::min<int64_t>(int64_t(g.m) * g.m * g.m, int64_t(estEmitPages) + box));
         break;
+      }
       }
     }
     result->detail = cfg.detail;
     int total = g.m * g.m * g.m;
     if (!prior && !mainCap) {
+      result->livePages = 0;
       if (logging())
         fprintf(stderr, "[PoolEmpty] frame=%d res=%d pages=0\n", st.frame, g.n);
       return result.release();
@@ -1962,7 +2413,9 @@ void *solveImpl(const void *handle, const Step *params, const Command *commands,
     result->deviceCount.alloc(1);
     g.active = result->deviceCount.ptr;
     int margin = mainCap ? std::max(1024, g.n * 5) : 256;
-    int initial = std::max(1024, g.n * 8);
+    int haloSpan = 2 + int(ceilf(st.dt * g.n * .85f));
+    int estHaloPages = estEmitPages > 0 ? std::min(total, estEmitPages * 2 + haloSpan * 256) : 0;
+    int initial = std::max({1024, g.n * 8, estHaloPages});
     g.count = std::min(total, std::max(reserve, prior ? prior->reserveNext : initial));
     Buf<PageStats> stats;
     stats.alloc(1, true);
@@ -1999,8 +2452,13 @@ void *solveImpl(const void *handle, const Step *params, const Command *commands,
         Buf<Box> boxes;
         boxes.alloc(n);
         bins.alloc(total, true);
-        int maxPages = std::min(total, std::max(1024, n * 2) * multiplier);
-        int capacity = std::max(4096, n * (trail ? 32 : 128)) * multiplier;
+        int prevPages = prior ? (trail ? prior->minTrailPages : prior->minMainPages) : 0;
+        int prevRefs = prior ? (trail ? prior->minTrailRefs : prior->minMainRefs) : 0;
+        int estPages = trail ? 0 : estEmitPages;
+        int basePages = std::max({1024, n * 2, estPages + 256, prevPages + 512});
+        int baseRefs = std::max({4096, n * (trail ? 32 : 128), estPages * 2 + 1024, prevRefs + 2048});
+        int maxPages = std::min(total, basePages * multiplier);
+        int capacity = baseRefs * multiplier;
         ref.alloc(capacity);
         ids.alloc(maxPages);
         auto *pages = trail ? &stats.ptr->trailPages : &stats.ptr->mainPages;
@@ -2072,47 +2530,97 @@ void *solveImpl(const void *handle, const Step *params, const Command *commands,
     Buf<uint2> solidVelBuf;
     if (colCount > 0 && colliders != nullptr && g.count > 0) {
       size_t totalNodes = 0, totalTris = 0;
+      int validCols = 0;
+      bool anyAnimated = false;
+      uint64_t colHash = 14695981039346656037ULL;
+      auto mixBytes = [&](const void *ptr, size_t nbytes) {
+        const uint8_t *p = static_cast<const uint8_t *>(ptr);
+        for (size_t i = 0; i < nbytes; ++i) {
+          colHash = (colHash ^ uint64_t(p[i])) * 1099511628211ULL;
+        }
+      };
       for (int c = 0; c < colCount; c++) {
-        if (colliders[c].nodes && colliders[c].node_count > 0 && colliders[c].tris &&
-            colliders[c].tri_count > 0) {
-          totalNodes += size_t(colliders[c].node_count);
-          totalTris += size_t(colliders[c].tri_count);
+        const ColliderMesh &cm = colliders[c];
+        if (cm.nodes && cm.node_count > 0 && cm.tris && cm.tri_count > 0) {
+          totalNodes += size_t(cm.node_count);
+          totalTris += size_t(cm.tri_count);
+          validCols++;
+          if (cm.animated)
+            anyAnimated = true;
+          mixBytes(&cm.node_count, sizeof(cm.node_count));
+          mixBytes(&cm.tri_count, sizeof(cm.tri_count));
+          mixBytes(cm.bmin, sizeof(cm.bmin));
+          mixBytes(cm.bmax, sizeof(cm.bmax));
+          mixBytes(cm.avg_vel, sizeof(cm.avg_vel));
+          mixBytes(&cm.solid_offset, sizeof(cm.solid_offset));
+          mixBytes(&cm.friction, sizeof(cm.friction));
+          mixBytes(&cm.nodes[0], sizeof(ColliderBvhNode));
+          mixBytes(&cm.nodes[cm.node_count - 1], sizeof(ColliderBvhNode));
+          mixBytes(&cm.tris[0], sizeof(ColliderTri));
+          mixBytes(&cm.tris[cm.tri_count / 2], sizeof(ColliderTri));
+          mixBytes(&cm.tris[cm.tri_count - 1], sizeof(ColliderTri));
         }
       }
       if (totalNodes > 0 && totalTris > 0) {
-        Buf<ColliderBvhNode> devNodes;
-        Buf<ColliderTri> devTris;
-        devNodes.alloc(totalNodes);
-        devTris.alloc(totalTris);
-        std::vector<DevCollider> hostCols;
-        hostCols.reserve(size_t(colCount));
-        size_t nodeOff = 0, triOff = 0;
-        for (int c = 0; c < colCount; c++) {
-          const ColliderMesh &cm = colliders[c];
-          if (!cm.nodes || cm.node_count <= 0 || !cm.tris || cm.tri_count <= 0)
-            continue;
-          CHECK(cudaMemcpyAsync(devNodes.ptr + nodeOff, cm.nodes,
-                                size_t(cm.node_count) * sizeof(ColliderBvhNode),
-                                cudaMemcpyHostToDevice, stream));
-          CHECK(cudaMemcpyAsync(devTris.ptr + triOff, cm.tris,
-                                size_t(cm.tri_count) * sizeof(ColliderTri),
-                                cudaMemcpyHostToDevice, stream));
-          DevCollider dc{};
-          dc.nodes = devNodes.ptr + nodeOff;
-          dc.tris = devTris.ptr + triOff;
-          dc.bmin = vec(cm.bmin);
-          dc.bmax = vec(cm.bmax);
-          dc.avgVel = vec(cm.avg_vel);
-          dc.offset = cm.solid_offset;
-          dc.friction = cm.friction;
-          dc.nodeCount = cm.node_count;
-          dc.triCount = cm.tri_count;
-          hostCols.push_back(dc);
-          nodeOff += size_t(cm.node_count);
-          triOff += size_t(cm.tri_count);
+        bool cacheHit = (!anyAnimated && colHash != 0ULL && colHash == rt->col_cache_hash &&
+                         rt->col_cache_count == validCols && rt->col_descs_ptr != nullptr &&
+                         rt->col_nodes_ptr != nullptr && rt->col_tris_ptr != nullptr);
+        if (!cacheHit) {
+          if (totalNodes > rt->col_nodes_cap) {
+            if (rt->col_nodes_ptr)
+              cudaFreeAsync(rt->col_nodes_ptr, stream);
+            CHECK(cudaMallocFromPoolAsync((void **)&rt->col_nodes_ptr,
+                                          totalNodes * sizeof(ColliderBvhNode), rt->pool, stream));
+            rt->col_nodes_cap = totalNodes;
+          }
+          if (totalTris > rt->col_tris_cap) {
+            if (rt->col_tris_ptr)
+              cudaFreeAsync(rt->col_tris_ptr, stream);
+            CHECK(cudaMallocFromPoolAsync((void **)&rt->col_tris_ptr,
+                                          totalTris * sizeof(ColliderTri), rt->pool, stream));
+            rt->col_tris_cap = totalTris;
+          }
+          if (size_t(validCols) > rt->col_descs_cap) {
+            if (rt->col_descs_ptr)
+              cudaFreeAsync(rt->col_descs_ptr, stream);
+            CHECK(cudaMallocFromPoolAsync((void **)&rt->col_descs_ptr,
+                                          size_t(validCols) * sizeof(DevCollider), rt->pool,
+                                          stream));
+            rt->col_descs_cap = size_t(validCols);
+          }
+          std::vector<DevCollider> hostCols;
+          hostCols.reserve(size_t(validCols));
+          size_t nodeOff = 0, triOff = 0;
+          for (int c = 0; c < colCount; c++) {
+            const ColliderMesh &cm = colliders[c];
+            if (!cm.nodes || cm.node_count <= 0 || !cm.tris || cm.tri_count <= 0)
+              continue;
+            CHECK(cudaMemcpyAsync(rt->col_nodes_ptr + nodeOff, cm.nodes,
+                                  size_t(cm.node_count) * sizeof(ColliderBvhNode),
+                                  cudaMemcpyHostToDevice, stream));
+            CHECK(cudaMemcpyAsync(rt->col_tris_ptr + triOff, cm.tris,
+                                  size_t(cm.tri_count) * sizeof(ColliderTri),
+                                  cudaMemcpyHostToDevice, stream));
+            DevCollider dc{};
+            dc.nodes = rt->col_nodes_ptr + nodeOff;
+            dc.tris = rt->col_tris_ptr + triOff;
+            dc.bmin = vec(cm.bmin);
+            dc.bmax = vec(cm.bmax);
+            dc.avgVel = vec(cm.avg_vel);
+            dc.offset = cm.solid_offset;
+            dc.friction = cm.friction;
+            dc.nodeCount = cm.node_count;
+            dc.triCount = cm.tri_count;
+            hostCols.push_back(dc);
+            nodeOff += size_t(cm.node_count);
+            triOff += size_t(cm.tri_count);
+          }
+          CHECK(cudaMemcpyAsync(rt->col_descs_ptr, hostCols.data(),
+                                hostCols.size() * sizeof(DevCollider), cudaMemcpyHostToDevice,
+                                stream));
+          rt->col_cache_count = int(hostCols.size());
+          rt->col_cache_hash = anyAnimated ? 0ULL : colHash;
         }
-        Buf<DevCollider> devCols;
-        devCols.upload(hostCols);
         solidBuf.alloc(N, true);
         solidVelBuf.alloc(N, true);
         solid4Buf.alloc(size_t(g.count) * 64, true);
@@ -2123,7 +2631,8 @@ void *solveImpl(const void *handle, const Step *params, const Command *commands,
         g.solid4 = solid4Buf.ptr;
         g.solid2 = solid2Buf.ptr;
         g.solid1 = solid1Buf.ptr;
-        rasterizeColliders<<<blocks, 256, 0, stream>>>(g, devCols.ptr, int(hostCols.size()));
+        rasterizeColliders<<<blocks, 256, 0, stream>>>(
+            g, static_cast<const DevCollider *>(rt->col_descs_ptr), rt->col_cache_count);
         downsampleSolid<<<g.count, 64, 0, stream>>>(g);
       }
     }
@@ -2186,6 +2695,7 @@ void *solveImpl(const void *handle, const Step *params, const Command *commands,
       }
     };
     stamp("source");
+    Buf<float> pScratch, rScratch;
     for (int step = 0; step < st.substeps; step++) {
       if (step || !fused)
         burn<<<blocks, 256, 0, stream>>>(g, a, cfg, step);
@@ -2194,7 +2704,7 @@ void *solveImpl(const void *handle, const Step *params, const Command *commands,
         enforceSolidVelocity<<<blocks, 256, 0, stream>>>(g, b.ptr);
       stamp("forces");
       if (st.project)
-        pressure(g, b.ptr, a, st.cycles, st.frame);
+        pressure(g, b.ptr, a, st.cycles, st.frame, pScratch, rScratch);
       else
         std::swap(b.ptr, result->data.ptr);
       a = result->data.ptr;
@@ -2203,12 +2713,12 @@ void *solveImpl(const void *handle, const Step *params, const Command *commands,
       stamp("project");
       unsigned *occ = step == st.substeps - 1 ? result->occupancy.ptr : nullptr;
       if (st.correct && st.advect) {
-        temp.alloc(N);
+        if (temp.bytes < N * sizeof(Cell))
+          temp.alloc(N);
         transport<1><<<blocks, 256, 0, stream>>>(g, a, temp.ptr, st, nullptr, nullptr);
         stamp("predict");
         transport<2><<<blocks, 256, 0, stream>>>(g, a, b.ptr, st, occ, temp.ptr);
         stamp("correct");
-        temp.clear();
       } else
         transport<0><<<blocks, 256, 0, stream>>>(g, a, b.ptr, st, occ, nullptr);
       std::swap(result->data.ptr, b.ptr);
@@ -2216,6 +2726,9 @@ void *solveImpl(const void *handle, const Step *params, const Command *commands,
       if (g.solid != nullptr)
         enforceSolidVelocity<<<blocks, 256, 0, stream>>>(g, a);
     }
+    pScratch.clear();
+    rScratch.clear();
+    temp.clear();
     b.clear();
     g.solid = nullptr;
     g.solidVel = nullptr;
@@ -2240,7 +2753,13 @@ void *solveImpl(const void *handle, const Step *params, const Command *commands,
       return solveImpl(handle, params, commands, count, extPts, extCount, colliders, colCount, next,
                        retry < 0 ? multiplier * 2 : multiplier);
     }
+    result->livePages = status->live;
     result->reserveNext = status->next;
+    result->binMultiplier = multiplier;
+    result->minMainPages = std::max(status->mainPages, prior ? prior->minMainPages : 0);
+    result->minMainRefs = std::max(status->refs, prior ? prior->minMainRefs : 0);
+    result->minTrailPages = std::max(status->trailPages, prior ? prior->minTrailPages : 0);
+    result->minTrailRefs = std::max(status->trailRefs, prior ? prior->minTrailRefs : 0);
     if (logging()) {
       PageStats report = status->telemetry;
       result->debugPages = report.tiles;
@@ -2283,6 +2802,7 @@ void release(void *address) {
   cudaSetDevice(rt->device);
   delete static_cast<Volume *>(address);
   if (rt->allocated == 0) {
+    rt->clear_transient_caches();
     cudaStreamSynchronize(rt->stream);
     cudaMemPoolTrimTo(rt->pool, 0);
   }
@@ -2291,14 +2811,27 @@ D float4 samplePacked(Grid g, const uint2 *src, F pos) {
   I p = floor3(pos);
   F t = pos - vec(p);
   bool fast = (p.x & 7) != 7 && (p.y & 7) != 7 && (p.z & 7) != 7;
-  int root = g.index(p);
-  if (fast && root < 0)
-    return {};
+  if (fast) {
+    int root = g.index(p);
+    if (root < 0)
+      return {};
+    float4 a[4];
+#pragma unroll
+    for (int k = 0; k < 4; k++) {
+      int k0 = k * 2;
+      int l = root + ((k0 & 2) << 2) + ((k0 & 4) << 4);
+      a[k] = mix(unpack(__ldg(&src[l])), unpack(__ldg(&src[l + 1])), t.x);
+    }
+    return mix(mix(a[0], a[1], t.y), mix(a[2], a[3], t.y), t.z);
+  }
+  int idx[8];
+  fillCornerIndices(g, p, idx);
   float4 a[4];
 #pragma unroll
   for (int k = 0; k < 4; k++) {
-    int l = addr(g, p, root, fast, k * 2), r = addr(g, p, root, fast, k * 2 + 1);
-    a[k] = mix(l < 0 ? float4{} : unpack(src[l]), r < 0 ? float4{} : unpack(src[r]), t.x);
+    int l = idx[k * 2], r = idx[k * 2 + 1];
+    a[k] = mix(l < 0 ? float4{} : unpack(__ldg(&src[l])),
+               r < 0 ? float4{} : unpack(__ldg(&src[r])), t.x);
   }
   return mix(mix(a[0], a[1], t.y), mix(a[2], a[3], t.y), t.z);
 }
@@ -2312,6 +2845,22 @@ D F blackbody(float k) {
   if (k < 3.2f)
     return mix(V(17.5f, 9.8f, .015f), V(54, 44.5f, 3.6f), (k - 2) / 1.2f);
   return mix(V(54, 44.5f, 3.6f), V(155, 146, 76), sat((k - 3.2f) / 2.2f));
+}
+/* AgX maximum-chroma HDR flame blackbody (Rec.709 linear):
+ * Holds linear R in AgX's peak saturation band (~2.0-5.2) with strictly zero B through the entire
+ * red -> electric orange -> blazing golden-yellow body so AgX outputs hyper-vivid, rich, bold fire
+ * instead of pastel cream desaturation. */
+D F fireBlackbody(float k) {
+  k = fmaxf(0.f, k);
+  if (k < .32f)
+    return V(2.6f, .06f, 0.f) * (k / .32f);
+  if (k < .85f)
+    return mix(V(2.6f, .06f, 0.f), V(4.0f, .62f, 0.f), (k - .32f) / .53f);
+  if (k < 1.50f)
+    return mix(V(4.0f, .62f, 0.f), V(5.2f, 1.95f, 0.f), (k - .85f) / .65f);
+  if (k < 2.25f)
+    return mix(V(5.2f, 1.95f, 0.f), V(6.6f, 4.35f, .01f), (k - 1.50f) / .75f);
+  return mix(V(6.6f, 4.35f, .01f), V(8.8f, 7.10f, .18f), sat((k - 2.25f) / 1.35f));
 }
 D F sampleRamp(const float *lut, float t) {
   float x = sat(t) * 31.f;
@@ -2335,11 +2884,25 @@ __global__ void shade(Grid g, const Cell *src, uint2 *light, Camera cam, float m
   I p = g.coord(i);
   F dir = vec(cam.sun), x = vec(p);
   float tau = 0, ds = 1.2f, t = 0, glow = 0;
+  int last_bx = i >> 9;
+  I last_b = g.origins[last_bx];
+  int last_page = last_bx;
   for (int j = 0; j < 15; j++) {
     t += ds;
-    int k = g.index(floor3(x + dir * t + V(.5f, .5f, .5f)));
+    I sp = floor3(x + dir * t + V(.5f, .5f, .5f));
+    int k = -1;
+    if ((sp.x | sp.y | sp.z) >= 0) {
+      I sb = P(sp.x >> 3, sp.y >> 3, sp.z >> 3);
+      if (sb.x != last_b.x || sb.y != last_b.y || sb.z != last_b.z) {
+        last_b = sb;
+        last_page = g.page(sb);
+      }
+      if (last_page >= 0) {
+        k = (last_page << 9) | ((sp.z & 7) << 6) | ((sp.y & 7) << 3) | (sp.x & 7);
+      }
+    }
     if (k >= 0) {
-      float4 s = unpack(src[k].s);
+      float4 s = unpack(__ldg(&src[k].s));
       tau += s.x * ds;
       glow += s.z * ds * expf(-t * .095f);
     }
@@ -2348,12 +2911,9 @@ __global__ void shade(Grid g, const Cell *src, uint2 *light, Camera cam, float m
     ds *= 1.22f;
   }
   float vis = expf(-tau * cam.shadow / g.n);
-  F grad{};
-#pragma unroll
-  for (int k = 0; k < 3; k++) {
-    I u = axis(k);
-    (&grad.x)[k] = density(src, g.next(i, p, u)) - density(src, g.next(i, p, u * (-1)));
-  }
+  F grad = V(density(src, g.nextFace<1>(i)) - density(src, g.nextFace<0>(i)),
+             density(src, g.nextFace<3>(i)) - density(src, g.nextFace<2>(i)),
+             density(src, g.nextFace<5>(i)) - density(src, g.nextFace<4>(i)));
   float edge = sm(.05f, .7f, len(grad) / (den + .02f));
   float face = dp(unit(grad), dir);
   float fold = .86f - .37f * face;
@@ -2365,7 +2925,12 @@ __global__ void shade(Grid g, const Cell *src, uint2 *light, Camera cam, float m
     /* Pyro Lighting custom shading: WYSIWYG albedo with albedo-driven multiple scattering,
      * density-proportional shadows, and smoke-decoupled blackbody/ramp fire radiance. */
     float den_remapped = fmaxf(0.f, den - cam.density_min);
-    float smoke_sigma = den_remapped * cam.density;
+    /* For Explosion/Combustion mode, apply a density contrast crunch (pow 0.60) so mid-density
+     * billows and the rising stem read as thick, heavy, opaque rolling oil soot rather than wisps. */
+    float den_eff = (cam.fire_source == 2 && den_remapped > 0.f)
+                        ? (powf(den_remapped, .60f) * 1.65f)
+                        : den_remapped;
+    float smoke_sigma = den_eff * cam.density;
     float smoke_vis_w = (cam.density > 1.e-5f) ? 1.f : 0.f;
 
     F albedo = vec(cam.smoke);
@@ -2376,50 +2941,93 @@ __global__ void shade(Grid g, const Cell *src, uint2 *light, Camera cam, float m
     float vis_ms = powf(fmaxf(vis, 0.f), .34f);
     float vis_eff = mix(vis, fmaxf(vis, vis_ms * .78f), ms_w);
     float fold_eff = mix(.86f - .37f * face, .92f - .18f * face, ms_w * .65f);
-    F keyL = vec(cam.light) * .082f;
-    F ambL = vec(cam.ambient) * 1.15f;
-    F amb_ms = ambL * (.65f + .35f * vis_eff + ms_w * (.85f + .95f * vis_ms));
-    F smoke_rad = mul(albedo, amb_ms + keyL * (vis_eff * fold_eff));
+    F keyL = vec(cam.light) * .115f;
+    F ambL = vec(cam.ambient) * 1.08f;
+    F amb_ms = ambL * (.54f + .46f * vis_eff + ms_w * (.85f + .95f * vis_ms));
+    F smoke_rad = mul(albedo, amb_ms + keyL * (vis_eff * fold_eff * 1.35f));
 
     float shield = 1.f - sm(.09f, .73f, vis) * .82f;
-    float clean_air = 1.f - sm(.08f, .45f, den_remapped * smoke_vis_w);
-    float fire_shield = mix(shield, fmaxf(shield, .84f), clean_air);
+    float clean_air = 1.f - sm(.06f, .40f, den_remapped * smoke_vis_w);
+    float fire_shield = mix(shield, 1.f, clean_air);
 
-    float f_raw = (cam.fire_source == 1) ? temp :
-                  ((cam.fire_source == 2) ? fmaxf(fl, temp * shield * .75f) : fl);
+    float f_raw = 0.f;
+    if (cam.fire_source == 1) {
+      f_raw = temp;
+    } else if (cam.fire_source == 2) {
+      /* Combustion / Explosion mode: sunlit outer soot billows cool completely into thick, heavy
+       * sculpted black smoke while blazing incandescent fire erupts out of deep shadowed fissures
+       * and churning interior pockets (a.s.w). */
+      float f_base = fmaxf(fl * .92f, temp * .66f);
+      f_base = f_base / (1.f + .22f * f_base);
+      float crust_cool = 1.f - sm(.05f, .40f, vis);
+      float vein = .48f + .98f * a.s.w;
+      f_raw = f_base * crust_cool * vein;
+    } else {
+      f_raw = fl;
+    }
     float f_span = fmaxf(cam.fire_max - cam.fire_min, .1f);
     float f_lin = sat((f_raw - cam.fire_min) / f_span);
-    /* In Combustion/Explosion mode, modulate magma veins with fluid-advected high-frequency
-     * detail a.s.w so molten lava cracks churn, surge, and pulse inside the rolling black soot. */
-    if (cam.fire_source == 2 && f_lin > 0.f) {
-      float vein = .68f + .64f * a.s.w;
-      f_lin = sat(f_lin * vein);
-    }
     float f_shaped = (f_lin > 0.f) ? powf(f_lin, fmaxf(.2f, cam.fire_sharpness)) : 0.f;
 
     F fire_col{};
     if (cam.fire_color_mode == 1) {
-      /* Custom 3-stop RGB Color Ramp LUT, HDR-ramped for glowing lava/magic fire cores. */
-      fire_col = sampleRamp(cam.fire_ramp, f_shaped) * (1.25f + 8.5f * f_shaped * f_shaped);
+      /* Custom 3-stop RGB Color Ramp LUT with HDR core boost. */
+      fire_col = sampleRamp(cam.fire_ramp, f_shaped) * (.95f + 7.5f * f_shaped * f_shaped);
+    } else {
+      /* AgX peak-chroma blackbody: glowing orange-red -> vivid cadmium orange -> radiant gold. */
+      float bb_k = (.22f + 2.48f * f_shaped) * cam.temp;
+      fire_col = fireBlackbody(bb_k) * .44f;
     }
-    else {
-      /* Physical Blackbody temperature ramp normalized so Intensity=1.0 is natural bright fire. */
-      float bb_k = (.42f + 2.35f * f_shaped) * cam.temp;
-      fire_col = blackbody(bb_k) * .20f;
-    }
-    F fire_rad = fire_col * (cam.fire * fire_shield);
-    if (cam.legacy)
-      fire_rad = mul(fire_rad, ambL + keyL * vis);
+    /* In Combustion mode, outer sunlit soot stays pure black while deep interior eruptions blaze. */
+    float eff_shield = (cam.fire_source == 2) ? mix(.06f, 1.48f, powf(shield, 1.45f)) : fire_shield;
+    /* Soft-compress extreme intensity multipliers so high Intensity boosts brightness & crispness
+     * without blowing pure orange-gold fire into AgX white desaturation. */
+    float fire_gain = cam.fire / (1.f + .22f * cam.fire);
+    F fire_rad = fire_col * (fire_gain * eff_shield);
 
-    /* Translucent luminous outer flame tongues ramping to dense blazing inner core. */
-    float fire_sigma = (cam.fire > 1.e-5f) ? (f_shaped * (2.5f + 14.f * f_shaped)) : 0.f;
-    float sc_val = glow * cam.scatter * .018f * shield * sm(0.f, .012f, cam.radius) * smoke_vis_w;
+    /* Feather-light outer flame rim: keeps dancing tips airy and graceful while adding a subtle
+     * warm fiery orange-red glow along the outer contour. */
+    F cool_emit{};
+    float cool_sigma = 0.f;
+    if (cam.fire_source == 0 && cam.fire_color_mode == 0 && cam.fire > 1.e-5f) {
+      float rim_lo = fmaxf(.025f, cam.fire_min * .42f);
+      float rim_peak = cam.fire_min * 1.0f;
+      float rim_hi = cam.fire_min + f_span * .16f;
+      float rim_band = sm(rim_lo, rim_peak, f_raw) * (1.f - sm(rim_peak, rim_hi, f_raw));
+      float cool_w = rim_band * clean_air;
+      cool_sigma = cool_w * 2.2f;
+      cool_emit = V(3.8f, .48f, 0.f) * (cool_sigma * fire_gain * .55f);
+    }
+
+    if (cam.legacy) {
+      fire_rad = mul(fire_rad, ambL + keyL * vis);
+      cool_emit = mul(cool_emit, ambL + keyL * vis);
+    }
+
+    /* High-saturation volumetric emission:
+     * Open-air flames use a super-linear opacity ramp (f_shaped * (24 + 92*f_shaped)) so wispy
+     * outer tips stay airy and weightlessly translucent (~0.10-0.35) while the vivid orange-gold
+     * body and luminous golden heart reach rich ~0.75-0.95 opacity. */
+    float fire_sigma = 0.f;
+    float emit_weight = 0.f;
+    if (cam.fire > 1.e-5f) {
+      if (cam.fire_source == 2) {
+        fire_sigma = f_shaped * (7.5f + 24.0f * f_shaped);
+        emit_weight = f_shaped * (12.5f + 34.0f * f_shaped) + smoke_sigma * .72f * f_shaped;
+      } else {
+        float body_sigma = f_shaped * (24.0f + 92.0f * f_shaped);
+        fire_sigma = body_sigma + cool_sigma;
+        emit_weight = body_sigma * 1.15f + smoke_sigma * .55f * f_shaped;
+      }
+    }
+    float sc_val = glow * cam.scatter * .014f * shield * sm(0.f, .012f, cam.radius) * smoke_vis_w;
     F sc_rad = vec(cam.scatter_color) * sc_val;
 
     sigma = smoke_sigma + fire_sigma;
-    tint = (sigma > 1.e-5f) ? (((smoke_rad + sc_rad) * smoke_sigma + fire_rad * fire_sigma) *
-                               (1.f / sigma))
-                            : F{};
+    tint = (sigma > 1.e-5f)
+               ? (((smoke_rad + sc_rad) * smoke_sigma + fire_rad * emit_weight + cool_emit) *
+                  (1.f / sigma))
+               : F{};
   }
   else {
     float shield = 1 - sm(.09f, .73f, vis) * .82f;
@@ -2627,6 +3235,83 @@ __global__ void raymarch(const uint2 *mask, Grid g, const uint2 *light, const Ce
   if (emission)
     reinterpret_cast<float4 *>(emission)[id] = Q(em, 1 - T);
 }
+static uint64_t hashShadeParams(const Camera &c) {
+  uint64_t h = 14695981039346656037ULL;
+  auto mix = [&](const void *ptr, size_t n) {
+    const uint8_t *p = static_cast<const uint8_t *>(ptr);
+    for (size_t i = 0; i < n; ++i)
+      h = (h ^ uint64_t(p[i])) * 1099511628211ULL;
+  };
+  mix(&c.legacy, sizeof(c.legacy));
+  mix(c.sun, sizeof(c.sun));
+  mix(c.light, sizeof(c.light));
+  mix(c.ambient, sizeof(c.ambient));
+  mix(c.smoke, sizeof(c.smoke));
+  mix(&c.shadow, sizeof(c.shadow));
+  mix(&c.density, sizeof(c.density));
+  mix(&c.fire, sizeof(c.fire));
+  mix(&c.temp, sizeof(c.temp));
+  mix(&c.scatter, sizeof(c.scatter));
+  mix(&c.radius, sizeof(c.radius));
+  mix(&c.ao, sizeof(c.ao));
+  mix(&c.use_custom_shading, sizeof(c.use_custom_shading));
+  if (c.use_custom_shading) {
+    mix(&c.fire_source, sizeof(c.fire_source));
+    mix(&c.fire_color_mode, sizeof(c.fire_color_mode));
+    mix(&c.density_min, sizeof(c.density_min));
+    mix(&c.density_max, sizeof(c.density_max));
+    mix(&c.fire_min, sizeof(c.fire_min));
+    mix(&c.fire_max, sizeof(c.fire_max));
+    mix(&c.fire_sharpness, sizeof(c.fire_sharpness));
+    mix(c.scatter_color, sizeof(c.scatter_color));
+    if (c.fire_color_mode == 1)
+      mix(c.fire_ramp, sizeof(c.fire_ramp));
+  }
+  return h ? h : 1ULL;
+}
+static void ensureShaded(const Volume &v, const Camera &cam, cudaStream_t stream,
+                         const unsigned *&out_mask, const uint2 *&out_lit) {
+  const auto &g = v.g;
+  if (!g.count) {
+    out_mask = nullptr;
+    out_lit = nullptr;
+    return;
+  }
+  const uint64_t sh = hashShadeParams(cam);
+  if (v.uid != 0 && rt->lit_cache_uid == v.uid && rt->lit_cache_hash == sh &&
+      rt->lit_cache_ptr != nullptr && rt->mask_cache_ptr != nullptr) {
+    out_mask = rt->mask_cache_ptr;
+    out_lit = rt->lit_cache_ptr;
+    return;
+  }
+  const int m = (g.m + 3) / 4;
+  const size_t mask_elems = size_t(m) * m * m * 2;
+  const size_t lit_elems = size_t(g.count) * 512;
+  if (mask_elems > rt->mask_cache_cap) {
+    if (rt->mask_cache_ptr)
+      cudaFreeAsync(rt->mask_cache_ptr, stream);
+    CHECK(cudaMallocFromPoolAsync((void **)&rt->mask_cache_ptr, mask_elems * sizeof(unsigned),
+                                  rt->pool, stream));
+    rt->mask_cache_cap = mask_elems;
+  }
+  if (lit_elems > rt->lit_cache_cap) {
+    if (rt->lit_cache_ptr)
+      cudaFreeAsync(rt->lit_cache_ptr, stream);
+    CHECK(cudaMallocFromPoolAsync((void **)&rt->lit_cache_ptr, lit_elems * sizeof(uint2), rt->pool,
+                                  stream));
+    rt->lit_cache_cap = lit_elems;
+  }
+  if (v.uid == 0 || rt->lit_cache_uid != v.uid) {
+    CHECK(cudaMemsetAsync(rt->mask_cache_ptr, 0, mask_elems * sizeof(unsigned), stream));
+    lightMask<<<(g.count + 127) / 128, 128, 0, stream>>>(g, v.occupancy.ptr, rt->mask_cache_ptr);
+  }
+  shade<<<g.count * 2, 256, 0, stream>>>(g, v.data.ptr, rt->lit_cache_ptr, cam, v.detail,
+                                         v.frame / 24.f);
+  rt->lit_cache_uid = v.uid;
+  rt->lit_cache_hash = sh;
+  out_mask = rt->mask_cache_ptr;
+  out_lit = rt->lit_cache_ptr;
+}
 int draw(const void *handle, const Camera *args, float *color, float *alpha, float *emission,
          void *mapped, uint64_t ready) {
   auto *img = static_cast<SharedImage *>(mapped);
@@ -2640,8 +3325,8 @@ int draw(const void *handle, const Camera *args, float *color, float *alpha, flo
     auto stream = rt->stream;
     size_t pixels = size_t(c.w) * c.h;
     Buf<float> col, a, em;
-    Buf<uint2> lit;
-    Buf<unsigned> mask;
+    const unsigned *mask_ptr = nullptr;
+    const uint2 *lit_ptr = nullptr;
     if (color)
       col.alloc(pixels * (c.slice ? 1 : 4));
     if (alpha)
@@ -2649,11 +3334,7 @@ int draw(const void *handle, const Camera *args, float *color, float *alpha, flo
     if (emission)
       em.alloc(pixels * (c.slice ? 1 : 4));
     if (!c.slice && g.count) {
-      int m = (g.m + 3) / 4;
-      mask.alloc(m * m * m * 2, true);
-      lightMask<<<(g.count + 127) / 128, 128, 0, stream>>>(g, v.occupancy.ptr, mask.ptr);
-      lit.alloc(size_t(g.count) * 512);
-      shade<<<g.count * 2, 256, 0, stream>>>(g, v.data.ptr, lit.ptr, c, v.detail, v.frame / 24.f);
+      ensureShaded(v, c, stream, mask_ptr, lit_ptr);
     }
     if (img) {
       cudaExternalSemaphoreWaitParams wait{};
@@ -2661,7 +3342,7 @@ int draw(const void *handle, const Camera *args, float *color, float *alpha, flo
       CHECK(cudaWaitExternalSemaphoresAsync(&img->external_timeline, &wait, 1, stream));
     }
     raymarch<<<dim3((c.w + 15) / 16, (c.h + 7) / 8), dim3(16, 8), 0, stream>>>(
-        reinterpret_cast<const uint2 *>(mask.ptr), g, lit.ptr, v.data.ptr, c, col.ptr, a.ptr,
+        reinterpret_cast<const uint2 *>(mask_ptr), g, lit_ptr, v.data.ptr, c, col.ptr, a.ptr,
         em.ptr, v.frame / 24.f, v.detail, rt->noiseTex, img ? img->surface : 0,
         img ? img->bits : 0);
     CHECK(cudaGetLastError());
@@ -2837,6 +3518,7 @@ void *ingest(const Ingest *args) {
     Ingest in = *args;
     auto stream = rt->stream;
     auto result = std::make_unique<Volume>();
+    result->uid = rt->next_vol_uid.fetch_add(1, std::memory_order_relaxed);
     result->detail = 0.f;
     result->frame = 0;
     int n = in.resolution;
@@ -2858,10 +3540,12 @@ void *ingest(const Ingest *args) {
                           stream));
     CHECK(cudaStreamSynchronize(stream));
     if (dst_count <= 0) {
+      result->livePages = 0;
       result->g = g;
       return result.release();
     }
     g.count = dst_count;
+    result->livePages = dst_count;
     result->debugPages = dst_count;
     result->list.alloc(dst_count);
     result->origins.alloc(dst_count);
@@ -3001,18 +3685,17 @@ __global__ void raymarch3d(const uint2 *mask, Grid g, const uint2 *light, Camera
     surf2Dread(&z_raw, depth_surface, u * 4, v);
     const bool has_hit = rev_z ? (z_raw > 1.0e-7f) : (z_raw < 0.9999999f);
     if (has_hit) {
-      const double nz = rev_z ? (1.0 - 2.0 * double(z_raw)) : (2.0 * double(z_raw) - 1.0);
-      const double mx = c.ndc_to_domain[0] * double(nx) + c.ndc_to_domain[4] * double(ny) +
-                        c.ndc_to_domain[8] * nz + c.ndc_to_domain[12];
-      const double my = c.ndc_to_domain[1] * double(nx) + c.ndc_to_domain[5] * double(ny) +
-                        c.ndc_to_domain[9] * nz + c.ndc_to_domain[13];
-      const double mz = c.ndc_to_domain[2] * double(nx) + c.ndc_to_domain[6] * double(ny) +
-                        c.ndc_to_domain[10] * nz + c.ndc_to_domain[14];
-      const double mw = c.ndc_to_domain[3] * double(nx) + c.ndc_to_domain[7] * double(ny) +
-                        c.ndc_to_domain[11] * nz + c.ndc_to_domain[15];
-      const double iw = 1.0 / (fabs(mw) < 1e-12 ? (mw < 0.0 ? -1e-12 : 1e-12) : mw);
-      F p_hit = V(float(mx * iw * double(g.n)), float(my * iw * double(g.n)),
-                  float(mz * iw * double(g.n)));
+      const float nz = rev_z ? (1.f - 2.f * z_raw) : (2.f * z_raw - 1.f);
+      const float mx = c.ndc_to_domain[0] * nx + c.ndc_to_domain[4] * ny +
+                       c.ndc_to_domain[8] * nz + c.ndc_to_domain[12];
+      const float my = c.ndc_to_domain[1] * nx + c.ndc_to_domain[5] * ny +
+                       c.ndc_to_domain[9] * nz + c.ndc_to_domain[13];
+      const float mz = c.ndc_to_domain[2] * nx + c.ndc_to_domain[6] * ny +
+                       c.ndc_to_domain[10] * nz + c.ndc_to_domain[14];
+      const float mw = c.ndc_to_domain[3] * nx + c.ndc_to_domain[7] * ny +
+                       c.ndc_to_domain[11] * nz + c.ndc_to_domain[15];
+      const float iw = 1.f / (fabsf(mw) < 1e-7f ? (mw < 0.f ? -1e-7f : 1e-7f) : mw);
+      F p_hit = V(mx * iw * float(g.n), my * iw * float(g.n), mz * iw * float(g.n));
       float t_scene = dp(p_hit - o, d);
       end = fminf(end, fmaxf(0.f, t_scene));
     }
@@ -3101,16 +3784,12 @@ int draw_3d(const void *handle, const Camera3D *args, void *mapped_color, uint64
     memcpy(cam.scatter_color, c3.scatter_color, sizeof(cam.scatter_color));
     memcpy(cam.fire_ramp, c3.fire_ramp, sizeof(cam.fire_ramp));
     Buf<float> col;
-    Buf<uint2> lit;
-    Buf<unsigned> mask;
+    const unsigned *mask_ptr = nullptr;
+    const uint2 *lit_ptr = nullptr;
     if (cpu_rgba)
       col.alloc(size_t(c3.w) * c3.h * 4);
     if (g.count) {
-      int m = (g.m + 3) / 4;
-      mask.alloc(m * m * m * 2, true);
-      lightMask<<<(g.count + 127) / 128, 128, 0, stream>>>(g, v.occupancy.ptr, mask.ptr);
-      lit.alloc(size_t(g.count) * 512);
-      shade<<<g.count * 2, 256, 0, stream>>>(g, v.data.ptr, lit.ptr, cam, v.detail, v.frame / 24.f);
+      ensureShaded(v, cam, stream, mask_ptr, lit_ptr);
     }
     if (img) {
       cudaExternalSemaphoreWaitParams wait{};
@@ -3118,7 +3797,7 @@ int draw_3d(const void *handle, const Camera3D *args, void *mapped_color, uint64
       CHECK(cudaWaitExternalSemaphoresAsync(&img->external_timeline, &wait, 1, stream));
     }
     raymarch3d<<<dim3((c3.w + 15) / 16, (c3.h + 7) / 8), dim3(16, 8), 0, stream>>>(
-        reinterpret_cast<const uint2 *>(mask.ptr), g, lit.ptr, c3, col.ptr, v.frame / 24.f,
+        reinterpret_cast<const uint2 *>(mask_ptr), g, lit_ptr, c3, col.ptr, v.frame / 24.f,
         v.detail, rt->noiseTex, img ? img->surface : 0, img ? img->bits : 0,
         dep ? dep->surface : 0);
     CHECK(cudaGetLastError());
@@ -3221,14 +3900,10 @@ int draw_3d_gl(const void *handle, const Camera3D *args, void *gl_color_ptr, voi
     cam.fire_sharpness = c3.fire_sharpness;
     memcpy(cam.scatter_color, c3.scatter_color, sizeof(cam.scatter_color));
     memcpy(cam.fire_ramp, c3.fire_ramp, sizeof(cam.fire_ramp));
-    Buf<uint2> lit;
-    Buf<unsigned> mask;
+    const unsigned *mask_ptr = nullptr;
+    const uint2 *lit_ptr = nullptr;
     if (g.count) {
-      int m = (g.m + 3) / 4;
-      mask.alloc(m * m * m * 2, true);
-      lightMask<<<(g.count + 127) / 128, 128, 0, stream>>>(g, v.occupancy.ptr, mask.ptr);
-      lit.alloc(size_t(g.count) * 512);
-      shade<<<g.count * 2, 256, 0, stream>>>(g, v.data.ptr, lit.ptr, cam, v.detail, v.frame / 24.f);
+      ensureShaded(v, cam, stream, mask_ptr, lit_ptr);
     }
     CHECK(cudaGraphicsMapResources(res_cnt, res_arr, stream));
     mapped = true;
@@ -3247,7 +3922,7 @@ int draw_3d_gl(const void *handle, const Camera3D *args, void *gl_color_ptr, voi
       CHECK(cudaCreateSurfaceObject(&surf_dep, &ddesc));
     }
     raymarch3d<<<dim3((c3.w + 15) / 16, (c3.h + 7) / 8), dim3(16, 8), 0, stream>>>(
-        reinterpret_cast<const uint2 *>(mask.ptr), g, lit.ptr, c3, nullptr, v.frame / 24.f,
+        reinterpret_cast<const uint2 *>(mask_ptr), g, lit_ptr, c3, nullptr, v.frame / 24.f,
         v.detail, rt->noiseTex, surf_col, img->bits, surf_dep);
     CHECK(cudaGetLastError());
     CHECK(cudaStreamSynchronize(stream));
@@ -3272,25 +3947,16 @@ int draw_3d_gl(const void *handle, const Camera3D *args, void *gl_color_ptr, voi
 int get_info(const void *handle, int *r_res, int *r_pages, float *r_detail) {
   if (!handle)
     return 0;
-  std::lock_guard<std::mutex> guard(rt->lock);
-  try {
-    CHECK(cudaSetDevice(rt->device));
-    const auto &v = *static_cast<const Volume *>(handle);
-    int live = 0;
-    if (v.g.count > 0 && v.g.active) {
-      CHECK(cudaMemcpyAsync(&live, v.g.active, sizeof(int), cudaMemcpyDeviceToHost, rt->stream));
-      CHECK(cudaStreamSynchronize(rt->stream));
-    }
-    if (r_res)
-      *r_res = v.g.n;
-    if (r_pages)
-      *r_pages = live;
-    if (r_detail)
-      *r_detail = v.detail;
-    return 1;
-  } catch (...) {
-    return 0;
-  }
+  /* Lock-free, sync-free direct read from immutable Volume metadata so async snapshot
+   * workers never acquire rt->lock or stall rt->stream! */
+  const auto &v = *static_cast<const Volume *>(handle);
+  if (r_res)
+    *r_res = v.g.n;
+  if (r_pages)
+    *r_pages = v.livePages;
+  if (r_detail)
+    *r_detail = v.detail;
+  return 1;
 }
 __global__ void unpackBricks(int live, const Cell *cells, uint16_t *out_s, uint16_t *out_v) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -3318,11 +3984,7 @@ int readback_bricks(const void *handle, int *r_res, int *r_pages, int32_t *out_o
   try {
     CHECK(cudaSetDevice(rt->device));
     const auto &v = *static_cast<const Volume *>(handle);
-    int live = 0;
-    if (v.g.count > 0 && v.g.active) {
-      CHECK(cudaMemcpyAsync(&live, v.g.active, sizeof(int), cudaMemcpyDeviceToHost, rt->stream));
-      CHECK(cudaStreamSynchronize(rt->stream));
-    }
+    int live = v.livePages;
     if (r_res)
       *r_res = v.g.n;
     if (r_pages)
@@ -3370,28 +4032,94 @@ __global__ void restoreDisplayMap(Grid g, int live) {
     g.list[i] = lin;
   }
 }
+struct CopyPool {
+  static constexpr int kWorkers = 3;
+  std::mutex mtx;
+  std::condition_variable cv_start;
+  std::condition_variable cv_done;
+  std::thread threads[kWorkers];
+  uint8_t *dst = nullptr;
+  const uint8_t *src = nullptr;
+  size_t bytes = 0;
+  size_t slice = 0;
+  uint64_t gen = 0;
+  int pending = 0;
+  bool stop = false;
+  bool started = false;
+
+  void ensure_started() {
+    if (started)
+      return;
+    started = true;
+    for (int i = 0; i < kWorkers; ++i) {
+      threads[i] = std::thread([this, i]() {
+        uint64_t seen = 0;
+        for (;;) {
+          uint8_t *d = nullptr;
+          const uint8_t *s = nullptr;
+          size_t off = 0, len = 0;
+          {
+            std::unique_lock<std::mutex> lk(mtx);
+            cv_start.wait(lk, [&]() { return stop || gen != seen; });
+            if (stop)
+              return;
+            seen = gen;
+            d = dst;
+            s = src;
+            off = size_t(i + 1) * slice;
+            len = (off < bytes) ? std::min(slice, bytes - off) : 0;
+          }
+          if (len > 0)
+            memcpy(d + off, s + off, len);
+          {
+            std::lock_guard<std::mutex> lk(mtx);
+            if (--pending == 0)
+              cv_done.notify_one();
+          }
+        }
+      });
+    }
+  }
+
+  void run(void *d, const void *s, size_t nbytes) {
+    ensure_started();
+    size_t sl = (nbytes + (kWorkers + 1) - 1) / (kWorkers + 1);
+    {
+      std::lock_guard<std::mutex> lk(mtx);
+      dst = static_cast<uint8_t *>(d);
+      src = static_cast<const uint8_t *>(s);
+      bytes = nbytes;
+      slice = sl;
+      pending = kWorkers;
+      gen++;
+    }
+    cv_start.notify_all();
+    memcpy(d, s, std::min(sl, nbytes));
+    std::unique_lock<std::mutex> lk(mtx);
+    cv_done.wait(lk, [&]() { return pending == 0; });
+  }
+
+  ~CopyPool() {
+    if (!started)
+      return;
+    {
+      std::lock_guard<std::mutex> lk(mtx);
+      stop = true;
+    }
+    cv_start.notify_all();
+    for (int i = 0; i < kWorkers; ++i) {
+      if (threads[i].joinable())
+        threads[i].join();
+    }
+  }
+};
 static void parallel_memcpy(void *dst, const void *src, size_t bytes) {
   if (bytes < (4u << 20)) {
     memcpy(dst, src, bytes);
     return;
   }
-  constexpr int kThreads = 4;
-  size_t slice = (bytes + kThreads - 1) / kThreads;
-  std::thread workers[kThreads - 1];
-  auto *d = static_cast<uint8_t *>(dst);
-  const auto *s = static_cast<const uint8_t *>(src);
-  for (int t = 1; t < kThreads; ++t) {
-    size_t off = size_t(t) * slice;
-    if (off < bytes) {
-      size_t len = std::min(slice, bytes - off);
-      workers[t - 1] = std::thread([d, s, off, len]() { memcpy(d + off, s + off, len); });
-    }
-  }
-  memcpy(d, s, std::min(slice, bytes));
-  for (int t = 1; t < kThreads; ++t) {
-    if (workers[t - 1].joinable())
-      workers[t - 1].join();
-  }
+  static CopyPool pool;
+  pool.run(dst, src, bytes);
 }
 D uint32_t packSnap32(uint2 s_u2) {
   float4 s = unpack(s_u2);
@@ -3468,13 +4196,7 @@ int snapshot_display(const void *handle, int *r_res, int *r_pages, int *r_frame,
     if (v.ready_event) {
       CHECK(cudaStreamWaitEvent(cstream, v.ready_event, 0));
     }
-    int live = 0;
-    if (v.g.count > 0 && v.g.active) {
-      CHECK(cudaMemcpyAsync(&rt->pin_count[0], v.g.active, sizeof(int), cudaMemcpyDeviceToHost,
-                            cstream));
-      CHECK(cudaStreamSynchronize(cstream));
-      live = rt->pin_count[0];
-    }
+    int live = v.livePages;
     if (r_res)
       *r_res = v.g.n;
     if (r_frame)
@@ -3587,6 +4309,8 @@ void *restore_display(int res, int pages, int frame, float detail, const int32_t
     CHECK(cudaSetDevice(rt->device));
     auto stream = rt->stream;
     auto result = std::make_unique<Volume>();
+    result->uid = rt->next_vol_uid.fetch_add(1, std::memory_order_relaxed);
+    result->livePages = pages;
     result->frame = frame;
     result->detail = detail;
     auto &g = result->g;
@@ -3860,13 +4584,7 @@ int scatter_points(const void *handle, int channel, int mode, float density_or_t
     CHECK(cudaSetDevice(rt->device));
     auto &v = *static_cast<const Volume *>(handle);
     auto stream = rt->stream;
-    int pages = 0;
-    if (v.g.active) {
-      CHECK(cudaMemcpyAsync(&rt->pin_count[2], v.g.active, sizeof(int), cudaMemcpyDeviceToHost,
-                            stream));
-      CHECK(cudaStreamSynchronize(stream));
-      pages = rt->pin_count[2];
-    }
+    int pages = v.livePages;
     if (pages <= 0 || v.data.ptr == nullptr) {
       *out_count = 0;
       return 1;
