@@ -143,6 +143,8 @@ struct PyroShapingSettings {
   /* Buoyancy */
   bool enable_buoyancy = true;
   float buoyancy_lift = 3.5f;
+  float thermal_roll = 0.0f;
+  float thermal_radius = 0.0f;
   float density_weight = 0.4f;
   float3 up_axis = float3(0.0f, 0.0f, 1.0f);
 

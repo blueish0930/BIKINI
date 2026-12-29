@@ -622,7 +622,7 @@ static pyro_world::PyroDomainStepResult step_pyro_domain_impl(
     if (s.shape == 3) {
       si.shape = geometry::PyroShapeType::Burst;
     }
-    else if (s.shape == 0 && (has_mesh || has_pts || has_vol)) {
+    else if (s.shape == 0) {
       if (has_vol) {
         si.shape = geometry::PyroShapeType::Volume;
         si.volume = src_vol;
@@ -631,9 +631,13 @@ static pyro_world::PyroDomainStepResult step_pyro_domain_impl(
         si.shape = geometry::PyroShapeType::Mesh;
         si.mesh = src_mesh;
       }
-      else {
+      else if (has_pts) {
         si.shape = geometry::PyroShapeType::PointCloud;
         si.pointcloud = src_pts;
+      }
+      else {
+        /* Geometry shape with empty input emits nothing (do NOT fall back to Sphere). */
+        continue;
       }
     }
     else if (s.shape == 2) {

@@ -10,6 +10,8 @@
 namespace blender::nodes::node_geo_pyro_burst_source_cc {
 
 static const EnumPropertyItem burst_preset_items[] = {
+    {4, "GROUND_EXPLOSION", 0, N_("Ground Explosion"),
+     N_("Single-center hemispherical burst without secondary centers or debris trails")},
     {0,
      "GROUND_BLAST",
      0,
@@ -29,7 +31,7 @@ static void node_declare(NodeDeclarationBuilder &b)
 
   b.add_input<decl::Menu>("Preset"_ustr)
       .static_items(burst_preset_items)
-      .default_value(MenuValue(0))
+      .default_value(MenuValue(4))
       .optional_label()
       .description("Explosion burst geometry and jet distribution preset");
   b.add_input<decl::Vector>("Origin"_ustr)

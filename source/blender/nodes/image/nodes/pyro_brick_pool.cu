@@ -99,7 +99,7 @@ D float4 unpack(uint2 a) {
 }
 struct alignas(16) Cell {
   uint2 s, v;
-}; // density, temperature, flame, transported detail | MAC xyz, divergence
+}; // density, temperature, flame, fuel | MAC xyz, divergence
 struct Fields {
   float4 s, v;
 };
@@ -118,20 +118,13 @@ struct Grid {
   I *origins;
   uint8_t *solid;
   uint2 *solidVel;
-  uint8_t *solid4;
-  uint8_t *solid2;
-  uint8_t *solid1;
+  /* The coarse-grid correction lives on the enclosing Cartesian grid.
+   * Extend the fine residual by zero in solids. Majority masks on successive
+   * levels otherwise create spurious internal Neumann walls, and trilinear
+   * interpolation of zero pressure in a masked parent injects a pressure jump.
+   * Restrict, relax, project and measure against the exact fine solid mask. */
   template <int B = 8> D bool isSolidAt(int idx) const {
-    if (idx < 0)
-      return false;
-    if constexpr (B == 8)
-      return solid != nullptr && solid[idx] != 0;
-    else if constexpr (B == 4)
-      return solid4 != nullptr && solid4[idx] != 0;
-    else if constexpr (B == 2)
-      return solid2 != nullptr && solid2[idx] != 0;
-    else
-      return solid1 != nullptr && solid1[idx] != 0;
+    return B == 8 && idx >= 0 && solid != nullptr && solid[idx] != 0;
   }
   D int page(I b) const { return inside(b, m) ? __ldg(&map[linear(b, m)]) - 1 : -1; }
   template <int B = 8> D I coord(int id) const {
@@ -169,28 +162,6 @@ struct Grid {
       return i + (pos ? stride : -stride);
     int nbr = __ldg(&adj[Plane * count + (i >> 9)]);
     return nbr < 0 ? -1 : (nbr << 9) + (loc + (pos ? -7 * stride : 7 * stride));
-  }
-  D int next(int i, I p, I d) const {
-    I t = p + d;
-    if (((p.x ^ t.x) | (p.y ^ t.y) | (p.z ^ t.z)) >> 3) {
-      if ((d.y | d.z) == 0 && (d.x == -1 || d.x == 1)) {
-        int plane = d.x > 0 ? 1 : 0;
-        int nbr = __ldg(&adj[plane * count + (i >> 9)]);
-        return nbr < 0 ? -1 : (nbr << 9) + ((i & 511) + (d.x > 0 ? -7 : 7));
-      }
-      if ((d.x | d.z) == 0 && (d.y == -1 || d.y == 1)) {
-        int plane = d.y > 0 ? 3 : 2;
-        int nbr = __ldg(&adj[plane * count + (i >> 9)]);
-        return nbr < 0 ? -1 : (nbr << 9) + ((i & 511) + (d.y > 0 ? -56 : 56));
-      }
-      if ((d.x | d.y) == 0 && (d.z == -1 || d.z == 1)) {
-        int plane = d.z > 0 ? 5 : 4;
-        int nbr = __ldg(&adj[plane * count + (i >> 9)]);
-        return nbr < 0 ? -1 : (nbr << 9) + ((i & 511) + (d.z > 0 ? -448 : 448));
-      }
-      return index(t);
-    }
-    return i + d.x + 8 * d.y + 64 * d.z;
   }
 };
 __global__ void noiseTable(char4 *table) {
@@ -402,6 +373,8 @@ struct Volume {
   Buf<I> origins;
   Buf<unsigned> occupancy;
   float detail = 1.f;
+  float maxNormSpeed = 0.f;
+  float pressure_dt = 0.f;
   int frame = 0;
   cudaEvent_t ready_event = nullptr;
   ~Volume() {
@@ -417,16 +390,21 @@ struct Volume {
 };
 struct Point {
   float4 pos, src, vel;
-}; // normalized position & radius, density/temperature/burn/weight, velocity & type
+  float flame = 0, padding[3] = {};
+};
+static_assert(sizeof(Point) == sizeof(ExternalPoint));
 struct Bin {
   int start = 0, count = 0, page = -1;
 };
 struct Config {
   Step st;
   cudaTextureObject_t noiseTex = 0;
-  float flameLife = 1.35f, expansion = .7f, shred = 5, detail = 1;
-  float burn[7] = {}, buoy[7] = {}, turb[7] = {}, dist[6] = {}, fade[8] = {};
+  float flameLife = 1.35f, expansion = .7f, shred = 0, detail = 1;
+  float burn[12] = {}, buoy[9] = {}, turb[10] = {}, dist[12] = {}, fade[8] = {};
   int hasBurn = 0;
+  const float4 *roll = nullptr;
+  float rollWeight = 0.f;
+  bool mixFlow = false;
 };
 struct Rand {
   unsigned k;
@@ -452,11 +430,36 @@ __global__ void generate(Command cmd, int n, Point *mainPts, Point *trailPts, Pa
   if (cmd.kind == EMIT) {
     if (!lane)
       mainPts[0] = {Q(vec(a), fmaxf(a[3], fmaxf(a[4], a[5]))),
-                    Q(V(a[9] * 10, a[10], a[11] * .5f), a[8]), Q(vec(a + 14) * .2f, 0)};
+                    Q(V(a[9] * 10, a[10], a[11]), a[8]), Q(vec(a + 14), a[13]), a[12]};
     return;
   }
   const int age = int(a[3]), dur = min(max(int(a[4]), 1), 120), preset = int(a[6]);
   const float size = a[8], ca = cosf(a[9]), sa = sinf(a[9]), br = fminf(2.5f, a[14]);
+  if (preset == 4) {
+    if (blockIdx.x || age < 0 || age >= dur) return;
+    // Stable hemisphere samples. Radius and velocity share the same drag solution.
+    const float dt = a[26], L = fmaxf(a[27], .001f);
+    const float t = (age + .5f)*dt, duration = fmaxf(dur*dt, .001f);
+    const float decay = expf(-t/duration);
+    const float speed = size * a[11] / duration;
+    const float envelope = 1.f - float(age)/dur;
+    for (int j = lane; j < 1536; j += blockDim.x) {
+      Rand r{hash32(unsigned(a[5])+unsigned(j)*2654435761u)};
+      float y = (j + r.f())/1536.f, phi = r.f()*6.283185307f;
+      float h = sqrtf(1-y*y);
+      F d = V(h*cosf(phi),y,h*sinf(phi));
+      float ripple = dp(d,V(.65f,-.5f,.3f));
+      float radial = cbrtf(r.f()) * (1 + .12f*br*(3*ripple*ripple-1));
+      float distance = radial * (.1f*size + speed*duration*(1-decay));
+      F pos = vec(a) + d*(distance/L);
+      F v = d*(radial*speed*decay/L);
+      const float fire = a[13]*envelope*(1.5f-.65f*radial);
+      mainPts[j] = {Q(pos, fmaxf(2.f/n,.12f*size/L)),
+                    Q(V(3*a[12]*envelope,4*fire,fire),1.f), Q(v,0)};
+    }
+    if (!lane) { atomicAdd(&stats->centers,1); atomicAdd(&stats->mains,1536); }
+    return;
+  }
   const int count = min(max(int(a[16]), 1), 12), life = min(max(int(a[20]), 1), 120);
   {
     int c = blockIdx.x;
@@ -480,7 +483,7 @@ __global__ void generate(Command cmd, int n, Point *mainPts, Point *trailPts, Pa
       offset = jetStride - 60;
     int tail = (int(lane) - 41) * 24;
     auto point = [&](F p, float r, F field, float strength, F velocity, float kind) {
-      Point q = {Q(p, fmaxf((kind ? 2.35f : 1.65f) / n, r)), Q(field, strength), Q(velocity, kind)};
+      Point q = {Q(p, fmaxf((kind ? 2.35f : 1.65f) / n, r)), Q(field, strength), Q(velocity * 5.f, kind)};
       if (kind)
         trailPts[c * trailStride + tail++] = q;
       else
@@ -613,60 +616,108 @@ D void expand(int *map, int m, I base, int edge, int halo) {
       for (int x = max(0, l.x); x <= min(m - 1, r.x); x++)
         atomicOr(&map[linear(P(x, y, z), m)], 1);
 }
-D bool material(float4 s) { return s.x > .006f || s.y > .16f || s.z > .003f; }
+D bool material(float4 s) { return s.x > .006f || s.y > .16f || s.z > .003f || s.w > .003f; }
 
-// Combine swept support of individual live cells into a 27-bit neighbor mask.
-// Fast jets spanning more than one adjacent brick use the general scatter.
-// Determine travel with the new timestep so animated substeps remain safe.
-__global__ void markHistory(Grid g, Grid prev, const unsigned *occ, const Cell *cells, float dt) {
+D int fdiv8(int a) { return a >= 0 ? (a >> 3) : -(((-a) + 7) >> 3); }
+
+// Combine swept support of live material cells (plus bounded high-energy air vortex cores)
+// into a block-reduced brick AABB, issuing at most one atomicOr per neighbor brick.
+__global__ void markHistory(Grid g, Grid prev, const unsigned *occ, const Cell *cells, float dt,
+                            int h_mat, bool keep_air_vort, float vort_thresh2, F extent) {
   int b = blockIdx.x, t = threadIdx.x;
   if (b >= prev.live())
     return;
   const unsigned *flags = occ + b * 8;
-  if (!(flags[0] | flags[1] | flags[2] | flags[3] | flags[4] | flags[5] | flags[6] | flags[7]))
+  const bool has_occ =
+      (flags[0] | flags[1] | flags[2] | flags[3] | flags[4] | flags[5] | flags[6] | flags[7]) != 0u;
+  if (!has_occ && !keep_air_vort)
     return;
-  __shared__ unsigned mask;
-  if (!t)
-    mask = 0;
-  __syncthreads();
-  unsigned bits = 0;
   I root = prev.origins[b];
+  int loX = 1000000, loY = 1000000, loZ = 1000000;
+  int hiX = -1000000, hiY = -1000000, hiZ = -1000000;
 #pragma unroll
   for (int j = 0; j < 512; j += 256) {
     int id = b * 512 + t + j;
-    if (!flags[((id & 4) >> 2) + ((id & 32) >> 4) + ((id & 256) >> 6)] ||
-        !material(unpack(cells[id].s)))
+    bool sub_occ =
+        has_occ && (flags[((id & 4) >> 2) + ((id & 32) >> 4) + ((id & 256) >> 6)] != 0u);
+    bool is_mat = sub_occ && material(unpack(cells[id].s));
+    F vn = xyz(unpack(cells[id].v));
+    bool is_vort = false;
+    if (!is_mat && keep_air_vort) {
+      F vw = mul(vn, extent);
+      is_vort = dp(vw, vw) > vort_thresh2;
+    }
+    if (!is_mat && !is_vort)
       continue;
     I p = decode(t + j, 8);
-    F v = xyz(unpack(cells[id].v)) * (dt * g.n);
-    int h = 2;
-    int loX = p.x - h + min(0, __float2int_rd(v.x)), hiX = p.x + h + max(0, __float2int_ru(v.x));
-    int loY = p.y - h + min(0, __float2int_rd(v.y)), hiY = p.y + h + max(0, __float2int_ru(v.y));
-    int loZ = p.z - h + min(0, __float2int_rd(v.z)), hiZ = p.z + h + max(0, __float2int_ru(v.z));
-    if (min(loX, min(loY, loZ)) < -8 || max(hiX, max(hiY, hiZ)) >= 16) {
-      for (int z = max(0, root.z + (loZ >> 3)); z <= min(g.m - 1, root.z + (hiZ >> 3)); ++z)
-        for (int y = max(0, root.y + (loY >> 3)); y <= min(g.m - 1, root.y + (hiY >> 3)); ++y)
-          for (int x = max(0, root.x + (loX >> 3)); x <= min(g.m - 1, root.x + (hiX >> 3)); ++x)
-            atomicOr(&g.map[linear(P(x, y, z), g.m)], 1);
-      continue;
-    }
-    unsigned col = 2u | (loX < 0 ? 1u : 0u) | (hiX >= 8 ? 4u : 0u);
-    unsigned plane = (col << 3) | (loY < 0 ? col : 0u) | (hiY >= 8 ? col << 6 : 0u);
-    bits |= (plane << 9) | (loZ < 0 ? plane : 0u) | (hiZ >= 8 ? plane << 18 : 0u);
+    F v = vn * (dt * g.n);
+    int h = is_mat ? h_mat : 4;
+    loX = min(loX, p.x - h + min(0, __float2int_rd(v.x)));
+    hiX = max(hiX, p.x + h + max(0, __float2int_ru(v.x)));
+    loY = min(loY, p.y - h + min(0, __float2int_rd(v.y)));
+    hiY = max(hiY, p.y + h + max(0, __float2int_ru(v.y)));
+    loZ = min(loZ, p.z - h + min(0, __float2int_rd(v.z)));
+    hiZ = max(hiZ, p.z + h + max(0, __float2int_ru(v.z)));
   }
-#if __CUDA_ARCH__ >= 800
-  bits = __reduce_or_sync(0xffffffffu, bits);
-#else
-  for (int d = 16; d; d >>= 1)
-    bits |= __shfl_down_sync(0xffffffffu, bits, d);
-#endif
-  if (!(t & 31) && bits)
-    atomicOr(&mask, bits);
+  for (int d = 16; d > 0; d >>= 1) {
+    loX = min(loX, __shfl_down_sync(0xffffffffu, loX, d));
+    loY = min(loY, __shfl_down_sync(0xffffffffu, loY, d));
+    loZ = min(loZ, __shfl_down_sync(0xffffffffu, loZ, d));
+    hiX = max(hiX, __shfl_down_sync(0xffffffffu, hiX, d));
+    hiY = max(hiY, __shfl_down_sync(0xffffffffu, hiY, d));
+    hiZ = max(hiZ, __shfl_down_sync(0xffffffffu, hiZ, d));
+  }
+  __shared__ int s_lo[8][3];
+  __shared__ int s_hi[8][3];
+  __shared__ int b_lo[3];
+  __shared__ int b_hi[3];
+  if ((t & 31) == 0) {
+    int w = t >> 5;
+    s_lo[w][0] = loX;
+    s_lo[w][1] = loY;
+    s_lo[w][2] = loZ;
+    s_hi[w][0] = hiX;
+    s_hi[w][1] = hiY;
+    s_hi[w][2] = hiZ;
+  }
   __syncthreads();
-  if (t < 27 && (mask & (1u << t))) {
-    I q = root + decode(t, 3) + P(-1, -1, -1);
-    if (inside(q, g.m))
-      atomicOr(&g.map[linear(q, g.m)], 1);
+  if (t == 0) {
+    int mLoX = s_lo[0][0], mLoY = s_lo[0][1], mLoZ = s_lo[0][2];
+    int mHiX = s_hi[0][0], mHiY = s_hi[0][1], mHiZ = s_hi[0][2];
+    for (int w = 1; w < 8; ++w) {
+      mLoX = min(mLoX, s_lo[w][0]);
+      mLoY = min(mLoY, s_lo[w][1]);
+      mLoZ = min(mLoZ, s_lo[w][2]);
+      mHiX = max(mHiX, s_hi[w][0]);
+      mHiY = max(mHiY, s_hi[w][1]);
+      mHiZ = max(mHiZ, s_hi[w][2]);
+    }
+    if (mLoX <= mHiX) {
+      b_lo[0] = max(0, root.x + fdiv8(mLoX));
+      b_hi[0] = min(g.m - 1, root.x + fdiv8(mHiX));
+      b_lo[1] = max(0, root.y + fdiv8(mLoY));
+      b_hi[1] = min(g.m - 1, root.y + fdiv8(mHiY));
+      b_lo[2] = max(0, root.z + fdiv8(mLoZ));
+      b_hi[2] = min(g.m - 1, root.z + fdiv8(mHiZ));
+    } else {
+      b_lo[0] = 1;
+      b_hi[0] = 0;
+      b_lo[1] = 1;
+      b_hi[1] = 0;
+      b_lo[2] = 1;
+      b_hi[2] = 0;
+    }
+  }
+  __syncthreads();
+  int nx = b_hi[0] - b_lo[0] + 1;
+  int ny = b_hi[1] - b_lo[1] + 1;
+  int nz = b_hi[2] - b_lo[2] + 1;
+  int total = (nx > 0 && ny > 0 && nz > 0) ? (nx * ny * nz) : 0;
+  for (int k = t; k < total; k += 256) {
+    int bx = b_lo[0] + (k % nx);
+    int by = b_lo[1] + ((k / nx) % ny);
+    int bz = b_lo[2] + (k / (nx * ny));
+    atomicOr(&g.map[linear(P(bx, by, bz), g.m)], 1);
   }
 }
 // Reserve contiguous CSR bins on device, then fill each bin in point index
@@ -752,7 +803,7 @@ __global__ void finishMap(Grid g, PageStats *s, Status *status, bool profile, in
   // Staggered bursts can add several thousand bricks on successive frames.
   // Only reserve for a measured surge. The extra allowance disappears
   // immediately when ignition slows. No change to the live set or stencil.
-  int spare = max(n / 8, sourceMargin);
+  int spare = (sourceMargin <= 256 && n > 14000) ? max(512, n / 16) : max(n / 8, sourceMargin);
   int growth = n - (previous ? *previous : 0);
   if (sourceMargin > 256 && growth > spare) {
     int budget = min(8192, total / 32);
@@ -786,26 +837,111 @@ __global__ void adjacency(Grid g) {
   }
 }
 D I axis(int k) { return P(k == 0, k == 1, k == 2); }
-D F wave(F p, float t) {
-  // ABC flow. Each component is independent of its own coordinate.
-  return V(sinf(p.z + t) + cosf(p.y - 1.1f * t), sinf(p.x + .73f * t) + cosf(p.z + t),
-           sinf(p.y - 1.1f * t) + cosf(p.x + .73f * t)) *
-         .63f;
-}
 D float3 rotate(F x) {
   return V(.8f * x.x + .6f * x.z, .48f * x.x + .6f * x.y - .64f * x.z,
            -.36f * x.x + .8f * x.y + .48f * x.z);
-}
-D float3 rotateBack(F x) {
-  return V(.8f * x.x + .48f * x.y - .36f * x.z, .6f * x.y + .8f * x.z,
-           .6f * x.x - .64f * x.y + .48f * x.z);
 }
 D F noiseAt(cudaTextureObject_t tex, F p) {
   float4 z = tex3D<float4>(tex, p.x * (1.f / 32), p.y * (1.f / 32), p.z * (1.f / 32));
   return xyz(z);
 }
-D F curlNoise(F x, float t) {
-  return wave(x, t) * .68f + rotateBack(wave(rotate(x) * 1.93f + V(13, 19, 7), -1.27f * t)) * .44f;
+/* Non-periodic 3D gradient noise & exact FP32 analytic world-space curl noise. */
+D unsigned ghash3(int x, int y, int z, unsigned seed) {
+  unsigned h = unsigned(x) * 374761393u + unsigned(y) * 668265263u +
+               unsigned(z) * 2246822519u + seed * 1597334677u;
+  h = (h ^ (h >> 13)) * 1274126177u;
+  return h ^ (h >> 16);
+}
+D F ggradVec(unsigned h) {
+  unsigned b = h & 15u;
+  float s0 = (b & 1u) ? -1.f : 1.f;
+  float s1 = (b & 2u) ? -1.f : 1.f;
+  if (b < 4u)
+    return V(s0, s1, 0.f);
+  if (b < 8u)
+    return V(s0, 0.f, s1);
+  if (b < 12u)
+    return V(0.f, s0, s1);
+  return V(s0, s1, 0.f);
+}
+D F gnoise3Grad(F p, unsigned seed) {
+  int ix = int(floorf(p.x)), iy = int(floorf(p.y)), iz = int(floorf(p.z));
+  float fx = p.x - float(ix), fy = p.y - float(iy), fz = p.z - float(iz);
+  float u = fx * fx * fx * (fx * (fx * 6.f - 15.f) + 10.f);
+  float v = fy * fy * fy * (fy * (fy * 6.f - 15.f) + 10.f);
+  float w = fz * fz * fz * (fz * (fz * 6.f - 15.f) + 10.f);
+  float du = 30.f * fx * fx * (fx * (fx - 2.f) + 1.f);
+  float dv = 30.f * fy * fy * (fy * (fy - 2.f) + 1.f);
+  float dw = 30.f * fz * fz * (fz * (fz - 2.f) + 1.f);
+  F g000 = ggradVec(ghash3(ix, iy, iz, seed));
+  F g100 = ggradVec(ghash3(ix + 1, iy, iz, seed));
+  F g010 = ggradVec(ghash3(ix, iy + 1, iz, seed));
+  F g110 = ggradVec(ghash3(ix + 1, iy + 1, iz, seed));
+  F g001 = ggradVec(ghash3(ix, iy, iz + 1, seed));
+  F g101 = ggradVec(ghash3(ix + 1, iy, iz + 1, seed));
+  F g011 = ggradVec(ghash3(ix, iy + 1, iz + 1, seed));
+  F g111 = ggradVec(ghash3(ix + 1, iy + 1, iz + 1, seed));
+  float c000 = g000.x * fx + g000.y * fy + g000.z * fz;
+  float c100 = g100.x * (fx - 1.f) + g100.y * fy + g100.z * fz;
+  float c010 = g010.x * fx + g010.y * (fy - 1.f) + g010.z * fz;
+  float c110 = g110.x * (fx - 1.f) + g110.y * (fy - 1.f) + g110.z * fz;
+  float c001 = g001.x * fx + g001.y * fy + g001.z * (fz - 1.f);
+  float c101 = g101.x * (fx - 1.f) + g101.y * fy + g101.z * (fz - 1.f);
+  float c011 = g011.x * fx + g011.y * (fy - 1.f) + g011.z * (fz - 1.f);
+  float c111 = g111.x * (fx - 1.f) + g111.y * (fy - 1.f) + g111.z * (fz - 1.f);
+  F ginterp = mix(mix(mix(g000, g100, u), mix(g010, g110, u), v),
+                  mix(mix(g001, g101, u), mix(g011, g111, u), v), w);
+  float k0 = c100 - c000, k1 = c010 - c000, k2 = c001 - c000;
+  float k3 = c000 - c100 - c010 + c110;
+  float k4 = c000 - c010 - c001 + c011;
+  float k5 = c000 - c100 - c001 + c101;
+  float k6 = -c000 + c100 + c010 - c110 + c001 - c101 - c011 + c111;
+  return V(ginterp.x + (k0 + v * k3 + w * k5 + v * w * k6) * du,
+           ginterp.y + (k1 + u * k3 + w * k4 + u * w * k6) * dv,
+           ginterp.z + (k2 + v * k4 + u * k5 + u * v * k6) * dw);
+}
+/* Sample a centered curl of a filtered vector potential. Both differences
+ * commute in the uniform interior. A nonlinear activation envelope is shared
+ * by all species; the transport budget limits accumulated expansion error. */
+D F fineCurl(cudaTextureObject_t tex, F q)
+{
+  auto delta = [&](F d) { return noiseAt(tex, q + d) - noiseAt(tex, q - d); };
+  F a = delta(V(.5f, 0, 0)), b = delta(V(0, .5f, 0)), c = delta(V(0, 0, .5f));
+  return V(b.z - c.y, c.x - a.z, a.y - b.x);
+}
+/* 2-potential Clebsch/Euler analytic world-space curl: grad(A) x grad(B) == curl(A * grad(B)).
+ * Solenoidal before discretization and spatial masking. Project after applying forces. */
+D F analyticCurlWorld(F p_world, float base_freq, float phase, int octaves, float rough,
+                      float dx_world, unsigned seed) {
+  F acc{};
+  const float f_nyq = (dx_world > 0.f) ? (0.25f / dx_world) : 1.e9f;
+  float freq = fmaxf(base_freq, 1.e-4f);
+  float amp = 1.f, norm2 = 0.f;
+  const float r_clamp = fminf(fmaxf(rough, 0.f), 0.92f);
+  F q = p_world * freq;
+  F r0 = V(1.f, 0.f, 0.f), r1 = V(0.f, 1.f, 0.f), r2 = V(0.f, 0.f, 1.f);
+#pragma unroll 1
+  for (int k = 0; k < octaves; ++k) {
+    if (freq >= f_nyq)
+      break;
+    const float w = amp * (1.f - sm(0.68f * f_nyq, f_nyq, freq));
+    F dA = gnoise3Grad(q + V(.23f, -.43f, .17f) * phase, seed);
+    F dB = gnoise3Grad(q + V(17.3f - .37f * phase, -9.1f + .19f * phase, 5.7f), seed + 53u);
+    F c_loc = cross3(dA, dB);
+    acc = acc + (r0 * c_loc.x + r1 * c_loc.y + r2 * c_loc.z) * w;
+    norm2 += amp * amp;
+    q = rotate(q) * 1.95f + V(12.31f, 15.54f, 7.81f);
+    F nr0 = r0 * .8f + r2 * .6f;
+    F nr1 = r0 * .48f + r1 * .6f - r2 * .64f;
+    F nr2 = r0 * (-.36f) + r1 * .8f + r2 * .48f;
+    r0 = nr0;
+    r1 = nr1;
+    r2 = nr2;
+    freq *= 1.95f;
+    amp *= r_clamp;
+    seed += 137u;
+  }
+  return acc * (rsqrtf(fmaxf(1.e-6f, norm2)) * 1.70f);
 }
 D float safe(float f) { return isfinite(f) ? fminf(512.f, fmaxf(-512.f, f)) : 0.f; }
 D F clean(F a) { return V(safe(a.x), safe(a.y), safe(a.z)); }
@@ -852,8 +988,11 @@ __global__ void rasterTrails(TrailGrid trails, const int *tiles, const Point *pt
   }
   trails.data[blockIdx.x * 64 + j] = f;
 }
-D Fields raster(Fields a, F pos, Bin bin, const int *ref, const Point *pts, const Config &cfg) {
-  float w = 0, d = 0, t = 0, b = 0;
+D Fields raster(Fields a, F pos, Bin bin, const int *ref, const Point *pts, const Config &cfg,
+                float &lit_fuel)
+{
+  float burning = 0.f;
+  float w = 0, d = 0, t = 0, b = 0, flame = 0, div = 0;
   F momentum{};
   for (int j = 0; j < bin.count; j++) {
     int id = ref[bin.start + j];
@@ -863,41 +1002,75 @@ D Fields raster(Fields a, F pos, Bin bin, const int *ref, const Point *pts, cons
     if (r2 >= p.w * p.w)
       continue;
     float4 src = pts[id].src, vel = pts[id].vel;
-    float q = (exp2f(-4.8f * r2 / (p.w * p.w)) - .03589f) * src.w;
+    float q = (exp2f(-4.8f * r2 / (p.w * p.w)) - exp2f(-4.8f)) * src.w;
 
     w += q;
     d += src.x * q;
     t += src.y * q;
     b += src.z * q;
+    flame += pts[id].flame * q;
+    // A burning fraction is a property of incoming material. Test the
+    // source temperature before the air coverage filter dilutes the cell.
+    if (pts[id].flame > 0.f && cfg.hasBurn && cfg.burn[0] > 0.f) {
+      burning += q * src.z * sat(pts[id].flame) * sm(cfg.burn[0], 1.25f * cfg.burn[0], src.y);
+    }
+    div += vel.w * q;
     momentum = momentum + xyz(vel) * q;
   }
-  float cov = 1 - expf(-1.6f * w);
-  float s = cov / fmaxf(1.e-7f, w);
-  a.s.x += .1f * d * s;
-  a.s.y = fmaxf(a.s.y, t * s);
-  a.s.z = fmaxf(a.s.z, 2 * b * s);
-  a.s.w = mix(a.s.w, .55f + .45f * sinf(dp(pos, V(371, 437, 251))), cov);
-  a.v = Q(mix(xyz(a.v), momentum * (5.f / fmaxf(w, 1.e-7f)), cov),
-          mix(a.v.w, 10.f * b / fmaxf(w, 1.e-7f), cov));
+  if (w <= 1.e-6f)
+    return a;
+  /* Kernel-weighted mixing. Coverage is bounded, so coincident points cannot
+   * multiply velocity or inject momentum orthogonal to the source. */
+  const float coverage = -expm1f(-w);
+  const float weight = coverage / w;
+  a.s.x += .16f * d * weight;
+  // A continuously lit source replaces only the covered fraction. The
+  // uncovered volume retains its heat and emission. With constant targets
+  // this converges to the target without multiplying it by the point count.
+  const float retained = flame > 0.f ? 1.f - coverage : 0.f;
+  a.s.y = fmaxf(a.s.y, t * weight + retained * a.s.y);
+  const float added = fmaxf(0.f, b * weight - a.s.w);
+  lit_fuel = added * sat(burning / fmaxf(1.e-10f, b));
+  a.s.w = fmaxf(a.s.w, b * weight);
+  a.s.z = fmaxf(a.s.z, flame * weight + retained * a.s.z);
+  a.v = Q(xyz(a.v) * (1.f - coverage) + momentum * weight, div * weight);
   return a;
 }
-D Cell consume(Cell input, const Config &cfg, int sub) {
+D Cell consume(Cell input, const Config &cfg, int sub, float lit_fuel = 0.f)
+{
   Fields a = get(input);
-  if (!(a.s.x + a.s.y + a.s.z > 0))
-    return input;
-  if (sub)
-    a.v.w = 0;
-  if (cfg.hasBurn && a.s.z > 0) {
-    // Gas Burn lifespan, soot addition, flame-driven divergence. Heat is a
-    // separate source: Ground Explosion has emittemp turned off.
-    float before = a.s.z;
-    float spent =
-        fminf(before, cfg.burn[6] / cfg.st.substeps / cfg.flameLife * cfg.burn[5] / 1.26f);
-    float gate = sm(.2f, 1.f, before);
-    a.s.x += spent * gate * cfg.burn[2] * 1.65f;
-    a.v.w += cfg.expansion * sm(1.f, 3.f, before) * cfg.burn[4] * 3.5f;
-    a.s.z = before - spent;
+  const float dt = cfg.st.dt;
+  if (sub) a.v.w = 0;
+  if (!(a.s.x + a.s.y + a.s.z + a.s.w > 0)) return put(a);
+  const float fuel = a.s.w;
+  if (cfg.hasBurn && dt > 0) {
+    const float ignition = cfg.burn[0];
+    const float gate = ignition > 0 ? sm(ignition, ignition*1.25f, a.s.y) : 1.f;
+    const float reaction = gate * fmaxf(0.f, cfg.burn[1]);
+    const float loss = cfg.st.stats ? sat(cfg.burn[8]) : 0.f;
+    // Integrate the two populations separately. No transported afterglow
+    // enters the ignition test. Use one budget for heat, soot and expansion.
+    const float lit = fminf(fuel, lit_fuel);
+    float reacted = (fuel - lit) * (-expm1f(-dt * reaction));
+    if (lit > 0.f)
+      reacted += lit * (-expm1f(-dt * fmaxf(0.f, cfg.burn[1])));
+    const float burned = reacted * (cfg.st.stats ? sat(cfg.burn[7]) : 1.f);
+    a.s.w = (fuel - reacted) * expf(-dt*loss);
+    a.s.x += burned*cfg.burn[2];
+    a.s.y += burned*cfg.burn[3];
+    a.v.w += cfg.expansion*cfg.burn[4]*(burned/dt);
+    // Reaction luminosity follows the local fuel consumption rate; afterglow
+    // has an independent lifetime and is never fed back into the fuel budget.
+    const float luminosity = cfg.st.stats ? cfg.burn[9] : 1.f;
+    const float active = luminosity * burned / dt;
+    a.s.z = fmaxf(active, a.s.z*expf(-cfg.burn[5]*dt));
+    a.s.y = cfg.burn[11]+(a.s.y-cfg.burn[11])*expf(-cfg.burn[10]*dt);
   }
+  // Integrate the prescribed volume source exactly over this substep.
+  const float dilution = expf(-dt*fmaxf(0.f,a.v.w));
+  a.s.x *= dilution;
+  a.s.w *= dilution*expf(-dt*cfg.st.fuel_loss);
+  a.s.z *= dilution*expf(-dt*cfg.st.flame_loss);
   if (cfg.fade[1] > 0 && !sub) {
     int ctrl = int(cfg.fade[2]);
     float v = ctrl == 1 ? a.s.x : (ctrl == 2 ? a.s.y : a.s.z);
@@ -930,17 +1103,18 @@ __global__ void inject(Grid g, Grid old, const Cell *prev, Cell *dst, const Bin 
   int was = prev ? old.map[tileId] - 1 : -1;
   Fields a = was < 0 ? Fields{} : get(prev[was * 512 + (id & 511)]);
   a.v.w = 0;
+  float lit_fuel = 0.f;
   if constexpr (hasBins) {
     Bin b = bins[tileId];
     if (b.count)
-      a = raster(a, (vec(p) + V(.5f, .5f, .5f)) * (1.f / g.n), b, ref, points, cfg);
+      a = raster(a, (vec(p) + V(.5f, .5f, .5f)) * (1.f / g.n), b, ref, points, cfg, lit_fuel);
   }
   // Ground maps only trail_density. Keep the independently rasterized
   // trail_temperature out of the primary temperature and flame channels.
   if (hasBins && trails.table)
     a.s.x = fmaxf(a.s.x, .35f * trails.sample(p, g.m));
   Cell cell = put(a);
-  dst[id] = fused ? consume(cell, cfg, 0) : cell;
+  dst[id] = fused ? consume(cell, cfg, 0, lit_fuel) : cell;
 }
 __global__ void burn(Grid g, Cell *work, Config cfg, int sub) {
   if (int(blockIdx.x) / 2 >= g.live())
@@ -949,169 +1123,374 @@ __global__ void burn(Grid g, Cell *work, Config cfg, int sub) {
   work[id] = consume(work[id], cfg, sub);
 }
 D F velocity(const Cell *src, int i) { return i < 0 ? F{} : xyz(unpack(src[i].v)); }
-D float density(const Cell *src, int i) {
-  return i < 0 ? 0 : __half2float(__ushort_as_half((unsigned short)src[i].s.x));
-}
-D float fireField(const Cell *src, int i) {
+template <bool HasPc = true>
+D F cellVelocity(Grid g, const Cell *src, int i)
+{
   if (i < 0)
-    return 0.f;
-  float4 s = unpack(src[i].s);
-  return s.x + .55f * s.z + .28f * s.y;
+    return {};
+  const float4 a = unpack(src[i].v);
+  const int r = g.nextFace<1>(i), u = g.nextFace<3>(i), f = g.nextFace<5>(i);
+  if constexpr (HasPc) {
+    return (xyz(a) + V(r < 0 ? a.w : velocity(src, r).x,
+                       u < 0 ? a.w : velocity(src, u).y,
+                       f < 0 ? a.w : velocity(src, f).z)) * .5f;
+  } else {
+    const I p = g.coord(i);
+    const float vx_hi = r >= 0 ? velocity(src, r).x :
+                        ((p.x == g.n - 1 && g.wallClosed(1)) ? 0.f : a.x);
+    const float vy_hi = u >= 0 ? velocity(src, u).y :
+                        ((p.y == g.n - 1 && g.wallClosed(3)) ? 0.f : a.y);
+    const float vz_hi = f >= 0 ? velocity(src, f).z :
+                        ((p.z == g.n - 1 && g.wallClosed(5)) ? 0.f : a.z);
+    return (xyz(a) + V(vx_hi, vy_hi, vz_hi)) * .5f;
+  }
 }
-__global__ void forces(Grid g, const Cell *src, Cell *out, Config cfg) {
-  if (int(blockIdx.x) / 2 >= g.live())
+/* Store h * curl(u_world) at cell centers. A MAC velocity must be
+ * reconstructed before differencing, including across a page boundary.
+ * Reuse the inactive ping-pong buffer for curl and then face impulses. */
+__global__ void centeredCurl(Grid g, const Cell *src, Cell *scratch, Step st)
+{
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i / 512 >= g.live())
     return;
-  int i = blockIdx.x * blockDim.x + threadIdx.x;
-  Fields a = get(src[i]);
+  const F ext = vec(st.extent);
+  const float h = fminf(ext.x, fminf(ext.y, ext.z));
+  auto centered = [&](int idx) { return mul(cellVelocity<false>(g, src, idx), ext); };
+  const F dx = (centered(g.nextFace<1>(i)) - centered(g.nextFace<0>(i))) * (.5f * h / ext.x);
+  const F dy = (centered(g.nextFace<3>(i)) - centered(g.nextFace<2>(i))) * (.5f * h / ext.y);
+  const F dz = (centered(g.nextFace<5>(i)) - centered(g.nextFace<4>(i))) * (.5f * h / ext.z);
+  const F omega = V(dy.z - dz.y, dz.x - dx.z, dx.y - dy.x);
+  scratch[i].s = pack(Q(omega, len(omega)));
+}
+/* Resolved thermal circulation. On a grid of brick averages, curl curl(T up)
+ * produces a rising core, outward cap and compensating return flow. Use two
+ * identical centered stencils so div curl vanishes in the interior. No
+ * tracked emitter or preferred axis. The fine MAC projection enforces walls
+ * and corrects interpolation and clipping at the edge of the sparse band. */
+struct ThermalFilter {
+  float w[17];
+  int radius;
+};
+
+__global__ void brickHeat(Grid g, const Cell *src, float background, float *heat)
+{
+  const int b = blockIdx.x;
+  if (b >= g.live())
+    return;
+  __shared__ float sum[8];
+  const int t = threadIdx.x, i = 512 * b + t;
+  float h = fmaxf(0.f, unpack(src[i].s).y - background) +
+            fmaxf(0.f, unpack(src[i + 256].s).y - background);
+  for (int k = 16; k; k >>= 1)
+    h += __shfl_down_sync(~0u, h, k);
+  if (!(t & 31))
+    sum[t >> 5] = h;
+  __syncthreads();
+  if (t == 0) {
+    float total = 0.f;
+    for (int j = 0; j < 8; ++j)
+      total += sum[j];
+    heat[linear(g.origins[b], g.m)] = total / 512.f;
+  }
+}
+
+__global__ void filterHeat(int m, I dir, ThermalFilter f, const float *src, float *out)
+{
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= m * m * m)
+    return;
+  const I p = decode(i, m);
+  const int stride = linear(dir, m);
+  const int x = p.x * dir.x + p.y * dir.y + p.z * dir.z;
+  float h = src[i] * f.w[0];
+  for (int k = 1; k <= f.radius; ++k) {
+    const float a = x >= k ? src[i - k * stride] : 0.f;
+    const float b = x + k < m ? src[i + k * stride] : 0.f;
+    h += (a + b) * f.w[k];
+  }
+  out[i] = h;
+}
+
+template<bool First>
+__global__ void thermalCurl(int m, const float *heat, const float4 *rot, float4 *out,
+                            F up, F spacing)
+{
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= m * m * m)
+    return;
+  const I p = decode(i, m);
+  auto sample = [&](I q) {
+    if (!inside(q, m))
+      return F{};
+    const int idx = linear(q, m);
+    if constexpr (First)
+      return up * heat[idx];
+    else
+      return xyz(rot[idx]);
+  };
+  auto diff = [&](I dir) { return sample(p + dir) - sample(p - dir); };
+  const F dx = diff(P(1, 0, 0)) * (.5f * spacing.x);
+  const F dy = diff(P(0, 1, 0)) * (.5f * spacing.y);
+  const F dz = diff(P(0, 0, 1)) * (.5f * spacing.z);
+  out[i] = Q(V(dy.z - dz.y, dz.x - dx.z, dx.y - dy.x), 0.f);
+}
+
+D F thermalCell(const float4 *accel, I p, int m)
+{
+  const F q = vec(p) * .125f - V(.4375f, .4375f, .4375f);
+  const I base = floor3(q);
+  const F t = q - vec(base);
+  auto at = [&](int x, int y, int z) {
+    const I a = base + P(x, y, z);
+    return inside(a, m) ? xyz(accel[linear(a, m)]) : F{};
+  };
+  auto plane = [&](int z) {
+    return mix(mix(at(0, 0, z), at(1, 0, z), t.x),
+               mix(at(0, 1, z), at(1, 1, z), t.x), t.y);
+  };
+  return mix(plane(0), plane(1), t.z);
+}
+
+__global__ void forces(Grid g, const Cell *src, Cell *out, Config cfg, Cell *sheet) {
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i / 512 >= g.live())
+    return;
   I p = g.coord(i);
-  if (p.y < g.ground || !inside(p, g.n)) {
-    out[i] = {};
+  if (sheet)
+    sheet[i].s = {};
+  if (p.y < g.ground || !inside(p, g.n) || g.isSolidAt<8>(i)) {
+    out[i].v = {};
     return;
   }
-  if (g.isSolidAt<8>(i)) {
-    Cell c{};
-    c.v = pack(Q(clean(xyz(unpack(g.solidVel[i]))), 0.f));
-    out[i] = c;
+  const Fields a = get(src[i]);
+  const int i_xm = g.nextFace<0>(i), i_xp = g.nextFace<1>(i);
+  const int i_ym = g.nextFace<2>(i), i_yp = g.nextFace<3>(i);
+  const int i_zm = g.nextFace<4>(i), i_zp = g.nextFace<5>(i);
+  const float4 s_xm = i_xm < 0 ? float4{} : unpack(src[i_xm].s);
+  const float4 s_xp = i_xp < 0 ? float4{} : unpack(src[i_xp].s);
+  const float4 s_ym = i_ym < 0 ? float4{} : unpack(src[i_ym].s);
+  const float4 s_yp = i_yp < 0 ? float4{} : unpack(src[i_yp].s);
+  const float4 s_zm = i_zm < 0 ? float4{} : unpack(src[i_zm].s);
+  const float4 s_zp = i_zp < 0 ? float4{} : unpack(src[i_zp].s);
+
+  auto actOf = [](float4 q) { return q.x + .25f * q.y + .5f * q.z; };
+  const float act_c = actOf(a.s);
+  const float act_max = fmaxf(
+      act_c, fmaxf(fmaxf(actOf(s_xm), actOf(s_xp)),
+                   fmaxf(fmaxf(actOf(s_ym), actOf(s_yp)), fmaxf(actOf(s_zm), actOf(s_zp)))));
+  const float act_min = fminf(
+      act_c, fminf(fminf(actOf(s_xm), actOf(s_xp)),
+                   fminf(fminf(actOf(s_ym), actOf(s_yp)), fminf(actOf(s_zm), actOf(s_zp)))));
+
+  // k^2 sigma^2 exp(-k^2 sigma^2 / 2) peaks at 2/e. Split the lift
+  // between local hot cells and a normalized band of solenoidal motion.
+  const F roll = cfg.roll ? thermalCell(cfg.roll, p, g.m) *
+                                (1.3591409f * cfg.rollWeight * cfg.buoy[0] * cfg.st.dt) :
+                            F{};
+  if (act_max <= 1.e-3f) {
+    const F size = vec(cfg.st.extent);
+    out[i].v = pack(Q(V(roll.x / size.x, roll.y / size.y, roll.z / size.z), 0.f));
     return;
   }
-  F v = xyz(a.v);
-  float den = a.s.x, heat = a.s.y, fl = a.s.z;
-  if (den + heat + fl < .00015f && dp(v, v) < .0000001f) {
-    out[i] = src[i];
-    return;
-  }
-  F pos = (vec(p) + V(.5f, .5f, .5f)) * (1.f / g.n);
-  float dt = cfg.st.dt;
-  const bool need_buoy = (cfg.buoy[0] != 0.f || cfg.buoy[1] != 0.f) && cfg.buoy[6] != 0.f;
-  const bool need_turb = (cfg.turb[0] != 0.f && cfg.turb[6] != 0.f);
-  const bool need_dist = (cfg.dist[0] != 0.f && cfg.dist[5] != 0.f && cfg.detail != 0.f) ||
-                         (cfg.shred != 0.f);
-  const bool need_vort = (cfg.st.vort > .001f);
-  F b{};
-  if (need_buoy || need_dist) {
-    b = unit(vec(cfg.buoy + 3));
-  }
-  if (need_buoy) {
-    v = v + b * ((cfg.buoy[0] * fmaxf(heat - cfg.buoy[2], 0.f) - cfg.buoy[1] * den) * cfg.buoy[6] /
-                 cfg.st.substeps);
-  }
-  float gate = sm(.003f, .045f, den + .04f * heat + .08f * fl);
-  if (gate > 0.f) {
-    float time = cfg.st.frame * (1.f / 24.f);
-    if (need_turb) {
-      float phase = cfg.turb[4] + time * .9f;
-      float ctrl = cfg.turb[5] == 1   ? sm(.003f, .4f, den)
-                   : cfg.turb[5] == 2 ? sm(.06f, .8f, heat + .8f * fl)
-                                      : 1.f;
-      F q = pos * (6.2831853f * cfg.turb[1]);
-      F turb = wave(q, phase);
-      if (cfg.turb[2] > 1.f)
-        turb = turb + rotateBack(wave(rotate(q) * 1.93f, -phase)) * cfg.turb[3];
-      v = v + turb * (cfg.turb[0] * ctrl * cfg.turb[6] * .44f * gate / cfg.st.substeps);
-    }
-    int il = -1, ir = -1, id = -1, iu = -1, ik = -1, inf = -1;
-    Cell cl{}, cr{}, cd{}, cu{}, ck{}, cf{};
-    bool loaded_cells = false;
-    if (need_dist || need_vort) {
-      il = g.nextFace<0>(i);
-      ir = g.nextFace<1>(i);
-      id = g.nextFace<2>(i);
-      iu = g.nextFace<3>(i);
-      ik = g.nextFace<4>(i);
-      inf = g.nextFace<5>(i);
-    }
-    if (need_dist) {
-      if (need_vort) {
-        cl = il < 0 ? Cell{} : src[il];
-        cr = ir < 0 ? Cell{} : src[ir];
-        cd = id < 0 ? Cell{} : src[id];
-        cu = iu < 0 ? Cell{} : src[iu];
-        ck = ik < 0 ? Cell{} : src[ik];
-        cf = inf < 0 ? Cell{} : src[inf];
-        loaded_cells = true;
+
+  const float dt = cfg.st.dt;
+  const F ext = vec(cfg.st.extent);
+  const F inv = V(1.f / fmaxf(ext.x, 1.e-4f), 1.f / fmaxf(ext.y, 1.e-4f),
+                  1.f / fmaxf(ext.z, 1.e-4f));
+  const float L_max = fmaxf(ext.x, fmaxf(ext.y, ext.z));
+  const float dx_world = L_max / float(g.n);
+
+  const F p_world = mul((vec(p) + V(.5f, .5f, .5f)) * (1.f / float(g.n)), ext);
+  const F vc_world = mul(cellVelocity<false>(g, src, i), ext);
+  /* Decorrelation during a cell crossing limits the impulse from stationary
+   * noise. A parcel traverses an eddy of size l in l / |v| seconds. */
+  const float speed2 = dp(vc_world, vc_world);
+  auto coherence = [&](float frequency) {
+    return rsqrtf(1.f + speed2 * (frequency / 9.81f));
+  };
+
+  F dv_world = roll;
+
+  if (cfg.turb[0] > 0.f && act_max > .002f) {
+    const float dens = a.s.x / (1.f + a.s.x);
+    const float temp = a.s.y / (1.f + a.s.y);
+    const float mask = cfg.st.stats ?
+                           (1.f + cfg.turb[7] * dens + cfg.turb[8] * temp) /
+                               (1.f + cfg.turb[7] + cfg.turb[8]) :
+                           (cfg.turb[5] == 1.f ? dens : (cfg.turb[5] == 2.f ? temp : 1.f));
+    const float freq_t = fmaxf(.5f, cfg.turb[1]) / fmaxf(L_max, 1.e-3f);
+    const float phase_t = cfg.st.stats ? (cfg.st.time * cfg.turb[9]) : cfg.turb[4];
+    const int oct_t = max(1, min(8, int(cfg.turb[2])));
+    F c_turb{};
+    if (cfg.mixFlow) {
+      // Band limited potential in a hardware filtered periodic atlas.
+      float f = freq_t, amp = 1.f, energy = 0.f;
+      F q = p_world * f;
+      for (int k = 0; k < oct_t && f * dx_world < .25f; ++k) {
+        const float w = amp * (1.f - sm(.17f, .25f, f * dx_world));
+        c_turb = c_turb + fineCurl(cfg.noiseTex, q + V(.23f, -.43f, .17f) * phase_t) * w;
+        energy += amp * amp;
+        amp *= sat(cfg.turb[3]);
+        f *= 1.95f;
+        q = q * 1.95f + V(12.31f, 15.54f, 7.81f);
       }
-      auto ff = [](const Cell &c) -> float {
-        float4 s = unpack(c.s);
-        return s.x + .55f * s.z + .28f * s.y;
-      };
-      F grad = loaded_cells
-                   ? V(ff(cr) - ff(cl), ff(cu) - ff(cd), ff(cf) - ff(ck))
-                   : V(fireField(src, ir) - fireField(src, il),
-                       fireField(src, iu) - fireField(src, id),
-                       fireField(src, inf) - fireField(src, ik));
-      float fieldVal = den + .55f * fl + .28f * heat;
-      float edge = sm(.025f, .72f, len(grad) / (fieldVal + .016f));
-      float speed = sm(.03f, .8f, len(v));
-      float w = cfg.dist[4] == 3 ? (.12f + .88f * edge) : cfg.dist[4] == 2 ? sm(.02f, 1, heat) : 1;
-      float f = fminf(g.n * .133f, cfg.dist[1] * .79f);
-      F noiseP = pos * f + V(.6f * time, -time * 1.75f, cfg.dist[3]);
-      F grain = curlNoise(pos * (6.2831853f * f), cfg.dist[3] + time * 2.1f) * .44f +
-                noiseAt(cfg.noiseTex, noiseP) * .94f +
-                noiseAt(cfg.noiseTex, rotate(noiseP) * 1.91f) * .42f;
-      F gdir = unit(grad);
-      F roll = cross3(gdir, grain);
-      /* Gas Shred: stretch hot flame boundary into crisp jagged licking tongues along buoyancy. */
-      F shredDir = roll + b * (dp(grain, b) * .85f + .35f * edge) - gdir * (.25f * grain.y);
-      F kick = grain + roll * .5f;
-      float amp = fminf(2.15f / fmaxf(dt * g.n, 1.e-6f),
-                        cfg.dist[0] * cfg.dist[5] * .177f / cfg.st.substeps) *
-                  w * gate * (.45f + .77f * speed);
-      float shred = cfg.shred * .095f * sm(.06f, .95f, fl) * dt;
-      F bent = v + kick * (amp * cfg.detail) + shredDir * shred;
-      v = cfg.dist[2] > 0 ? unit(bent) * len(v) : bent;
+      c_turb = c_turb * rsqrtf(energy + 1.e-8f);
+    } else {
+      c_turb = analyticCurlWorld(p_world, freq_t, phase_t, oct_t, sat(cfg.turb[3]), dx_world, 43u);
     }
-    if (need_vort) {
-      bool nearBoundary = (p.x <= 1 || p.x >= g.n - 2 || p.y <= max(g.ground, 0) + 1 ||
-                           p.y >= g.n - 2 || p.z <= 1 || p.z >= g.n - 2 || g.isSolidAt<8>(il) ||
-                           g.isSolidAt<8>(ir) || g.isSolidAt<8>(id) || g.isSolidAt<8>(iu) ||
-                           g.isSolidAt<8>(ik) || g.isSolidAt<8>(inf));
-      if (!nearBoundary) {
-        F l = loaded_cells ? xyz(unpack(cl.v)) : velocity(src, il);
-        F r = loaded_cells ? xyz(unpack(cr.v)) : velocity(src, ir);
-        F d = loaded_cells ? xyz(unpack(cd.v)) : velocity(src, id);
-        F u = loaded_cells ? xyz(unpack(cu.v)) : velocity(src, iu);
-        F k = loaded_cells ? xyz(unpack(ck.v)) : velocity(src, ik);
-        F f = loaded_cells ? xyz(unpack(cf.v)) : velocity(src, inf);
-        F dx = r - l, dy = u - d, dz = f - k;
-        F omega = V(dy.z - dz.y, dz.x - dx.z, dx.y - dy.x) * .5f;
-        float omLen = len(omega);
-        if (omLen > 1.e-5f) {
-          /* Soft-saturate |omega| and bound impulse to prevent exponential Nyquist blow-up
-           * over long simulations (200+ frames) while preserving crisp curls at normal speeds. */
-          F omegaSat = omega * (1.f / (1.f + omLen * .45f));
-          F shear = V(len(r - xyz(a.v)) - len(l - xyz(a.v)), len(u - xyz(a.v)) - len(d - xyz(a.v)),
-                      len(f - xyz(a.v)) - len(k - xyz(a.v)));
-          F dv = cross3(unit(shear), omegaSat) * (cfg.st.vort * dt * .7f * gate);
-          float dvLen = len(dv);
-          float maxDv = fminf(.45f, .12f + .22f * fminf(len(v), 3.5f)) * fminf(1.f, dt * 24.f);
-          if (dvLen > maxDv && dvLen > 1.e-6f) {
-            dv = dv * (maxDv / dvLen);
+    const float env = act_max / (.30f + act_max);
+    const float turb_acc = cfg.turb[0] * mask * env * coherence(freq_t);
+    // Do not let the random forcing push a ring bodily off its axis.
+    const float rr = dp(roll, roll);
+    const float kick = turb_acc * dt;
+    const F tangent = c_turb - roll * (dp(c_turb, roll) / (rr + kick * kick + 1.e-12f));
+    dv_world = dv_world + tangent * kick;
+  }
+
+  const float micro = cfg.dist[9] > 0.f ? cfg.dist[10] : cfg.detail;
+  const float eff_shred = cfg.shred;
+  if ((cfg.dist[0] * micro > 0.f || eff_shred > 0.f) &&
+      act_max > fmaxf(.002f, cfg.dist[7] * .5f)) {
+    const float edge_grad = sat(2.1f * (act_max - act_min) / fmaxf(.18f, act_max));
+    // Do not turn an almost uniform hot core into a volume of uncorrelated kicks.
+    const float edge_w = cfg.dist[4] > 0.f ? sm(.08f, .85f, edge_grad) : 1.f;
+    if (edge_w > .05f) {
+      const float freq_d = fmaxf(.5f, cfg.dist[1]) / fmaxf(L_max, 1.e-3f);
+      const int raw_oct = int(cfg.dist[6]);
+      const int oct_d = max(1, min(5, raw_oct));
+      const F c_dist = analyticCurlWorld(p_world, freq_d, cfg.st.time * .85f,
+                                         cfg.mixFlow ? 1 : oct_d, .76f, dx_world, 211u);
+      // One angular turnover per free-fall time at this eddy length.
+      const float turnover = sqrtf(9.81f * freq_d);
+      const float dlen = len(c_dist);
+      const float d_gate = sm(cfg.dist[7] * .5f, cfg.dist[7] + .25f, act_max) * edge_w;
+      if (cfg.dist[0] * micro > 0.f && dlen > 1.e-5f) {
+        const F k = c_dist * (1.f / dlen);
+        if (cfg.dist[2] > .5f) {
+          /* Houdini Pyro `toHat` Rodrigues velocity rotation (strictly on Disturbance). */
+          const float theta = fminf(.75f,
+                                    fmaxf(-.75f, cfg.dist[0] * micro * dlen * d_gate * turnover * dt));
+          const float ct = cosf(theta), st_a = sinf(theta), kdv = dp(k, vc_world);
+          const F v_rot = vc_world * ct + cross3(k, vc_world) * st_a + k * (kdv * (1.f - ct));
+          dv_world = dv_world + (v_rot - vc_world);
+        } else {
+          /* Use the same angular frequency as rotate-only. Convert to
+           * acceleration with an eddy velocity scale sqrt(g * length).
+           * The local thermal deficit masks spent smoke. */
+          const float scale = sqrtf(9.81f / freq_d);
+          const float heat = fmaxf(0.f, a.s.y - cfg.buoy[2]);
+          const float envelope = (.25f + heat) / (1.f + heat);
+          // Only the coherent component contributes resolved momentum.
+          const float rate =
+              cfg.dist[0] * micro * d_gate * turnover * (cfg.mixFlow ? coherence(freq_d) : 1.f);
+          const float coherent = coherence(freq_d);
+          dv_world = dv_world + c_dist * (rate * scale * envelope * coherent * dt);
+          // Rapid crossings attenuate additive forcing. On a hot front use
+          // the complementary fraction for a bounded, energy-neutral turn.
+          // A Cayley rotation needs no sine/cosine and cannot amplify speed.
+          if (cfg.dist[4] > 0.f && heat > 0.f) {
+            const float theta = rate * (1.f - coherent) * (heat / (1.f + heat)) * dt;
+            const F t = c_dist * (.5f * theta);
+            const F w = cross3(t, vc_world);
+            dv_world = dv_world + (w + cross3(t, w)) * (2.f / (1.f + dp(t, t)));
           }
-          v = v + dv;
+        }
+      }
+      if (eff_shred > 0.f && act_max > .015f) {
+        const F grad_s = V((s_xp.x - s_xm.x) + .5f * (s_xp.y - s_xm.y),
+                           (s_yp.x - s_ym.x) + .5f * (s_yp.y - s_ym.y),
+                           (s_zp.x - s_zm.x) + .5f * (s_zp.y - s_zm.y));
+        const float gs_len = len(grad_s);
+        if (gs_len > 1.e-3f) {
+          const F shred_ax = grad_s * (1.f / gs_len);
+          const float hot_w = (a.s.y + a.s.z) / (.7f + a.s.y + a.s.z);
+          dv_world = dv_world + cross3(c_dist, shred_ax) *
+                                    (eff_shred * (.25f + 1.15f * edge_grad) *
+                                     hot_w * 4.2f * coherence(freq_d) * dt);
         }
       }
     }
   }
-  {
-    float vLen = len(v);
-    if (vLen > 24.f) {
-      v = v * (24.f / vLen);
+  const F up = vec(cfg.buoy + 3);
+  if (dp(up, up) > 1.e-8f) {
+    const float thermal = fmaxf(0.f, a.s.y - cfg.buoy[2]);
+    const float local = (1.f - cfg.rollWeight) * cfg.buoy[0] * thermal;
+    dv_world = dv_world + unit(up) * ((local - cfg.buoy[1] * a.s.x) * dt);
+  }
+
+  if (cfg.st.vort > 0.f && act_max > .004f && p.y > g.ground + 1) {
+    auto magnitude = [&](int idx) { return idx < 0 ? 0.f : unpack(out[idx].s).w; };
+    const F omega = xyz(unpack(out[i].s));
+    const F eta = mul(inv, V(magnitude(i_xp) - magnitude(i_xm),
+                             magnitude(i_yp) - magnitude(i_ym),
+                             magnitude(i_zp) - magnitude(i_zm)));
+    if (cfg.mixFlow) {
+      // Fractional-cell interpolation has variance f(1-f). Return half
+      // of its leading diffusive term via h^2 curl curl(u) only for
+      // multi-cell crossings. The limiter uses the local turnover angle.
+      // Integer translations, uniform flow and zero spin need no repair.
+      const float step = dt * g.n / fminf(ext.x, fminf(ext.y, ext.z));
+      const F phase = mul(vc_world, inv) * (g.n * dt);
+      const float c2 = dp(phase, phase);
+      const float w2 = dp(omega, omega) * step * step;
+      auto spin = [&](int idx) { return idx < 0 ? F{} : xyz(unpack(out[idx].s)); };
+      const float h = fminf(ext.x, fminf(ext.y, ext.z));
+      const F dx = (spin(i_xp) - spin(i_xm)) * (h / ext.x);
+      const F dy = (spin(i_yp) - spin(i_ym)) * (h / ext.y);
+      const F dz = (spin(i_zp) - spin(i_zm)) * (h / ext.z);
+      const F rotational = V(dy.z - dz.y, dz.x - dx.z, dx.y - dy.x) * .5f;
+      const F f = phase - vec(floor3(phase));
+      const float variance = dp(f, V(1.f, 1.f, 1.f) - f) * (1.f / 3.f);
+      const float loss = .25f * variance * sat(1.f - 1.f / (c2 + 1.e-6f)) / (1.f + w2);
+      dv_world = dv_world + rotational * loss;
+      // Local layer normal and slip. A resolved shear sheet contains
+      // tangential spin, unlike rotation in the plane of the interface.
+      const F grad = V(actOf(s_xp) - actOf(s_xm), actOf(s_yp) - actOf(s_ym),
+                       actOf(s_zp) - actOf(s_zm));
+      const F gs = mul(grad, inv) * h;
+      const F n = gs * rsqrtf(dp(gs, gs) + act_c * act_c / 64.f + 1.e-6f);
+      const F slip = cross3(n, omega);
+      const float shear = len(slip);
+      const float phaseAdvance = cfg.dist[10] * shear * step;
+      const F tangent = cross3(slip, n);
+      const F tilt = cross3(unit(eta), tangent);
+      const float rate = phaseAdvance * rsqrtf(1.f + phaseAdvance * phaseAdvance);
+      // Use the vorticity magnitude gradient to turn the tangential slip.
+      // The turnover factor bounds the impulse to 1/8 of tangential h|curl|.
+      dv_world = dv_world + tilt * (.125f * rate / (1.f + w2));
+      sheet[i].s = pack(Q(tangent, 0.f));
+    }
+    if (dp(eta, eta) > 1.e-12f) {
+      /* Bound the velocity increment relative to h|curl|, independently
+       * of substep count. No division by cell size is needed here. */
+      dv_world = dv_world + cross3(unit(eta), omega) * (-expm1f(-cfg.st.vort * dt));
     }
   }
+  out[i].v = pack(Q(clean(mul(dv_world, inv)), 0.f));
+}
+
+/* Each face receives exactly one impulse. The scratch array is read-only
+ * throughout this pass, so adjacent CUDA blocks cannot see partial updates. */
+__global__ void applyFaceImpulses(Grid g, const Cell *scratch, Cell *field)
+{
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i / 512 >= g.live())
+    return;
+  const I p = g.coord(i);
+  if (p.y < g.ground || !inside(p, g.n) || g.isSolidAt<8>(i))
+    return;
+  const float4 a = unpack(field[i].v);
+  const F low = V(velocity(scratch, g.nextFace<0>(i)).x,
+                  velocity(scratch, g.nextFace<2>(i)).y,
+                  velocity(scratch, g.nextFace<4>(i)).z);
+  F v = xyz(a) + (velocity(scratch, i) + low) * .5f;
   if (p.x == 0 && g.wallClosed(0))
-    v.x = 0.f;
-  if (p.x == g.n - 1 && g.wallClosed(1) && v.x > 0.f)
     v.x = 0.f;
   if ((p.y == g.ground && g.ground > 0) || (p.y == 0 && g.wallClosed(2)))
     v.y = 0.f;
-  if (p.y == g.n - 1 && g.wallClosed(3) && v.y > 0.f)
-    v.y = 0.f;
   if (p.z == 0 && g.wallClosed(4))
     v.z = 0.f;
-  if (p.z == g.n - 1 && g.wallClosed(5) && v.z > 0.f)
-    v.z = 0.f;
-  a.v = Q(clean(v), a.v.w);
-  out[i] = put(a);
+  field[i].v = pack(Q(clean(v), a.w));
 }
 
 struct DevCollider {
@@ -1325,41 +1704,10 @@ __global__ void rasterizeColliders(Grid g, const DevCollider *cols, int colCount
   g.solid[i] = isSolid;
   g.solidVel[i] = isSolid ? pack(Q(clean(bestSolidVel), sat(bestFric))) : make_uint2(0u, 0u);
 }
-__global__ void downsampleSolid(Grid g) {
-  int b = blockIdx.x;
-  if (b >= g.live())
-    return;
-  __shared__ uint8_t s4[64];
-  __shared__ uint8_t s2[8];
-  int t = threadIdx.x;
-  int cx = t & 3, cy = (t >> 2) & 3, cz = t >> 4;
-  int base = b * 512 + cx * 2 + cy * 16 + cz * 128;
-  int cnt = g.solid[base] + g.solid[base + 1] + g.solid[base + 8] + g.solid[base + 9] +
-            g.solid[base + 64] + g.solid[base + 65] + g.solid[base + 72] + g.solid[base + 73];
-  uint8_t v4 = cnt >= 4 ? 1 : 0;
-  s4[t] = v4;
-  g.solid4[b * 64 + t] = v4;
-  __syncthreads();
-  if (t < 8) {
-    int bx = t & 1, by = (t >> 1) & 1, bz = t >> 2;
-    int o = bx * 2 + by * 8 + bz * 32;
-    int c2 = s4[o] + s4[o + 1] + s4[o + 4] + s4[o + 5] + s4[o + 16] + s4[o + 17] + s4[o + 20] +
-             s4[o + 21];
-    uint8_t v2 = c2 >= 5 ? 1 : 0;
-    s2[t] = v2;
-    g.solid2[b * 8 + t] = v2;
-  }
-  __syncthreads();
-  if (t == 0) {
-    int c1 = s2[0] + s2[1] + s2[2] + s2[3] + s2[4] + s2[5] + s2[6] + s2[7];
-    g.solid1[b] = c1 >= 5 ? 1 : 0;
-  }
-}
 __global__ void enforceSolidVelocity(Grid g, Cell *cells) {
   if (int(blockIdx.x) / 2 >= g.live())
     return;
   int i = blockIdx.x * blockDim.x + threadIdx.x;
-  I p = g.coord(i);
   if (g.solid[i]) {
     float4 sv = unpack(g.solidVel[i]);
     Cell c{};
@@ -1458,7 +1806,7 @@ __global__ void divergence_cb(Grid g, const Cell * __restrict__ src, float * __r
       const float vz_lo = (p.z == 0 && g.wallClosed(4)) ? 0.f : a.z;
       float vx_hi;
       if (p.x == g.n - 1) {
-        vx_hi = g.wallClosed(1) ? 0.f : a.x;
+        vx_hi = 0.f;
       } else if (lx < 7) {
         vx_hi = __half2float(__ushort_as_half(uint16_t(sv[loc + 1].x & 0xFFFFu)));
       } else {
@@ -1467,7 +1815,7 @@ __global__ void divergence_cb(Grid g, const Cell * __restrict__ src, float * __r
       }
       float vy_hi;
       if (p.y == g.n - 1) {
-        vy_hi = g.wallClosed(3) ? 0.f : a.y;
+        vy_hi = 0.f;
       } else if (ly < 7) {
         vy_hi = __half2float(__ushort_as_half(uint16_t(sv[loc + 8].x >> 16)));
       } else {
@@ -1476,7 +1824,7 @@ __global__ void divergence_cb(Grid g, const Cell * __restrict__ src, float * __r
       }
       float vz_hi;
       if (p.z == g.n - 1) {
-        vz_hi = g.wallClosed(5) ? 0.f : a.z;
+        vz_hi = 0.f;
       } else if (lz < 7) {
         vz_hi = __half2float(__ushort_as_half(uint16_t(sv[loc + 64].y & 0xFFFFu)));
       } else {
@@ -1634,7 +1982,7 @@ __global__ void down8_cb(Grid g, const float * __restrict__ s, const float * __r
     const int opp_off = parity ? 0 : 256;
     const float self_p = parity ? sp1[t] : sp0[t];
     float res = 0.f;
-    if (p.y >= g.ground && (!HasSolid || !g.isSolidAt<8>(i_nat))) {
+    if (p.y >= g.ground && inside(p,g.n) && (!HasSolid || !g.isSolidAt<8>(i_nat))) {
       const bool cx_lo = (p.x == 0 && g.wallClosed(0));
       const bool cx_hi = (p.x == g.n - 1 && g.wallClosed(1));
       const bool cy_lo = ((p.y == g.ground && g.ground > 0) || (p.y == 0 && g.wallClosed(2)));
@@ -1670,6 +2018,17 @@ __global__ void down8_cb(Grid g, const float * __restrict__ s, const float * __r
     coarse[(b << 6) + t] = a * .5f;
   }
 }
+D I mirrorPressure(Grid g, I q, int scale)
+{
+  const int hi = (g.n-1)/scale;
+  if (g.wallClosed(0)) q.x = max(q.x,0);
+  if (g.wallClosed(1)) q.x = min(q.x,hi);
+  if (g.ground || g.wallClosed(2)) q.y = max(q.y,g.ground/scale);
+  if (g.wallClosed(3)) q.y = min(q.y,hi);
+  if (g.wallClosed(4)) q.z = max(q.z,0);
+  if (g.wallClosed(5)) q.z = min(q.z,hi);
+  return q;
+}
 __global__ void prolongFine_cb(Grid g, float * __restrict__ fine_cb, const float * __restrict__ coarse) {
   int b = blockIdx.x;
   if (b >= g.live())
@@ -1679,8 +2038,7 @@ __global__ void prolongFine_cb(Grid g, float * __restrict__ fine_cb, const float
   if (t < 216) {
     I d = decode(t, 6);
     I q = g.origins[b] * 4 + d + P(-1, -1, -1);
-    if (g.ground)
-      q.y = max(q.y, g.ground / 2);
+    q = mirrorPressure(g,q,2);
     int i = g.index<4>(q);
     tile[t] = i < 0 ? 0.f : __ldg(&coarse[i]);
   }
@@ -1704,7 +2062,9 @@ __global__ void prolongFine_cb(Grid g, float * __restrict__ fine_cb, const float
       float w = n == 7 ? .015625f : ((n & (n - 1)) ? .046875f : .140625f);
       v += tile[j] * w;
     }
-    fine_cb[base + parity * 256 + t] += v;
+    const I p = g.origins[b] * 8 + P(x, y, z);
+    fine_cb[base + parity * 256 + t] = inside(p, g.n) && p.y >= g.ground ?
+                                        fine_cb[base + parity * 256 + t] + v : 0.f;
   }
 }
 template <bool HasSolid>
@@ -1758,17 +2118,13 @@ __global__ void project_cb(Grid g, const Cell * __restrict__ in, const float * _
       v.z += face8_smem<4>(s, opp, s_adj, opp_off, ct, lz, -32) - pc;
     if (cx_lo)
       v.x = 0.f;
-    if (p.x == g.n - 1 && g.wallClosed(1) && v.x > 0.f)
-      v.x = 0.f;
     if (cy_lo)
-      v.y = 0.f;
-    if (p.y == g.n - 1 && g.wallClosed(3) && v.y > 0.f)
       v.y = 0.f;
     if (cz_lo)
       v.z = 0.f;
-    if (p.z == g.n - 1 && g.wallClosed(5) && v.z > 0.f)
-      v.z = 0.f;
-    a.v = pack(Q(clean(v), 0.f));
+    // One scalar suffices even at corners since all missing high faces
+    // use the same zero exterior pressure and predictor velocity.
+    a.v = pack(Q(clean(v), pc));
     out[i] = a;
   }
 }
@@ -1778,7 +2134,7 @@ D float neighbor(Grid g, const float *s, int i, I p, I d, int stride) {
   int ground = g.ground / (8 / B);
   int nB = (g.n + (8 / B) - 1) / (8 / B);
   if ((q.x < 0 && g.wallClosed(0)) || (q.x >= nB && g.wallClosed(1)) ||
-      (q.y < ground && ground > 0) || (q.y < 0 && g.wallClosed(2)) ||
+      (q.y < ground && g.ground > 0) || (q.y < 0 && g.wallClosed(2)) ||
       (q.y >= nB && g.wallClosed(3)) || (q.z < 0 && g.wallClosed(4)) ||
       (q.z >= nB && g.wallClosed(5)))
     return neumann ? s[i] : 0.f;
@@ -1794,8 +2150,6 @@ D float neighbor(Grid g, const float *s, int i, I p, I d, int stride) {
       return 0.f;
     nbrIdx = (j << vsh) + (i & vmask) - stride * (B - 1);
   }
-  if (g.isSolidAt<B>(nbrIdx))
-    return neumann ? s[i] : 0.f;
   return s[nbrIdx];
 }
 template <int B, bool neumann = true> D float sum6(Grid g, const float *s, int i, I p) {
@@ -1814,7 +2168,7 @@ template <int B> __global__ void firstSweep(Grid g, float *out, const float *rhs
     return;
   I p = g.coord<B>(i);
   int ground = g.ground / (8 / B);
-  if (p.y < ground || !inside(p, (g.n + 8 / B - 1) / (8 / B)) || g.isSolidAt<B>(i)) {
+  if (p.y < ground || !inside(p, (g.n + 8 / B - 1) / (8 / B))) {
     out[i] = 0;
     return;
   }
@@ -1835,7 +2189,7 @@ __global__ void relax(Grid g, float *s, const float *rhs, int parity, float omeg
   int odd = (p.y + p.z + parity) & 1;
   i += odd;
   p.x += odd;
-  if (p.y < g.ground / (8 / B) || !inside(p, (g.n + 8 / B - 1) / (8 / B)) || g.isSolidAt<B>(i)) {
+  if (p.y < g.ground / (8 / B) || !inside(p, (g.n + 8 / B - 1) / (8 / B))) {
     s[i] = 0;
     return;
   }
@@ -1847,7 +2201,7 @@ template <int B> __global__ void down(Grid g, const float *s, const float *rhs, 
   int t = threadIdx.x, id = blockIdx.x * 256 + t;
   if (id < g.live() * B * B * B) {
     I p = g.coord<B>(id);
-    r[t] = (p.y < g.ground / (8 / B) || g.isSolidAt<B>(id))
+    r[t] = (p.y < g.ground / (8 / B) || !inside(p, (g.n + 8 / B - 1) / (8 / B)))
                ? 0.f
                : rhs[id] + sum6<B>(g, s, id, p) - 6 * s[id];
   }
@@ -1877,14 +2231,18 @@ template <int B> __global__ void up(Grid g, float *s, const float *coarse) {
           ((((u >> sh) & (B - 1)) >> 1) << csh) + (((u >> (sh * 2)) >> 1) << (csh * 2));
   // Cell-centred trilinear prolongation, with zero exterior pressure.
   I p = g.coord<B>(i);
+  // Padding is a zero Dirichlet ghost, including between prolongation and red.
+  if (!inside(p, (g.n + 8 / B - 1) / (8 / B)) || p.y < g.ground / (8 / B)) {
+    s[i] = 0.f;
+    return;
+  }
   I q = P(p.x >> 1, p.y >> 1, p.z >> 1);
   int dx = (p.x & 1) * 2 - 1, dy = (p.y & 1) * 2 - 1, dz = (p.z & 1) * 2 - 1;
   float v = coarse[j] * .421875f;
 #pragma unroll
   for (int k = 1; k < 8; k++) {
     I n = q + P(k & 1 ? dx : 0, k & 2 ? dy : 0, k & 4 ? dz : 0);
-    if (g.ground)
-      n.y = max(n.y, g.ground / (16 / B));
+    n = mirrorPressure(g,n,16/B);
     int t = g.index<B / 2>(n);
     float w = k == 7 ? .015625f : ((k & (k - 1)) ? .046875f : .140625f);
     if (t >= 0)
@@ -1900,20 +2258,27 @@ template <int B> void sweep(Grid g, float *s, const float *r, int n, float w) {
 struct Quality {
   unsigned bad, valid;
   float before, after, smoke, flame, maxSpeed, materialBefore, materialAfter;
+  int cycles;
 };
 __global__ void checkProjection(Grid g, const Cell *src, const Cell *out, const float *rhs_cb,
-                                Quality *stats) {
+                                Quality *stats, int cycles, float *errors = nullptr) {
+  if (!blockIdx.x && !threadIdx.x)
+    stats->cycles = cycles;
   if (int(blockIdx.x) / 2 >= g.live())
     return;
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   I p = g.coord(i);
-  bool valid =
-      p.y > g.ground && p.y < g.n - 1 && p.x >= 1 && p.z >= 1 && p.x < g.n - 1 && p.z < g.n - 1;
+  bool valid = p.y>=g.ground && inside(p,g.n) && !g.isSolidAt<8>(i);
   Fields a = get(src[i]);
-  F v = velocity(out, i);
-  float residual = a.v.w / g.n + v.x + v.y + v.z - velocity(out, g.nextFace<1>(i)).x -
-                   velocity(out, g.nextFace<3>(i)).y -
-                   velocity(out, g.nextFace<5>(i)).z;
+  F v = velocity(out,i);
+  const float pc = unpack(out[i].v).w;
+  int r=g.nextFace<1>(i), u=g.nextFace<3>(i), front=g.nextFace<5>(i);
+  const float vx = p.x==g.n-1 && g.wallClosed(1) ? 0 : (r<0 || p.x==g.n-1 ? pc : velocity(out,r).x);
+  const float vy = p.y==g.n-1 && g.wallClosed(3) ? 0 : (u<0 || p.y==g.n-1 ? pc : velocity(out,u).y);
+  const float vz = p.z==g.n-1 && g.wallClosed(5) ? 0 : (front<0 || p.z==g.n-1 ? pc : velocity(out,front).z);
+  float residual = a.v.w/g.n + v.x + v.y + v.z - vx - vy - vz;
+  if (errors)
+    errors[i] = valid ? residual : 0.f;
   const float rval = rhs_cb[checker(i)];
   if (!isfinite(residual + rval + a.s.x + a.s.y + a.s.z + len(v)))
     atomicAdd(&stats->bad, 1u);
@@ -1949,31 +2314,89 @@ __global__ void checkProjection(Grid g, const Cell *src, const Cell *out, const 
     atomicMax((unsigned *)&stats->maxSpeed, __float_as_uint(s));
   }
 }
-// One unknown per supported 8^3 brick. Parallel damped Jacobi exchanges
-// low-frequency pressure through the compact six-neighbour page graph.
-__global__ void bottom(Grid g, float *out, const float *in, const float *rhs) {
+/* The pressure gradient is computed in float but the MAC velocities are
+ * stored as half. On almost divergence-free inputs that last rounding can
+ * dominate the residual. Minimize it on disjoint interior face pairs.
+ * Raising u by delta subtracts delta from the left residual and adds it to
+ * the right one. Round the continuous minimizer to the closest half, keeping
+ * the old face if that does not strictly decrease the two-cell error. */
+template<int Axis>
+__global__ void balanceRoundedFaces(Grid g, Cell *out, float *errors, int parity)
+{
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i / 512 >= g.live() || ((i >> (3 * Axis)) & 1) != parity)
+    return;
+  const I p = g.coord(i);
+  if (p.y < g.ground + (Axis == 1) || !inside(p, g.n) || g.isSolidAt<8>(i))
+    return;
+  const int l = g.nextFace<2 * Axis>(i);
+  if (l < 0 || g.isSolidAt<8>(l))
+    return;
+  float4 velocity = unpack(out[i].v);
+  const float old = (&velocity.x)[Axis];
+  const float diff = errors[l] - errors[i];
+  const float best = __half2float(__float2half_rn(old + .5f * diff));
+  const float change = best - old;
+  if (change * (diff - change) > 0.f) {
+    (&velocity.x)[Axis] = best;
+    out[i].v = pack(velocity);
+    errors[l] -= change;
+    errors[i] += change;
+  }
+}
+
+// One unknown per supported 8^3 brick. In-place Red-Black SOR on the bipartite
+// six-neighbour page graph crushes global coarse dipole modes across 30+ brick plumes.
+template <int Parity>
+__global__ void bottom_rb(Grid g, float *p3, const float *rhs, float omega) {
   int b = blockIdx.x * blockDim.x + threadIdx.x;
   if (b >= g.live())
     return;
-  if (g.origins[b].y < g.ground / 8 || g.isSolidAt<1>(b)) {
-    out[b] = 0;
+  const I p = g.origins[b];
+  if (((p.x ^ p.y ^ p.z) & 1) != Parity)
+    return;
+  if (p.y < g.ground / 8) {
+    p3[b] = 0.f;
     return;
   }
   float sum = rhs[b];
+  float diag = 6.f;
 #pragma unroll
   for (int k = 0; k < 6; k++) {
     int nbr = __ldg(&g.adj[k * g.count + b]);
-    if (nbr >= 0)
-      sum += g.isSolidAt<1>(nbr) ? in[b] : in[nbr];
+    const int coord = k < 2 ? p.x : k < 4 ? p.y : p.z;
+    const bool wall = g.wallClosed(k) && coord == ((k & 1) ? g.m - 1 : 0);
+    if (wall || (k == 2 && g.ground && p.y == g.ground / 8)) {
+      diag--;
+    } else if (nbr >= 0) {
+      sum += p3[nbr];
+    } else {
+      // Pressure is zero one fine sample outside the last fluid cell.
+      // The bottom unknown is at 8*b+3.5, not at the brick's low face.
+      const float dist = (k & 1) ? fminf(4.5f, g.n - 8.f * coord - 3.5f) : 4.5f;
+      diag += 8.f / fmaxf(.5f, dist) - 1.f;
+    }
   }
-  out[b] = mix(in[b], sum / 6.f, .84f);
+  p3[b] = (diag > 0) ? mix(p3[b], sum / float(diag), omega) : 0.f;
 }
+// The low face pressure impulse is in velocity units. Reindex by the
+// stable tile ID, not by the compact page order of the preceding frame.
+__global__ void remapPressure(Grid g, Grid old, const Cell *src, float *pc, float ratio)
+{
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i / 512 >= g.live())
+    return;
+  const int was = old.map[g.list[i >> 9]] - 1;
+  pc[checker(i)] = was < 0 ? 0.f : ratio * unpack(src[was * 512 + (i & 511)].v).w;
+}
+
 template <bool HasSolid>
-void pressureImpl(Grid g, const Cell *src, Cell *out, int cycles, int frame, Buf<float> &p,
-                  Buf<float> &r) {
+void pressureImpl(Grid g, const Cell *src, Cell *out, int cycles, Buf<float> &p, Buf<float> &r,
+                  Quality *d_qual, bool warm_start) {
   size_t N = g.count;
-  const size_t p_need = N * (512 + 64 + 8 + 2);
+  const size_t p_need = N * (512 + 64 + 8 + 1);
   const size_t r_need = N * (512 + 64 + 8 + 1);
+  bool can_warm = warm_start && (p.bytes >= p_need * sizeof(float));
   if (p.bytes < p_need * sizeof(float))
     p.alloc(p_need);
   if (r.bytes < r_need * sizeof(float))
@@ -1981,9 +2404,13 @@ void pressureImpl(Grid g, const Cell *src, Cell *out, int cycles, int frame, Buf
   auto p0 = p.ptr, p1 = p0 + N * 512, p2 = p1 + N * 64, r0 = r.ptr, r1 = r0 + N * 512,
        r2 = r1 + N * 64;
   divergence_cb<HasSolid><<<N, 256, 0, rt->stream>>>(g, src, r0);
-  for (int k = 0; k < cycles; k++) {
+  const int nCycles = std::max(1, cycles);
+  const int limit = d_qual ? nCycles + 48 : nCycles;
+  float last_error = -1.f;
+  int stationary = 0;
+  for (int k = 0; k < limit; k++) {
     CHECK(cudaMemsetAsync(p2 + 8 * N, 0, N * sizeof(float), rt->stream));
-    if (k) {
+    if (k || can_warm) {
       relax8_cb<0, HasSolid><<<N, 256, 0, rt->stream>>>(g, p0, r0, 1.f);
       relax8_cb<1, HasSolid><<<N, 256, 0, rt->stream>>>(g, p0, r0, 1.f);
     } else {
@@ -1994,10 +2421,13 @@ void pressureImpl(Grid g, const Cell *src, Cell *out, int cycles, int frame, Buf
     down<4><<<(N + 3) / 4, 256, 0, rt->stream>>>(g, p1, r1, r2);
     firstSweep<2><<<(N + 31) / 32, 256, 0, rt->stream>>>(g, p2, r2);
     down<2><<<(N + 31) / 32, 256, 0, rt->stream>>>(g, p2, r2, r2 + N * 8);
-    auto p3 = p2 + N * 8, tmp = p3 + N;
-    for (int l = 0; l < 10; l++) {
-      bottom<<<(N + 127) / 128, 128, 0, rt->stream>>>(g, tmp, p3, r2 + N * 8);
-      std::swap(p3, tmp);
+    auto p3 = p2 + N * 8;
+    /* Warm starts carry the long wavelength solution. Extra bottom sweeps
+     * are useful for the first solve, less so for the correction equation. */
+    const int bottom_sweeps = (!can_warm && k == 0) ? 24 : 12;
+    for (int l = 0; l < bottom_sweeps; l++) {
+      bottom_rb<0><<<(N + 127) / 128, 128, 0, rt->stream>>>(g, p3, r2 + N * 8, 1.58f);
+      bottom_rb<1><<<(N + 127) / 128, 128, 0, rt->stream>>>(g, p3, r2 + N * 8, 1.58f);
     }
     up<2><<<(N + 31) / 32, 256, 0, rt->stream>>>(g, p2, p3);
     sweep<2>(g, p2, r2, 2, 1.06f);
@@ -2008,29 +2438,49 @@ void pressureImpl(Grid g, const Cell *src, Cell *out, int cycles, int frame, Buf
       relax8_cb<0, HasSolid><<<N, 256, 0, rt->stream>>>(g, p0, r0, 1.04f);
       relax8_cb<1, HasSolid><<<N, 256, 0, rt->stream>>>(g, p0, r0, 1.04f);
     }
-  }
-  project_cb<HasSolid><<<N, 256, 0, rt->stream>>>(g, src, p0, out);
-  if (getenv("GTE_POOL_CHECK")) {
-    Buf<Quality> data;
-    data.alloc(1, true);
-    Quality stats{};
-    checkProjection<<<N * 2, 256, 0, rt->stream>>>(g, src, out, r0, data.ptr);
-    CHECK(cudaMemcpyAsync(&stats, data.ptr, sizeof(stats), cudaMemcpyDeviceToHost, rt->stream));
+    if (k + 1 < nCycles || ((k + 1 - nCycles) & 1))
+      continue;
+    project_cb<HasSolid><<<N, 256, 0, rt->stream>>>(g, src, p0, out);
+    if (!d_qual)
+      break;
+    CHECK(cudaMemsetAsync(d_qual, 0, sizeof(Quality), rt->stream));
+    checkProjection<<<N * 2, 256, 0, rt->stream>>>(g, src, out, r0, d_qual, k + 1);
+    Quality q{};
+    CHECK(cudaMemcpyAsync(&q, d_qual, sizeof(q), cudaMemcpyDeviceToHost, rt->stream));
     CHECK(cudaStreamSynchronize(rt->stream));
-    fprintf(stderr,
-            "[Check] frame=%d bad=%u valid=%u ratio=%.5g density=%.6g flame=%.6g speed=%.6g "
-            "materialRatio=%.5g\n",
-            frame, stats.bad, stats.valid, sqrtf(stats.after / fmaxf(stats.before, 1e-20f)),
-            stats.smoke, stats.flame, stats.maxSpeed,
-            sqrtf(stats.materialAfter / fmaxf(stats.materialBefore, 1e-20f)));
+    const float target = .0175f * .0175f * fmaxf(q.before, 1.e-20f);
+    if (q.bad || q.after <= target)
+      break;
+    stationary = (last_error >= 0.f && q.after >= .995f * last_error) ? stationary + 1 : 0;
+    last_error = q.after;
+    if (stationary >= 2 || k + 1 == limit) {
+      // No scratch allocation or additional launches on the normal path.
+      Buf<float> errors;
+      errors.alloc(N * 512);
+      CHECK(cudaMemsetAsync(d_qual, 0, sizeof(Quality), rt->stream));
+      checkProjection<<<N * 2, 256, 0, rt->stream>>>(
+          g, src, out, r0, d_qual, k + 1, errors.ptr);
+      for (int phase = 0; phase < 2; ++phase) {
+        balanceRoundedFaces<0><<<N * 2, 256, 0, rt->stream>>>(g, out, errors.ptr, phase);
+        balanceRoundedFaces<1><<<N * 2, 256, 0, rt->stream>>>(g, out, errors.ptr, phase);
+        balanceRoundedFaces<2><<<N * 2, 256, 0, rt->stream>>>(g, out, errors.ptr, phase);
+      }
+      CHECK(cudaMemsetAsync(d_qual, 0, sizeof(Quality), rt->stream));
+      checkProjection<<<N * 2, 256, 0, rt->stream>>>(g, src, out, r0, d_qual, k + 1);
+      CHECK(cudaMemcpyAsync(&q, d_qual, sizeof(q), cudaMemcpyDeviceToHost, rt->stream));
+      CHECK(cudaStreamSynchronize(rt->stream));
+      if (q.bad || q.after <= target || k + 1 == limit)
+        break;
+      stationary = 0;
+    }
   }
 }
-void pressure(Grid g, const Cell *src, Cell *out, int cycles, int frame, Buf<float> &p,
-              Buf<float> &r) {
+void pressure(Grid g, const Cell *src, Cell *out, int cycles, Buf<float> &p, Buf<float> &r,
+              Quality *d_qual = nullptr, bool warm_start = false) {
   if (g.solid != nullptr)
-    pressureImpl<true>(g, src, out, cycles, frame, p, r);
+    pressureImpl<true>(g, src, out, cycles, p, r, d_qual, warm_start);
   else
-    pressureImpl<false>(g, src, out, cycles, frame, p, r);
+    pressureImpl<false>(g, src, out, cycles, p, r, d_qual, warm_start);
 }
 D void fillCornerIndices(Grid g, I base, int idx[8]) {
   int lx = base.x & 7, ly = base.y & 7, lz = base.z & 7;
@@ -2040,6 +2490,13 @@ D void fillCornerIndices(Grid g, I base, int idx[8]) {
   int z0 = lz << 6, z1 = ((lz + 1) & 7) << 6;
   bool cx = (lx == 7), cy = (ly == 7), cz = (lz == 7);
   int p000 = g.page(P(bx, by, bz));
+  if (!(cx || cy || cz)) {
+    const int start = (p000 * 512) | z0 | y0 | x0;
+#pragma unroll
+    for (int k = 0; k < 8; ++k)
+      idx[k] = p000 < 0 ? -1 : start + (k & 1) + ((k & 2) << 2) + ((k & 4) << 4);
+    return;
+  }
   int p100 = cx ? g.page(P(bx + 1, by, bz)) : p000;
   int p010 = cy ? g.page(P(bx, by + 1, bz)) : p000;
   int p110 = (cx && cy) ? g.page(P(bx + 1, by + 1, bz)) : (cx ? p100 : p010);
@@ -2126,69 +2583,214 @@ template <bool bounds> D Fields sampleCells(Grid g, const Cell *src, F x, Range 
   }
   return mix(mix(ab[0], ab[1], t.y), mix(ab[2], ab[3], t.y), t.z);
 }
-D F midVelocity(Grid g, const Cell *src, F x) {
-  I b = floor3(x);
-  F t = x - vec(b);
-  bool local = (b.x & 7) != 7 && (b.y & 7) != 7 && (b.z & 7) != 7;
-  if (local) {
-    int origin = g.index(b);
-    if (origin < 0)
-      return {};
-    F a[4];
-#pragma unroll
-    for (int k = 0; k < 4; k++) {
-      int k0 = k * 2;
-      int i = origin + ((k0 & 2) << 2) + ((k0 & 4) << 4);
-      a[k] = mix(xyz(unpack(__ldg(&src[i].v))), xyz(unpack(__ldg(&src[i + 1].v))), t.x);
-    }
-    return mix(mix(a[0], a[1], t.y), mix(a[2], a[3], t.y), t.z);
-  }
-  int idx[8];
-  fillCornerIndices(g, b, idx);
-  F a[4];
-#pragma unroll
-  for (int k = 0; k < 4; k++) {
-    int i = idx[k * 2], j = idx[k * 2 + 1];
-    F vi = i < 0 ? F{} : xyz(unpack(__ldg(&src[i].v)));
-    F vj = j < 0 ? F{} : xyz(unpack(__ldg(&src[j].v)));
-    a[k] = mix(vi, vj, t.x);
-  }
-  return mix(mix(a[0], a[1], t.y), mix(a[2], a[3], t.y), t.z);
+D F clampTrace(Grid g,F x,F offset)
+{
+  if (g.wallClosed(0)) x.x=fmaxf(-offset.x,x.x);
+  if (g.wallClosed(1)) x.x=fminf(g.n-1.f-offset.x,x.x);
+  if (g.ground || g.wallClosed(2)) x.y=fmaxf(g.ground-offset.y,x.y);
+  if (g.wallClosed(3)) x.y=fminf(g.n-1.f-offset.y,x.y);
+  if (g.wallClosed(4)) x.z=fmaxf(-offset.z,x.z);
+  if (g.wallClosed(5)) x.z=fminf(g.n-1.f-offset.z,x.z);
+  return x;
 }
-D bool storeCell(Grid g, Cell *dst, int i, I p, Fields a, Step st) {
-  float dt = st.dt;
-  float d = fmaxf(0, safe(a.s.x)) * expf(-st.fade * dt);
-  float heat = fmaxf(0, safe(a.s.y));
-  float cool = st.cool * mix(2.5f, .76f, sm(.08f, .9f, d));
-  heat *= expf(-cool * dt) / (1 + .95f * dt * fmaxf(0.f, heat - 2.35f));
-  a.s = make_float4(d, heat, fmaxf(0, safe(a.s.z)), sat(a.s.w));
-  F v = clean(xyz(a.v)) * expf(-dt * st.drag);
-  {
-    float vLen = len(v);
-    if (vLen > 24.f) {
-      v = v * (24.f / vLen);
+template <bool HasPc = true>
+D float faceSample(Grid g,const Cell *src,F x,int axis,float &lo,float &hi)
+{
+  I b=floor3(x);
+  F t=x-vec(b);
+  int idx[8];
+  fillCornerIndices(g,b,idx);
+  float v[8];
+  lo=1.e20f; hi=-lo;
+#pragma unroll
+  for (int k=0;k<8;k++) {
+    const int j=idx[k];
+    float z=0;
+    if (j>=0) {
+      const uint2 q=__ldg(&src[j].v);
+      z=__half2float(__ushort_as_half(uint16_t(axis==2 ? q.y : (q.x>>(16*axis)))));
+    }
+    else {
+      I p=b+P(k&1,(k>>1)&1,k>>2);
+      int l=g.index(p-::axis(axis));
+      if (l>=0 && !((axis==0?p.x:axis==1?p.y:p.z)==g.n && g.wallClosed(2*axis+1))) {
+        const float4 lv = unpack(src[l].v);
+        z = HasPc ? lv.w : (&lv.x)[axis];
+      }
+    }
+    lo=fminf(lo,z);
+    hi=fmaxf(hi,z);
+    v[k]=z;
+  }
+  return mix(mix(mix(v[0],v[1],t.x),mix(v[2],v[3],t.x),t.y),
+             mix(mix(v[4],v[5],t.x),mix(v[6],v[7],t.x),t.y),t.z);
+}
+template <bool HasPc = true>
+D F macAt(Grid g,const Cell *src,F x)
+{
+  float l,h;
+  F v{};
+#pragma unroll
+  for (int j=0;j<3;j++) {
+    F offset=vec(axis(j))*.5f;
+    (&v.x)[j]=faceSample<HasPc>(g,src,clampTrace(g,x,offset)+offset,j,l,h);
+  }
+  return v;
+}
+// Both the cached map and the explicit RK2 path use the same collision
+// interval and disable error correction after a hit in either direction.
+D F clipSolidPath(Grid g, F x, F foot, bool &hit)
+{
+  if (g.solid) {
+    const F delta=foot-x;
+    const int count=min(64,max(1,int(ceilf(len(delta)))));
+    for (int j=1;j<=count;j++) {
+      F q=x+delta*(float(j)/count);
+      if (g.isSolidAt<8>(g.index(floor3(q+V(.5f,.5f,.5f))))) {
+        foot=x+delta*(float(j-1)/count);
+        hit=true;
+        break;
+      }
     }
   }
+  return foot;
+}
+template <bool HasPc = true>
+D F trace(Grid g,const Cell *src,F x,F v,float step,F offset,bool &hit)
+{
+  const F mid=clampTrace(g,x-v*(step*.5f),offset);
+  F foot=clampTrace(g,x-macAt<HasPc>(g,src,mid)*step,offset);
+  return clipSolidPath(g, x, foot, hit);
+}
+D float limited(float pred, float src, float reverse, float lo, float hi)
+{
+  return fminf(hi, fmaxf(lo, pred + .5f * (src - reverse)));
+}
+D float surfaceExposure(Grid g, const Cell *src, int i, float d, float flame) {
+  auto denAt = [&](int idx) -> float {
+    return idx < 0 ? 0.f : __half2float(__ushort_as_half(uint16_t(__ldg(&src[idx].s.x) & 0xFFFFu)));
+  };
+  int xm1 = g.nextFace<0>(i), xp1 = g.nextFace<1>(i);
+  int ym1 = g.nextFace<2>(i), yp1 = g.nextFace<3>(i);
+  int zm1 = g.nextFace<4>(i), zp1 = g.nextFace<5>(i);
+  float d2_avg = (denAt(xm1 < 0 ? -1 : g.nextFace<0>(xm1)) +
+                  denAt(xp1 < 0 ? -1 : g.nextFace<1>(xp1)) +
+                  denAt(ym1 < 0 ? -1 : g.nextFace<2>(ym1)) +
+                  denAt(yp1 < 0 ? -1 : g.nextFace<3>(yp1)) +
+                  denAt(zm1 < 0 ? -1 : g.nextFace<4>(zm1)) +
+                  denAt(zp1 < 0 ? -1 : g.nextFace<5>(zp1))) * (1.f / 6.f);
+  float shield = sat(d2_avg * .65f) * sat((d2_avg - .12f) / fmaxf(.25f, d * .90f));
+  float flame_guard = sat(flame);
+  return (1.f - shield) * (1.f - .30f * flame_guard);
+}
+D bool storeCell(Grid g, Cell *dst, int i, I p, Fields a, Step st, float exposure, float drag_dt,
+                 float out_vw = 0.f) {
+  float dt = st.dt;
+  float d = fmaxf(0.f, safe(a.s.x)) * expf(-st.fade * dt);
+  float heat = fmaxf(0.f, safe(a.s.y));
+  if (heat > 0.f) {
+    /* Split linear loss and exposed T^4 loss. Temperatures are in solver
+     * units. At T=1, both terms have the same rate at full exposure. */
+    heat *= expf(-st.cool * dt);
+    const float rad = st.cool * exposure * exposure * dt;
+    heat *= rcbrtf(1.f + 3.f * rad * heat * heat * heat);
+  }
+  a.s = make_float4(d, heat, fmaxf(0.f, safe(a.s.z)), fmaxf(0.f, safe(a.s.w)));
+  F v = clean(xyz(a.v)) * expf(-drag_dt * st.drag);
   if (p.x == 0 && g.wallClosed(0))
-    v.x = 0.f;
-  if (p.x == g.n - 1 && g.wallClosed(1) && v.x > 0.f)
     v.x = 0.f;
   if ((g.ground && p.y == g.ground) || (p.y == 0 && g.wallClosed(2)))
     v.y = 0.f;
-  if (p.y == g.n - 1 && g.wallClosed(3) && v.y > 0.f)
-    v.y = 0.f;
   if (p.z == 0 && g.wallClosed(4))
     v.z = 0.f;
-  if (p.z == g.n - 1 && g.wallClosed(5) && v.z > 0.f)
-    v.z = 0.f;
-  a.v = Q(v, 0);
+  a.v = Q(v, out_vw);
   Cell packed = put(a);
   dst[i] = packed;
   return material(unpack(packed.s));
 }
+/* Advection-Reflection velocity reflection kernel (Zehnder et al., SIGGRAPH 2018):
+ * v_ref = v_mid + gamma * (v_mid - v_pre), preserving mid-projection boundary flux pc_mid. */
+__global__ void reflectVelocity(Grid g, const Cell *pre, const Cell *mid, Cell *out) {
+  if (int(blockIdx.x) / 2 >= g.live())
+    return;
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  I p = g.coord(i);
+  if (p.y < g.ground || !inside(p, g.n)) {
+    out[i] = {};
+    return;
+  }
+  if (g.isSolidAt<8>(i)) {
+    out[i] = mid[i];
+    return;
+  }
+  Fields m = get(mid[i]);
+  F v_pre = xyz(unpack(pre[i].v));
+  F v_mid = xyz(m.v);
+  F v_ref = v_mid + (v_mid - v_pre) * 0.85f;
+  float vLen = len(v_ref);
+  if (vLen > 24.f) {
+    v_ref = v_ref * (24.f / vLen);
+  }
+  m.v = Q(clean(v_ref), m.v.w);
+  out[i] = put(m);
+}
 template <int mode>
-__global__ void transport(Grid g, const Cell *src, Cell *dst, Step st, unsigned *occ,
-                          const Cell *predictor) {
+__global__ void advectVelHalf(Grid g, const Cell *src, Cell *dst, Step st, const Cell *predictor) {
+  if (int(blockIdx.x) / 2 >= g.live())
+    return;
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  I p = g.coord(i);
+  if (p.y < g.ground || !inside(p, g.n)) {
+    dst[i] = {};
+    return;
+  }
+  if (g.isSolidAt<8>(i)) {
+    Cell c{};
+    c.v = pack(Q(clean(xyz(unpack(g.solidVel[i]))), 0.f));
+    dst[i] = c;
+    return;
+  }
+  Fields a = get(src[i]);
+  const float div_burn = a.v.w;
+  const F x = vec(p);
+  const float half_dt = .5f * st.dt;
+  const float step = half_dt * float(g.n);
+  const F face = xyz(a.v);
+  if (st.advect && step > 0.f) {
+    for (int j = 0; j < 3; j++) {
+      F off = vec(axis(j)) * .5f;
+      F start = x - off, speed = macAt<false>(g, src, start);
+      bool hit = false;
+      F dep = trace<false>(g, src, start, speed, step, off, hit) + off;
+      float lo, hi;
+      float u = faceSample<false>(g, src, dep, j, lo, hi);
+      if (mode == 2 && !hit && len(speed) * step < 12.f) {
+        F back = trace<false>(g, src, start, speed, -step, off, hit) + off;
+        float l, h;
+        float reverse = faceSample<false>(g, predictor, back, j, l, h);
+        if (!hit)
+          u = limited(u, (&face.x)[j], reverse, lo, hi);
+      }
+      (&a.v.x)[j] = u;
+    }
+  }
+  if (mode == 1) {
+    dst[i] = put(a);
+  } else {
+    F v = clean(xyz(a.v)) * expf(-half_dt * st.drag);
+    if (p.x == 0 && g.wallClosed(0))
+      v.x = 0.f;
+    if ((g.ground && p.y == g.ground) || (p.y == 0 && g.wallClosed(2)))
+      v.y = 0.f;
+    if (p.z == 0 && g.wallClosed(4))
+      v.z = 0.f;
+    a.v = Q(v, div_burn);
+    dst[i] = put(a);
+  }
+}
+template <int mode>
+__global__ void advectFullAR(Grid g, const Cell *adv_vel, const Cell *vel_src, Cell *dst, Step st,
+                             unsigned *occ, const Cell *predictor) {
   if (int(blockIdx.x) / 2 >= g.live())
     return;
   __shared__ unsigned s_occ[4];
@@ -2206,82 +2808,277 @@ __global__ void transport(Grid g, const Cell *src, Cell *dst, Step st, unsigned 
     c.v = pack(Q(clean(xyz(unpack(g.solidVel[i]))), 0.f));
     dst[i] = c;
   } else {
-    Fields a = get(src[i]);
-    F v = xyz(a.v);
-    float step = st.dt * g.n;
-    if (a.s.x < .0004f && a.s.y < .005f && a.s.z < .001f && dp(v, v) * step * step < .0324f) {
-      a.s = {};
-      a.v = Q(v * .86f, 0);
+    const float saved_div = (mode == 1) ? 0.f : unpack(dst[i].v).w;
+    Fields a = get(adv_vel[i]);
+    const float pc_mid = a.v.w;
+    const F face = xyz(unpack(vel_src[i].v));
+    a.v = Q(face, pc_mid);
+    const F x = vec(p);
+    const F v = cellVelocity(g, adv_vel, i);
+    const float step_s = st.dt * float(g.n);
+    const float step_v = .5f * step_s;
+    if (st.advect && step_s > 0.f &&
+        (material(a.s) || (dp(v, v) + dp(face, face)) * step_s * step_s > 1.e-5f)) {
+      bool hit = false;
+      Range r;
+      F donor = trace(g, adv_vel, x, v, step_s, F{}, hit);
+      Fields pred = sampleCells<mode == 2>(g, adv_vel, donor, r);
+      if (mode == 2 && !hit && len(v) * step_s < 12.f) {
+        F back = trace(g, adv_vel, x, v, -step_s, F{}, hit);
+
+        Range unused;
+        float4 reverse = sampleCells<false>(g, predictor, back, unused).s;
+        if (!hit) {
+#pragma unroll
+          for (int j = 0; j < 4; j++)
+            (&pred.s.x)[j] = limited((&pred.s.x)[j], (&a.s.x)[j], (&reverse.x)[j],
+                                     (&r.lo.s.x)[j], (&r.hi.s.x)[j]);
+        }
+      }
+      a.s = pred.s;
+      for (int j = 0; j < 3; j++) {
+        F off = vec(axis(j)) * .5f;
+        F start = x - off, speed = macAt(g, adv_vel, start);
+        hit = false;
+        F dep = trace(g, adv_vel, start, speed, step_v, off, hit) + off;
+        float lo, hi;
+        float u = faceSample(g, vel_src, dep, j, lo, hi);
+        if (mode == 2 && !hit && len(speed) * step_v < 12.f) {
+          F back = trace(g, adv_vel, start, speed, -step_v, off, hit) + off;
+
+          float l, h;
+          float reverse = faceSample(g, predictor, back, j, l, h);
+          if (!hit)
+            u = limited(u, (&face.x)[j], reverse, lo, hi);
+        }
+        (&a.v.x)[j] = u;
+      }
+    }
+    if (mode == 1) {
+      a.v.w = pc_mid;
       dst[i] = put(a);
     } else {
-      if (st.advect && dp(v, v) * step * step > 1.e-6f) {
-        F x = vec(p);
-        F mid = midVelocity(g, src, x - v * (.5f * step));
-        F foot = x - mid * step;
-        if (g.ground > 0)
-          foot.y = fmaxf(foot.y, float(g.ground));
-        if (g.wallClosed(0))
-          foot.x = fmaxf(foot.x, 0.f);
-        if (g.wallClosed(1))
-          foot.x = fminf(foot.x, float(g.n - 1));
-        if (g.wallClosed(2))
-          foot.y = fmaxf(foot.y, 0.f);
-        if (g.wallClosed(3))
-          foot.y = fminf(foot.y, float(g.n - 1));
-        if (g.wallClosed(4))
-          foot.z = fmaxf(foot.z, 0.f);
-        if (g.wallClosed(5))
-          foot.z = fminf(foot.z, float(g.n - 1));
-        bool hitSolid = false;
-        if (g.solid != nullptr) {
-          F delta = foot - x;
-          float dist = len(delta);
-          int steps = min(16, max(1, int(ceilf(dist))));
-          F prevPos = x;
-          for (int s = 1; s <= steps; ++s) {
-            F samplePos = x + delta * (float(s) / float(steps));
-            if (g.isSolidAt<8>(g.index(floor3(samplePos + V(.5f, .5f, .5f))))) {
-              hitSolid = true;
-              F lo = prevPos, hi = samplePos;
-              for (int it = 0; it < 3; it++) {
-                F m = (lo + hi) * .5f;
-                if (g.isSolidAt<8>(g.index(floor3(m + V(.5f, .5f, .5f)))))
-                  hi = m;
-                else
-                  lo = m;
-              }
-              foot = lo;
-              break;
-            }
-            prevPos = samplePos;
-          }
-        }
-        Range r;
-        if (mode == 2 && !hitSolid && dp(v, v) * step * step < 64.f) {
-          // Modified MacCormack. Trace the predictor in reverse and revert overshoots.
-          Fields pred = sampleCells<true>(g, src, foot, r);
-          F returning = x + midVelocity(g, src, x + v * (.5f * step)) * step;
-          Range dummy;
-          Fields back = sampleCells<false>(g, predictor, returning, dummy);
-          float w = .5f * (1 - sm(2, 8, len(v) * step));
+      const float exposure =
+          (a.s.y > .25f) ? surfaceExposure(g, mode == 2 ? predictor : adv_vel, i, a.s.x, a.s.z) : 0.f;
+      supported = storeCell(g, dst, i, p, a, st, exposure, .5f * st.dt, saved_div);
+    }
+  }
+  if (occ) {
+    if (supported) {
+      int sub_bit = ((i & 4) >> 2) + ((i & 32) >> 4);
+      atomicOr(&s_occ[sub_bit], 1u);
+    }
+    __syncthreads();
+    if (threadIdx.x < 4 && s_occ[threadIdx.x]) {
+      occ[((blockIdx.x >> 1) << 3) + ((blockIdx.x & 1) << 2) + threadIdx.x] = 1u;
+    }
+  }
+}
+/* Store midpoint displacements rather than positions, retaining fractional
+ * voxel precision at the far edge of the domain. One forward / reverse pair
+ * serves both MacCormack passes. Clip each cell/face path against the solid mask. */
+D unsigned packOffset(float a)
+{
+  return unsigned(__float2int_rn(fminf(1.f, fmaxf(-1.f, a)) * 127.f)) & 255u;
+}
+D F mixOffset(Cell c)
+{
+  const unsigned xy = c.s.y >> 16, z = c.v.y >> 16;
+  return V(float(int(xy << 24) >> 24), float(int(xy << 16) >> 24), float(int(z << 24) >> 24)) *
+         (1.f / 127.f);
+}
+__global__ void buildFlow(Grid g, const Cell *src, Cell *flow, float step,
+                          Config cfg, const Cell *sheet)
+{
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i / 512 >= g.live())
+    return;
+  const F x = vec(g.coord(i));
+  const F v = cellVelocity(g, src, i);
+  const F half = v * (.5f * step);
+  F fwd = v, rev = v;
+  /* For motion below 1/16 voxel the midpoint correction is subpixel. */
+  if (dp(half, half) > 1.f / 1024.f) {
+    fwd = macAt(g, src, clampTrace(g, x - half, F{}));
+    rev = macAt(g, src, clampTrace(g, x + half, F{}));
+  }
+  Cell map = {pack(Q(fwd * (-step), 0.f)), pack(Q(rev * step, 0.f))};
+  if (cfg.mixFlow) {
+    // Stir the incoming plume at the leading edge as well as the wake.
+    const int at = g.index(floor3(clampTrace(g, x - fwd * step, F{}) + V(.5f, .5f, .5f)));
+    const float4 s = unpack(src[i].s);
+    const float4 t = at < 0 ? float4{} : unpack(src[at].s);
+    const float activity = .5f * (s.x + t.x + .25f * (s.y + t.y) + .5f * (s.z + t.z));
+    const float excess = fmaxf(0.f, activity - cfg.dist[7]);
+    const float gate = excess / fmaxf(activity, 1.e-6f);
+    if (gate > 0.f) {
+      const F ext = vec(cfg.st.extent);
+      const float width = fmaxf(ext.x, fmaxf(ext.y, ext.z));
+      const float h = width / float(g.n);
+      const float freq = fmaxf(.5f, cfg.dist[1]) / width;
+      const F pos = mul(x + V(.5f, .5f, .5f), ext) * (1.f / float(g.n));
+      // Reuse both midpoint samples as a symmetric low pass on the
+      // carrier velocity. A single noisy MAC cell must not twist the atlas.
+      const F adv = mul((fwd + rev + v * 2.f) * .25f, ext);
+
+      // Frozen turbulence over a local turnover. Two overlapping windows
+      // follow the resolved flow, avoiding a world-locked corrugation. Their
+      // weight and first derivative vanish at reseeding; no extra field.
+      // Adjacent epochs are half a turnover apart.
+      const float period = .5f * rsqrtf(9.81f * freq);
+      const float time = cfg.st.time / period;
+      const float epoch = floorf(time);
+      const float u = time - epoch;
+      const float w1 = u * u * (3.f - 2.f * u);
+      const float w0 = 1.f - w1;
+      const F shift = V(11.f, 17.f, 7.f);
+      F du{};
+      const int n = min(5, int(cfg.dist[6]));
+      float amp = 1.f, f = freq * 1.41421356f;
+      float norm = 0.f;
+      for (int j = 1; j < n && f * h < .25f; ++j) {
+        const float w = amp * (1.f - sm(.18f, .25f, f * h));
+        const F q = pos * f + shift * epoch + V(4.5f, 9.7f, 16.3f) * float(j);
+        const F q0 = q - adv * (f * period * u);
+        const F q1 = q + adv * (f * period * (1.f - u)) + shift;
+        du = du + (fineCurl(cfg.noiseTex, q0) * w0 + fineCurl(cfg.noiseTex, q1) * w1) * w;
+        norm += w * w * (w0 * w0 + w1 * w1);
+        f *= 1.41421356f;
+        amp *= .89089872f; // Kolmogorov velocity scaling over half an octave.
+      }
+      const float scale = cfg.st.dt * sqrtf(9.81f / freq) / h;
+      // High-CFL parcels already travel several cells along the flow.
+      // Prefer transverse folding and limit the subgrid shift to one cell.
+      du = du - half * (dp(du, half) / (1.f + dp(half, half)));
+      const float gain = scale * gate * cfg.dist[0] * cfg.dist[10];
+      du = du * (gain * rsqrtf(norm + (1.f + gain * gain) * dp(du, du) + 1.e-8f));
+      auto spin = [&](int k) { return k < 0 ? F{} : xyz(unpack(sheet[k].s)); };
+      const float ds = fminf(ext.x, fminf(ext.y, ext.z));
+      const F dx = (spin(g.nextFace<1>(i)) - spin(g.nextFace<0>(i))) * (ds / ext.x);
+      const F dy = (spin(g.nextFace<3>(i)) - spin(g.nextFace<2>(i))) * (ds / ext.y);
+      const F dz = (spin(g.nextFace<5>(i)) - spin(g.nextFace<4>(i))) * (ds / ext.z);
+      const F rot = V(dy.z - dz.y, dz.x - dx.z, dx.y - dy.x) * (.5f * step / ds);
+      const F fold = rot * rsqrtf(1.f + 4.f * dp(rot, rot));
+      // Rotate the existing disturbance along the resolved sheet. The
+      // Cayley transform preserves displacement length before quantization.
+      const F w = cross3(fold, du);
+      du = du + (w + cross3(fold, w)) * (2.f / (1.f + dp(fold, fold)));
+      map.s.y |= (packOffset(du.x) | (packOffset(du.y) << 8)) << 16;
+      map.v.y |= packOffset(du.z) << 16;
+    }
+  }
+  flow[i] = map;
+}
+
+template <int mode, bool Cached = false, bool Colliders = true>
+__global__ void transport(Grid g, const Cell *src, Cell *dst, Step st, unsigned *occ,
+                          const Cell *predictor, const Cell *flow = nullptr) {
+  if (int(blockIdx.x) / 2 >= g.live())
+    return;
+  __shared__ unsigned s_occ[4];
+  if (occ && threadIdx.x < 4)
+    s_occ[threadIdx.x] = 0u;
+  if (occ)
+    __syncthreads();
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  I p = g.coord(i);
+  bool supported = false;
+  if (p.y < g.ground || !inside(p, g.n)) {
+    dst[i] = {};
+  } else if (Colliders && g.isSolidAt<8>(i)) {
+    Cell c{};
+    c.v = pack(Q(clean(xyz(unpack(g.solidVel[i]))), 0.f));
+    dst[i] = c;
+  } else {
+    Fields a = get(src[i]);
+    const float saved_pc = a.v.w;
+    const F x = vec(p);
+    const F v = cellVelocity(g, src, i);
+    const float step = st.dt * g.n;
+    F face = xyz(a.v);
+    // In the empty padding retain sub-1/16-cell drift as a face velocity,
+    // matching the midpoint map tolerance. Never substitute the center.
+    const float motion2 = Cached ? 1.f / 256.f : 1.e-5f;
+    if (st.advect && step > 0 &&
+        (material(a.s) || (dp(v, v) + dp(face, face)) * step * step > motion2)) {
+      bool hit = false;
+      Range r;
+      const Fields paths = Cached ? get(flow[i]) : Fields{};
+      const F drift = Cached ? mixOffset(flow[i]) : F{};
+      F donor = Cached ? clampTrace(g, x + xyz(paths.s) - drift, F{})
+                       : trace(g, src, x, v, step, F{}, hit);
+      if constexpr (Cached && Colliders)
+        donor = clipSolidPath(g, x, donor, hit);
+      Fields pred = sampleCells<mode == 2>(g, src, donor, r);
+      if (mode == 2 && !hit && len(v) * step < 12.f) {
+        F back = Cached ? clampTrace(g, x + xyz(paths.v) + drift, F{})
+                        : trace(g, src, x, v, -step, F{}, hit);
+        if constexpr (Cached && Colliders)
+          back = clipSolidPath(g, x, back, hit);
+        Range unused;
+        float4 reverse = sampleCells<false>(g, predictor, back, unused).s;
+        if (!hit) {
 #pragma unroll
-          for (int j = 0; j < 4; j++) {
-            float val = (&pred.s.x)[j] + w * ((&a.s.x)[j] - (&back.s.x)[j]);
-            if (val >= (&r.lo.s.x)[j] && val <= (&r.hi.s.x)[j])
-              (&pred.s.x)[j] = val;
-            float vel = (&pred.v.x)[j] + w * ((&a.v.x)[j] - (&back.v.x)[j]);
-            if (vel >= (&r.lo.v.x)[j] && vel <= (&r.hi.v.x)[j])
-              (&pred.v.x)[j] = vel;
-          }
-          a = pred;
-        } else
-          a = sampleCells<false>(g, src, foot, r);
+          for (int j = 0; j < 4; j++)
+            (&pred.s.x)[j] = limited((&pred.s.x)[j], (&a.s.x)[j], (&reverse.x)[j],
+                                     (&r.lo.s.x)[j], (&r.hi.s.x)[j]);
+        }
       }
-      if (mode == 1) {
-        dst[i] = put(a);
-      } else {
-        supported = storeCell(g, dst, i, p, a, st);
+      a.s = pred.s;
+      for (int j = 0; j < 3; j++) {
+        F off = vec(axis(j)) * .5f;
+        const F start = x - off;
+        F dep, reverse_pos{}, speed;
+        hit = false;
+        if constexpr (Cached) {
+          /* Interpolate the displacement map onto the low MAC face. Its
+           * departure in the component array is (x - off) + delta + off.
+           * Restore the normal velocity lost to center reconstruction. */
+          const int l = j == 0 ? g.nextFace<0>(i) :
+                        j == 1 ? g.nextFace<2>(i) : g.nextFace<4>(i);
+          const Fields adj = l >= 0 ? get(flow[l]) : paths;
+          F d = (xyz(paths.s) + xyz(adj.s)) * .5f;
+          F r = (xyz(paths.v) + xyz(adj.v)) * .5f;
+          const float normal = (&face.x)[j] * step;
+          const float adjustment = normal - .5f * ((&r.x)[j] - (&d.x)[j]);
+          const float blend = 1.f / (1.f + dp(d, d));
+          (&d.x)[j] -= adjustment * blend;
+          (&r.x)[j] += adjustment * blend;
+          dep = clampTrace(g, start + d, off);
+          if constexpr (Colliders)
+            dep = clipSolidPath(g, start, dep, hit);
+          dep = dep + off;
+          reverse_pos = clampTrace(g, start + r, off) + off;
+          speed = v;
+        }
+        else {
+          speed = macAt(g, src, start);
+          dep = trace(g, src, start, speed, step, off, hit) + off;
+        }
+        float lo, hi;
+        float u = faceSample(g, src, dep, j, lo, hi);
+        if (mode == 2 && !hit && len(speed) * step < 12.f) {
+          F back = Cached ? reverse_pos : trace(g, src, start, speed, -step, off, hit) + off;
+          if constexpr (Cached && Colliders)
+            back = clipSolidPath(g, start, back - off, hit) + off;
+          float l, h;
+          float reverse = faceSample(g, predictor, back, j, l, h);
+          if (!hit)
+            u = limited(u, (&face.x)[j], reverse, lo, hi);
+        }
+        (&a.v.x)[j] = u;
       }
+    }
+    if (mode == 1) {
+      a.v.w = saved_pc;
+      dst[i] = put(a);
+    } else {
+      // The source neighborhood trails a fast front by up to one CFL step.
+      // Predictor density lives at the same time and location as the corrected parcel.
+      const Cell *shell = mode == 2 ? predictor : src;
+      const float exposure =
+          (st.cool > 0.f && a.s.y > .25f) ? surfaceExposure(g, shell, i, a.s.x, a.s.z) : 0.f;
+      supported = storeCell(g, dst, i, p, a, st, exposure, st.dt, Cached ? saved_pc : 0.f);
     }
   }
   if (occ) {
@@ -2328,9 +3125,93 @@ __global__ void selectAdvected(Grid g, Cell *out, const Cell *input, int which) 
 // attributes, overlaps, bin counts, page numbers and rasterization live on CUDA.
 static bool activeSource(const float *a) {
   int d = std::clamp(int(a[4]), 1, 120);
+  if (int(a[6]) == 4) return a[3] >= 0 && a[3] < d;
   int tail = std::max({d, int(a[20]), int(ceilf(d * 2.2f * a[15]))});
   return a[3] >= 0 &&
          a[3] < tail + std::clamp(int(a[17]), 0, 24) * (std::clamp(int(a[16]), 1, 12) - 1);
+}
+/* Integral bound for semi-Lagrangian transport. The reaction, emission and
+ * dilution have already run. Undo positive dilation in the budget only, since
+ * the amount transported by a parcel is concentration times expanded volume.
+ * Never replace mass lost to an open boundary. Temperature is intensive. */
+struct TransportBudget {
+  double in[3], out[3];
+};
+template<bool Input>
+__global__ void transportIntegral(Grid g, const Cell *a, Step st, TransportBudget *budget)
+{
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i / 512 >= g.live())
+    return;
+  const float4 q = unpack(a[i].s);
+  float volume = 1.f;
+  if constexpr (Input)
+    volume = expf(fminf(20.f, fmaxf(0.f, unpack(a[i].v).w * st.dt)));
+  const float val[3] = {q.x, q.z, q.w};
+  for (int j = 0; j < 3; ++j) {
+    float amount = val[j] * volume;
+    for (int k = 16; k; k >>= 1)
+      amount += __shfl_down_sync(~0u, amount, k);
+    if (!(threadIdx.x & 31) && amount > 0.f)
+      atomicAdd(Input ? &budget->in[j] : &budget->out[j], double(amount));
+  }
+}
+__global__ void limitTransport(Grid g, Cell *a, Step st, const TransportBudget *budget)
+{
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i / 512 >= g.live())
+    return;
+  float4 q = unpack(a[i].s);
+  if (!(q.x + q.z + q.w > 0.f))
+    return;
+  auto ratio = [&](int j, float decay) {
+    return fminf(1.f, float(budget->in[j]) * decay / fmaxf(1.e-30f, float(budget->out[j])));
+  };
+  q.x *= ratio(0, expf(-st.fade * st.dt));
+  q.z *= ratio(1, 1.f);
+  q.w *= ratio(2, 1.f);
+  a[i].s = pack(q);
+}
+// Optional diagnostics. Unit conversion and comparison are done by the host test.
+struct Measures {
+  unsigned count, speed, normalized, density, temp, bad;
+  double sum[10];
+};
+__global__ void measureCfl(Grid g,const Cell *a, Step st, Measures *m, bool audit)
+{
+  int i=blockIdx.x*blockDim.x+threadIdx.x;
+  if (i/512>=g.live()) return;
+  float4 s=unpack(a[i].s);
+  F v=cellVelocity<false>(g,a,i);
+  float speed=len(mul(v,vec(st.extent))), norm=len(v), d=s.x, t=s.y;
+  unsigned count=__popc(__ballot_sync(~0u,material(s)));
+  if (audit) {
+    const F u = material(s) ? mul(v, vec(st.extent)) : F{};
+    const F p = vec(g.coord(i)) + V(.5f, .5f, .5f);
+    float q[] = {s.x, s.y, s.z, s.w, u.x, u.y, u.z, p.x * d, p.y * d, p.z * d};
+    if (!isfinite(speed + s.x + s.y + s.z + s.w))
+      atomicAdd(&m->bad, 1u);
+    for (int j = 0; j < 10; ++j) {
+      float val = q[j];
+      for (int k = 16; k; k >>= 1)
+        val += __shfl_down_sync(~0u, val, k);
+      if (!(threadIdx.x & 31))
+        atomicAdd(&m->sum[j], double(val));
+    }
+  }
+  for (int k=16;k;k>>=1) {
+    speed=fmaxf(speed,__shfl_down_sync(~0u,speed,k));
+    norm=fmaxf(norm,__shfl_down_sync(~0u,norm,k));
+    d=fmaxf(d,__shfl_down_sync(~0u,d,k));
+    t=fmaxf(t,__shfl_down_sync(~0u,t,k));
+  }
+  if (!(threadIdx.x&31)) {
+    atomicMax(&m->speed,__float_as_uint(speed));
+    atomicMax(&m->normalized,__float_as_uint(norm));
+    atomicMax(&m->density,__float_as_uint(d));
+    atomicMax(&m->temp,__float_as_uint(t));
+    atomicAdd(&m->count,count);
+  }
 }
 void *solveImpl(const void *handle, const Step *params, const Command *commands, int count,
                 const ExternalPoint *extPts, int extCount, const ColliderMesh *colliders,
@@ -2345,6 +3226,7 @@ void *solveImpl(const void *handle, const Step *params, const Command *commands,
     cfg.st = *params;
     cfg.noiseTex = rt->noiseTex;
     auto &st = cfg.st;
+    if (st.stats) *st.stats = {};
     if (st.resolution > 2048 || st.resolution < 8)
       throw std::runtime_error("invalid brick domain");
     if (prior && (!prior->g.count || prior->g.n != st.resolution))
@@ -2376,16 +3258,20 @@ void *solveImpl(const void *handle, const Step *params, const Command *commands,
         break;
       case BURN:
         cfg.hasBurn = 1;
-        std::copy_n(a, 7, cfg.burn);
+        std::copy_n(a, 12, cfg.burn);
         break;
       case BUOY:
-        std::copy_n(a, 7, cfg.buoy);
+        std::copy_n(a, 9, cfg.buoy);
         break;
       case TURB:
-        std::copy_n(a, 7, cfg.turb);
+        std::copy_n(a, 10, cfg.turb);
         break;
       case DIST:
-        std::copy_n(a, 6, cfg.dist);
+        std::copy_n(a, 12, cfg.dist);
+        if (a[9] > 0.5f)
+          cfg.shred = fmaxf(cfg.shred, a[8]);
+        if (a[10] > 0.f)
+          cfg.detail = a[10];
         break;
       case FADE:
         std::copy_n(a, 8, cfg.fade);
@@ -2412,10 +3298,17 @@ void *solveImpl(const void *handle, const Step *params, const Command *commands,
     g.map = result->map.ptr;
     result->deviceCount.alloc(1);
     g.active = result->deviceCount.ptr;
-    int margin = mainCap ? std::max(1024, g.n * 5) : 256;
-    int haloSpan = 2 + int(ceilf(st.dt * g.n * .85f));
+    const int prevLive = prior ? prior->livePages : 0;
+    const int padCfg = std::clamp(st.tile_padding, 0, 4);
+    const int h_mat = (padCfg <= 0) ? 3 :
+                      (prevLive < 8000 ? (8 * std::min(padCfg, 2) + 4) :
+                                         (prevLive < 13500 ? 8 : (prevLive < 18500 ? 4 : 3)));
+    const bool keep_air_vort = (padCfg > 0) && (prevLive < 12000);
+    const float vort_thresh2 = (prevLive < 8000) ? 2.25f : 4.84f;
+    int margin = mainCap ? std::max(1024, g.n * 4) : 256;
+    int haloSpan = std::max(h_mat, 4 + int(ceilf(st.dt * g.n * .85f)));
     int estHaloPages = estEmitPages > 0 ? std::min(total, estEmitPages * 2 + haloSpan * 256) : 0;
-    int initial = std::max({1024, g.n * 8, estHaloPages});
+    int initial = std::max({1536, g.n * 8, estHaloPages});
     g.count = std::min(total, std::max(reserve, prior ? prior->reserveNext : initial));
     Buf<PageStats> stats;
     stats.alloc(1, true);
@@ -2425,8 +3318,9 @@ void *solveImpl(const void *handle, const Step *params, const Command *commands,
     Buf<float2> td;
     TrailGrid trails{};
     if (prior && prior->g.count)
-      markHistory<<<prior->g.count, 256, 0, stream>>>(g, prior->g, prior->occupancy.ptr,
-                                                      prior->data.ptr, st.dt * st.substeps);
+      markHistory<<<prior->g.count, 256, 0, stream>>>(
+          g, prior->g, prior->occupancy.ptr, prior->data.ptr, st.dt * st.substeps, h_mat,
+          keep_air_vort, vort_thresh2, vec(st.extent));
     if (mainCap) {
       pts.alloc(mainCap, true);
       tp.alloc(trailCap, true);
@@ -2466,7 +3360,7 @@ void *solveImpl(const void *handle, const Step *params, const Command *commands,
         countBins<<<(n + 255) / 256, 256, 0, stream>>>(g, src, n, bins.ptr, boxes.ptr);
         reserveBins<<<(total + 255) / 256, 256, 0, stream>>>(
             g, bins.ptr, used, capacity, ids.ptr, pages, maxPages, stats.ptr,
-            trail ? 3 : 2 + int(ceilf(st.dt * g.n * .85f)));
+            trail ? 4 : haloSpan);
         fillBins<<<(maxPages + 3) / 4, 128, 0, stream>>>(g.m, bins.ptr, boxes.ptr, n, ref.ptr,
                                                          ids.ptr, pages, stats.ptr);
         if (trail) {
@@ -2506,6 +3400,30 @@ void *solveImpl(const void *handle, const Step *params, const Command *commands,
     finishMap<<<1, 1, 0, stream>>>(g, stats.ptr, status, logging(), margin,
                                    prior ? prior->g.active : nullptr);
     CHECK(cudaEventRecord(rt->topology_ready, stream));
+    /* Before allocating full fields, handle a failed sparse reservation.
+     * A retry used to enqueue an entire empty solve with every V-cycle. */
+    if (st.stats) {
+      CHECK(cudaEventSynchronize(rt->topology_ready));
+      if (status->retry) {
+        const int retry = status->retry;
+        if (retry < 0 && multiplier >= 32)
+          throw std::runtime_error("source bins exceeded capacity");
+        const int next = retry < 0 ? g.count : retry;
+        result.reset();
+        stats.clear();
+        bins.clear();
+        tb.clear();
+        refs.clear();
+        tr.clear();
+        ti.clear();
+        mi.clear();
+        pts.clear();
+        tp.clear();
+        td.clear();
+        return solveImpl(handle, params, commands, count, extPts, extCount, colliders,
+                         colCount, next, retry < 0 ? multiplier * 2 : multiplier);
+      }
+    }
     size_t N = size_t(g.count) * 512;
     size_t freeMem = 0, tot = 0;
     if (logging())
@@ -2526,7 +3444,7 @@ void *solveImpl(const void *handle, const Step *params, const Command *commands,
     Cell *a = result->data.ptr;
     int blocks = g.count * 2;
     /* Optional sparse GPU mesh collider rasterization (zero overhead when colCount == 0). */
-    Buf<uint8_t> solidBuf, solid4Buf, solid2Buf, solid1Buf;
+    Buf<uint8_t> solidBuf;
     Buf<uint2> solidVelBuf;
     if (colCount > 0 && colliders != nullptr && g.count > 0) {
       size_t totalNodes = 0, totalTris = 0;
@@ -2623,21 +3541,41 @@ void *solveImpl(const void *handle, const Step *params, const Command *commands,
         }
         solidBuf.alloc(N, true);
         solidVelBuf.alloc(N, true);
-        solid4Buf.alloc(size_t(g.count) * 64, true);
-        solid2Buf.alloc(size_t(g.count) * 8, true);
-        solid1Buf.alloc(size_t(g.count), true);
         g.solid = solidBuf.ptr;
         g.solidVel = solidVelBuf.ptr;
-        g.solid4 = solid4Buf.ptr;
-        g.solid2 = solid2Buf.ptr;
-        g.solid1 = solid1Buf.ptr;
         rasterizeColliders<<<blocks, 256, 0, stream>>>(
             g, static_cast<const DevCollider *>(rt->col_descs_ptr), rt->col_cache_count);
-        downsampleSolid<<<g.count, 64, 0, stream>>>(g);
       }
     }
-    // The first combustion pass can consume the injected half values
-    // immediately unless an explicit transport node intervenes.
+    const float frameDt = st.dt * st.substeps;
+    if (st.stats) {
+      float estNorm = prior ? prior->maxNormSpeed : 0.f;
+      const float maxInvExt = fmaxf(1.f / fmaxf(st.extent[0], 1.e-4f),
+                                    fmaxf(1.f / fmaxf(st.extent[1], 1.e-4f),
+                                          1.f / fmaxf(st.extent[2], 1.e-4f)));
+      for (int k = 0; k < count; ++k) {
+        const float *p = commands[k].p;
+        if (commands[k].kind == BURST && activeSource(p)) {
+          estNorm = fmaxf(estNorm, p[8] * p[11] * maxInvExt / fmaxf(frameDt * p[4], .001f));
+        } else if (commands[k].kind == EMIT) {
+          estNorm = fmaxf(estNorm, len(vec(p + 14)));
+        } else if (commands[k].kind == BUOY) {
+          estNorm += frameDt * fabsf(p[0]) * maxInvExt;
+        }
+      }
+      if (extCount > 0 && extPts != nullptr) {
+        for (int i = 0; i < extCount; ++i) {
+          estNorm = fmaxf(estNorm, len(vec(extPts[i].vel)));
+        }
+      }
+      int needed = int(ceilf(frameDt * float(g.n) * estNorm / fmaxf(st.cfl, .1f)));
+      st.substeps = std::clamp(needed, st.substeps, st.max_substeps);
+      st.dt = frameDt / float(st.substeps);
+      cfg.st = st;
+      st.stats->substeps = st.substeps;
+    }
+    // The first combustion pass consumes the injected values immediately
+    // unless an explicit transport node intervenes.
     bool fused = true;
     for (int j = 0; j < count; ++j)
       if (commands[j].kind == ADVECT)
@@ -2686,6 +3624,7 @@ void *solveImpl(const void *handle, const Step *params, const Command *commands,
       }
     auto stage = Clock::now();
     bool profile = getenv("GTE_POOL_PROFILE") && !(st.frame % 12);
+    const bool checkLog = getenv("GTE_POOL_CHECK") != nullptr;
     auto timer = start;
     auto stamp = [&](const char *tag) {
       if (profile) {
@@ -2695,52 +3634,233 @@ void *solveImpl(const void *handle, const Step *params, const Command *commands,
       }
     };
     stamp("source");
+    const bool use_ar = (st.advect_reflect != 0) && (st.project != 0) && (st.advect != 0);
+    Buf<Cell> c_buf;
+    if (use_ar)
+      c_buf.alloc(N);
+    Buf<Quality> qualDev;
+    Buf<Measures> measDev;
+    if (st.project && (st.stats || checkLog))
+      qualDev.alloc(st.substeps);
+    if (st.stats || checkLog)
+      measDev.alloc(1, true);
+    Buf<TransportBudget> totals;
+    if (st.stats && st.advect)
+      totals.alloc(st.substeps, true);
     Buf<float> pScratch, rScratch;
+    // The projection RHS expires before transport. Its allocation can hold
+    // the pair of half precision characteristic maps on this same stream.
+    const bool cache_paths = !use_ar && st.correct && st.advect && st.project;
+    if (cache_paths)
+      rScratch.alloc(N * sizeof(Cell) / sizeof(float));
+    const bool remap = cache_paths && qualDev.ptr && prior && prior->pressure_dt > 0.f;
+    if (remap) {
+      pScratch.alloc(size_t(g.count) * (512 + 64 + 8 + 1));
+      remapPressure<<<blocks, 256, 0, stream>>>(g, prior->g, prior->data.ptr, pScratch.ptr,
+                                                st.dt / prior->pressure_dt);
+    }
+    result->pressure_dt = cache_paths ? st.dt : 0.f;
+    Cell *paths = reinterpret_cast<Cell *>(rScratch.ptr);
+    Buf<float> heat, tmpHeat;
+    Buf<float4> curlHeat, thermal;
+    const int coarse = g.m * g.m * g.m;
+    const int tiles = (coarse + 255) / 256;
+    // Keep the regular thermal model for smoke-only, obstacle, and very small domains.
+    const bool circulation = cfg.hasBurn && cfg.buoy[7] > 0.f && cfg.buoy[0] > 0.f &&
+                             !g.solid && st.project && g.m >= 12 &&
+                             dp(vec(cfg.buoy + 3), vec(cfg.buoy + 3)) > 0.f;
+    if (circulation) {
+      heat.alloc(coarse, true);
+      tmpHeat.alloc(coarse);
+      curlHeat.alloc(coarse);
+      thermal.alloc(coarse);
+      cfg.roll = thermal.ptr;
+      cfg.rollWeight = sat(cfg.buoy[7]);
+      cfg.mixFlow = cache_paths && cfg.dist[4] > 0.f && cfg.dist[2] < .5f && cfg.dist[0] > 0.f &&
+                    cfg.dist[6] > 1.f && cfg.dist[10] > 0.f;
+    }
     for (int step = 0; step < st.substeps; step++) {
+      const bool isLast = (step == st.substeps - 1);
+      Quality *qPtr = qualDev.ptr ? qualDev.ptr + step : nullptr;
       if (step || !fused)
         burn<<<blocks, 256, 0, stream>>>(g, a, cfg, step);
-      forces<<<blocks, 256, 0, stream>>>(g, a, b.ptr, cfg);
-      if (g.solid != nullptr)
-        enforceSolidVelocity<<<blocks, 256, 0, stream>>>(g, b.ptr);
-      stamp("forces");
-      if (st.project)
-        pressure(g, b.ptr, a, st.cycles, st.frame, pScratch, rScratch);
-      else
-        std::swap(b.ptr, result->data.ptr);
-      a = result->data.ptr;
-      if (g.solid != nullptr)
-        enforceSolidVelocity<<<blocks, 256, 0, stream>>>(g, a);
-      stamp("project");
-      unsigned *occ = step == st.substeps - 1 ? result->occupancy.ptr : nullptr;
-      if (st.correct && st.advect) {
-        if (temp.bytes < N * sizeof(Cell))
-          temp.alloc(N);
-        transport<1><<<blocks, 256, 0, stream>>>(g, a, temp.ptr, st, nullptr, nullptr);
-        stamp("predict");
-        transport<2><<<blocks, 256, 0, stream>>>(g, a, b.ptr, st, occ, temp.ptr);
-        stamp("correct");
-      } else
-        transport<0><<<blocks, 256, 0, stream>>>(g, a, b.ptr, st, occ, nullptr);
+      TransportBudget *budget = totals.ptr ? totals.ptr + step : nullptr;
+      if (budget)
+        transportIntegral<true><<<blocks, 256, 0, stream>>>(g, a, st, budget);
+      // A frame-frozen low band is sufficient while fine forces evolve per substep.
+      if (circulation && !step) {
+        brickHeat<<<g.count, 256, 0, stream>>>(g, a, cfg.buoy[2], heat.ptr);
+        const F ext = vec(st.extent);
+        const float width = std::min({ext.x, ext.y, ext.z});
+        const float radius = cfg.buoy[8] > 0.f ? cfg.buoy[8] : width / 15.f;
+        const float sigma = std::clamp(radius * float(g.n) / (8.f * width), 1.f, 5.f);
+        const F spacing = V(sigma * width / ext.x, sigma * width / ext.y, sigma * width / ext.z);
+        auto filter = [&](I dir, float scale, float *src, float *dst) {
+          ThermalFilter f{};
+          f.radius = int(ceilf(3.f * scale));
+          float total = 0.f;
+          for (int k = 0; k <= f.radius; ++k) {
+            f.w[k] = expf(-.5f * k * k / (scale * scale));
+            total += (k ? 2.f : 1.f) * f.w[k];
+          }
+          for (int k = 0; k <= f.radius; ++k)
+            f.w[k] /= total;
+          filterHeat<<<tiles, 256, 0, stream>>>(g.m, dir, f, src, dst);
+        };
+        const F up = unit(vec(cfg.buoy + 3));
+        // A buoyant cap spreads in the two transverse directions. Split
+        // the kernel covariance into transverse and axial components, then
+        // scale both physical derivatives equally so the two curls still
+        // use the same metric. The filter, not the derivative, is anisotropic.
+        const float k = cfg.mixFlow ? 1.41421356f : 1.f;
+        // An axis-aligned up vector gives the exact diagonal variance.
+        // For tilted plumes use the diagonal of the rotated covariance.
+        // Each separable pass must fit the 17-entry half Gaussian.
+        const float radial = fminf(k, 5.f / sigma);
+        const float norm = sqrtf(radial);
+        const F wide = spacing * norm;
+        auto span = [&](float d, float a) {
+          const float axial2 = cfg.mixFlow ? .5f : 1.f;
+          return d * sqrtf(radial * radial * (1.f - a * a) + axial2 * a * a);
+        };
+        filter(P(1, 0, 0), span(spacing.x, up.x), heat.ptr, tmpHeat.ptr);
+        filter(P(0, 1, 0), span(spacing.y, up.y), tmpHeat.ptr, heat.ptr);
+        filter(P(0, 0, 1), span(spacing.z, up.z), heat.ptr, tmpHeat.ptr);
+        thermalCurl<true><<<tiles, 256, 0, stream>>>(
+            g.m, tmpHeat.ptr, nullptr, curlHeat.ptr, up, wide);
+        thermalCurl<false><<<tiles, 256, 0, stream>>>(
+            g.m, nullptr, curlHeat.ptr, thermal.ptr, up, wide);
+        curlHeat.clear();
+        tmpHeat.clear();
+        heat.clear();
+      }
+      cfg.st.time = params->time + (step + .5f) * st.dt;
+      if (cfg.st.vort > 0.f)
+        centeredCurl<<<blocks, 256, 0, stream>>>(g, a, b.ptr, st);
+      // Reuse the predictor scalar lane for the tangential vorticity.
+      // buildFlow finishes reading it before transport writes the predictor.
+      if (cfg.mixFlow && temp.bytes < N * sizeof(Cell))
+        temp.alloc(N);
+      forces<<<blocks, 256, 0, stream>>>(g, a, b.ptr, cfg, cfg.mixFlow ? temp.ptr : nullptr);
+      applyFaceImpulses<<<blocks, 256, 0, stream>>>(g, b.ptr, a);
       std::swap(result->data.ptr, b.ptr);
       a = result->data.ptr;
       if (g.solid != nullptr)
-        enforceSolidVelocity<<<blocks, 256, 0, stream>>>(g, a);
+        enforceSolidVelocity<<<blocks, 256, 0, stream>>>(g, b.ptr);
+      stamp("forces");
+      unsigned *occ = isLast ? result->occupancy.ptr : nullptr;
+      if (use_ar) {
+        /* 7-step Zehnder Advection-Reflection substep preserving div_burn and pc_mid. */
+        if (st.correct) {
+          if (temp.bytes < N * sizeof(Cell))
+            temp.alloc(N);
+          advectVelHalf<1><<<blocks, 256, 0, stream>>>(g, b.ptr, temp.ptr, st, nullptr);
+          advectVelHalf<2><<<blocks, 256, 0, stream>>>(g, b.ptr, c_buf.ptr, st, temp.ptr);
+        } else {
+          advectVelHalf<0><<<blocks, 256, 0, stream>>>(g, b.ptr, c_buf.ptr, st, nullptr);
+        }
+        const int midCycles = std::max(2, (st.cycles + 1) / 2);
+        const int endCycles = std::max(7, st.cycles);
+        pressure(g, c_buf.ptr, a, midCycles, pScratch, rScratch, nullptr, false);
+        if (g.solid != nullptr)
+          enforceSolidVelocity<<<blocks, 256, 0, stream>>>(g, a);
+        reflectVelocity<<<blocks, 256, 0, stream>>>(g, c_buf.ptr, a, c_buf.ptr);
+        if (st.correct) {
+          if (temp.bytes < N * sizeof(Cell))
+            temp.alloc(N);
+          advectFullAR<1><<<blocks, 256, 0, stream>>>(g, a, c_buf.ptr, temp.ptr, st, nullptr,
+                                                      nullptr);
+          advectFullAR<2><<<blocks, 256, 0, stream>>>(g, a, c_buf.ptr, b.ptr, st, occ, temp.ptr);
+        } else {
+          advectFullAR<0><<<blocks, 256, 0, stream>>>(g, a, c_buf.ptr, b.ptr, st, occ, nullptr);
+        }
+        if (g.solid != nullptr)
+          enforceSolidVelocity<<<blocks, 256, 0, stream>>>(g, b.ptr);
+        pressure(g, b.ptr, a, endCycles, pScratch, rScratch, qPtr, false);
+        if (g.solid != nullptr)
+          enforceSolidVelocity<<<blocks, 256, 0, stream>>>(g, a);
+        stamp("project");
+      } else {
+        if (st.project) {
+          const int projCycles = st.cycles;
+          pressure(g, b.ptr, a, projCycles, pScratch, rScratch, qPtr, step > 0 || remap);
+        } else {
+          std::swap(b.ptr, result->data.ptr);
+        }
+        a = result->data.ptr;
+        if (g.solid != nullptr)
+          enforceSolidVelocity<<<blocks, 256, 0, stream>>>(g, a);
+        stamp("project");
+        if (st.correct && st.advect) {
+          if (temp.bytes < N * sizeof(Cell))
+            temp.alloc(N);
+          if (cache_paths) {
+            buildFlow<<<blocks, 256, 0, stream>>>(g, a, paths, st.dt * g.n, cfg, temp.ptr);
+            // Exclude the entire obstacle traversal loop from the no-solid kernels.
+            if (g.solid)
+              transport<1, true><<<blocks, 256, 0, stream>>>(g, a, temp.ptr, st, nullptr, nullptr, paths);
+            else
+              transport<1, true, false><<<blocks, 256, 0, stream>>>(g, a, temp.ptr, st, nullptr, nullptr, paths);
+            stamp("predict");
+            if (g.solid)
+              transport<2, true><<<blocks, 256, 0, stream>>>(g, a, b.ptr, st, occ, temp.ptr, paths);
+            else
+              transport<2, true, false><<<blocks, 256, 0, stream>>>(g, a, b.ptr, st, occ, temp.ptr, paths);
+          }
+          else {
+            transport<1><<<blocks, 256, 0, stream>>>(g, a, temp.ptr, st, nullptr, nullptr);
+            stamp("predict");
+            transport<2><<<blocks, 256, 0, stream>>>(g, a, b.ptr, st, occ, temp.ptr);
+          }
+          stamp("correct");
+        } else {
+          transport<0><<<blocks, 256, 0, stream>>>(g, a, b.ptr, st, occ, nullptr);
+        }
+        std::swap(result->data.ptr, b.ptr);
+        a = result->data.ptr;
+        if (g.solid != nullptr)
+          enforceSolidVelocity<<<blocks, 256, 0, stream>>>(g, a);
+      }
+      if (budget) {
+        transportIntegral<false><<<blocks, 256, 0, stream>>>(g, a, st, budget);
+        limitTransport<<<blocks, 256, 0, stream>>>(g, a, st, budget);
+      }
+    }
+    std::vector<TransportBudget> budgets(checkLog && totals.ptr ? st.substeps : 0);
+    if (!budgets.empty())
+      CHECK(cudaMemcpyAsync(budgets.data(), totals.ptr, budgets.size() * sizeof(TransportBudget),
+                            cudaMemcpyDeviceToHost, stream));
+    totals.clear();
+    thermal.clear();
+    Quality hostQual{};
+    std::vector<Quality> quality(qualDev.ptr ? st.substeps : 0);
+    Measures hostMeas{};
+    if (st.stats || checkLog) {
+      measureCfl<<<blocks, 256, 0, stream>>>(g, a, st, measDev.ptr, checkLog);
+      CHECK(cudaMemcpyAsync(&hostMeas, measDev.ptr, sizeof(Measures), cudaMemcpyDeviceToHost,
+                            stream));
+    }
+    if (qualDev.ptr) {
+      CHECK(cudaMemcpyAsync(quality.data(), qualDev.ptr, quality.size() * sizeof(Quality), cudaMemcpyDeviceToHost,
+                            stream));
     }
     pScratch.clear();
     rScratch.clear();
+    qualDev.clear();
+    measDev.clear();
+    c_buf.clear();
     temp.clear();
     b.clear();
     g.solid = nullptr;
     g.solidVel = nullptr;
-    g.solid4 = nullptr;
-    g.solid2 = nullptr;
-    g.solid1 = nullptr;
     CHECK(cudaEventCreateWithFlags(&result->ready_event, cudaEventDisableTiming));
     CHECK(cudaEventRecord(result->ready_event, stream));
     CHECK(cudaGetLastError());
-    // Only CPU capacity recovery reads status. The numerical passes and
-    // renderer stay ordered on the stream without a solve completion fence.
-    CHECK(cudaEventSynchronize(rt->topology_ready));
+    if (st.stats || checkLog) {
+      CHECK(cudaEventSynchronize(result->ready_event));
+    } else {
+      CHECK(cudaEventSynchronize(rt->topology_ready));
+    }
     if (status->retry) {
       int retry = status->retry;
       if (retry < 0 && multiplier >= 32)
@@ -2752,6 +3872,47 @@ void *solveImpl(const void *handle, const Step *params, const Command *commands,
       stats.clear();
       return solveImpl(handle, params, commands, count, extPts, extCount, colliders, colCount, next,
                        retry < 0 ? multiplier * 2 : multiplier);
+    }
+    auto scalar = [](unsigned u) {
+      float x;
+      memcpy(&x, &u, 4);
+      return x;
+    };
+    auto ratio = [](const Quality &q) { return sqrtf(q.after / fmaxf(q.before, 1.e-20f)); };
+    int sub = 0;
+    for (const Quality &q : quality) {
+      if (ratio(q) >= ratio(hostQual))
+        hostQual = q;
+      if (checkLog) {
+        fprintf(stderr, "[Check] frame=%d step=%d cycles=%d bad=%u valid=%u ratio=%.8g materialRatio=%.8g speed=%.7g\n",
+                st.frame, sub++, q.cycles, q.bad, q.valid, ratio(q),
+                sqrtf(q.materialAfter / fmaxf(q.materialBefore, 1.e-20f)), q.maxSpeed);
+      }
+    }
+    if (st.stats) {
+      st.stats->cycles = 0;
+      for (const Quality &q : quality)
+        st.stats->cycles = std::max(st.stats->cycles, q.cycles);
+      st.stats->residual = st.project ? sqrtf(hostQual.after / fmaxf(hostQual.before, 1.e-20f)) :
+                                        0.f;
+      st.stats->active = hostMeas.count;
+      st.stats->speed = scalar(hostMeas.speed);
+      st.stats->density = scalar(hostMeas.density);
+      st.stats->temperature = scalar(hostMeas.temp);
+      st.stats->bytes = rt->peak;
+      result->maxNormSpeed = scalar(hostMeas.normalized);
+    }
+    if (checkLog) {
+      for (const TransportBudget &b : budgets)
+        fprintf(stderr, "[Budget] %d %.10g %.10g %.10g %.10g %.10g %.10g\n",
+                st.frame, b.in[0] * expf(-st.fade * st.dt), b.out[0], b.in[1], b.out[1],
+                b.in[2], b.out[2]);
+      fprintf(stderr, "[Fields] %d %d %d %.9g %u %u %.7g %.7g %.7g", st.frame, extCount,
+              st.substeps, st.dt, hostMeas.bad, hostMeas.count, scalar(hostMeas.speed),
+              scalar(hostMeas.temp), st.dt * g.n * scalar(hostMeas.normalized));
+      for (double v : hostMeas.sum)
+        fprintf(stderr, " %.12g", v);
+      fprintf(stderr, "\n");
     }
     result->livePages = status->live;
     result->reserveNext = status->next;
@@ -2835,32 +3996,63 @@ D float4 samplePacked(Grid g, const uint2 *src, F pos) {
   }
   return mix(mix(a[0], a[1], t.y), mix(a[2], a[3], t.y), t.z);
 }
-D F blackbody(float k) {
-  if (k < .45f)
-    return V(1.1f, .05f, 0) * (k / .45f);
-  if (k < 1.1f)
-    return mix(V(1.1f, .05f, 0), V(5.4f, .88f, 0), (k - .45f) / .65f);
-  if (k < 2)
-    return mix(V(5.4f, .88f, 0), V(17.5f, 9.8f, .015f), (k - 1.1f) / .9f);
-  if (k < 3.2f)
-    return mix(V(17.5f, 9.8f, .015f), V(54, 44.5f, 3.6f), (k - 2) / 1.2f);
-  return mix(V(54, 44.5f, 3.6f), V(155, 146, 76), sat((k - 3.2f) / 2.2f));
+// Cycles kernel/tables.h and svm/math_util.h (Blender Foundation, Apache-2.0).
+__device__ __constant__ float blackbody_table_r[][3] = {
+ {1.61919106e+03f, -2.05010916e-03f, 5.02995757e+00f},
+ {2.48845471e+03f, -1.11330907e-03f, 3.22621544e+00f},
+ {3.34143193e+03f, -4.86551192e-04f, 1.76486769e+00f},
+ {4.09461742e+03f, -1.27446582e-04f, 7.25731635e-01f},
+ {4.67028036e+03f, 2.91258199e-05f, 1.26703442e-01f},
+ {4.59509185e+03f, 2.87495649e-05f, 1.50345020e-01f},
+ {3.78717450e+03f, 9.35907826e-06f, 3.99075871e-01f}
+};
+
+__device__ __constant__ float blackbody_table_g[][3] = {
+ {-4.88999748e+02f, 6.04330754e-04f, -7.55807526e-02f},
+ {-7.55994277e+02f, 3.16730098e-04f, 4.78306139e-01f},
+ {-1.02363977e+03f, 1.20223470e-04f, 9.36662319e-01f},
+ {-1.26571316e+03f, 4.87340896e-06f, 1.27054498e+00f},
+ {-1.42529332e+03f, -4.01150431e-05f, 1.43972784e+00f},
+ {-1.17554822e+03f, -2.16378048e-05f, 1.30408023e+00f},
+ {-5.00799571e+02f, -4.59832026e-06f, 1.09098763e+00f}
+};
+
+__device__ __constant__ float blackbody_table_b[][4] = {
+ {5.96945309e-11f, -4.85742887e-08f, -9.70622247e-05f, -4.07936148e-03f},
+ {2.40430366e-11f, 5.55021075e-08f, -1.98503712e-04f, 2.89312858e-02f},
+ {-1.40949732e-11f, 1.89878968e-07f, -3.56632824e-04f, 9.10767778e-02f},
+ {-3.61460868e-11f, 2.84822009e-07f, -4.93211319e-04f, 1.56723440e-01f},
+ {-1.97075738e-11f, 1.75359352e-07f, -2.50542825e-04f, -2.22783266e-02f},
+ {-1.61997957e-13f, -1.64216008e-08f, 3.86216271e-04f, -7.38077418e-01f},
+ {6.72650283e-13f, -2.73078809e-08f, 4.24098264e-04f, -7.52335691e-01f}
+};
+
+D F blackbody(float kelvin)
+{
+  if (!(kelvin > 750.f))
+    return V(0.f, 0.f, 0.f);
+  const float fade = sm(750.f, 1150.f, kelvin);
+  const float t = fminf(12000.f, fmaxf(750.f, kelvin));
+  const int i = t>=6365 ? 6 : t>=3315 ? 5 : t>=1902 ? 4 : t>=1449 ? 3 :
+                t>=1167 ? 2 : t>=965 ? 1 : 0;
+  const float *r=blackbody_table_r[i], *g=blackbody_table_g[i], *b=blackbody_table_b[i];
+  F rgb=V(r[0]/t+r[1]*t+r[2],g[0]/t+g[1]*t+g[2],((b[0]*t+b[1])*t+b[2])*t+b[3]);
+  const float u=t/1800.f;
+  F em = V(fmaxf(0.f,rgb.x),fmaxf(0.f,rgb.y),fmaxf(0.f,rgb.z))*(u*u*u*u*fade);
+  const float peak = fmaxf(em.x, fmaxf(em.y, em.z));
+  if (peak > 16.f) {
+    const float compressed = 16.f + (peak - 16.f) / (1.f + 0.045f * (peak - 16.f));
+    em = em * (compressed / peak);
+  }
+  return em;
 }
-/* AgX maximum-chroma HDR flame blackbody (Rec.709 linear):
- * Holds linear R in AgX's peak saturation band (~2.0-5.2) with strictly zero B through the entire
- * red -> electric orange -> blazing golden-yellow body so AgX outputs hyper-vivid, rich, bold fire
- * instead of pastel cream desaturation. */
-D F fireBlackbody(float k) {
-  k = fmaxf(0.f, k);
-  if (k < .32f)
-    return V(2.6f, .06f, 0.f) * (k / .32f);
-  if (k < .85f)
-    return mix(V(2.6f, .06f, 0.f), V(4.0f, .62f, 0.f), (k - .32f) / .53f);
-  if (k < 1.50f)
-    return mix(V(4.0f, .62f, 0.f), V(5.2f, 1.95f, 0.f), (k - .85f) / .65f);
-  if (k < 2.25f)
-    return mix(V(5.2f, 1.95f, 0.f), V(6.6f, 4.35f, .01f), (k - 1.50f) / .75f);
-  return mix(V(6.6f, 4.35f, .01f), V(8.8f, 7.10f, .18f), sat((k - 2.25f) / 1.35f));
+// Combustion combines a reaction fraction with thermal energy. Integrate
+// dT/ds = -escape * T^4 over one optical path, using the 1800 K emissive
+// normalization of blackbody(). Raw Temperature and artist ramps bypass it.
+D float radiatingTemperature(float t, float escape)
+{
+  const float u = t / 1800.f;
+  return t * rcbrtf(1.f + 3.f * escape * u * u * u);
 }
 D F sampleRamp(const float *lut, float t) {
   float x = sat(t) * 31.f;
@@ -2871,193 +4063,194 @@ D F sampleRamp(const float *lut, float t) {
   F c1 = V(lut[i1 * 3 + 0], lut[i1 * 3 + 1], lut[i1 * 3 + 2]);
   return mix(c0, c1, f);
 }
-__global__ void shade(Grid g, const Cell *src, uint2 *light, Camera cam, float micro, float time) {
-  if (int(blockIdx.x) / 2 >= g.live())
+D float4 sampleMedium(Grid g, const Cell *src, F p)
+{
+  int ids[8];
+  I b=floor3(p);
+  fillCornerIndices(g,b,ids);
+  F w=p-vec(b);
+  float4 ab[4];
+#pragma unroll
+  for(int k=0;k<4;k++) {
+    int i=ids[k*2],j=ids[k*2+1];
+    ab[k]=mix(i<0 ? float4{} : unpack(__ldg(&src[i].s)),
+              j<0 ? float4{} : unpack(__ldg(&src[j].s)),w.x);
+  }
+  return mix(mix(ab[0],ab[1],w.y),mix(ab[2],ab[3],w.y),w.z);
+}
+D float jitter2d(int u, int v) {
+  unsigned h = unsigned(u) * 1664525u + unsigned(v) * 1013904223u + 0x9e3779b9u;
+  h ^= h >> 16;
+  h *= 0x7feb352du;
+  h ^= h >> 15;
+  h *= 0x846ca68bu;
+  h ^= h >> 16;
+  return float(h >> 8) * 0x1p-24f;
+}
+template <class CamT>
+D float reactionWeight(const CamT &cam, float4 s)
+{
+  const float src = !cam.use_custom_shading || cam.fire_source==2 ?
+                    sqrtf(fmaxf(0.f,s.z*s.y)) : cam.fire_source==1 ? s.y : s.z;
+  const float w=cam.use_custom_shading ?
+     sat((src-cam.fire_min)/fmaxf(.001f,cam.fire_max-cam.fire_min)) : sat(src);
+  return w>0 ? powf(w,cam.use_custom_shading ? cam.fire_sharpness : 1.f) : 0;
+}
+template <class CamT>
+D void integrateVolumeOcc(const CamT &cam, float4 s, float4 occ4, float ds_norm, float phase_boost,
+                          F &rgb, float &T, F *em_out)
+{
+  const float cutoff = cam.use_custom_shading ? cam.density_min : 0.f;
+  const float den = fmaxf(0.f, s.x - cutoff);
+  const bool phys_bb = !cam.use_custom_shading ||
+                       (cam.fire_color_mode == 0 && cam.fire_source != 0);
+  const float fire = (cam.fire > 0.f) ? (cam.use_custom_shading ? reactionWeight(cam, s) : 1.f) : 0.f;
+  // In Flame mode the reaction field controls the emitting fraction.
+  // The node's Kelvin setting controls its color independently of coverage.
+  const float kelvin = (cam.fire > 0.f) ? 1450.f * cam.temp * (phys_bb ? s.y : 1.f) : 0.f;
+  const bool combustion = cam.use_custom_shading && cam.fire_source == 2 && phys_bb;
+  const bool has_fire = fire > 1.e-4f && (!phys_bb || kelvin > 750.f);
+  if (den <= 1.e-4f && !has_fire)
     return;
+
+  /* Evaluate convex Beer-Lambert exponentials AFTER trilinear interpolation of smooth optical
+   * depths (tau_sun, tau_ao, fire_inscatter, local_density): eliminates Jensen-inequality 1-voxel terrace
+   * stripes and 1-voxel frosted rims while preserving vacuum {0,0,0,0} -> (vis=1, ao=1). */
+  const float tau_s = fmaxf(0.f, occ4.x);
+  const float tau_ao = fmaxf(0.f, occ4.y);
+  const float fire_inscatter = fmaxf(0.f, occ4.z);
+  const float vis_direct = expf(-tau_s);
+  /* Scattering paths at decreasing optical depth. The second bounce
+   * vanishes for absorbing soot, preventing a flat gray outer shell. */
+  const float vis_ms = .7f * expf(-.45f * tau_s) + .3f * expf(-.12f * tau_s);
+  const float amb_ao = expf(-tau_ao);
+
+  // In luminous Flame mode the emitting particles absorb with the same
+  // cross section (Kirchhoff). Scattering is due to smoke only.
+  const bool luminous = !phys_bb && cam.fire_color_mode == 0;
+  const float sigma_smoke = den * cam.density;
+  const float sigma_e = luminous && has_fire ? 16.f * fire : 0.f;
+  const float sigma_t = sigma_smoke + sigma_e;
+  const float dtau = sigma_t * ds_norm;
+  const float one_m_T = -expm1f(-dtau);
+
+  F dL_smoke{};
+  if (one_m_T > 1.e-6f) {
+    const F alb = vec(cam.smoke);
+    const float omega = sat(dp(alb, V(.2126f, .7152f, .0722f)));
+    const float ms_gain = omega * (1.f + omega);
+    const float key =
+        (vis_direct * phase_boost + ms_gain * vis_ms) * (luminous ? .07957747f : .31830989f);
+    const float ao_w = sat(cam.ao > 0.f ? cam.ao : .85f);
+    const float ao_term = mix(1.f, .24f + .76f * amb_ao, ao_w);
+    const F incoming = vec(cam.ambient) * ao_term + vec(cam.light) * key;
+    F S_smoke = mul(alb, incoming);
+    if (cam.scatter > 0.f && cam.fire > 0.f && fire_inscatter > 0.f) {
+      const F glow = cam.use_custom_shading ? vec(cam.scatter_color) : V(1.f, .24f, .04f);
+      S_smoke = S_smoke + glow * (cam.scatter * cam.fire * fire_inscatter * (1.f / 14.f));
+    }
+    dL_smoke = S_smoke * (one_m_T * (luminous ? sigma_smoke / sigma_t : 1.f));
+  }
+
+  F dL_em{};
+  if (has_fire) {
+    const F emission =
+        (cam.use_custom_shading && cam.fire_color_mode == 1)
+            ? sampleRamp(cam.fire_ramp, fire)
+            : blackbody(combustion ? radiatingTemperature(kelvin, amb_ao * amb_ao) : kelvin);
+    // Exposed soot filaments cool faster than a sheltered flame. Compare
+    // interpolated densities (never a binary voxel mask) to keep thin hot
+    // fissures visible and the opaque tips dark. Preserve artist color ramps.
+    const float excess = fmaxf(0.f, den - occ4.w);
+    const float escape = excess / (den + occ4.w + .001f);
+    const bool ramp = cam.use_custom_shading && cam.fire_color_mode == 1;
+    const float hot =
+        cam.fire * (phys_bb ? fire * (1.f - escape) * (1.f - escape) : (ramp ? fire : 1.f));
+    // Use the same flame opacity for absorption and emission.
+    const F j_em = emission * (luminous ? sigma_e * cam.fire : hot * 16.f);
+    const float em_w = (dtau > 1.e-4f) ? (one_m_T / sigma_t) : (ds_norm * (1.f - .5f * dtau));
+    dL_em = j_em * em_w;
+    if (em_out)
+      *em_out = *em_out + dL_em * T;
+  }
+
+  rgb = rgb + (dL_smoke + dL_em) * T;
+  T *= (1.f - one_m_T);
+}
+__global__ void shade(Grid g, const uint2 *mask, const Cell *src, uint2 *light, Camera cam)
+{
   int i = blockIdx.x * blockDim.x + threadIdx.x;
-  Fields a = get(src[i]);
-  float den = a.s.x, temp = a.s.y, fl = a.s.z;
-  if (den < .0007f && temp < .27f && fl < .003f) {
-    light[i] = {};
+  int b_idx = i >> 9;
+  if (b_idx >= g.live())
     return;
+  if (mask) {
+    I b = g.origins[b_idx];
+    I mb = P(b.x >> 2, b.y >> 2, b.z >> 2);
+    uint2 bitsHere = mask[linear(mb, (g.m + 3) / 4)];
+    unsigned bit = (b.x & 3) + 4 * (b.y & 3) + 16 * (b.z & 1);
+    if (!(((b.z & 2) ? bitsHere.y : bitsHere.x) & (1u << bit))) {
+      light[i] = {};
+      return;
+    }
   }
-  I p = g.coord(i);
-  F dir = vec(cam.sun), x = vec(p);
-  float tau = 0, ds = 1.2f, t = 0, glow = 0;
-  int last_bx = i >> 9;
-  I last_b = g.origins[last_bx];
-  int last_page = last_bx;
-  for (int j = 0; j < 15; j++) {
-    t += ds;
-    I sp = floor3(x + dir * t + V(.5f, .5f, .5f));
-    int k = -1;
-    if ((sp.x | sp.y | sp.z) >= 0) {
-      I sb = P(sp.x >> 3, sp.y >> 3, sp.z >> 3);
-      if (sb.x != last_b.x || sb.y != last_b.y || sb.z != last_b.z) {
-        last_b = sb;
-        last_page = g.page(sb);
+  const float cutoff = cam.use_custom_shading ? cam.density_min : 0.f;
+  const F p = vec(g.coord(i)), sun = unit(vec(cam.sun));
+  float tau = 0.f, distance = 0.f;
+  if (cam.shadow > 0.f) {
+    /* Integrate contact shadows at <=1 voxel, then grow the footprint
+     * sublinearly. Stop only at the domain edge or negligible visibility. */
+    for (int j = 0; j < 64; j++) {
+      float step = fminf(9.f, .65f + .105f * distance);
+      F x = p + sun * (distance + .5f * step);
+      if (x.x < -1.f || x.y < -1.f || x.z < -1.f ||
+          x.x > g.n || x.y > g.n || x.z > g.n)
+        break;
+      float d = fmaxf(0.f, sampleMedium(g, src, x).x - cutoff);
+      tau += d * cam.shadow * step / float(g.n);
+      distance += step;
+      if (tau > 48.f)
+        break;
+    }
+  }
+  float ambient = 0.f, indirect = 0.f, local_density = 0.f;
+  float radius = fmaxf(6.f, cam.radius * float(g.n));
+  const bool do_fire = cam.scatter > 0.f && cam.fire > 0.f;
+  const bool phys_bb = !cam.use_custom_shading ||
+                       (cam.fire_color_mode == 0 && cam.fire_source != 0);
+  for (int j = 0; j < 8; j++) {
+    F ray = unit(rotate(V(j & 1 ? 1.f : -1.f, j & 2 ? 1.f : -1.f, j & 4 ? 1.f : -1.f)));
+    float depth_ao = 0.f, depth_em = 0.f, prev_r = 0.f;
+    for (int k = 0; k < 3; k++) {
+      float r = fmaxf(1.5f * float(k + 1), (k == 0 ? .04f : (k == 1 ? .14f : .38f)) * radius);
+      float dr = r - prev_r;
+      prev_r = r;
+      float4 q = sampleMedium(g, src, p + ray * r);
+      // Reuse the near AO samples to estimate soot at a second scale.
+      if (k < 2)
+        local_density += fmaxf(0.f, q.x - cutoff) * (1.f / 16.f);
+      float dtau = fmaxf(0.f, q.x - cutoff) * cam.density * dr / float(g.n);
+      if (do_fire) {
+        float em_lum = 0.f;
+        if (phys_bb) {
+          const float t = 1450.f * cam.temp * q.y;
+          const bool combustion = cam.use_custom_shading && cam.fire_source == 2;
+          F bb = blackbody(combustion ? radiatingTemperature(t, expf(-2.f * depth_ao)) : t);
+          em_lum = fminf(4.f, dp(bb, V(.2126f, .7152f, .0722f)));
+          if (cam.use_custom_shading)
+            em_lum *= reactionWeight(cam, q);
+        } else {
+          em_lum = reactionWeight(cam, q);
+        }
+        indirect += em_lum * expf(-depth_em - .125f * dtau);
+        depth_em += .25f * dtau;
       }
-      if (last_page >= 0) {
-        k = (last_page << 9) | ((sp.z & 7) << 6) | ((sp.y & 7) << 3) | (sp.x & 7);
-      }
+      depth_ao += .22f * dtau;
     }
-    if (k >= 0) {
-      float4 s = unpack(__ldg(&src[k].s));
-      tau += s.x * ds;
-      glow += s.z * ds * expf(-t * .095f);
-    }
-    if (tau * cam.shadow > g.n * 7.f)
-      break;
-    ds *= 1.22f;
+    ambient += expf(-depth_ao);
   }
-  float vis = expf(-tau * cam.shadow / g.n);
-  F grad = V(density(src, g.nextFace<1>(i)) - density(src, g.nextFace<0>(i)),
-             density(src, g.nextFace<3>(i)) - density(src, g.nextFace<2>(i)),
-             density(src, g.nextFace<5>(i)) - density(src, g.nextFace<4>(i)));
-  float edge = sm(.05f, .7f, len(grad) / (den + .02f));
-  float face = dp(unit(grad), dir);
-  float fold = .86f - .37f * face;
-  F scattering = mul(vec(cam.smoke), vec(cam.ambient) * (.64f + .36f * vis) +
-                                         vec(cam.light) * (vis * fold * 1.14f));
-  F tint{};
-  float sigma = 0.f;
-  if (cam.use_custom_shading != 0) {
-    /* Pyro Lighting custom shading: WYSIWYG albedo with albedo-driven multiple scattering,
-     * density-proportional shadows, and smoke-decoupled blackbody/ramp fire radiance. */
-    float den_remapped = fmaxf(0.f, den - cam.density_min);
-    /* For Explosion/Combustion mode, apply a density contrast crunch (pow 0.60) so mid-density
-     * billows and the rising stem read as thick, heavy, opaque rolling oil soot rather than wisps. */
-    float den_eff = (cam.fire_source == 2 && den_remapped > 0.f)
-                        ? (powf(den_remapped, .60f) * 1.65f)
-                        : den_remapped;
-    float smoke_sigma = den_eff * cam.density;
-    float smoke_vis_w = (cam.density > 1.e-5f) ? 1.f : 0.f;
-
-    F albedo = vec(cam.smoke);
-    float alb_luma = sat(.2126f * albedo.x + .7152f * albedo.y + .0722f * albedo.z);
-    /* Bright albedos (dry ice, steam, fine smoke) scatter light multiple times inside the volume;
-     * dark soot absorbs on the first bounce, keeping deep shadows rich charcoal. */
-    float ms_w = alb_luma * alb_luma;
-    float vis_ms = powf(fmaxf(vis, 0.f), .34f);
-    float vis_eff = mix(vis, fmaxf(vis, vis_ms * .78f), ms_w);
-    float fold_eff = mix(.86f - .37f * face, .92f - .18f * face, ms_w * .65f);
-    F keyL = vec(cam.light) * .115f;
-    F ambL = vec(cam.ambient) * 1.08f;
-    F amb_ms = ambL * (.54f + .46f * vis_eff + ms_w * (.85f + .95f * vis_ms));
-    F smoke_rad = mul(albedo, amb_ms + keyL * (vis_eff * fold_eff * 1.35f));
-
-    float shield = 1.f - sm(.09f, .73f, vis) * .82f;
-    float clean_air = 1.f - sm(.06f, .40f, den_remapped * smoke_vis_w);
-    float fire_shield = mix(shield, 1.f, clean_air);
-
-    float f_raw = 0.f;
-    if (cam.fire_source == 1) {
-      f_raw = temp;
-    } else if (cam.fire_source == 2) {
-      /* Combustion / Explosion mode: sunlit outer soot billows cool completely into thick, heavy
-       * sculpted black smoke while blazing incandescent fire erupts out of deep shadowed fissures
-       * and churning interior pockets (a.s.w). */
-      float f_base = fmaxf(fl * .92f, temp * .66f);
-      f_base = f_base / (1.f + .22f * f_base);
-      float crust_cool = 1.f - sm(.05f, .40f, vis);
-      float vein = .48f + .98f * a.s.w;
-      f_raw = f_base * crust_cool * vein;
-    } else {
-      f_raw = fl;
-    }
-    float f_span = fmaxf(cam.fire_max - cam.fire_min, .1f);
-    float f_lin = sat((f_raw - cam.fire_min) / f_span);
-    float f_shaped = (f_lin > 0.f) ? powf(f_lin, fmaxf(.2f, cam.fire_sharpness)) : 0.f;
-
-    F fire_col{};
-    if (cam.fire_color_mode == 1) {
-      /* Custom 3-stop RGB Color Ramp LUT with HDR core boost. */
-      fire_col = sampleRamp(cam.fire_ramp, f_shaped) * (.95f + 7.5f * f_shaped * f_shaped);
-    } else {
-      /* AgX peak-chroma blackbody: glowing orange-red -> vivid cadmium orange -> radiant gold. */
-      float bb_k = (.22f + 2.48f * f_shaped) * cam.temp;
-      fire_col = fireBlackbody(bb_k) * .44f;
-    }
-    /* In Combustion mode, outer sunlit soot stays pure black while deep interior eruptions blaze. */
-    float eff_shield = (cam.fire_source == 2) ? mix(.06f, 1.48f, powf(shield, 1.45f)) : fire_shield;
-    /* Soft-compress extreme intensity multipliers so high Intensity boosts brightness & crispness
-     * without blowing pure orange-gold fire into AgX white desaturation. */
-    float fire_gain = cam.fire / (1.f + .22f * cam.fire);
-    F fire_rad = fire_col * (fire_gain * eff_shield);
-
-    /* Feather-light outer flame rim: keeps dancing tips airy and graceful while adding a subtle
-     * warm fiery orange-red glow along the outer contour. */
-    F cool_emit{};
-    float cool_sigma = 0.f;
-    if (cam.fire_source == 0 && cam.fire_color_mode == 0 && cam.fire > 1.e-5f) {
-      float rim_lo = fmaxf(.025f, cam.fire_min * .42f);
-      float rim_peak = cam.fire_min * 1.0f;
-      float rim_hi = cam.fire_min + f_span * .16f;
-      float rim_band = sm(rim_lo, rim_peak, f_raw) * (1.f - sm(rim_peak, rim_hi, f_raw));
-      float cool_w = rim_band * clean_air;
-      cool_sigma = cool_w * 2.2f;
-      cool_emit = V(3.8f, .48f, 0.f) * (cool_sigma * fire_gain * .55f);
-    }
-
-    if (cam.legacy) {
-      fire_rad = mul(fire_rad, ambL + keyL * vis);
-      cool_emit = mul(cool_emit, ambL + keyL * vis);
-    }
-
-    /* High-saturation volumetric emission:
-     * Open-air flames use a super-linear opacity ramp (f_shaped * (24 + 92*f_shaped)) so wispy
-     * outer tips stay airy and weightlessly translucent (~0.10-0.35) while the vivid orange-gold
-     * body and luminous golden heart reach rich ~0.75-0.95 opacity. */
-    float fire_sigma = 0.f;
-    float emit_weight = 0.f;
-    if (cam.fire > 1.e-5f) {
-      if (cam.fire_source == 2) {
-        fire_sigma = f_shaped * (7.5f + 24.0f * f_shaped);
-        emit_weight = f_shaped * (12.5f + 34.0f * f_shaped) + smoke_sigma * .72f * f_shaped;
-      } else {
-        float body_sigma = f_shaped * (24.0f + 92.0f * f_shaped);
-        fire_sigma = body_sigma + cool_sigma;
-        emit_weight = body_sigma * 1.15f + smoke_sigma * .55f * f_shaped;
-      }
-    }
-    float sc_val = glow * cam.scatter * .014f * shield * sm(0.f, .012f, cam.radius) * smoke_vis_w;
-    F sc_rad = vec(cam.scatter_color) * sc_val;
-
-    sigma = smoke_sigma + fire_sigma;
-    tint = (sigma > 1.e-5f)
-               ? (((smoke_rad + sc_rad) * smoke_sigma + fire_rad * emit_weight + cool_emit) *
-                  (1.f / sigma))
-               : F{};
-  }
-  else {
-    float shield = 1 - sm(.09f, .73f, vis) * .82f;
-    float hot = temp * shield * sm(.02f, .40f, fl + .145f * temp);
-    float ember = sm(.52f, 1.22f, temp) * sm(.15f, .65f, den) * shield;
-    /* Crisp reaction-front gating for clean open-air flames (e.g. wood fire) while preserving
-     * shadowed internal embers for dense smoky explosions: cut low-density halo blur below fl<0.14
-     * and ramp sharply into deep orange edge -> golden-yellow core. */
-    float clean_air = 1.f - sm(.08f, .45f, den);
-    float fl_sharp = sm(.18f, .52f, fl) * fmaxf(0.f, fl - .16f) * 1.55f;
-    float fl_eff = mix(fl * 1.03f, fl_sharp, clean_air);
-    float fire_shield = mix(shield, fmaxf(shield, .78f), clean_air * sm(.18f, .48f, fl));
-    float fire =
-        fmaxf(ember * .61f, fmaxf(fl_eff, sm(.56f, 1.45f, hot) * fmaxf(hot - .56f, 0.f) * .82f));
-    fire /= 1 + .28f * fire;
-    float scatter = glow * cam.scatter * .013f * shield * sm(0.f, .012f, cam.radius);
-    /* Map clean-air flame edge to deep fiery red-orange and hot core to blazing golden-yellow. */
-    float bb_k = mix(fmaxf(.86f * ember, fmaxf(temp, fl * 1.55f) * cam.temp),
-                     (.42f + 1.95f * powf(sm(.18f, 1.85f, fl), 1.35f)) * cam.temp,
-                     clean_air * sm(.16f, .40f, fl));
-    F emit = blackbody(bb_k) * (cam.fire * fire * .080f * fire_shield);
-    if (cam.legacy)
-      emit = mul(emit, vec(cam.ambient) + vec(cam.light) * vis);
-    tint = scattering + V(1, .22f, .019f) * scatter + emit;
-    float fire_sigma = mix(fire * .36f * cam.density, sm(.18f, .60f, fl) * fire * 1.75f, clean_air);
-    sigma = fmaxf(den * .86f * cam.density, fire_sigma);
-  }
-  float pattern = (a.s.w - .5f) * 2.f;
-  sigma *= fmaxf(.02f, 1 + micro * (.58f * pattern * edge + .55f * (a.s.w - .5f)));
-  light[i] = pack(Q(clean(tint), fminf(2048, sigma)));
+  ambient *= .125f;
+  const float tau_ao = -logf(fmaxf(1.e-3f, sat(ambient)));
+  light[i] = pack(make_float4(fminf(48.f, tau), fminf(16.f, tau_ao), fminf(64.f, indirect), local_density));
 }
 D float min3(F v) { return fminf(fminf(v.x, v.y), v.z); }
 D float max3(F v) { return fmaxf(fmaxf(v.x, v.y), v.z); }
@@ -3138,10 +4331,13 @@ __global__ void lightMask(Grid g, const unsigned *occ, unsigned *mask) {
   if (!(u[0] | u[1] | u[2] | u[3] | u[4] | u[5] | u[6] | u[7]))
     return;
   I p = g.origins[b];
-  // One bit per 8^3 brick, two contiguous words per 32^3 region.
-  int bit = (p.x & 3) + 4 * (p.y & 3) + 16 * (p.z & 3);
-  int region = linear(P(p.x >> 2, p.y >> 2, p.z >> 2), (g.m + 3) / 4);
-  atomicOr(&mask[region * 2 + (bit >> 5)], 1u << (bit & 31));
+  for (int j=0;j<27;j++) {
+    I q = p + decode(j,3) - P(1,1,1);
+    if (!inside(q,g.m)) continue;
+    int bit=(q.x&3)+4*(q.y&3)+16*(q.z&3);
+    int region=linear(P(q.x>>2,q.y>>2,q.z>>2),(g.m+3)/4);
+    atomicOr(&mask[region*2+(bit>>5)],1u<<(bit&31));
+  }
 }
 __global__ void raymarch(const uint2 *mask, Grid g, const uint2 *light, const Cell *src, Camera c,
                          float *color, float *alpha, float *emission, float time, float detail,
@@ -3189,10 +4385,19 @@ __global__ void raymarch(const uint2 *mask, Grid g, const uint2 *light, const Ce
   float t = fmaxf(0, max3(V(fminf(low.x, high.x), fminf(low.y, high.y), fminf(low.z, high.z))));
   float end = min3(V(fmaxf(low.x, high.x), fmaxf(low.y, high.y), fmaxf(low.z, high.z)));
   F rgb{}, em{};
-  float T = 1;
-  float step = fminf(1.45f, fmaxf(.6f, g.n / fmaxf(8, c.steps)));
-  t += random01(id) * step + .0001f;
-  while (t < end && T > .006f) {
+  float T = 1.f;
+  const float inv_n = 1.f / float(g.n);
+  float step = fminf(.55f, fmaxf(.32f, float(g.n) / fmaxf(16.f, c.steps * 2.2f)));
+  float jitter = jitter2d(u, v);
+  float t_base = t + jitter * step + .0001f;
+  t = t_base;
+  float cos_theta = dp(d, unit(vec(c.sun)));
+  const float hg_g = 0.25f;
+  float hg_denom = 1.f + hg_g * hg_g - 2.f * hg_g * cos_theta;
+  float hg_val = (1.f - hg_g * hg_g) / (hg_denom * sqrtf(fmaxf(hg_denom, 1.e-4f)));
+  float phase_boost = mix(1.f, fminf(1.35f, fmaxf(0.85f, hg_val)), 0.35f);
+  const float cutoff = c.use_custom_shading ? c.density_min : 0.f;
+  while (t < end && T > .005f) {
     F a = o + d * t;
     I b = tile(floor3(a));
     I mb = P(b.x >> 2, b.y >> 2, b.z >> 2);
@@ -3200,29 +4405,46 @@ __global__ void raymarch(const uint2 *mask, Grid g, const uint2 *light, const Ce
     uint2 bitsHere = in ? mask[linear(mb, (g.m + 3) / 4)] : uint2{};
     if (in && !(bitsHere.x | bitsHere.y)) {
       F edge = vec((mb + P(d.x > 0, d.y > 0, d.z > 0)) * 32);
-      t += fmaxf(.02f, min3(mul(edge - a, inv)) + .0005f);
+      float t_skip = t + fmaxf(.02f, min3(mul(edge - a, inv)) + .0005f);
+      float k = ceilf(fmaxf(0.f, (t_skip - t_base) / step));
+      t = t_base + k * step;
       continue;
     }
     unsigned bit = (b.x & 3) + 4 * (b.y & 3) + 16 * (b.z & 1);
     if (!(((b.z & 2) ? bitsHere.y : bitsHere.x) & (1u << bit))) {
       F edge = vec((b + P(d.x > 0, d.y > 0, d.z > 0)) * 8);
-      t += fmaxf(.02f, min3(mul(edge - a, inv)) + .0005f);
+      float t_skip = t + fmaxf(.02f, min3(mul(edge - a, inv)) + .0005f);
+      float k = ceilf(fmaxf(0.f, (t_skip - t_base) / step));
+      t = t_base + k * step;
       continue;
     }
-    F q = a - V(.5f, .5f, .5f);
-    if (detail > 0) {
-      F rest = q + V(.38f * time, -time * 7.f, 0);
-      F warp = noiseAt(tex, rest * .183f + V(.1f * time, 0, -.39f * time)) * 1.35f +
-               noiseAt(tex, rotate(rest) * .407f + V(7, time * .6f, 19)) * .69f;
-      q = q + warp * (1.23f * detail);
-    }
-    float4 f = samplePacked(g, light, q);
-    if (f.w > .001f) {
-      float m = 1 - expf(-step * f.w / g.n);
-      rgb = rgb + xyz(f) * (m * T);
-      if (emission)
-        em = em + xyz(f) * (sm(.25f, 1.2f, f.x) * m * T);
-      T *= 1 - m;
+    float ds = fminf(step, end - t);
+    if (ds > 0.f) {
+      F q_mid = o + d * (t + .5f * ds) - V(.5f, .5f, .5f);
+      F warp{};
+      if (detail > 0.f && c.legacy) {
+        F rest = q_mid + V(.38f * time, -time * 7.f, 0);
+        warp = (noiseAt(tex, rest * .183f + V(.1f * time, 0, -.39f * time)) * 1.35f +
+                noiseAt(tex, rotate(rest) * .407f + V(7, time * .6f, 19)) * .69f) *
+               (1.23f * detail);
+      }
+      float4 s_mid = sampleMedium(g, src, q_mid + warp);
+      float dtau_est = fmaxf(0.f, s_mid.x - cutoff) * c.density * (ds * inv_n);
+      if (dtau_est > .25f) {
+        int n_sub = min(4, int(ceilf(dtau_est * 4.f)));
+        float ds_sub = ds / float(n_sub);
+        for (int ks = 0; ks < n_sub && T > .005f; ++ks) {
+          F qs = o + d * (t + (float(ks) + .5f) * ds_sub) - V(.5f, .5f, .5f) + warp;
+          float4 ss = sampleMedium(g, src, qs);
+          float4 occ4 = samplePacked(g, light, qs);
+          integrateVolumeOcc(c, ss, occ4, ds_sub * inv_n, phase_boost, rgb, T,
+                             emission ? &em : nullptr);
+        }
+      } else if (s_mid.x > cutoff + 1.e-4f || s_mid.y > 1.e-3f || s_mid.z > 1.e-4f) {
+        float4 occ4 = samplePacked(g, light, q_mid + warp);
+        integrateVolumeOcc(c, s_mid, occ4, ds * inv_n, phase_boost, rgb, T,
+                           emission ? &em : nullptr);
+      }
     }
     t += step;
   }
@@ -3305,8 +4527,8 @@ static void ensureShaded(const Volume &v, const Camera &cam, cudaStream_t stream
     CHECK(cudaMemsetAsync(rt->mask_cache_ptr, 0, mask_elems * sizeof(unsigned), stream));
     lightMask<<<(g.count + 127) / 128, 128, 0, stream>>>(g, v.occupancy.ptr, rt->mask_cache_ptr);
   }
-  shade<<<g.count * 2, 256, 0, stream>>>(g, v.data.ptr, rt->lit_cache_ptr, cam, v.detail,
-                                         v.frame / 24.f);
+  shade<<<g.count * 2, 256, 0, stream>>>(
+      g, reinterpret_cast<const uint2 *>(rt->mask_cache_ptr), v.data.ptr, rt->lit_cache_ptr, cam);
   rt->lit_cache_uid = v.uid;
   rt->lit_cache_hash = sh;
   out_mask = rt->mask_cache_ptr;
@@ -3642,16 +4864,15 @@ D F unprojectNdc(const float *m, float nx, float ny, float nz) {
   float iw = 1.f / (fabsf(w) < 1e-7f ? (w < 0.f ? -1e-7f : 1e-7f) : w);
   return V(x * iw, y * iw, z * iw);
 }
-__global__ void raymarch3d(const uint2 *mask, Grid g, const uint2 *light, Camera3D c,
-                           float *cpu_rgba, float time, float detail, cudaTextureObject_t tex,
-                           cudaSurfaceObject_t surface, int bits,
+__global__ void raymarch3d(const uint2 *mask, Grid g, const uint2 *light, const Cell *src,
+                           Camera3D c, float *cpu_rgba, cudaSurfaceObject_t surface, int bits,
                            cudaSurfaceObject_t depth_surface) {
   int u = blockIdx.x * 16 + threadIdx.x, v = blockIdx.y * 8 + threadIdx.y;
   if (u >= c.w || v >= c.h)
     return;
   int id = v * c.w + u;
   const float empty_a = c.alpha_is_transmittance ? 1.f : 0.f;
-  if (!g.count || !g.live()) {
+  if (!g.count || !g.live() || !src) {
     if (surface)
       writeSurface(surface, bits, u, v, make_float4(0.f, 0.f, 0.f, empty_a));
     if (cpu_rgba)
@@ -3702,9 +4923,21 @@ __global__ void raymarch3d(const uint2 *mask, Grid g, const uint2 *light, Camera
   }
   F rgb{};
   float T = 1.f;
-  float step = fminf(1.45f, fmaxf(.6f, g.n / fmaxf(8.f, c.steps)));
-  t += random01(id) * step + .0001f;
-  while (t < end && T > .006f) {
+  const float inv_n = 1.f / float(g.n);
+  /* Fine <= 0.45-voxel step size + isotropic 2D PCG/Wang hash phase preserved across empty-brick
+   * skips + adaptive sub-stepping when dtau > 0.25: eliminates slice-banding and Mach rings. */
+  float step = fminf(.45f, fmaxf(.28f, float(g.n) / fmaxf(24.f, c.steps * 2.5f)));
+  float jitter = jitter2d(u, v);
+  float t_base = t + jitter * step + .0001f;
+  t = t_base;
+  /* Henyey-Greenstein forward-scattering boost applied strictly to direct sun vis_direct. */
+  float cos_theta = dp(d, unit(vec(c.sun)));
+  const float hg_g = 0.25f;
+  float hg_denom = 1.f + hg_g * hg_g - 2.f * hg_g * cos_theta;
+  float hg_val = (1.f - hg_g * hg_g) / (hg_denom * sqrtf(fmaxf(hg_denom, 1.e-4f)));
+  float phase_boost = mix(1.f, fminf(1.38f, fmaxf(0.82f, hg_val)), 0.38f);
+  const float cutoff = c.use_custom_shading ? c.density_min : 0.f;
+  while (t < end && T > .004f) {
     F a = o + d * t;
     I b = tile(floor3(a));
     I mb = P(b.x >> 2, b.y >> 2, b.z >> 2);
@@ -3712,31 +4945,37 @@ __global__ void raymarch3d(const uint2 *mask, Grid g, const uint2 *light, Camera
     uint2 bitsHere = in ? mask[linear(mb, (g.m + 3) / 4)] : uint2{};
     if (in && !(bitsHere.x | bitsHere.y)) {
       F edge = vec((mb + P(d.x > 0, d.y > 0, d.z > 0)) * 32);
-      t += fmaxf(.02f, min3(mul(edge - a, inv)) + .0005f);
+      float t_skip = t + fmaxf(.02f, min3(mul(edge - a, inv)) + .0005f);
+      float k = ceilf(fmaxf(0.f, (t_skip - t_base) / step));
+      t = t_base + k * step;
       continue;
     }
     unsigned bit = (b.x & 3) + 4 * (b.y & 3) + 16 * (b.z & 1);
     if (!(((b.z & 2) ? bitsHere.y : bitsHere.x) & (1u << bit))) {
       F edge = vec((b + P(d.x > 0, d.y > 0, d.z > 0)) * 8);
-      t += fmaxf(.02f, min3(mul(edge - a, inv)) + .0005f);
+      float t_skip = t + fmaxf(.02f, min3(mul(edge - a, inv)) + .0005f);
+      float k = ceilf(fmaxf(0.f, (t_skip - t_base) / step));
+      t = t_base + k * step;
       continue;
     }
-    F q = a - V(.5f, .5f, .5f);
-    if (detail > 0) {
-      float warp_fade = sat((end - t) * .4f);
-      if (warp_fade > 0.f) {
-        F rest = q + V(.38f * time, -time * 7.f, 0);
-        F warp = noiseAt(tex, rest * .183f + V(.1f * time, 0, -.39f * time)) * 1.35f +
-                 noiseAt(tex, rotate(rest) * .407f + V(7, time * .6f, 19)) * .69f;
-        q = q + warp * (1.23f * detail * warp_fade);
-      }
-    }
-    float4 f = samplePacked(g, light, q);
     float ds = fminf(step, end - t);
-    if (f.w > .001f && ds > 0.f) {
-      float m = 1.f - expf(-ds * f.w / g.n);
-      rgb = rgb + xyz(f) * (m * T);
-      T *= 1.f - m;
+    if (ds > 0.f) {
+      F q_mid = o + d * (t + .5f * ds) - V(.5f, .5f, .5f);
+      float4 s_mid = sampleMedium(g, src, q_mid);
+      float dtau_est = fmaxf(0.f, s_mid.x - cutoff) * c.density * (ds * inv_n);
+      if (dtau_est > .25f) {
+        int n_sub = min(4, int(ceilf(dtau_est * 4.f)));
+        float ds_sub = ds / float(n_sub);
+        for (int ks = 0; ks < n_sub && T > .004f; ++ks) {
+          F qs = o + d * (t + (float(ks) + .5f) * ds_sub) - V(.5f, .5f, .5f);
+          float4 ss = sampleMedium(g, src, qs);
+          float4 occ4 = samplePacked(g, light, qs);
+          integrateVolumeOcc(c, ss, occ4, ds_sub * inv_n, phase_boost, rgb, T, nullptr);
+        }
+      } else if (s_mid.x > cutoff + 1.e-4f || s_mid.y > 1.e-3f || s_mid.z > 1.e-4f) {
+        float4 occ4 = samplePacked(g, light, q_mid);
+        integrateVolumeOcc(c, s_mid, occ4, ds * inv_n, phase_boost, rgb, T, nullptr);
+      }
     }
     t += step;
   }
@@ -3797,9 +5036,8 @@ int draw_3d(const void *handle, const Camera3D *args, void *mapped_color, uint64
       CHECK(cudaWaitExternalSemaphoresAsync(&img->external_timeline, &wait, 1, stream));
     }
     raymarch3d<<<dim3((c3.w + 15) / 16, (c3.h + 7) / 8), dim3(16, 8), 0, stream>>>(
-        reinterpret_cast<const uint2 *>(mask_ptr), g, lit_ptr, c3, col.ptr, v.frame / 24.f,
-        v.detail, rt->noiseTex, img ? img->surface : 0, img ? img->bits : 0,
-        dep ? dep->surface : 0);
+        reinterpret_cast<const uint2 *>(mask_ptr), g, lit_ptr, v.data.ptr, c3, col.ptr,
+        img ? img->surface : 0, img ? img->bits : 0, dep ? dep->surface : 0);
     CHECK(cudaGetLastError());
     if (img) {
       cudaExternalSemaphoreSignalParams signal{};
@@ -3922,8 +5160,8 @@ int draw_3d_gl(const void *handle, const Camera3D *args, void *gl_color_ptr, voi
       CHECK(cudaCreateSurfaceObject(&surf_dep, &ddesc));
     }
     raymarch3d<<<dim3((c3.w + 15) / 16, (c3.h + 7) / 8), dim3(16, 8), 0, stream>>>(
-        reinterpret_cast<const uint2 *>(mask_ptr), g, lit_ptr, c3, nullptr, v.frame / 24.f,
-        v.detail, rt->noiseTex, surf_col, img->bits, surf_dep);
+        reinterpret_cast<const uint2 *>(mask_ptr), g, lit_ptr, v.data.ptr, c3, nullptr, surf_col,
+        img->bits, surf_dep);
     CHECK(cudaGetLastError());
     CHECK(cudaStreamSynchronize(stream));
     if (surf_dep)
@@ -3958,6 +5196,39 @@ int get_info(const void *handle, int *r_res, int *r_pages, float *r_detail) {
     *r_detail = v.detail;
   return 1;
 }
+/* One warp covers four rows of a brick, all at the same pool z.
+ * Match the OpenVDB export thresholds and (x, n-1-z, y) orientation exactly.
+ * A vector voxel exists wherever at least one scalar is active. */
+__global__ void brickLeafStats(Grid g, const Cell *cells, LeafStats *stats)
+{
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  const float4 a = unpack(cells[i].s);
+  const I p = g.coord(i);
+  const unsigned density = __ballot_sync(~0u, a.x > 1.e-4f);
+  const unsigned heat = __ballot_sync(~0u, a.y > 1.e-3f);
+  const unsigned flame = __ballot_sync(~0u, a.z > 1.e-4f);
+  const unsigned fuel = __ballot_sync(~0u, a.w > 1.e-4f);
+  if (threadIdx.x & 31)
+    return;
+  const unsigned masks[] = {density, heat, flame, density | heat | flame | fuel, fuel};
+#pragma unroll
+  for (int c = 0; c < 5; c++) {
+    const unsigned m = masks[c];
+    if (!m)
+      continue;
+    const unsigned halves = m | (m >> 16);
+    const unsigned columns = (halves | (halves >> 8)) & 255u;
+    LeafStats &s = stats[c];
+    atomicAdd(&s.count, (unsigned long long)__popc(m));
+    atomicMin(&s.lo[0], p.x + __ffs(columns) - 1);
+    atomicMax(&s.hi[0], p.x + 31 - __clz(columns));
+    atomicMin(&s.lo[1], g.n - 1 - p.z);
+    atomicMax(&s.hi[1], g.n - 1 - p.z);
+    atomicMin(&s.lo[2], p.y + ((__ffs(m) - 1) >> 3));
+    atomicMax(&s.hi[2], p.y + ((31 - __clz(m)) >> 3));
+  }
+}
+
 __global__ void unpackBricks(int live, const Cell *cells, uint16_t *out_s, uint16_t *out_v) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= live * 512)
@@ -4013,13 +5284,6 @@ int readback_bricks(const void *handle, int *r_res, int *r_pages, int32_t *out_o
   } catch (...) {
     return 0;
   }
-}
-__global__ void extractDisplayS(int live, const Cell *cells, uint64_t *out_s) {
-  int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (i >= live * 512)
-    return;
-  uint2 s = cells[i].s;
-  out_s[i] = uint64_t(s.x) | (uint64_t(s.y) << 32);
 }
 __global__ void restoreDisplayMap(Grid g, int live) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -4126,19 +5390,19 @@ D uint32_t packSnap32(uint2 s_u2) {
   float d = fminf(fmaxf(s.x, 0.f), 16.f);
   float t = fminf(fmaxf(s.y, 0.f), 16.f);
   float fl = fminf(fmaxf(s.z, 0.f), 12.f);
-  float w = fminf(fmaxf(s.w, 0.f), 1.f);
+  float w = fminf(fmaxf(s.w, 0.f), 8.f);
   uint32_t qd = uint32_t(__float2int_rn(sqrtf(d * (1.f / 16.f)) * 1023.f)) & 0x3FFu;
   uint32_t qt = uint32_t(__float2int_rn(sqrtf(t * (1.f / 16.f)) * 1023.f)) & 0x3FFu;
   uint32_t qf = uint32_t(__float2int_rn(sqrtf(fl * (1.f / 12.f)) * 255.f)) & 0xFFu;
-  uint32_t qw = uint32_t(__float2int_rn(w * 15.f)) & 0xFu;
+  uint32_t qw = uint32_t(__float2int_rn(sqrtf(w * (1.f / 8.f)) * 15.f)) & 0xFu;
   return qd | (qt << 10) | (qf << 20) | (qw << 28);
 }
 D uint2 unpackSnap32(uint32_t v) {
   float rd = float(v & 0x3FFu) * (1.f / 1023.f);
   float rt = float((v >> 10) & 0x3FFu) * (1.f / 1023.f);
   float rf = float((v >> 20) & 0xFFu) * (1.f / 255.f);
-  float w = float((v >> 28) & 0xFu) * (1.f / 15.f);
-  return pack(make_float4(rd * rd * 16.f, rt * rt * 16.f, rf * rf * 12.f, w));
+  float rw = float((v >> 28) & 0xFu) * (1.f / 15.f);
+  return pack(make_float4(rd * rd * 16.f, rt * rt * 16.f, rf * rf * 12.f, rw * rw * 8.f));
 }
 __global__ void restoreDisplayCells(int live, const uint32_t *in_s32, Cell *cells) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -4415,8 +5679,10 @@ __global__ void samplePointsKernel(Grid g, const Cell *cells, int channel, int i
     out_vals[i] = val.y;
   } else if (channel == 2) {
     out_vals[i] = val.z;
+  } else if (channel == 4) {
+    out_vals[i] = val.w;
   } else {
-    /* GTE Y-up (vx, vy, vz) -> Blender Z-up (vx*sz.x, -vz*sz.y, vy*sz.z). */
+    /* channel == 3: GTE Y-up (vx, vy, vz) -> Blender Z-up (vx*sz.x, -vz*sz.y, vy*sz.z). */
     out_vals[i * 3 + 0] = val.x * sz.x;
     out_vals[i * 3 + 1] = -val.z * sz.y;
     out_vals[i * 3 + 2] = val.y * sz.z;
@@ -4432,7 +5698,7 @@ __global__ void scatterPointsRandomKernel(Grid g, const Cell *cells, int pages, 
   int b = id >> 9;
   int loc = id & 511;
   float4 s = unpack(cells[id].s);
-  float val = (channel == 0) ? s.x : ((channel == 1) ? s.y : s.z);
+  float val = (channel == 0) ? s.x : ((channel == 1) ? s.y : ((channel == 2) ? s.z : s.w));
   if (val <= 1e-5f)
     return;
   float dx = sz.x / float(g.n);
@@ -4480,7 +5746,7 @@ __global__ void scatterPointsGridKernel(Grid g, const Cell *cells, int pages, in
   int b = id >> 9;
   int loc = id & 511;
   float4 s = unpack(cells[id].s);
-  float val = (channel == 0) ? s.x : ((channel == 1) ? s.y : s.z);
+  float val = (channel == 0) ? s.x : ((channel == 1) ? s.y : ((channel == 2) ? s.z : s.w));
   if (val < threshold)
     return;
   float dx = sz.x / float(g.n);
@@ -4624,6 +5890,42 @@ int scatter_points(const void *handle, int channel, int mode, float density_or_t
   }
 }
 } // namespace
+extern "C" __declspec(dllexport) int gte_brick_leaf_stats_v1(const void *handle, LeafStats *out)
+{
+  if (!rt || !handle || !out)
+    return 0;
+  std::lock_guard<std::mutex> guard(rt->lock);
+  try {
+    CHECK(cudaSetDevice(rt->device));
+    const auto &v = *static_cast<const Volume *>(handle);
+    for (int c = 0; c < 5; c++) {
+      out[c] = {};
+      for (int axis = 0; axis < 3; axis++) {
+        out[c].lo[axis] = v.g.n + 8;
+        out[c].hi[axis] = -8;
+      }
+    }
+    if (v.livePages > 0) {
+      Buf<LeafStats> stats;
+      stats.alloc(5);
+      CHECK(cudaMemcpyAsync(stats.ptr, out, stats.bytes, cudaMemcpyHostToDevice, rt->stream));
+      brickLeafStats<<<v.livePages * 2, 256, 0, rt->stream>>>(v.g, v.data.ptr, stats.ptr);
+      CHECK(cudaMemcpyAsync(out, stats.ptr, stats.bytes, cudaMemcpyDeviceToHost, rt->stream));
+      CHECK(cudaStreamSynchronize(rt->stream));
+    }
+    if (getenv("GTE_POOL_LOG")) {
+      for (int c = 0; c < 5; c++) {
+        const LeafStats &s = out[c];
+        fprintf(stderr, "[LeafStats] %d %llu %d %d %d %d %d %d\n", c, s.count,
+                s.lo[0], s.lo[1], s.lo[2], s.hi[0], s.hi[1], s.hi[2]);
+      }
+    }
+    return 1;
+  } catch (...) {
+    return 0;
+  }
+}
+
 extern "C" __declspec(dllexport) const Api *gte_bricks(int abi) {
   if (abi != brickfx::version)
     return nullptr;

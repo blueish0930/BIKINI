@@ -2,14 +2,31 @@
 #pragma once
 #include <cstdint>
 namespace brickfx {
+/* Standalone optional export, so a host can still load the prior API table. */
+struct LeafStats {
+  unsigned long long count;
+  int lo[3], hi[3];
+};
+using QueryLeafStats = int (*)(const void *, LeafStats *);
 enum Kind { BURST, EMIT, BURN, BUOY, TURB, DIST, FADE, ADVECT };
 struct Command {
   int kind;
   float p[32];
 };
+struct StepStats {
+  int substeps = 0, cycles = 0, active = 0;
+  float residual = 0, speed = 0, density = 0, temperature = 0;
+  uint64_t bytes = 0;
+};
 struct Step {
   int resolution, frame, ground, walls, substeps, cycles, advect, project, correct;
   float dt, vort, drag, fade, cool;
+  // GN supplies physical lengths in solver order. Image nodes use unit domains.
+  float extent[3] = {1, 1, 1};
+  float time = 0, cfl = 0, fuel_loss = 0, flame_loss = 0;
+  int max_substeps = 1;
+  StepStats *stats = nullptr;
+  int advect_reflect = 0, tile_padding = 1;
 };
 struct Camera {
   int w, h, slice, legacy;
@@ -47,7 +64,8 @@ struct Camera3D {
 struct ExternalPoint {
   float pos[4];
   float src[4];
-  float vel[4];
+  float vel[4];  // normalized velocity, prescribed divergence (1/s)
+  float flame, padding[3];
 };
 struct ColliderTri {
   float v0[3], v1[3], v2[3];
@@ -131,5 +149,5 @@ struct Api {
                         int *out_count);
 };
 using Load = const Api *(*)(int);
-constexpr int version = 0x2212000A;
+constexpr int version = 0x2212000B;
 } // namespace brickfx

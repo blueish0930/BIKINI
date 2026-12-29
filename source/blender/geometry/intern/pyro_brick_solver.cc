@@ -36,6 +36,7 @@
 #include "BKE_pointcloud.hh"
 #include "BKE_volume.hh"
 #include "BKE_volume_grid.hh"
+#include "BKE_volume_grid_topology.hh"
 #include "BKE_volume_openvdb.hh"
 
 #include "BLI_map.hh"
@@ -209,16 +210,19 @@ struct BrickReadbackCache {
   size_t snap_bytes_accounted = 0;
 
   std::mutex lock;
+  bool have_leaf_stats = false;
+  brickfx::LeafStats leaf_stats[5] = {};
   bool raw_fetched = false;
   int raw_res = 0;
   int raw_pages = 0;
   std::vector<int32_t> raw_origins;
   std::vector<uint16_t> raw_s_fp16;
   std::vector<uint16_t> raw_v_fp16;
-  bool loaded_channel[4] = {false, false, false, false};
+  bool loaded_channel[5] = {false, false, false, false, false};
   openvdb::FloatGrid::Ptr density_grid;
   openvdb::FloatGrid::Ptr temp_grid;
   openvdb::FloatGrid::Ptr flame_grid;
+  openvdb::FloatGrid::Ptr fuel_grid;
   openvdb::Vec3SGrid::Ptr vel_grid;
 
   bool host_fv_built = false;
@@ -652,12 +656,12 @@ struct BrickReadbackCache {
     return fv;
   }
 
-  /** Lazily materialize ONLY the requested channel (`0=density, 1=temp, 2=flame, 3=vel`)
+  /** Lazily materialize ONLY the requested channel (`0=density, 1=temp, 2=flame, 3=vel, 4=fuel`)
    * using parallel direct OpenVDB 8x8x8 LeafNode buffer writes (10x faster than single-threaded
    * `setValue` across all channels). */
   void ensure_channel_loaded(const int channel_idx)
   {
-    if (channel_idx < 0 || channel_idx > 3) {
+    if (channel_idx < 0 || channel_idx > 4) {
       return;
     }
     std::lock_guard<std::mutex> guard(lock);
@@ -667,13 +671,16 @@ struct BrickReadbackCache {
     loaded_channel[channel_idx] = true;
     auto tf = make_transform();
 
-    if (channel_idx < 3) {
+    if (channel_idx != 3) {
       openvdb::FloatGrid::Ptr grid = openvdb::FloatGrid::create(0.0f);
       grid->setTransform(tf);
       grid->setGridClass(openvdb::GRID_FOG_VOLUME);
-      grid->setName(channel_idx == 0 ? "density" : (channel_idx == 1 ? "temperature" : "flame"));
+      grid->setName(channel_idx == 0 ? "density" :
+                    (channel_idx == 1 ? "temperature" :
+                                        (channel_idx == 2 ? "flame" : "fuel")));
 
       const float thresh = (channel_idx == 1) ? 1.0e-3f : 1.0e-4f;
+      const int raw_comp = (channel_idx == 4) ? 3 : channel_idx;
       if (!state && has_host_snapshot && snap_pages > 0 && snap_res > 0) {
         const int res = snap_res;
         const int pages = snap_pages;
@@ -702,9 +709,13 @@ struct BrickReadbackCache {
                   const float r = float((packed >> 10) & 0x3FFu) * (1.0f / 1023.0f);
                   val = r * r * 16.0f;
                 }
-                else {
+                else if (channel_idx == 2) {
                   const float r = float((packed >> 20) & 0xFFu) * (1.0f / 255.0f);
                   val = r * r * 12.0f;
+                }
+                else {
+                  const float r = float((packed >> 28) & 0xFu) * (1.0f / 15.0f);
+                  val = r * r * 8.0f;
                 }
                 if (val <= thresh) {
                   continue;
@@ -736,9 +747,13 @@ struct BrickReadbackCache {
                 const float r = float((packed >> 10) & 0x3FFu) * (1.0f / 1023.0f);
                 val = r * r * 16.0f;
               }
-              else {
+              else if (channel_idx == 2) {
                 const float r = float((packed >> 20) & 0xFFu) * (1.0f / 255.0f);
                 val = r * r * 12.0f;
+              }
+              else {
+                const float r = float((packed >> 28) & 0xFu) * (1.0f / 15.0f);
+                val = r * r * 8.0f;
               }
               if (val > thresh) {
                 const int gx = bx + (loc & 7);
@@ -770,7 +785,7 @@ struct BrickReadbackCache {
                 LeafT *leaf = leaves[b];
                 const size_t base = size_t(b) * 512 * 4;
                 for (int loc = 0; loc < 512; ++loc) {
-                  const float val = half_to_float(raw_s_fp16[base + size_t(loc) * 4 + channel_idx]);
+                  const float val = half_to_float(raw_s_fp16[base + size_t(loc) * 4 + raw_comp]);
                   if (val <= thresh) {
                     continue;
                   }
@@ -791,7 +806,7 @@ struct BrickReadbackCache {
               const int bz = raw_origins[b * 3 + 2] * 8;
               const size_t base = size_t(b) * 512 * 4;
               for (int loc = 0; loc < 512; ++loc) {
-                const float val = half_to_float(raw_s_fp16[base + size_t(loc) * 4 + channel_idx]);
+                const float val = half_to_float(raw_s_fp16[base + size_t(loc) * 4 + raw_comp]);
                 if (val > thresh) {
                   const int gx = bx + (loc & 7);
                   const int gy = by + ((loc >> 3) & 7);
@@ -810,8 +825,11 @@ struct BrickReadbackCache {
       else if (channel_idx == 1) {
         temp_grid = std::move(grid);
       }
-      else {
+      else if (channel_idx == 2) {
         flame_grid = std::move(grid);
+      }
+      else {
+        fuel_grid = std::move(grid);
       }
       return;
     }
@@ -847,7 +865,8 @@ struct BrickReadbackCache {
             const float d = half_to_float(raw_s_fp16[idx + 0]);
             const float t = half_to_float(raw_s_fp16[idx + 1]);
             const float fl = half_to_float(raw_s_fp16[idx + 2]);
-            if (d <= 1.0e-4f && t <= 1.0e-3f && fl <= 1.0e-4f) {
+            const float fu = half_to_float(raw_s_fp16[idx + 3]);
+            if (d <= 1.0e-4f && t <= 1.0e-3f && fl <= 1.0e-4f && fu <= 1.0e-4f) {
               continue;
             }
             const float vx = half_to_float(raw_v_fp16[idx + 0]) * sz.x;
@@ -874,7 +893,8 @@ struct BrickReadbackCache {
           const float d = half_to_float(raw_s_fp16[idx + 0]);
           const float t = half_to_float(raw_s_fp16[idx + 1]);
           const float fl = half_to_float(raw_s_fp16[idx + 2]);
-          if (d <= 1.0e-4f && t <= 1.0e-3f && fl <= 1.0e-4f) {
+          const float fu = half_to_float(raw_s_fp16[idx + 3]);
+          if (d <= 1.0e-4f && t <= 1.0e-3f && fl <= 1.0e-4f && fu <= 1.0e-4f) {
             continue;
           }
           const int gx = bx + (loc & 7);
@@ -890,7 +910,8 @@ struct BrickReadbackCache {
   }
 };
 
-class PyroBrickPoolDisplaySource final : public bke::volume_grid::VolumeGpuDisplaySource {
+class PyroBrickPoolDisplaySource final : public bke::volume_grid::VolumeGpuDisplaySource,
+                                         public bke::volume_grid::VolumeLeafStatsProvider {
  private:
   std::shared_ptr<BrickReadbackCache> cache_;
   int channel_idx_ = 0;
@@ -899,6 +920,36 @@ class PyroBrickPoolDisplaySource final : public bke::volume_grid::VolumeGpuDispl
   PyroBrickPoolDisplaySource(std::shared_ptr<BrickReadbackCache> cache, const int channel_idx = 0)
       : cache_(std::move(cache)), channel_idx_(channel_idx)
   {
+  }
+
+  bool leaf_stats(bke::volume_grid::VolumeLeafStats &r_stats) const override
+  {
+#ifdef _WIN32
+    if (!cache_ || channel_idx_ < 0 || channel_idx_ >= 5) {
+      return false;
+    }
+    std::lock_guard<std::mutex> guard(cache_->lock);
+    if (!cache_->state || cache_->raw_fetched || cache_->loaded_channel[channel_idx_]) {
+      return false;
+    }
+    if (!cache_->have_leaf_stats) {
+      /* The simulation owns a reference to the loaded module for its lifetime. */
+      static const auto query = reinterpret_cast<brickfx::QueryLeafStats>(
+          GetProcAddress(GetModuleHandleW(L"gte_pyro_pool.dll"), "gte_brick_leaf_stats_v1"));
+      if (!query || !query(cache_->state.get(), cache_->leaf_stats)) {
+        return false;
+      }
+      cache_->have_leaf_stats = true;
+    }
+    const auto &s = cache_->leaf_stats[channel_idx_];
+    r_stats.count = int64_t(s.count);
+    std::copy_n(s.lo, 3, r_stats.min);
+    std::copy_n(s.hi, 3, r_stats.max);
+    return true;
+#else
+    UNUSED_VARS(r_stats);
+    return false;
+#endif
   }
 
   bool get_desc(bke::volume_grid::VolumeGpuDisplayDesc &r_desc) const override
@@ -1024,7 +1075,7 @@ class PyroBrickPoolDisplaySource final : public bke::volume_grid::VolumeGpuDispl
                           std::vector<float> &r_positions_xyz) const override
   {
     if (!cache_ || !cache_->api || !cache_->api->scatter_points || channel_idx_ < 0 ||
-        channel_idx_ > 2 || max_points <= 0)
+        channel_idx_ == 3 || channel_idx_ > 4 || max_points <= 0)
     {
       return false;
     }
@@ -1082,8 +1133,11 @@ static void add_brick_lazy_scalar_grid(Volume &volume,
     else if (channel_idx == 1) {
       out.grid = cache->temp_grid;
     }
-    else {
+    else if (channel_idx == 2) {
       out.grid = cache->flame_grid;
+    }
+    else {
+      out.grid = cache->fuel_grid;
     }
     return out;
   };
@@ -1551,8 +1605,11 @@ bool pyro_brick_pool_step(const PyroSolverSettings &settings,
   const int res = std::clamp(int(std::round(max_dim / vox)), 32, 1024);
 
   const float dt_frame = std::max(0.0f, delta_time * settings.time_scale);
-  const int substeps = std::clamp(settings.min_substeps, 1, 4);
-
+  const int substeps = std::clamp(settings.min_substeps, 1, 32);
+  const float frame_dt = (frame_index <= 1 && delta_time <= 0.0f) ?
+                             std::max(0.0f, settings.time_scale) / 24.0f : dt_frame;
+  const float3 extent(dom_sz.x, dom_sz.z, dom_sz.y);
+  brickfx::StepStats telemetry{};
   brickfx::Step step{};
   step.resolution = res;
   step.frame = std::max(1, frame_index);
@@ -1571,18 +1628,24 @@ bool pyro_brick_pool_step(const PyroSolverSettings &settings,
   step.walls = gte_walls;
   step.substeps = substeps;
   /* Map Pressure Iterations: explicit small values (1..8) set V-cycles directly;
-   * legacy large values (e.g. default 150) use adaptive 4->1..2 fast MG V-cycles. */
+   * legacy large values (e.g. default 150) use 4 fast MG V-cycles across all frames. */
   if (settings.pressure_max_iterations <= 8) {
     step.cycles = std::max(1, settings.pressure_max_iterations);
   }
   else {
-    const float cyc_t = std::clamp((float(step.frame) - 6.0f) / 10.0f, 0.0f, 1.0f);
-    step.cycles = std::clamp(int(std::round(4.0f - 2.0f * cyc_t)), 1, 4);
+    step.cycles = 4;
   }
   step.advect = settings.do_advect ? 1 : 0;
   step.project = settings.do_project ? 1 : 0;
   step.correct = (settings.advection_method == PyroAdvectionMethod::MacCormack) ? 1 : 0;
-  step.dt = (dt_frame > 0.0f) ? (dt_frame / float(substeps)) : (1.0f / 24.0f);
+  step.dt = frame_dt / float(substeps);
+  step.max_substeps = std::clamp(settings.max_substeps, substeps, 32);
+  step.cfl = settings.cfl_number;
+  step.time = settings.simulation_time;
+  step.stats = &telemetry;
+  step.advect_reflect = settings.advect_reflect ? 1 : 0;
+  step.tile_padding = std::clamp(settings.tile_padding, 0, 4);
+  std::copy_n(&extent.x, 3, step.extent);
   step.vort = 0.0f;
   step.drag = 0.0f;
   step.fade = 0.0f;
@@ -1627,7 +1690,7 @@ bool pyro_brick_pool_step(const PyroSolverSettings &settings,
           s.burst_fire,
           s.burst_breakup,
           s.burst_afterburn,
-          float(s.burst_centers),
+          float(s.burst_preset == 4 ? 1 : s.burst_centers),
           float(s.burst_stagger),
           s.burst_center_spread,
           float(s.burst_trail_count),
@@ -1639,6 +1702,8 @@ bool pyro_brick_pool_step(const PyroSolverSettings &settings,
           s.burst_micro_detail,
       };
       std::copy_n(p, 26, cmd.p);
+      cmd.p[26] = frame_dt;
+      cmd.p[27] = max_dim;
       commands.push_back(cmd);
     }
     else if (s.shape == PyroShapeType::PointCloud && s.pointcloud != nullptr &&
@@ -1655,6 +1720,8 @@ bool pyro_brick_pool_step(const PyroSolverSettings &settings,
           "density", bke::AttrDomain::Point, 1.0f);
       const VArray<float> temp_arr = *attrs.lookup_or_default<float>(
           "temperature", bke::AttrDomain::Point, 1.0f);
+      const VArray<float> fuel_arr = *attrs.lookup_or_default<float>(
+          "fuel", bke::AttrDomain::Point, 1.0f);
       const VArray<float> flame_arr = *attrs.lookup_or_default<float>(
           "flame", bke::AttrDomain::Point, 1.0f);
       const VArray<float3> vel_arr = *attrs.lookup_or_default<float3>(
@@ -1674,7 +1741,7 @@ bool pyro_brick_pool_step(const PyroSolverSettings &settings,
                         (rad_arr[i] > 1.0e-5f ? rad_arr[i] : default_r);
         const float r_norm = std::max(r_world * inv_max, 2.0f / float(res));
         const float3 v_world = vel_arr[i] + s.velocity;
-        const float3 v_norm = dir_to_gte(v_world) * (inv_max * 0.2f);
+        const float3 v_norm = dir_to_gte(v_world) / extent;
         brickfx::ExternalPoint ep{};
         ep.pos[0] = pn.x;
         ep.pos[1] = pn.y;
@@ -1682,12 +1749,13 @@ bool pyro_brick_pool_step(const PyroSolverSettings &settings,
         ep.pos[3] = r_norm;
         ep.src[0] = std::max(0.0f, dens_arr[i] * s.density * 3.0f);
         ep.src[1] = std::max(0.0f, temp_arr[i] * s.temperature);
-        ep.src[2] = std::max(0.0f, flame_arr[i] * std::max(s.flame, s.fuel * 0.6f));
+        ep.src[2] = std::max(0.0f, fuel_arr[i] * s.fuel);
+        ep.flame = std::max(0.0f, flame_arr[i] * s.flame);
         ep.src[3] = 1.0f;
         ep.vel[0] = v_norm.x;
         ep.vel[1] = v_norm.y;
         ep.vel[2] = v_norm.z;
-        ep.vel[3] = 0.0f;
+        ep.vel[3] = s.divergence;
         ext_points.push_back(ep);
       }
     }
@@ -1695,7 +1763,7 @@ bool pyro_brick_pool_step(const PyroSolverSettings &settings,
       const Span<float3> verts = s.mesh->vert_positions();
       const float inv_max = 1.0f / max_dim;
       const float r_norm = std::max(vox * 3.0f * inv_max, 2.0f / float(res));
-      const float3 v_norm = dir_to_gte(s.velocity) * (inv_max * 0.2f);
+      const float3 v_norm = dir_to_gte(s.velocity) / extent;
       const int stride = std::max(1, int(verts.size() / 4096));
       for (int i = 0; i < verts.size(); i += stride) {
         const float3 pn = world_to_gte_norm(verts[i], bmin, bmax);
@@ -1706,20 +1774,21 @@ bool pyro_brick_pool_step(const PyroSolverSettings &settings,
         ep.pos[3] = r_norm;
         ep.src[0] = std::max(0.0f, s.density * 3.0f);
         ep.src[1] = std::max(0.0f, s.temperature);
-        ep.src[2] = std::max(0.0f, std::max(s.flame, s.fuel * 0.6f));
+        ep.src[2] = std::max(0.0f, s.fuel);
+        ep.flame = std::max(0.0f, s.flame);
         ep.src[3] = 1.0f;
         ep.vel[0] = v_norm.x;
         ep.vel[1] = v_norm.y;
         ep.vel[2] = v_norm.z;
-        ep.vel[3] = 0.0f;
+        ep.vel[3] = s.divergence;
         ext_points.push_back(ep);
       }
     }
-    else {
+    else if (s.shape == PyroShapeType::Sphere || s.shape == PyroShapeType::Box) {
       /* Parametric Sphere / Box -> EMIT command. */
       const float3 cn = world_to_gte_norm(s.center, bmin, bmax);
       const float3 rn = float3(s.radius.x / dom_sz.x, s.radius.z / dom_sz.z, s.radius.y / dom_sz.y);
-      const float3 vn = dir_to_gte(s.velocity) / max_dim;
+      const float3 vn = dir_to_gte(s.velocity) / extent;
       brickfx::Command cmd{brickfx::EMIT, {}};
       cmd.p[0] = cn.x;
       cmd.p[1] = cn.y;
@@ -1730,12 +1799,103 @@ bool pyro_brick_pool_step(const PyroSolverSettings &settings,
       cmd.p[8] = 1.0f; /* amount / weight */
       cmd.p[9] = s.density;
       cmd.p[10] = s.temperature;
-      cmd.p[11] = std::max(s.fuel, s.flame);
+      cmd.p[11] = s.fuel;
+      cmd.p[12] = s.flame;
+      cmd.p[13] = s.divergence;
       cmd.p[14] = vn.x;
       cmd.p[15] = vn.y;
       cmd.p[16] = vn.z;
       commands.push_back(cmd);
     }
+#ifdef WITH_OPENVDB
+    else if (s.shape == PyroShapeType::Volume && s.volume != nullptr) {
+      const bke::VolumeGridData *d_gd = BKE_volume_grid_find(s.volume, "density");
+      const bke::VolumeGridData *t_gd = BKE_volume_grid_find(s.volume, "temperature");
+      const bke::VolumeGridData *fu_gd = BKE_volume_grid_find(s.volume, "fuel");
+      const bke::VolumeGridData *f_gd = BKE_volume_grid_find(s.volume, "flame");
+      const bke::VolumeGridData *v_gd = BKE_volume_grid_find(s.volume, "vel");
+      const bke::VolumeGridData *primary_gd = d_gd ? d_gd :
+                                              (t_gd ? t_gd : (fu_gd ? fu_gd : f_gd));
+      if (primary_gd != nullptr) {
+        bke::VolumeTreeAccessToken tok_p, tok_d, tok_t, tok_fu, tok_f, tok_v;
+        const openvdb::GridBase &base_p = primary_gd->grid(tok_p);
+        if (base_p.isType<openvdb::FloatGrid>()) {
+          const auto &p_vdb = static_cast<const openvdb::FloatGrid &>(base_p);
+          const auto *d_vdb = (d_gd && d_gd->grid(tok_d).isType<openvdb::FloatGrid>()) ?
+                                  &static_cast<const openvdb::FloatGrid &>(d_gd->grid(tok_d)) :
+                                  nullptr;
+          const auto *t_vdb = (t_gd && t_gd->grid(tok_t).isType<openvdb::FloatGrid>()) ?
+                                  &static_cast<const openvdb::FloatGrid &>(t_gd->grid(tok_t)) :
+                                  nullptr;
+          const auto *fu_vdb = (fu_gd && fu_gd->grid(tok_fu).isType<openvdb::FloatGrid>()) ?
+                                   &static_cast<const openvdb::FloatGrid &>(fu_gd->grid(tok_fu)) :
+                                   nullptr;
+          const auto *f_vdb = (f_gd && f_gd->grid(tok_f).isType<openvdb::FloatGrid>()) ?
+                                  &static_cast<const openvdb::FloatGrid &>(f_gd->grid(tok_f)) :
+                                  nullptr;
+          const auto *v_vdb = (v_gd && v_gd->grid(tok_v).isType<openvdb::Vec3fGrid>()) ?
+                                  &static_cast<const openvdb::Vec3fGrid &>(v_gd->grid(tok_v)) :
+                                  nullptr;
+          const int64_t active_n = int64_t(p_vdb.activeVoxelCount());
+          const int64_t stride = std::max<int64_t>(1, active_n / 65536);
+          const float inv_max = 1.0f / max_dim;
+          const float r_norm = std::max(vox * 1.35f * inv_max, 2.0f / float(res));
+          int64_t idx = 0;
+          for (auto it = p_vdb.cbeginValueOn(); it; ++it, ++idx) {
+            if ((idx % stride) != 0) {
+              continue;
+            }
+            const openvdb::Vec3d wpos = p_vdb.indexToWorld(it.getCoord());
+            const float3 wp(float(wpos.x()), float(wpos.y()), float(wpos.z()));
+            const float3 pn = world_to_gte_norm(wp, bmin, bmax);
+            if (pn.x < -0.1f || pn.x > 1.1f || pn.y < -0.1f || pn.y > 1.1f || pn.z < -0.1f ||
+                pn.z > 1.1f)
+            {
+              continue;
+            }
+            const float d_val = d_vdb ?
+                                    d_vdb->getConstAccessor().getValue(
+                                        d_vdb->transform().worldToIndexCellCentered(wpos)) :
+                                    0.0f;
+            const float t_val = t_vdb ?
+                                    t_vdb->getConstAccessor().getValue(
+                                        t_vdb->transform().worldToIndexCellCentered(wpos)) :
+                                    0.0f;
+            const float fu_val = fu_vdb ?
+                                     fu_vdb->getConstAccessor().getValue(
+                                         fu_vdb->transform().worldToIndexCellCentered(wpos)) :
+                                     0.0f;
+            const float fl_val = f_vdb ?
+                                     f_vdb->getConstAccessor().getValue(
+                                         f_vdb->transform().worldToIndexCellCentered(wpos)) :
+                                     0.0f;
+            float3 vel_val = s.velocity;
+            if (v_vdb != nullptr) {
+              const openvdb::Vec3f vv = v_vdb->getConstAccessor().getValue(
+                  v_vdb->transform().worldToIndexCellCentered(wpos));
+              vel_val += float3(vv.x(), vv.y(), vv.z());
+            }
+            const float3 v_norm = dir_to_gte(vel_val) / extent;
+            brickfx::ExternalPoint ep{};
+            ep.pos[0] = pn.x;
+            ep.pos[1] = pn.y;
+            ep.pos[2] = pn.z;
+            ep.pos[3] = r_norm;
+            ep.src[0] = std::max(0.0f, d_val * s.density * 3.0f);
+            ep.src[1] = std::max(0.0f, t_val * s.temperature);
+            ep.src[2] = std::max(0.0f, fu_val * s.fuel);
+            ep.flame = std::max(0.0f, fl_val * s.flame);
+            ep.src[3] = 1.0f;
+            ep.vel[0] = v_norm.x;
+            ep.vel[1] = v_norm.y;
+            ep.vel[2] = v_norm.z;
+            ep.vel[3] = s.divergence;
+            ext_points.push_back(ep);
+          }
+        }
+      }
+    }
+#endif
   }
 
   float ambient_temp = 0.0f;
@@ -1748,7 +1908,12 @@ bool pyro_brick_pool_step(const PyroSolverSettings &settings,
     cmd.p[3] = combustion->heat_emit;
     cmd.p[4] = combustion->expansion_rate;
     cmd.p[5] = combustion->flame_decay;
-    cmd.p[6] = dt_frame > 0.0f ? dt_frame : (1.0f / 24.0f);
+    cmd.p[7] = combustion->burn_efficiency;
+    cmd.p[8] = combustion->fuel_inefficiency;
+    cmd.p[9] = combustion->flame_emit;
+    cmd.p[10] = combustion->cooling_rate;
+    cmd.p[11] = combustion->ambient_temp;
+    cmd.p[6] = frame_dt;
     commands.push_back(cmd);
   }
 
@@ -1762,7 +1927,9 @@ bool pyro_brick_pool_step(const PyroSolverSettings &settings,
       cmd.p[3] = up_g.x;
       cmd.p[4] = up_g.y;
       cmd.p[5] = up_g.z;
-      cmd.p[6] = dt_frame > 0.0f ? dt_frame : (1.0f / 24.0f);
+      cmd.p[6] = frame_dt;
+      cmd.p[7] = sh.thermal_roll;
+      cmd.p[8] = sh.thermal_radius;
       commands.push_back(cmd);
     }
     if (sh.enable_vorticity) {
@@ -1778,17 +1945,25 @@ bool pyro_brick_pool_step(const PyroSolverSettings &settings,
       cmd.p[3] = sh.turbulence_roughness;
       cmd.p[4] = settings.simulation_time * sh.turbulence_speed;
       cmd.p[5] = float(ctrl);
-      cmd.p[6] = dt_frame > 0.0f ? dt_frame : (1.0f / 24.0f);
+      cmd.p[7] = sh.turbulence_influence_density;
+      cmd.p[8] = sh.turbulence_influence_temp;
+      cmd.p[9] = sh.turbulence_speed;
+      cmd.p[6] = frame_dt;
       commands.push_back(cmd);
     }
-    if (sh.enable_disturbance && sh.disturbance_strength > 0.0f) {
+    if (sh.enable_disturbance) {
       brickfx::Command cmd{brickfx::DIST, {}};
       cmd.p[0] = sh.disturbance_strength;
       cmd.p[1] = sh.disturbance_scale;
       cmd.p[2] = sh.disturbance_rotate_only ? 1.0f : 0.0f;
       cmd.p[3] = 2.5f;
       cmd.p[4] = sh.disturbance_density_edge ? 3.0f : 0.0f;
-      cmd.p[5] = dt_frame > 0.0f ? dt_frame : (1.0f / 24.0f);
+      cmd.p[5] = frame_dt;
+      cmd.p[6] = float(std::clamp(sh.disturbance_octaves, 1, 5));
+      cmd.p[7] = std::max(0.0f, sh.disturbance_threshold);
+      cmd.p[8] = std::max(0.0f, sh.shredding);
+      cmd.p[9] = 1.0f; /* explicit shredding override */
+      cmd.p[10] = std::max(0.0f, sh.micro_detail);
       commands.push_back(cmd);
     }
     if (!has_burst && sh.micro_detail > 0.0f) {
@@ -1798,6 +1973,8 @@ bool pyro_brick_pool_step(const PyroSolverSettings &settings,
       step.fade += sh.density_dissipation;
       step.cool += sh.temperature_dissipation;
       step.drag += sh.velocity_dissipation;
+      step.flame_loss += sh.flame_dissipation;
+      step.fuel_loss += sh.fuel_dissipation;
     }
   }
   if (!has_burst && effective_detail <= 0.0f) {
@@ -1810,11 +1987,13 @@ bool pyro_brick_pool_step(const PyroSolverSettings &settings,
      * GPU BrickPool as external points so user edits take effect immediately. */
     const bke::VolumeGridData *d_gd = BKE_volume_grid_find(in_state_vol, "density");
     const bke::VolumeGridData *t_gd = BKE_volume_grid_find(in_state_vol, "temperature");
+    const bke::VolumeGridData *fu_gd = BKE_volume_grid_find(in_state_vol, "fuel");
     const bke::VolumeGridData *f_gd = BKE_volume_grid_find(in_state_vol, "flame");
     const bke::VolumeGridData *v_gd = BKE_volume_grid_find(in_state_vol, "vel");
-    const bke::VolumeGridData *primary_gd = d_gd ? d_gd : (t_gd ? t_gd : f_gd);
+    const bke::VolumeGridData *primary_gd = d_gd ? d_gd :
+                                            (t_gd ? t_gd : (f_gd ? f_gd : fu_gd));
     if (primary_gd != nullptr) {
-      bke::VolumeTreeAccessToken tok_p, tok_d, tok_t, tok_f, tok_v;
+      bke::VolumeTreeAccessToken tok_p, tok_d, tok_t, tok_fu, tok_f, tok_v;
       const openvdb::GridBase &base_p = primary_gd->grid(tok_p);
       if (base_p.isType<openvdb::FloatGrid>()) {
         const auto &p_vdb = static_cast<const openvdb::FloatGrid &>(base_p);
@@ -1824,6 +2003,9 @@ bool pyro_brick_pool_step(const PyroSolverSettings &settings,
         const auto *t_vdb = (t_gd && t_gd->grid(tok_t).isType<openvdb::FloatGrid>()) ?
                                 &static_cast<const openvdb::FloatGrid &>(t_gd->grid(tok_t)) :
                                 nullptr;
+        const auto *fu_vdb = (fu_gd && fu_gd->grid(tok_fu).isType<openvdb::FloatGrid>()) ?
+                                 &static_cast<const openvdb::FloatGrid &>(fu_gd->grid(tok_fu)) :
+                                 nullptr;
         const auto *f_vdb = (f_gd && f_gd->grid(tok_f).isType<openvdb::FloatGrid>()) ?
                                 &static_cast<const openvdb::FloatGrid &>(f_gd->grid(tok_f)) :
                                 nullptr;
@@ -1857,6 +2039,10 @@ bool pyro_brick_pool_step(const PyroSolverSettings &settings,
               t_vdb ? t_vdb->getConstAccessor().getValue(
                           t_vdb->transform().worldToIndexCellCentered(wpos)) :
                       0.0f;
+          const float fu_val =
+              fu_vdb ? fu_vdb->getConstAccessor().getValue(
+                           fu_vdb->transform().worldToIndexCellCentered(wpos)) :
+                       0.0f;
           const float fl_val =
               f_vdb ? f_vdb->getConstAccessor().getValue(
                           f_vdb->transform().worldToIndexCellCentered(wpos)) :
@@ -1867,7 +2053,7 @@ bool pyro_brick_pool_step(const PyroSolverSettings &settings,
                 v_vdb->transform().worldToIndexCellCentered(wpos));
             vel_val = float3(vv.x(), vv.y(), vv.z());
           }
-          const float3 v_norm = dir_to_gte(vel_val) * (inv_max * 0.2f);
+          const float3 v_norm = dir_to_gte(vel_val) / extent;
           brickfx::ExternalPoint ep{};
           ep.pos[0] = pn.x;
           ep.pos[1] = pn.y;
@@ -1875,7 +2061,8 @@ bool pyro_brick_pool_step(const PyroSolverSettings &settings,
           ep.pos[3] = r_norm;
           ep.src[0] = std::max(0.0f, d_val);
           ep.src[1] = std::max(0.0f, t_val);
-          ep.src[2] = std::max(0.0f, fl_val);
+          ep.src[2] = std::max(0.0f, fu_val);
+          ep.flame = std::max(0.0f, fl_val);
           ep.src[3] = 1.0f;
           ep.vel[0] = v_norm.x;
           ep.vel[1] = v_norm.y;
@@ -1987,6 +2174,7 @@ bool pyro_brick_pool_step(const PyroSolverSettings &settings,
   add_brick_lazy_scalar_grid(*out_state_vol, "temperature", cache, 1);
   if (settings.export_fuel_flame_grids) {
     add_brick_lazy_scalar_grid(*out_state_vol, "flame", cache, 2);
+    add_brick_lazy_scalar_grid(*out_state_vol, "fuel", cache, 4);
   }
   if (settings.export_vel_grid) {
     add_brick_lazy_velocity_grid(*out_state_vol, "vel", cache);
@@ -2052,9 +2240,15 @@ bool pyro_brick_pool_step(const PyroSolverSettings &settings,
   r_stats.grid_x = res;
   r_stats.grid_y = res;
   r_stats.grid_z = res;
-  r_stats.internal_substeps = substeps;
-  r_stats.pressure_iterations = step.cycles;
-  r_stats.pressure_converged = true;
+  r_stats.internal_substeps = telemetry.substeps;
+  r_stats.active_voxels = telemetry.active;
+  r_stats.pressure_iterations = telemetry.cycles;
+  r_stats.pressure_relative_residual = telemetry.residual;
+  r_stats.pressure_converged = telemetry.residual < 0.02f;
+  r_stats.max_speed = telemetry.speed;
+  r_stats.max_density = telemetry.density;
+  r_stats.max_temperature = telemetry.temperature;
+  r_stats.vram_bytes_allocated = double(telemetry.bytes);
   r_stats.gpu_used = true;
   r_stats.gpu_fallback = false;
   r_stats.total_ms = elapsed_ms;

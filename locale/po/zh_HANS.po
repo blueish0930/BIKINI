@@ -204196,3 +204196,24 @@ msgstr "启用撕裂"
 
 msgid "Enable flame-driven tangential shredding and procedural micro-detail"
 msgstr "启用火焰驱动的切向撕裂与程序化微细节"
+
+msgid "Ground Explosion"
+msgstr "地面单心爆炸"
+
+msgid "Single-center hemispherical burst without secondary centers or debris trails"
+msgstr "无次级中心与碎片烟迹的单中心半球形爆裂"
+
+msgid "Thermal Roll"
+msgstr "热力翻卷"
+
+msgid "Thermal Radius"
+msgstr "热力半径"
+
+msgid "Build a buoyancy bundle for Pyro World from heat, smoke weight and optional plume roll"
+msgstr "根据热量、烟雾自重和可选的烟柱翻卷生成供 Pyro 世界使用的浮力数据包"
+
+msgid "Fraction of lift redirected into overturning hot plumes. Zero keeps local lift. Requires CUDA bricks, combustion, positive lift, pressure projection, at least 12 bricks across and no mesh colliders"
+msgstr "将部分升力分配给热烟柱的翻卷运动。零表示仅使用局部升力。需要 CUDA 稀疏体素块、燃烧、正升力及压力投影，域宽至少为 12 个体素块，且无网格碰撞体"
+
+msgid "Smoothing radius in meters for Thermal Roll. Larger radii merge neighboring plumes. Zero uses one fifteenth of the shortest domain side. Limited to one to five brick widths on that side"
+msgstr "热力翻卷的平滑半径，单位为米。增大半径可合并相邻烟柱。零表示使用域最短边的十五分之一。实际范围为该方向一到五个体素块的宽度"

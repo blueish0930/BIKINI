@@ -591,6 +591,7 @@ set(SRC
   BKE_volume_grid_fwd.hh
   BKE_volume_grid_multi_function_eval.hh
   BKE_volume_grid_process.hh
+  BKE_volume_grid_topology.hh
   BKE_volume_grid_type_traits.hh
   BKE_volume_openvdb.hh
   BKE_volume_render.hh

@@ -12,6 +12,7 @@
 #include "BKE_volume_grid.hh"
 #include "BKE_volume_grid_fields.hh"
 #include "BKE_volume_grid_process.hh"
+#include "BKE_volume_grid_topology.hh"
 #include "BKE_volume_openvdb.hh"
 
 #include "BLI_index_mask.hh"
@@ -248,9 +249,28 @@ void VolumeGridData::count_memory(MemoryCounter &memory) const
   });
 }
 
+/* A spreadsheet can ask for bounds on every redraw. Avoid forcing immutable
+ * GPU fields into CPU trees just to report their topology. Writes detach the
+ * display source. Already loaded and file-backed grids keep using the tree. */
+static bool lazy_leaf_stats(const VolumeGridData &grid, VolumeLeafStats &r_stats)
+{
+  const auto source = grid.gpu_display_source();
+  if (!source || grid.is_loaded()) {
+    return false;
+  }
+  const auto *provider = dynamic_cast<const VolumeLeafStatsProvider *>(
+      source->unwrap_base_source());
+  return provider && provider->leaf_stats(r_stats);
+}
+
 int64_t VolumeGridData::active_voxels() const
 {
   active_voxels_mutex_.ensure([&]() {
+    VolumeLeafStats stats;
+    if (lazy_leaf_stats(*this, stats)) {
+      active_voxels_ = stats.count;
+      return;
+    }
     VolumeTreeAccessToken token;
     const openvdb::GridBase &grid = this->grid(token);
     const openvdb::TreeBase &tree = grid.baseTree();
@@ -262,6 +282,11 @@ int64_t VolumeGridData::active_voxels() const
 int64_t VolumeGridData::active_leaf_voxels() const
 {
   active_leaf_voxels_mutex_.ensure([&]() {
+    VolumeLeafStats stats;
+    if (lazy_leaf_stats(*this, stats)) {
+      active_leaf_voxels_ = stats.count;
+      return;
+    }
     VolumeTreeAccessToken token;
     const openvdb::GridBase &grid = this->grid(token);
     const openvdb::TreeBase &tree = grid.baseTree();
@@ -273,6 +298,11 @@ int64_t VolumeGridData::active_leaf_voxels() const
 int64_t VolumeGridData::active_tiles() const
 {
   active_tiles_mutex_.ensure([&]() {
+    VolumeLeafStats stats;
+    if (lazy_leaf_stats(*this, stats)) {
+      active_tiles_ = 0;
+      return;
+    }
     VolumeTreeAccessToken token;
     const openvdb::GridBase &grid = this->grid(token);
     const openvdb::TreeBase &tree = grid.baseTree();
@@ -295,6 +325,18 @@ int64_t VolumeGridData::size_in_bytes() const
 const openvdb::CoordBBox &VolumeGridData::active_bounds() const
 {
   active_bounds_mutex_.ensure([&]() {
+    VolumeLeafStats stats;
+    if (lazy_leaf_stats(*this, stats)) {
+      if (stats.count == 0) {
+        active_bounds_ = openvdb::CoordBBox();
+      }
+      else {
+        active_bounds_ = openvdb::CoordBBox(
+            openvdb::Coord(stats.min[0], stats.min[1], stats.min[2]),
+            openvdb::Coord(stats.max[0], stats.max[1], stats.max[2]));
+      }
+      return;
+    }
     VolumeTreeAccessToken token;
     const openvdb::GridBase &grid = this->grid(token);
     const openvdb::TreeBase &tree = grid.baseTree();

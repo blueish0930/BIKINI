@@ -144,7 +144,7 @@ struct PyroSourceData {
   float shell_thickness = 0.0f;
 
   /* Burst emitter fields (used when shape == 3). */
-  int burst_preset = 0; /* 0 = Ground Blast, 1 = Column, 2 = Ground Burst, 3 = Airburst */
+  int burst_preset = 0; /* 0 = Ground Blast, 1 = Column, 2 = Ground Burst, 3 = Airburst, 4 = Ground Explosion */
   float3 burst_origin = float3(0.0f, 0.0f, 0.3f);
   int burst_start_frame = 1;
   int burst_duration = 6;
@@ -215,11 +215,51 @@ struct PyroWorldExtracted {
   Vector<PyroSourceData> sources;
   Vector<PyroCombustionData> combustions;
   Vector<geometry::PyroShapingSettings> shapings;
+  Vector<geometry::PyroShapingSettings> combined_shapings;
+  Vector<geometry::PyroShapingSettings> dedicated_shapings;
   Vector<PyroColliderData> colliders;
   PyroStateData state;
   GeometrySet volume;
   Map<std::string, GeometrySet> previous_collider_geos;
 };
+
+inline void finalize_pyro_shapings(PyroWorldExtracted &ext)
+{
+  ext.shapings.clear();
+  bool has_ded_buoy = false;
+  bool has_ded_vort = false;
+  bool has_ded_turb = false;
+  bool has_ded_dist = false;
+  bool has_ded_diss = false;
+  for (const geometry::PyroShapingSettings &d : ext.dedicated_shapings) {
+    has_ded_buoy |= d.enable_buoyancy;
+    has_ded_vort |= d.enable_vorticity;
+    has_ded_turb |= d.enable_turbulence;
+    has_ded_dist |= d.enable_disturbance;
+    has_ded_diss |= d.enable_dissipation;
+  }
+  for (geometry::PyroShapingSettings sh : ext.combined_shapings) {
+    if (has_ded_buoy) {
+      sh.enable_buoyancy = false;
+    }
+    if (has_ded_vort) {
+      sh.enable_vorticity = false;
+    }
+    if (has_ded_turb) {
+      sh.enable_turbulence = false;
+    }
+    if (has_ded_dist) {
+      sh.enable_disturbance = false;
+    }
+    if (has_ded_diss) {
+      sh.enable_dissipation = false;
+    }
+    ext.shapings.append(sh);
+  }
+  for (const geometry::PyroShapingSettings &d : ext.dedicated_shapings) {
+    ext.shapings.append(d);
+  }
+}
 
 inline void resolve_domain_bounds(const PyroDomainData &dom, float3 &r_min, float3 &r_max)
 {
@@ -282,7 +322,7 @@ inline void parse_bundle_recursive(const Bundle &b, PyroWorldExtracted &ext)
       src.seed = bundle_read_val<float>(b, "Seed", 0.0f);
       src.falloff = std::clamp(bundle_read_val<float>(b, "Falloff", 0.35f), 0.01f, 0.99f);
       src.shell_thickness = std::max(bundle_read_val<float>(b, "Shell Thickness", 0.0f), 0.0f);
-      src.burst_preset = std::clamp(bundle_read_val<int>(b, "Burst Preset", 0), 0, 3);
+      src.burst_preset = std::clamp(bundle_read_val<int>(b, "Burst Preset", 0), 0, 4);
       src.burst_origin = bundle_read_val<float3>(b, "Burst Origin", float3(0.0f, 0.0f, 0.3f));
       src.burst_start_frame = bundle_read_val<int>(b, "Burst Start Frame", 1);
       src.burst_duration = std::clamp(bundle_read_val<int>(b, "Burst Duration", 6), 1, 120);
@@ -366,7 +406,7 @@ inline void parse_bundle_recursive(const Bundle &b, PyroWorldExtracted &ext)
       sh.flame_dissipation = std::max(bundle_read_val<float>(b, "Flame Dissipation", 1.5f), 0.0f);
       sh.velocity_dissipation = std::max(
           bundle_read_val<float>(b, "Velocity Dissipation", 0.02f), 0.0f);
-      ext.shapings.append(sh);
+      ext.combined_shapings.append(sh);
       return;
     }
     if (t == "PyroBuoyancy") {
@@ -379,7 +419,9 @@ inline void parse_bundle_recursive(const Bundle &b, PyroWorldExtracted &ext)
       sh.buoyancy_lift = bundle_read_val<float>(b, "Buoyancy Lift", 3.5f);
       sh.density_weight = bundle_read_val<float>(b, "Density Weight", 0.4f);
       sh.up_axis = bundle_read_val<float3>(b, "Up Axis", float3(0.0f, 0.0f, 1.0f));
-      ext.shapings.append(sh);
+      sh.thermal_roll = std::clamp(bundle_read_val<float>(b, "Thermal Roll", 0.0f), 0.0f, 1.0f);
+      sh.thermal_radius = std::max(bundle_read_val<float>(b, "Thermal Radius", 0.0f), 0.0f);
+      ext.dedicated_shapings.append(sh);
       return;
     }
     if (t == "PyroVorticity") {
@@ -390,7 +432,7 @@ inline void parse_bundle_recursive(const Bundle &b, PyroWorldExtracted &ext)
       sh.enable_disturbance = false;
       sh.enable_dissipation = false;
       sh.vorticity = std::max(bundle_read_val<float>(b, "Strength", 0.35f), 0.0f);
-      ext.shapings.append(sh);
+      ext.dedicated_shapings.append(sh);
       return;
     }
     if (t == "PyroTurbulence") {
@@ -410,7 +452,7 @@ inline void parse_bundle_recursive(const Bundle &b, PyroWorldExtracted &ext)
                                               0.0f);
       sh.turbulence_influence_density = std::max(
           bundle_read_val<float>(b, "Density Influence", 0.5f), 0.0f);
-      ext.shapings.append(sh);
+      ext.dedicated_shapings.append(sh);
       return;
     }
     if (t == "PyroDisturbance") {
@@ -428,7 +470,7 @@ inline void parse_bundle_recursive(const Bundle &b, PyroWorldExtracted &ext)
       sh.disturbance_density_edge = bundle_read_val<bool>(b, "Density Edge", true);
       sh.shredding = std::max(bundle_read_val<float>(b, "Shredding", 0.0f), 0.0f);
       sh.micro_detail = std::max(bundle_read_val<float>(b, "Micro Detail", 1.0f), 0.0f);
-      ext.shapings.append(sh);
+      ext.dedicated_shapings.append(sh);
       return;
     }
     if (t == "PyroDissipation") {
@@ -443,7 +485,7 @@ inline void parse_bundle_recursive(const Bundle &b, PyroWorldExtracted &ext)
       sh.velocity_dissipation = std::max(bundle_read_val<float>(b, "Velocity", 0.02f), 0.0f);
       sh.fuel_dissipation = std::max(bundle_read_val<float>(b, "Fuel", 0.0f), 0.0f);
       sh.flame_dissipation = std::max(bundle_read_val<float>(b, "Flame", 1.5f), 0.0f);
-      ext.shapings.append(sh);
+      ext.dedicated_shapings.append(sh);
       return;
     }
     if (t == "PyroCollider" || t == "FlipCollider") {
@@ -511,6 +553,7 @@ inline PyroWorldExtracted extract_pyro_world(const Bundle *world)
     }
   }
   parse_bundle_recursive(*world, ext);
+  finalize_pyro_shapings(ext);
   /* Fallback to carried-over World config when the user wired Domain/Sources/Colliders
    * before Simulation Input; any live per-frame nodes joined inside the Simulation Zone
    * take precedence cleanly regardless of Join Bundle socket order. */
@@ -519,6 +562,7 @@ inline PyroWorldExtracted extract_pyro_world(const Bundle *world)
       if (*carried_b) {
         PyroWorldExtracted carried;
         parse_bundle_recursive(**carried_b, carried);
+        finalize_pyro_shapings(carried);
         if (!ext.domain.present && carried.domain.present) {
           ext.domain = carried.domain;
         }
