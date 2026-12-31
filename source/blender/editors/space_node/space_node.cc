@@ -817,6 +817,9 @@ static std::optional<const ComputeContext *> compute_context_for_tree_path(
 static const ComputeContext *get_node_editor_root_compute_context(
     const SpaceNode &snode, bke::ComputeContextCache &compute_context_cache)
 {
+  if (snode.nodetree == nullptr) {
+    return nullptr;
+  }
   if (snode.nodetree->type == NTREE_GEOMETRY) {
     switch (SpaceNodeGeometryNodesType(snode.node_tree_sub_type)) {
       case SNODE_GEOMETRY_MODIFIER: {
@@ -897,7 +900,7 @@ class RecursiveInspectionComputeContext : public ComputeContext {
 [[nodiscard]] const ComputeContext *compute_context_for_edittree_base(
     const SpaceNode &snode, bke::ComputeContextCache &compute_context_cache)
 {
-  if (!snode.edittree) {
+  if (!snode.edittree || !snode.nodetree) {
     return nullptr;
   }
   if (!ELEM(snode.edittree->type, NTREE_GEOMETRY, NTREE_SHADER, NTREE_COMPOSIT, NTREE_IMAGE)) {

@@ -446,73 +446,6 @@ void b3SolveRevoluteJoint( b3JointSim* base, b3StepContext* context, bool useBia
 		wB = b3MulAdd( wB, deltaImpulse, b3MulMV( iB, joint->rotationAxisZ ) );
 	}
 
-	if ( joint->enableLimit && fixedRotation == false )
-	{
-		float angle = b3GetTwistAngle( relQ );
-
-		// todo does an updated twist axis help?
-
-		b3Vec3 axis = joint->rotationAxisZ;
-
-		// Lower limit
-		{
-			float c = angle - joint->lowerAngle;
-			float bias = 0.0f;
-			float massScale = 1.0f;
-			float impulseScale = 0.0f;
-			if ( c > 0.0f )
-			{
-				// speculation
-				bias = c * context->inv_h;
-			}
-			else if ( useBias )
-			{
-				bias = base->constraintSoftness.biasRate * c;
-				massScale = base->constraintSoftness.massScale;
-				impulseScale = base->constraintSoftness.impulseScale;
-			}
-
-			float cdot = b3Dot( b3Sub( wB, wA ), axis );
-			float oldImpulse = joint->lowerImpulse;
-			float deltaImpulse = -massScale * joint->axialMass * ( cdot + bias ) - impulseScale * oldImpulse;
-			joint->lowerImpulse = b3MaxFloat( oldImpulse + deltaImpulse, 0.0f );
-			deltaImpulse = joint->lowerImpulse - oldImpulse;
-
-			wA = b3MulSub( wA, deltaImpulse, b3MulMV( iA, axis ) );
-			wB = b3MulAdd( wB, deltaImpulse, b3MulMV( iB, axis ) );
-		}
-
-		// Upper limit
-		{
-			float c = joint->upperAngle - angle;
-			float bias = 0.0f;
-			float massScale = 1.0f;
-			float impulseScale = 0.0f;
-			if ( c > 0.0f )
-			{
-				// speculation
-				bias = c * context->inv_h;
-			}
-			else if ( useBias )
-			{
-				bias = base->constraintSoftness.biasRate * c;
-				massScale = base->constraintSoftness.massScale;
-				impulseScale = base->constraintSoftness.impulseScale;
-			}
-
-			// sign flipped on Cdot
-			float cdot = b3Dot( b3Sub( wA, wB ), axis );
-			float oldImpulse = joint->upperImpulse;
-			float deltaImpulse = -massScale * joint->axialMass * ( cdot + bias ) - impulseScale * oldImpulse;
-			joint->upperImpulse = b3MaxFloat( oldImpulse + deltaImpulse, 0.0f );
-			deltaImpulse = joint->upperImpulse - oldImpulse;
-
-			// sign flipped on applied impulse
-			wA = b3MulAdd( wA, deltaImpulse, b3MulMV( iA, axis ) );
-			wB = b3MulSub( wB, deltaImpulse, b3MulMV( iB, axis ) );
-		}
-	}
-
 	// Collinearity constraint
 	if ( fixedRotation == false )
 	{
@@ -590,6 +523,45 @@ void b3SolveRevoluteJoint( b3JointSim* base, b3StepContext* context, bool useBia
 		b3Vec3 b = b3Solve3( k, b3Add( cdot, bias ) );
 
 		b3Vec3 impulse = b3Sub( b3MulSV( -massScale, b ), b3MulSV( impulseScale, joint->linearImpulse ) );
+
+		// Solve the stop and pivot together. A point impulse changes the angular velocity
+		// at an eccentric pivot. Eliminate the point rows before applying joint softness.
+		if ( joint->enableLimit && fixedRotation == false )
+		{
+			float angle = b3GetTwistAngle( relQ );
+			b3Vec3 axis = joint->rotationAxisZ;
+			b3Vec3 a = b3MulMV( iA, axis );
+			b3Vec3 bAxis = b3MulMV( iB, axis );
+			b3Vec3 coupling = b3Add( b3Cross( a, rA ), b3Cross( bAxis, rB ) );
+			b3Vec3 response = b3Solve3( k, coupling );
+			float axial = b3Dot( axis, b3Add( a, bAxis ) );
+			float reduced = axial - b3Dot( coupling, response );
+			float speed = b3Dot( b3Sub( wB, wA ), axis ) - b3Dot( coupling, b );
+			float limitMass = reduced > 1.0e-6f * axial ? 1.0f / reduced : joint->axialMass;
+			float previous = joint->lowerImpulse - joint->upperImpulse;
+
+			// Speculate across a positive gap. For an engaged stop, use the joint's
+			// bias and softness. Only the closing side can accumulate impulse.
+			float lowerGap = angle - joint->lowerAngle;
+			float upperGap = joint->upperAngle - angle;
+			float rate = useBias ? base->constraintSoftness.biasRate : 0.0f;
+			float lowerBias = ( lowerGap > 0.0f ? context->inv_h : rate ) * lowerGap;
+			float upperBias = ( upperGap > 0.0f ? context->inv_h : rate ) * upperGap;
+			float lowerScale = lowerGap > 0.0f ? 1.0f : massScale;
+			float upperScale = upperGap > 0.0f ? 1.0f : massScale;
+			float lower = previous - limitMass * ( speed + lowerBias );
+			float upper = -previous - limitMass * ( upperBias - speed );
+			joint->lowerImpulse = lowerScale * b3MaxFloat( lower, 0.0f );
+			joint->upperImpulse = upperScale * b3MaxFloat( upper, 0.0f );
+
+			// The point rows already damped their accumulated impulse. Apply the
+			// same correction to the contribution of the warm-started stop.
+			float delta = ( joint->lowerImpulse - joint->upperImpulse ) - previous;
+			impulse = b3MulSub( impulse, delta + impulseScale * previous, response );
+			wA = b3MulSub( wA, delta, a );
+			wB = b3MulAdd( wB, delta, bAxis );
+		}
+
 		joint->linearImpulse = b3Add( joint->linearImpulse, impulse );
 
 		vA = b3MulSub( vA, mA, impulse );

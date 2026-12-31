@@ -81,8 +81,9 @@ struct DeformableBodyDesc {
   DeformableBodyKind kind = DeformableBodyKind::Cloth;
   bke::GeometrySet geometry;
 
-  /* Common physical properties (Houdini 22 Vellum units & defaults). */
-  float density = 0.1f;            /* kg/m^2 for cloth, kg/m^3 for softbody/grains, kg/m for hair. */
+  /* Common physical properties (SI volumetric kg/m^3 density: solid volume for softbody/grains,
+   * area * thickness shell volume for cloth/balloon, pi * r^2 * length for hair). */
+  float density = 500.0f;          /* Volumetric mass density in kg/m^3. */
   float thickness = 0.0f;          /* Contact thickness radius (0 = Houdini auto 0.25 * 0.5 * avg_edge_len). */
   float damping = 0.0f;            /* Per-body velocity damping factor. */
   float friction_static = 0.5f;    /* Static Coulomb friction threshold. */

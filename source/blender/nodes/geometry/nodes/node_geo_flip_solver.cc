@@ -268,7 +268,16 @@ static geometry::FlipSolverSettings extract_settings(
     s.kill_outside_domain = true;
   }
   s.dynamic_resize = true;
-  s.boundary_padding = 0.01f;
+  {
+    const float eff_dp = std::max(s.effective_particle_spacing(), 1.0e-5f);
+    const float eff_dx = std::max(s.effective_cell_size(), 1.0e-5f);
+    const float3 dom_ext = math::max(s.domain_max - s.domain_min, float3(1.0e-5f));
+    const float min_ext = std::min({dom_ext.x, dom_ext.y, dom_ext.z});
+    /* Keep wall padding strictly smaller than a fraction of one voxel and the thinnest domain
+     * slab so small Particle Separation or thin 2D domains never leave an empty p=0 air layer
+     * behind closed walls. */
+    s.boundary_padding = std::min({0.25f * eff_dp, 0.15f * eff_dx, 0.15f * min_ext});
+  }
 
   /* Core solver parameters from FlipDomainStepOptions. */
   r_delta_time = std::max(0.0f, opts.delta_time);
@@ -291,23 +300,18 @@ static geometry::FlipSolverSettings extract_settings(
   s.export_internal_attributes = false;
   s.output_pressure_vdb = false;
 
-  /* Forces (if none connected, fall back to standard gravity; otherwise accumulate enabled forces). */
-  if (world_ext.forces.is_empty()) {
-    s.gravity = float3(0.0f, 0.0f, -9.81f);
-  }
-  else {
-    s.gravity = float3(0.0f);
-    s.drag = 0.0f;
-    s.vorticity_confinement = 0.0f;
-    for (const flip_world::FlipForceData &f : world_ext.forces) {
-      if (!f.enable) {
-        continue;
-      }
-      if (f.mode == 0) {
-        s.gravity += f.gravity;
-        s.drag += std::max(0.0f, f.drag);
-        s.vorticity_confinement += std::max(0.0f, f.vorticity_confinement);
-      }
+  /* Forces: no built-in gravity; accumulate only explicitly connected force nodes. */
+  s.gravity = float3(0.0f);
+  s.drag = 0.0f;
+  s.vorticity_confinement = 0.0f;
+  for (const flip_world::FlipForceData &f : world_ext.forces) {
+    if (!f.enable) {
+      continue;
+    }
+    if (f.mode == 0) {
+      s.gravity += f.gravity;
+      s.drag += std::max(0.0f, f.drag);
+      s.vorticity_confinement += std::max(0.0f, f.vorticity_confinement);
     }
   }
   s.enable_vorticity = (s.export_internal_attributes || s.vorticity_confinement > 0.0f);
@@ -359,7 +363,10 @@ static geometry::FlipSolverSettings extract_settings(
   for (const flip_world::FlipSourceData &src : world_ext.sources) {
     if (src.override_density) {
       s.varying_density = true;
-      break;
+    }
+    if ((src.override_viscosity || src.viscosity > 1.0e-7f) && src.viscosity > 1.0e-7f) {
+      s.varying_viscosity = true;
+      s.viscosity = std::max(s.viscosity, src.viscosity);
     }
   }
 
@@ -432,8 +439,8 @@ static bool flip_surface_node_is_gpu_compatible(const bNode &surf_node)
   const bNodeSocket *s_adapt = surf_node.input_by_identifier("Adaptivity"_ustr);
 
   /* `FLIP Surface` always executes its CUDA GPU Surface Nets path when Filtering is disabled,
-   * Output Mode is SurfaceMesh, and Adaptivity is 0 (`node_geo_flip_surface.cc` has no Use GPU
-   * toggle). Checking for a legacy "Use GPU" socket forced CPU PointCloud downloads every frame. */
+   * Output Mode is SurfaceMesh, and Adaptivity is 0 (`node_geo_flip_surface.cc` simplified UI
+   * always disables filtering and outputs SurfaceMesh, so missing legacy sockets are GPU-ready). */
   if (const bNodeSocket *s_gpu = surf_node.input_by_identifier("Use GPU"_ustr)) {
     if (s_gpu->is_directly_linked() ||
         s_gpu->default_value_typed<bNodeSocketValueBoolean>()->value == 0)
@@ -441,19 +448,22 @@ static bool flip_surface_node_is_gpu_compatible(const bNode &surf_node)
       return false;
     }
   }
-  if (s_filt == nullptr || s_filt->is_directly_linked() ||
-      s_filt->default_value_typed<bNodeSocketValueBoolean>()->value != 0)
+  if (s_filt != nullptr &&
+      (s_filt->is_directly_linked() ||
+       s_filt->default_value_typed<bNodeSocketValueBoolean>()->value != 0))
   {
     return false;
   }
-  if (s_mode == nullptr || s_mode->is_directly_linked() ||
-      s_mode->default_value_typed<bNodeSocketValueMenu>()->value !=
-          int(geometry::FlipSurfaceOutputMode::SurfaceMesh))
+  if (s_mode != nullptr &&
+      (s_mode->is_directly_linked() ||
+       s_mode->default_value_typed<bNodeSocketValueMenu>()->value !=
+           int(geometry::FlipSurfaceOutputMode::SurfaceMesh)))
   {
     return false;
   }
-  if (s_adapt == nullptr || s_adapt->is_directly_linked() ||
-      s_adapt->default_value_typed<bNodeSocketValueFloat>()->value > 1.0e-5f)
+  if (s_adapt != nullptr &&
+      (s_adapt->is_directly_linked() ||
+       s_adapt->default_value_typed<bNodeSocketValueFloat>()->value > 1.0e-5f))
   {
     return false;
   }
@@ -487,11 +497,13 @@ static DownstreamCpuNeeds analyze_downstream_requirements(const GeoNodeExecParam
 
   const bNode &solver_node = params.node();
   if (solver_node.type_legacy != GEO_NODE_FLIP_SOLVER) {
-    /* Coupled invocation from Multi-Physics Solver: stay zero-copy GPU-resident for live playback
-     * (disk bake materializes full PointCloud attributes via `bake_values.cc`). */
-    const bool force_cpu = (std::getenv("BLENDER_FLIP_FORCE_CPU_OUTPUT") != nullptr) ||
-                           (std::getenv("BLENDER_FLIP_DISABLE_DIRECT_VIEWPORT") != nullptr);
-    res.need_cpu_pointcloud = force_cpu;
+    /* Always output a standard Geometry Nodes PointCloud by default so particles are directly
+     * visible in the 3D Viewport, Spreadsheet, and usable by any downstream node without needing
+     * a Viewer node (GPU-resident handle is still preserved for zero-upload next-frame stepping). */
+    const bool use_gpu_proxy = (std::getenv("BLENDER_FLIP_USE_GPU_PROXY") != nullptr) &&
+                               (std::getenv("BLENDER_FLIP_FORCE_CPU_OUTPUT") == nullptr) &&
+                               (std::getenv("BLENDER_FLIP_DISABLE_DIRECT_VIEWPORT") == nullptr);
+    res.need_cpu_pointcloud = !use_gpu_proxy;
     res.need_cpu_volume = s.output_pressure_vdb;
     return res;
   }
@@ -597,6 +609,20 @@ static DownstreamCpuNeeds analyze_downstream_requirements(const GeoNodeExecParam
         }
         continue;
       }
+      if (!cur.is_world && dst.is_type("GeometryNodeGetGeometryComponent"_ustr) &&
+          in_sock->index() == 0)
+      {
+        enqueue(dst.output_by_identifier("Geometry"_ustr), false);
+        enqueue(dst.output_by_identifier("Component"_ustr), false);
+        continue;
+      }
+      if (!cur.is_world && dst.type_legacy == GEO_NODE_SEPARATE_COMPONENTS &&
+          in_sock->index() == 0)
+      {
+        enqueue(dst.output_by_identifier("Point Cloud"_ustr), false);
+        enqueue(dst.output_by_identifier("Volume"_ustr), false);
+        continue;
+      }
       if (!cur.is_world && dst.type_legacy == GEO_NODE_SET_MATERIAL && in_sock->index() == 0) {
         if (!dst.output_sockets().is_empty()) {
           enqueue(&dst.output_socket(0), false);
@@ -651,12 +677,14 @@ static DownstreamCpuNeeds analyze_downstream_requirements(const GeoNodeExecParam
         continue;
       }
       if (dst.is_group_output()) {
-        /* Zero-copy CUDA-VK/GL direct viewport renderer renders GPU-resident FLIP fluids directly
-         * from VRAM without CPU PointCloud D2H download (Cycles lazily materializes on demand).
-         * Respect BLENDER_FLIP_FORCE_CPU_OUTPUT / BLENDER_FLIP_DISABLE_DIRECT_VIEWPORT overrides. */
-        const bool force_cpu = (std::getenv("BLENDER_FLIP_FORCE_CPU_OUTPUT") != nullptr) ||
-                               (std::getenv("BLENDER_FLIP_DISABLE_DIRECT_VIEWPORT") != nullptr);
-        if (cur.is_world || force_cpu) {
+        /* Always materialize a standard Geometry Nodes PointCloud at Group Output by default so
+         * particles are directly visible in the 3D Viewport, Spreadsheet, and usable anywhere
+         * without requiring a Viewer node. Set BLENDER_FLIP_USE_GPU_PROXY=1 to opt into the
+         * 0-point GPU-only proxy path. */
+        const bool use_gpu_proxy = (std::getenv("BLENDER_FLIP_USE_GPU_PROXY") != nullptr) &&
+                                   (std::getenv("BLENDER_FLIP_FORCE_CPU_OUTPUT") == nullptr) &&
+                                   (std::getenv("BLENDER_FLIP_DISABLE_DIRECT_VIEWPORT") == nullptr);
+        if (cur.is_world || !use_gpu_proxy) {
           res.need_cpu_pointcloud = true;
         }
         if (cur.is_world && s.enable_narrow_band) {
@@ -1860,7 +1888,7 @@ static flip_world::FlipDomainStepResult step_flip_domain_impl(
                                    src.narrow_band_width;
         sp.seed = uint32_t(src.seed);
         sp.initial_velocity = src.velocity;
-        sp.override_viscosity = src.override_viscosity;
+        sp.override_viscosity = src.override_viscosity || (src.viscosity > 1.0e-7f);
         sp.viscosity = src.viscosity;
         sp.enable_id = settings.enable_id;
 
@@ -1919,7 +1947,7 @@ static flip_world::FlipDomainStepResult step_flip_domain_impl(
                                    src.narrow_band_width;
         sp.seed = uint32_t(src.seed + (world_state.step_index + 1) * 7919);
         sp.initial_velocity = src.velocity;
-        sp.override_viscosity = src.override_viscosity;
+        sp.override_viscosity = src.override_viscosity || (src.viscosity > 1.0e-7f);
         sp.viscosity = src.viscosity;
         sp.enable_id = settings.enable_id;
 
@@ -2579,7 +2607,7 @@ static flip_world::FlipDomainStepResult step_flip_domain_impl(
       if (out_vol != nullptr) {
         BKE_id_free(nullptr, out_vol);
       }
-      if (effective_dt > 0.0f && !want_output_volume) {
+      if (!want_output_volume) {
         fluid_geo.remove(bke::GeometryComponent::Type::Volume);
       }
     }

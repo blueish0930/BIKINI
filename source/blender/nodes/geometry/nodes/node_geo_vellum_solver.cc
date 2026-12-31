@@ -7,8 +7,13 @@
 #include "BKE_attribute.hh"
 #include "BKE_curves.hh"
 #include "BKE_geometry_fields.hh"
+#include "BKE_main.hh"
 #include "BKE_mesh.hh"
+#include "BKE_node_runtime.hh"
 #include "BKE_pointcloud.hh"
+#include "BLI_path_utils.hh"
+#include "BLI_string.hh"
+#include "BLT_translation.hh"
 
 #include "DNA_curves_types.h"
 #include "DNA_mesh_types.h"
@@ -105,55 +110,85 @@ static void node_declare(NodeDeclarationBuilder &b)
         .static_items(engine_items)
         .default_value(MenuValue(geometry::DeformableEngineMode::XPBD_VELLUM))
         .optional_label()
-        .description("Solver engine: Real-Time AVBD, Houdini 22-faithful XPBD, or Neural NeDO");
+        .description("Solver engine: Real-Time AVBD, Houdini 22-faithful XPBD, "
+                     "or Neural NeDO");
     solver.add_input<decl::Int>("Substeps"_ustr)
         .default_value(1)
         .min(1)
         .max(64)
         .description(
-            "Number of physics substeps per frame (default: 1 for 60-200 FPS real-time GPU; raise "
-            "to 2-4 for extreme high-speed collisions)");
+            "Number of physics substeps per frame (default: 1 for real-time GPU; raise to 2-4 "
+            "for high-speed impacts or complex multi-layer stacking)");
     solver.add_input<decl::Int>("Constraint Iterations"_ustr)
         .default_value(60)
         .min(1)
         .max(500)
-        .usage_by_menu("Engine"_ustr,
-                       Array<int>{int(geometry::DeformableEngineMode::XPBD_VELLUM),
-                                  int(geometry::DeformableEngineMode::VBD_XPBD)})
-        .description(
-            "Solver iterations per substep (60 default for real-time CUDA Graph XPBD; 12-20 "
-            "recommended for AVBD)");
+        .usage_by_menu(
+            "Engine"_ustr,
+            Array<int>{int(geometry::DeformableEngineMode::XPBD_VELLUM),
+                       int(geometry::DeformableEngineMode::VBD_XPBD)})
+        .description("Solver iterations per substep (60 default for real-time "
+                     "CUDA Graph XPBD; 12-20 "
+                     "recommended for AVBD)");
+    solver.add_input<decl::Bool>("Enforce Minimum Rate"_ustr)
+        .default_value(false)
+        .usage_by_menu("Engine"_ustr, int(geometry::DeformableEngineMode::NEDO))
+        .description("Raise the base substep count to reach NeDO Minimum Rate. "
+                     "When off, use Substeps as the base count");
+    solver.add_input<decl::Int>("NeDO Minimum Rate"_ustr)
+        .default_value(300)
+        .min(0)
+        .max(1000)
+        .usage_by_menu("Engine"_ustr, int(geometry::DeformableEngineMode::NEDO))
+        .description("Minimum physics steps per simulated second when Enforce "
+                     "Minimum Rate is enabled. Zero disables the lower bound");
+    solver.add_input<decl::Float>("NeDO Contact Stiffness"_ustr)
+        .default_value(1000.0f)
+        .min(0.0f)
+        .max(FLT_MAX)
+        .usage_by_menu("Engine"_ustr, int(geometry::DeformableEngineMode::NEDO))
+        .description("Stiffness of the cubic contact potential for surfaces "
+                     "and colliders. Zero disables the penalty force while "
+                     "keeping geometric projections");
+    solver.add_input<decl::Bool>("Stabilize Updates"_ustr)
+        .default_value(true)
+        .usage_by_menu("Engine"_ustr, int(geometry::DeformableEngineMode::NEDO))
+        .description("Limit neural steps by mass and stiffness. CUDA "
+                     "distributes cloth tension and resolves contact "
+                     "thickness. For elements without cloth stabilization it "
+                     "can add steps based on acceleration and contact size");
     solver.add_input<decl::Int>("NeDO Iterations"_ustr)
         .default_value(8)
         .min(1)
         .max(64)
         .usage_by_menu("Engine"_ustr, int(geometry::DeformableEngineMode::NEDO))
-        .description(
-            "Neural optimizer iterations per substep in NeDO mode (5-15 recommended for real-time "
-            "to high accuracy)");
+        .description("Maximum neural updates per base substep. Stabilized CUDA "
+                     "cloth with DAT stops early when all vertex updates "
+                     "converge. More iterations can improve contact at a higher "
+                     "cost");
     solver.add_input<decl::Bool>("Divide & Truncate (DAT)"_ustr)
         .default_value(true)
         .usage_by_menu("Engine"_ustr, int(geometry::DeformableEngineMode::NEDO))
         .description(
-            "Enable NeDO Divide-and-Truncate separating-plane step truncation to prevent "
-            "self-intersection");
+            "With Self Collision enabled, limit vertex-face and edge-edge "
+            "motion using separating planes before accepting each update");
     solver.add_input<decl::Float>("DAT Query Radius"_ustr)
         .default_value(0.02f)
         .min(0.004f)
         .max(0.2f)
         .subtype(PROP_DISTANCE)
         .usage_by_menu("Engine"_ustr, int(geometry::DeformableEngineMode::NEDO))
-        .description(
-            "Broadphase spatial query radius and trust-region bound for NeDO self-collision and "
-            "DAT truncation");
+        .description("Distance used to find potential self-contacts and bound "
+                     "the motion between collision searches. The search "
+                     "expands to cover material thickness");
     solver.add_input<decl::String>("Weights Path"_ustr)
         .default_value("")
         .subtype(PROP_FILEPATH)
         .path_filter("*.bin")
         .usage_by_menu("Engine"_ustr, int(geometry::DeformableEngineMode::NEDO))
         .description(
-            "Path to NeDO binary GNN weights file (nedo_weights.bin); leave empty to automatically "
-            "load bundled official weights");
+            "NeDO binary weights file. Leave empty for the bundled checkpoint. "
+            "An invalid custom path stops the step and reports a warning");
     solver.add_input<decl::Int>("Smoothing Iterations"_ustr)
         .default_value(6)
         .min(0)
@@ -205,10 +240,6 @@ static void node_declare(NodeDeclarationBuilder &b)
                     .description(
                         "Compact GPU Point-Triangle & Edge-Edge self-collision, Layer Shock "
                         "stacking, Coulomb friction, and contact margin");
-    const Array<int> xpbd_avbd_engines = {
-        int(geometry::DeformableEngineMode::XPBD_VELLUM),
-        int(geometry::DeformableEngineMode::VBD_XPBD),
-    };
     auto xpbd_self_col_usage =
         [](const socket_usage_inference::SocketUsageParams &params) -> std::optional<bool> {
       if (const std::optional<bool> any_out = params.any_output_is_used()) {
@@ -257,13 +288,11 @@ static void node_declare(NodeDeclarationBuilder &b)
         .default_value(0.5f)
         .min(0.0f)
         .max(5.0f)
-        .usage_by_menu("Engine"_ustr, xpbd_avbd_engines)
         .description("Global static Coulomb friction threshold (Houdini Vellum default: 0.5)");
     col.add_input<decl::Float>("Dynamic Scale"_ustr)
         .default_value(0.1f)
         .min(0.0f)
         .max(5.0f)
-        .usage_by_menu("Engine"_ustr, xpbd_avbd_engines)
         .description("Global dynamic sliding friction scale (Houdini Vellum default: 0.1)");
     col.add_input<decl::Float>("Collision Margin"_ustr)
         .default_value(0.001f)
@@ -294,6 +323,371 @@ static void node_declare(NodeDeclarationBuilder &b)
   }
 }
 
+namespace {
+
+static bool extract_const_string_from_socket(const bNodeSocket &sock,
+                                             std::string &r_out,
+                                             const int depth = 0)
+{
+  if (depth >= 8) {
+    return false;
+  }
+  if (!sock.is_logically_linked()) {
+    if (sock.type == SOCK_STRING) {
+      if (const auto *sv = sock.default_value_typed<bNodeSocketValueString>()) {
+        r_out = sv->value;
+        return true;
+      }
+    }
+    return false;
+  }
+  const Span<const bNodeSocket *> links = sock.logically_linked_sockets();
+  if (links.size() != 1) {
+    return false;
+  }
+  const bNode &src_node = links[0]->owner_node();
+  if (StringRef(src_node.idname) == "FunctionNodeInputString") {
+    if (const bNodeSocket *in_s = src_node.input_by_identifier("String"_ustr)) {
+      if (in_s->is_logically_linked()) {
+        return extract_const_string_from_socket(*in_s, r_out, depth + 1);
+      }
+    }
+    if (const auto *ns = static_cast<const NodeInputString *>(src_node.storage)) {
+      r_out = ns->string ? ns->string : "";
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool extract_const_int_from_socket(const bNodeSocket &sock,
+                                          int &r_out,
+                                          const int depth = 0)
+{
+  if (depth >= 8) {
+    return false;
+  }
+  if (!sock.is_logically_linked()) {
+    if (sock.type == SOCK_INT) {
+      if (const auto *iv = sock.default_value_typed<bNodeSocketValueInt>()) {
+        r_out = iv->value;
+        return true;
+      }
+    }
+    return false;
+  }
+  const Span<const bNodeSocket *> links = sock.logically_linked_sockets();
+  if (links.size() != 1) {
+    return false;
+  }
+  const bNode &src_node = links[0]->owner_node();
+  if (StringRef(src_node.idname) == "FunctionNodeInputInt") {
+    if (const bNodeSocket *in_s = src_node.input_by_identifier("Integer"_ustr)) {
+      if (in_s->is_logically_linked()) {
+        return extract_const_int_from_socket(*in_s, r_out, depth + 1);
+      }
+    }
+    if (const auto *ni = static_cast<const NodeInputInt *>(src_node.storage)) {
+      r_out = ni->integer;
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool is_named_attr_socket(const bNodeSocket &sock, std::string &r_attr_name)
+{
+  const Span<const bNodeSocket *> links = sock.logically_linked_sockets();
+  if (links.size() != 1) {
+    return false;
+  }
+  const bNodeSocket *src = links[0];
+  const bNode &src_node = src->owner_node();
+  if (StringRef(src_node.idname) == "GeometryNodeInputNamedAttribute" &&
+      StringRef(src->name) == "Attribute")
+  {
+    if (const bNodeSocket *name_s = src_node.input_by_identifier("Name"_ustr)) {
+      return extract_const_string_from_socket(*name_s, r_attr_name);
+    }
+  }
+  return false;
+}
+
+static bool selection_provably_const_on_structural(const bNodeSocket &sock,
+                                                   const bool expect_true,
+                                                   const int depth = 0)
+{
+  if (depth >= 16) {
+    return false;
+  }
+  if (!sock.is_logically_linked()) {
+    if (sock.type == SOCK_BOOLEAN) {
+      if (const auto *bv = sock.default_value_typed<bNodeSocketValueBoolean>()) {
+        return expect_true ? (bv->value != 0) : (bv->value == 0);
+      }
+    }
+    return false;
+  }
+  const Span<const bNodeSocket *> links = sock.logically_linked_sockets();
+  if (links.size() != 1) {
+    return false;
+  }
+  const bNode &node = links[0]->owner_node();
+  const StringRef nid(node.idname);
+
+  if (nid == "FunctionNodeBooleanMath") {
+    const auto op = NodeBooleanMathOperation(node.custom1);
+    const Span<const bNodeSocket *> ins = node.input_sockets();
+    if (op == NODE_BOOLEAN_MATH_NOT && ins.size() >= 1) {
+      return selection_provably_const_on_structural(*ins[0], !expect_true, depth + 1);
+    }
+    if (op == NODE_BOOLEAN_MATH_AND && ins.size() >= 2) {
+      if (!expect_true) {
+        return selection_provably_const_on_structural(*ins[0], false, depth + 1) ||
+               selection_provably_const_on_structural(*ins[1], false, depth + 1);
+      }
+      return selection_provably_const_on_structural(*ins[0], true, depth + 1) &&
+             selection_provably_const_on_structural(*ins[1], true, depth + 1);
+    }
+    if (op == NODE_BOOLEAN_MATH_OR && ins.size() >= 2) {
+      if (!expect_true) {
+        return selection_provably_const_on_structural(*ins[0], false, depth + 1) &&
+               selection_provably_const_on_structural(*ins[1], false, depth + 1);
+      }
+      return selection_provably_const_on_structural(*ins[0], true, depth + 1) ||
+             selection_provably_const_on_structural(*ins[1], true, depth + 1);
+    }
+    return false;
+  }
+
+  if (nid == "FunctionNodeCompare" && node.storage != nullptr) {
+    const auto &st = *static_cast<const NodeFunctionCompare *>(node.storage);
+    const bNodeSocket *a_s = nullptr;
+    const bNodeSocket *b_s = nullptr;
+    for (const bNodeSocket *s : node.input_sockets()) {
+      if (s->is_available() && s->type == st.data_type) {
+        if (!a_s) {
+          a_s = s;
+        }
+        else {
+          b_s = s;
+          break;
+        }
+      }
+    }
+    if (!a_s || !b_s) {
+      return false;
+    }
+    if (st.data_type == SOCK_STRING &&
+        ELEM(st.operation, NODE_COMPARE_EQUAL, NODE_COMPARE_NOT_EQUAL))
+    {
+      std::string attr_name, lit;
+      bool matched = (is_named_attr_socket(*a_s, attr_name) &&
+                      extract_const_string_from_socket(*b_s, lit)) ||
+                     (is_named_attr_socket(*b_s, attr_name) &&
+                      extract_const_string_from_socket(*a_s, lit));
+      if (matched && (attr_name == "constraint_name" || attr_name == "constraint_type") &&
+          lit != "stretch" && lit != "bend")
+      {
+        /* Structural edges always have constraint_name/type in {"stretch", "bend"}. */
+        return (st.operation == NODE_COMPARE_EQUAL) ? (!expect_true) : expect_true;
+      }
+    }
+    if (st.data_type == SOCK_INT) {
+      /* Structural edges always have vellum_cid >= (1 << 28) + 1 > kStructuralCidMin. */
+      constexpr int kStructuralCidMin = (1 << 28);
+      std::string attr_name;
+      int lit = 0;
+      if (is_named_attr_socket(*a_s, attr_name) && attr_name == "vellum_cid" &&
+          extract_const_int_from_socket(*b_s, lit))
+      {
+        if ((st.operation == NODE_COMPARE_LESS_THAN && lit <= kStructuralCidMin) ||
+            (st.operation == NODE_COMPARE_LESS_EQUAL && lit < kStructuralCidMin) ||
+            (st.operation == NODE_COMPARE_EQUAL && lit < kStructuralCidMin))
+        {
+          return !expect_true;
+        }
+        if ((st.operation == NODE_COMPARE_GREATER_EQUAL && lit <= kStructuralCidMin) ||
+            (st.operation == NODE_COMPARE_GREATER_THAN && lit < kStructuralCidMin) ||
+            (st.operation == NODE_COMPARE_NOT_EQUAL && lit < kStructuralCidMin))
+        {
+          return expect_true;
+        }
+      }
+      if (is_named_attr_socket(*b_s, attr_name) && attr_name == "vellum_cid" &&
+          extract_const_int_from_socket(*a_s, lit))
+      {
+        if ((st.operation == NODE_COMPARE_GREATER_THAN && lit <= kStructuralCidMin) ||
+            (st.operation == NODE_COMPARE_GREATER_EQUAL && lit < kStructuralCidMin) ||
+            (st.operation == NODE_COMPARE_EQUAL && lit < kStructuralCidMin))
+        {
+          return !expect_true;
+        }
+        if ((st.operation == NODE_COMPARE_LESS_EQUAL && lit <= kStructuralCidMin) ||
+            (st.operation == NODE_COMPARE_LESS_THAN && lit < kStructuralCidMin) ||
+            (st.operation == NODE_COMPARE_NOT_EQUAL && lit < kStructuralCidMin))
+        {
+          return expect_true;
+        }
+      }
+    }
+    return false;
+  }
+
+  if (nid == "GeometryNodeSwitch") {
+    const bNodeSocket *f_s = node.input_by_identifier("False"_ustr);
+    const bNodeSocket *t_s = node.input_by_identifier("True"_ustr);
+    if (f_s && t_s) {
+      return selection_provably_const_on_structural(*f_s, expect_true, depth + 1) &&
+             selection_provably_const_on_structural(*t_s, expect_true, depth + 1);
+    }
+    return false;
+  }
+
+  return false;
+}
+
+static bool closure_uses_constraints(const nodes::Closure &closure)
+{
+  const ClosureSignature &sig = closure.signature();
+  return sig.find_input_index("Constraints").has_value() ||
+         sig.find_output_index("Constraints").has_value();
+}
+
+/**
+ * Sound static proof that a Geometry Nodes Custom Effector closure never inspects, deletes, or
+ * mutates structural ("stretch"/"bend") edges in its `Constraints` geometry. When true, passing
+ * a lightweight bilateral-only Constraints mesh is mathematically bit-identical to passing all
+ * 17k+ structural edges, avoiding multi-megabyte MStringProperty copies in Delete/Join Geometry.
+ */
+static bool closure_only_touches_bilateral_constraints(const nodes::Closure &closure)
+{
+  const std::optional<ClosureSourceLocation> &loc = closure.source_location();
+  if (!loc.has_value() || loc->tree == nullptr) {
+    return false;
+  }
+  const bNodeTree &tree = *loc->tree;
+  tree.ensure_topology_cache();
+  const bNode *out_node = tree.node_by_id(loc->closure_output_node_id);
+  if (out_node == nullptr) {
+    return false;
+  }
+  const bNode *in_node = nullptr;
+  for (const bNode *n : tree.nodes_by_type("NodeClosureInput"_ustr)) {
+    if (n->storage != nullptr &&
+        static_cast<const NodeClosureInput *>(n->storage)->output_node_id == out_node->identifier)
+    {
+      in_node = n;
+      break;
+    }
+  }
+  if (in_node == nullptr) {
+    return false;
+  }
+  const bNodeSocket *cons_in_sock = nullptr;
+  for (const bNodeSocket *s : in_node->output_sockets()) {
+    if (StringRef(s->name) == "Constraints") {
+      cons_in_sock = s;
+      break;
+    }
+  }
+  if (cons_in_sock == nullptr) {
+    return false;
+  }
+
+  Vector<const bNodeSocket *> queue;
+  Set<const bNodeSocket *> visited;
+  auto enqueue = [&](const bNodeSocket *s) {
+    if (s != nullptr && visited.add(s)) {
+      queue.append(s);
+    }
+  };
+  enqueue(cons_in_sock);
+
+  bool reached_cons_output = false;
+  while (!queue.is_empty()) {
+    const bNodeSocket *cur = queue.pop_last();
+    for (const bNodeSocket *dst_sock : cur->logically_linked_sockets()) {
+      const bNode &dst_node = dst_sock->owner_node();
+      const StringRef nid(dst_node.idname);
+      if (&dst_node == out_node) {
+        if (StringRef(dst_sock->name) != "Constraints") {
+          return false;
+        }
+        reached_cons_output = true;
+        continue;
+      }
+      if (nid == "GeometryNodeJoinGeometry") {
+        enqueue(dst_node.output_by_identifier("Geometry"_ustr));
+        continue;
+      }
+      if (nid == "GeometryNodeSwitch" && dst_sock->type == SOCK_GEOMETRY) {
+        enqueue(dst_node.output_by_identifier("Output"_ustr));
+        continue;
+      }
+      if (nid == "GeometryNodeDeleteGeometry" && dst_node.storage != nullptr &&
+          StringRef(dst_sock->name) == "Geometry")
+      {
+        const auto &ds = *static_cast<const NodeGeometryDeleteGeometry *>(dst_node.storage);
+        const bNodeSocket *sel_s = dst_node.input_by_identifier("Selection"_ustr);
+        if (bke::AttrDomain(ds.domain) != bke::AttrDomain::Edge || sel_s == nullptr ||
+            !selection_provably_const_on_structural(*sel_s, false))
+        {
+          return false;
+        }
+        enqueue(dst_node.output_by_identifier("Geometry"_ustr));
+        continue;
+      }
+      if (nid == "GeometryNodeSeparateGeometry" && dst_node.storage != nullptr &&
+          StringRef(dst_sock->name) == "Geometry")
+      {
+        const auto &ss = *static_cast<const NodeGeometrySeparateGeometry *>(dst_node.storage);
+        const bNodeSocket *sel_s = dst_node.input_by_identifier("Selection"_ustr);
+        if (bke::AttrDomain(ss.domain) != bke::AttrDomain::Edge || sel_s == nullptr ||
+            !selection_provably_const_on_structural(*sel_s, false))
+        {
+          return false;
+        }
+        /* "Selection" contains 0 structural edges; "Inverted" preserves all structural edges. */
+        enqueue(dst_node.output_by_identifier("Inverted"_ustr));
+        continue;
+      }
+      if (nid == "GeometryNodeStoreNamedAttribute" && dst_node.storage != nullptr &&
+          StringRef(dst_sock->name) == "Geometry")
+      {
+        const auto &ss = *static_cast<const NodeGeometryStoreNamedAttribute *>(dst_node.storage);
+        const bNodeSocket *sel_s = dst_node.input_by_identifier("Selection"_ustr);
+        if (bke::AttrDomain(ss.domain) != bke::AttrDomain::Edge || sel_s == nullptr ||
+            !selection_provably_const_on_structural(*sel_s, false))
+        {
+          return false;
+        }
+        enqueue(dst_node.output_by_identifier("Geometry"_ustr));
+        continue;
+      }
+      if (nid == "GeometryNodeVellumConstraintProperties" &&
+          (StringRef(dst_sock->name) == "Constraints" || StringRef(dst_sock->name) == "Geometry"))
+      {
+        const bNodeSocket *sel_s = dst_node.input_by_identifier("Selection"_ustr);
+        if (sel_s == nullptr || !selection_provably_const_on_structural(*sel_s, false)) {
+          return false;
+        }
+        for (const bNodeSocket *os : dst_node.output_sockets()) {
+          if (os->type == SOCK_GEOMETRY) {
+            enqueue(os);
+          }
+        }
+        continue;
+      }
+      /* Any other consumer (Proximity, Sample, DomainSize, etc.) requires full structural mesh. */
+      return false;
+    }
+  }
+  return reached_cons_output;
+}
+
+}  // namespace
+
 static vellum_world::VellumDomainStepResult step_vellum_domain_impl(
     GeoNodeExecParams &params,
     BundlePtr world_in,
@@ -306,7 +700,40 @@ static vellum_world::VellumDomainStepResult step_vellum_domain_impl(
   float dt = std::max(opts.dt, 0.0f);
   geometry::DeformableSolverSettings settings = opts.settings;
 
-  vellum_world::VellumWorldExtracted ext = vellum_world::extract_vellum_world(world_in.get());
+  /* Run Pre-Solve World-level Physics Custom Effectors before extracting world state so
+   * closures of Type = World can inject or edit bodies, forces, colliders, or constraints. */
+  {
+    multi_physics_world::UnifiedEffectors pre_world_ueff;
+    multi_physics_world::collect_unified_effectors(
+        effector_bundles, multi_physics_world::MULTI_DOMAIN_VELLUM, pre_world_ueff);
+    bool has_pre_world_custom = false;
+    for (const multi_physics_world::PhysicsCustomEffectorData &ce :
+         pre_world_ueff.custom_effectors)
+    {
+      if (ce.enable && ce.type == 1 && ce.stage == 0 && ce.closure) {
+        has_pre_world_custom = true;
+        break;
+      }
+    }
+    if (has_pre_world_custom) {
+      float pre_time = 0.0f;
+      if (world_in) {
+        if (const std::optional<BundlePtr> st_b = world_in->lookup_path<BundlePtr>(
+                vellum_world::key_state);
+            st_b && *st_b)
+        {
+          pre_time = vellum_world::bundle_get_val<float>(**st_b, "Sim Time", 0.0f);
+        }
+      }
+      multi_physics_world::evaluate_physics_world_custom_effectors(
+          params, pre_world_ueff.custom_effectors.as_span(), 0, world_in, pre_time, dt);
+    }
+  }
+
+  /* Unified effectors (MultiPhysicsForce, Blender.Collider.Mesh, etc.) are parsed exclusively
+   * via `collect_unified_effectors` below so forces/colliders are never double-counted. */
+  vellum_world::VellumWorldExtracted ext = vellum_world::extract_vellum_world(world_in.get(),
+                                                                              false);
 
   /* Consume one-shot Post-Solve Custom Effector edits carried from the previous step. */
   if (world_in) {
@@ -314,13 +741,23 @@ static vellum_world::VellumDomainStepResult step_vellum_domain_impl(
         *world_in, "__post_custom_geo", GeometrySet());
     const bke::GeometrySet post_cons = vellum_world::bundle_get_val<GeometrySet>(
         *world_in, "__post_custom_cons", GeometrySet());
-    if (!post_geo.is_empty() || !post_cons.is_empty()) {
-      geometry::DeformablePropertyOverrideDesc po;
-      po.enable = true;
-      po.attr_geometry = post_geo;
-      po.has_constraints_override = !post_cons.is_empty();
-      po.constraints_geometry = post_cons;
-      ext.property_overrides.append(std::move(po));
+    const bool post_cons_bilateral_only = vellum_world::bundle_get_val<bool>(
+        *world_in, "__post_custom_cons_bilateral_only", false);
+    if (!post_geo.is_empty()) {
+      geometry::DeformablePropertyOverrideDesc po_geo;
+      po_geo.enable = true;
+      po_geo.attr_geometry = post_geo;
+      ext.property_overrides.append(std::move(po_geo));
+    }
+    if (!post_cons.is_empty()) {
+      geometry::DeformablePropertyOverrideDesc po_cons;
+      po_cons.enable = true;
+      if (post_cons_bilateral_only) {
+        po_cons.body_tag = "__bilateral_only__";
+      }
+      po_cons.has_constraints_override = true;
+      po_cons.constraints_geometry = post_cons;
+      ext.property_overrides.append(std::move(po_cons));
     }
   }
 
@@ -331,13 +768,56 @@ static vellum_world::VellumDomainStepResult step_vellum_domain_impl(
   multi_physics_world::collect_unified_effectors(
       effector_bundles, multi_physics_world::MULTI_DOMAIN_VELLUM, ueff);
   if (world_in) {
-    multi_physics_world::UnifiedEffectors ueff_world;
-    multi_physics_world::collect_unified_effectors(
-        Span<BundlePtr>(&world_in, 1), multi_physics_world::MULTI_DOMAIN_VELLUM, ueff_world);
-    ueff.colliders.extend(ueff_world.colliders);
-    ueff.forces.extend(ueff_world.forces);
-    ueff.properties.extend(ueff_world.properties);
-    ueff.custom_effectors.extend(ueff_world.custom_effectors);
+    /* Collect universal effectors from world_in's top level (skipping prev_colliders and
+     * carried_world) plus non-overridden entries from vellum_carried_world, mirroring
+     * extract_vellum_world so live per-frame effectors joined to World inside a Simulation Zone
+     * are never collected twice (once live, once carried). */
+    Set<UString> live_top_keys;
+    Vector<BundlePtr> world_eff_bundles;
+    BundlePtr carried_b;
+    for (const auto &item : world_in->items()) {
+      const StringRef key = item.key.ustr().ref();
+      if (key == vellum_world::key_combined || key == vellum_world::key_cloth ||
+          key == vellum_world::key_softbody || key == vellum_world::key_hair ||
+          key == vellum_world::key_grains || key == vellum_world::key_constraints_geo ||
+          key == vellum_world::key_state || key == vellum_world::key_prev_colliders)
+      {
+        continue;
+      }
+      if (key == vellum_world::key_carried_world) {
+        if (const std::optional<BundlePtr> cb = item.value.as<BundlePtr>()) {
+          carried_b = *cb;
+        }
+        continue;
+      }
+      live_top_keys.add(item.key.ustr());
+      if (const std::optional<BundlePtr> child = item.value.as<BundlePtr>()) {
+        if (*child) {
+          world_eff_bundles.append(*child);
+        }
+      }
+    }
+    if (carried_b) {
+      for (const auto &item : carried_b->items()) {
+        if (live_top_keys.contains(item.key.ustr())) {
+          continue;
+        }
+        if (const std::optional<BundlePtr> child = item.value.as<BundlePtr>()) {
+          if (*child) {
+            world_eff_bundles.append(*child);
+          }
+        }
+      }
+    }
+    if (!world_eff_bundles.is_empty()) {
+      multi_physics_world::UnifiedEffectors ueff_world;
+      multi_physics_world::collect_unified_effectors(
+          world_eff_bundles.as_span(), multi_physics_world::MULTI_DOMAIN_VELLUM, ueff_world);
+      ueff.colliders.extend(ueff_world.colliders);
+      ueff.forces.extend(ueff_world.forces);
+      ueff.properties.extend(ueff_world.properties);
+      ueff.custom_effectors.extend(ueff_world.custom_effectors);
+    }
   }
 
   /* Merge per-frame Simulation Zone Effectors (Forces, Animated Colliders, Constraints, Property
@@ -348,11 +828,12 @@ static vellum_world::VellumDomainStepResult step_vellum_domain_impl(
       spawn_bodies.append(std::move(sb));
     }
   }
+  Set<const Bundle *> merged_effector_bundles;
   auto merge_vellum_bundle = [&](const Bundle *b) {
-    if (b == nullptr) {
+    if (b == nullptr || !merged_effector_bundles.add(b)) {
       return;
     }
-    vellum_world::VellumWorldExtracted eff = vellum_world::extract_vellum_world(b);
+    vellum_world::VellumWorldExtracted eff = vellum_world::extract_vellum_world(b, false);
     for (geometry::DeformableBodyDesc &sb : eff.bodies) {
       if (!sb.geometry.is_empty()) {
         spawn_bodies.append(std::move(sb));
@@ -402,20 +883,28 @@ static vellum_world::VellumDomainStepResult step_vellum_domain_impl(
   for (const BundlePtr &pt : ueff.domain_passthrough_bundles) {
     merge_vellum_bundle(pt.get());
   }
+  int official_col_idx = 0;
   for (const multi_physics_world::PhysicsColliderData &pc : ueff.colliders) {
     if (!pc.enable || pc.geometry.is_empty()) {
       continue;
     }
     geometry::DeformableColliderDesc col;
-    col.collider_key = pc.collider_key;
+    col.collider_key = (pc.collider_key == "blender_collider") ?
+                           fmt::format("blender_collider_{}", official_col_idx++) :
+                           pc.collider_key;
     col.enable = true;
-    col.geometry = pc.geometry;
+    col.geometry = vellum_world::realize_geometry_for_vellum(pc.geometry);
+    if (col.geometry.is_empty()) {
+      continue;
+    }
     if (const bke::GeometrySet *prev = ext.prev_colliders.lookup_ptr(col.collider_key)) {
       col.previous_geometry = *prev;
     }
     col.motion_mode = pc.motion_mode;
     col.friction_static = pc.friction;
     col.friction_dynamic = pc.friction * 0.5f;
+    col.bounce = pc.bounce;
+    col.sticky = pc.sticky;
     col.thickness = std::max(pc.thickness, 0.0f);
     col.double_sided = pc.double_sided;
     ext.colliders.append(std::move(col));
@@ -437,16 +926,18 @@ static vellum_world::VellumDomainStepResult step_vellum_domain_impl(
       fd.kind = geometry::DeformableForceKind::GravityWind;
       fd.gravity = float3(0.0f);
       fd.wind_velocity = pf.vector * pf.strength;
+      fd.air_drag = 0.05f;
+      fd.air_lift = 0.02f;
     }
     else if (pf.mode == 2) {
-      fd.kind = geometry::DeformableForceKind::GravityWind;
-      fd.gravity = float3(0.0f);
-      fd.air_drag = pf.strength;
+      fd.kind = geometry::DeformableForceKind::Drag;
+      fd.strength = std::max(pf.strength, 0.0f);
     }
     else if (pf.mode == 3) {
       fd.kind = geometry::DeformableForceKind::Turbulence;
       fd.turbulence_strength = pf.strength;
       fd.turbulence_scale = pf.frequency;
+      fd.turbulence_speed = 1.0f;
     }
     else if (pf.mode == 4) {
       fd.kind = geometry::DeformableForceKind::Vortex;
@@ -468,7 +959,7 @@ static vellum_world::VellumDomainStepResult step_vellum_domain_impl(
     if (!prop.enable) {
       continue;
     }
-    if (prop.set_velocity_damping) {
+    if (prop.set_velocity_damping && prop.filter.empty()) {
       settings.global_damping = std::clamp(prop.velocity_damping, 0.0f, 1.0f);
     }
     if (prop.set_freeze && prop.freeze) {
@@ -476,7 +967,9 @@ static vellum_world::VellumDomainStepResult step_vellum_domain_impl(
     }
     if (prop.set_gravity_scale) {
       for (geometry::DeformableForceDesc &fd : ext.forces) {
-        if (fd.kind == geometry::DeformableForceKind::GravityWind) {
+        if (fd.kind == geometry::DeformableForceKind::GravityWind &&
+            (prop.filter.empty() || fd.body_tag == prop.filter))
+        {
           fd.gravity *= prop.gravity_scale;
         }
       }
@@ -495,8 +988,9 @@ static vellum_world::VellumDomainStepResult step_vellum_domain_impl(
     po.bend_stiffness = prop.bend_stiffness;
     po.set_overpressure = prop.set_overpressure;
     po.overpressure = prop.overpressure;
-    po.set_damping = prop.set_vellum_damping;
-    po.damping = prop.vellum_damping;
+    po.set_damping = prop.set_vellum_damping || (prop.set_velocity_damping && !prop.filter.empty());
+    po.damping = prop.set_vellum_damping ? prop.vellum_damping :
+                                           std::clamp(prop.velocity_damping, 0.0f, 1.0f);
     po.set_tear_threshold = prop.set_tear_threshold;
     po.tear_threshold = prop.tear_threshold;
     if (po.set_friction || po.set_rest_length_scale || po.set_stretch_stiffness ||
@@ -557,27 +1051,7 @@ static vellum_world::VellumDomainStepResult step_vellum_domain_impl(
     effective_coupling_in = &merged_coupling_in;
   }
 
-  /* Default gravity if no Gravity & Wind force node is connected (Houdini default: -9.80665). */
-  bool has_gravity_node = false;
-  for (const geometry::DeformableForceDesc &fd : ext.forces) {
-    if (fd.enable && fd.kind == geometry::DeformableForceKind::GravityWind &&
-        fd.body_tag.empty() &&
-        (math::length_squared(fd.wind_velocity) < 1.0e-8f ||
-         math::length_squared(fd.gravity) > 1.0e-8f))
-    {
-      has_gravity_node = true;
-      break;
-    }
-  }
-  if (!has_gravity_node) {
-    geometry::DeformableForceDesc default_g;
-    default_g.enable = true;
-    default_g.kind = geometry::DeformableForceKind::GravityWind;
-    default_g.gravity = float3(0.0f, 0.0f, -9.80665f);
-    default_g.air_drag = 0.0f;
-    default_g.air_lift = 0.0f;
-    ext.forces.append(default_g);
-  }
+  /* No built-in default gravity: forces (including Gravity) are explicitly supplied via Effectors. */
 
   std::string world_token = ext.state.world_token;
   if (world_token.empty()) {
@@ -592,14 +1066,36 @@ static vellum_world::VellumDomainStepResult step_vellum_domain_impl(
   const float prev_time = reset ? 0.0f : ext.state.sim_time;
 
   bool has_pre_custom = false;
+  bool pre_custom_uses_constraints = false;
+  bool pre_custom_bilateral_only = true;
   bool has_post_custom = false;
+  bool post_custom_uses_constraints = false;
+  bool post_custom_bilateral_only = true;
+  bool has_post_world_custom = false;
   for (const multi_physics_world::PhysicsCustomEffectorData &ce : ueff.custom_effectors) {
-    if (ce.enable && ce.type == 0 && ce.closure) {
-      if (ce.stage == 0) {
-        has_pre_custom = true;
+    if (ce.enable && ce.closure) {
+      if (ce.type == 0) {
+        if (ce.stage == 0) {
+          has_pre_custom = true;
+          if (closure_uses_constraints(*ce.closure)) {
+            pre_custom_uses_constraints = true;
+            if (!closure_only_touches_bilateral_constraints(*ce.closure)) {
+              pre_custom_bilateral_only = false;
+            }
+          }
+        }
+        else if (ce.stage == 1) {
+          has_post_custom = true;
+          if (closure_uses_constraints(*ce.closure)) {
+            post_custom_uses_constraints = true;
+            if (!closure_only_touches_bilateral_constraints(*ce.closure)) {
+              post_custom_bilateral_only = false;
+            }
+          }
+        }
       }
-      else if (ce.stage == 1) {
-        has_post_custom = true;
+      else if (ce.type == 1 && ce.stage == 1) {
+        has_post_world_custom = true;
       }
     }
   }
@@ -613,14 +1109,29 @@ static vellum_world::VellumDomainStepResult step_vellum_domain_impl(
 
   if ((has_pre_custom || has_custom_field_force) && !reset && !ext.combined_geo.is_empty()) {
     bke::GeometrySet pre_geo = ext.combined_geo;
-    bke::GeometrySet pre_cons = ext.constraints_geo;
-    if (pre_cons.is_empty()) {
-      pre_cons = geometry::build_deformable_constraints_geometry_for_world(world_token, false);
+    bke::GeometrySet pre_cons;
+    const bool use_pre_bilat = pre_custom_uses_constraints && pre_custom_bilateral_only;
+    if (pre_custom_uses_constraints) {
+      if (use_pre_bilat) {
+        pre_cons = geometry::build_deformable_constraints_geometry_for_world(world_token, -2);
+      }
+      else {
+        pre_cons = ext.constraints_geo;
+        if (pre_cons.is_empty()) {
+          pre_cons = geometry::build_deformable_constraints_geometry_for_world(world_token, -1);
+        }
+      }
     }
 
     if (has_pre_custom) {
       multi_physics_world::evaluate_physics_custom_effectors(
-          params, ueff.custom_effectors.as_span(), 0, pre_geo, &pre_cons, prev_time, dt);
+          params,
+          ueff.custom_effectors.as_span(),
+          0,
+          pre_geo,
+          pre_custom_uses_constraints ? &pre_cons : nullptr,
+          prev_time,
+          dt);
     }
 
     if (has_custom_field_force) {
@@ -702,12 +1213,20 @@ static vellum_world::VellumDomainStepResult step_vellum_domain_impl(
       }
     }
 
-    geometry::DeformablePropertyOverrideDesc po;
-    po.enable = true;
-    po.attr_geometry = std::move(pre_geo);
-    po.has_constraints_override = !pre_cons.is_empty();
-    po.constraints_geometry = std::move(pre_cons);
-    ext.property_overrides.append(std::move(po));
+    geometry::DeformablePropertyOverrideDesc po_geo;
+    po_geo.enable = true;
+    po_geo.attr_geometry = std::move(pre_geo);
+    ext.property_overrides.append(std::move(po_geo));
+    if (pre_custom_uses_constraints && !pre_cons.is_empty()) {
+      geometry::DeformablePropertyOverrideDesc po_cons;
+      po_cons.enable = true;
+      if (use_pre_bilat) {
+        po_cons.body_tag = "__bilateral_only__";
+      }
+      po_cons.has_constraints_override = true;
+      po_cons.constraints_geometry = std::move(pre_cons);
+      ext.property_overrides.append(std::move(po_cons));
+    }
   }
 
   geometry::DeformableSimResult sim = geometry::step_deformable_world(
@@ -727,22 +1246,71 @@ static vellum_world::VellumDomainStepResult step_vellum_domain_impl(
       coupling_out);
 
   if (!sim.status_message.empty()) {
-    params.error_message_add(NodeWarningType::Info, sim.status_message);
+    if (sim.status_message.starts_with("NeDO error: ")) {
+      params.error_message_add(
+          NodeWarningType::Warning,
+          fmt::format("{} - {}", RPT_("NeDO could not complete this step"),
+                      sim.status_message.substr(12)));
+    } else if (sim.status_message.starts_with("NeDO CUDA fallback to CPU: ")) {
+      params.error_message_add(
+          NodeWarningType::Warning,
+          fmt::format("{} - {}",
+                      RPT_("NeDO switched to the CPU after a CUDA error"),
+                      sim.status_message.substr(27)));
+    } else {
+      params.error_message_add(NodeWarningType::Info, sim.status_message);
+    }
   }
 
   bool post_custom_applied = false;
+  bool post_custom_cons_bilat = false;
+  bke::GeometrySet post_custom_cons_geo;
   if (has_post_custom) {
-    if (sim.constraints_geometry.is_empty()) {
-      sim.constraints_geometry = geometry::build_deformable_constraints_geometry_for_world(
-          world_token, false);
+    if (post_custom_uses_constraints) {
+      if (post_custom_bilateral_only) {
+        post_custom_cons_geo = geometry::build_deformable_constraints_geometry_for_world(
+            world_token, -2);
+        post_custom_cons_bilat = true;
+      }
+      else {
+        if (sim.constraints_geometry.is_empty()) {
+          sim.constraints_geometry = geometry::build_deformable_constraints_geometry_for_world(
+              world_token, -1);
+        }
+        post_custom_cons_geo = sim.constraints_geometry;
+      }
     }
-    multi_physics_world::evaluate_physics_custom_effectors(params,
-                                                           ueff.custom_effectors.as_span(),
-                                                           1,
-                                                           sim.combined_geometry,
-                                                           &sim.constraints_geometry,
-                                                           prev_time + dt,
-                                                           dt);
+    multi_physics_world::evaluate_physics_custom_effectors(
+        params,
+        ueff.custom_effectors.as_span(),
+        1,
+        sim.combined_geometry,
+        post_custom_uses_constraints ? &post_custom_cons_geo : nullptr,
+        prev_time + dt,
+        dt);
+    if (post_custom_uses_constraints && !post_custom_cons_bilat) {
+      sim.constraints_geometry = post_custom_cons_geo;
+    }
+    /* Mirror Post-Solve edits to single-category outputs so filtered Extract Physics Geometry
+     * sees Post-Solve modifications consistently. */
+    const int non_empty_kinds = int(!sim.cloth_geometry.is_empty()) +
+                                int(!sim.softbody_geometry.is_empty()) +
+                                int(!sim.hair_geometry.is_empty()) +
+                                int(!sim.grains_geometry.is_empty());
+    if (non_empty_kinds == 1) {
+      if (!sim.cloth_geometry.is_empty()) {
+        sim.cloth_geometry = sim.combined_geometry;
+      }
+      else if (!sim.softbody_geometry.is_empty()) {
+        sim.softbody_geometry = sim.combined_geometry;
+      }
+      else if (!sim.hair_geometry.is_empty()) {
+        sim.hair_geometry = sim.combined_geometry;
+      }
+      else if (!sim.grains_geometry.is_empty()) {
+        sim.grains_geometry = sim.combined_geometry;
+      }
+    }
     post_custom_applied = true;
   }
 
@@ -769,7 +1337,8 @@ static vellum_world::VellumDomainStepResult step_vellum_domain_impl(
           k == vellum_world::key_softbody || k == vellum_world::key_hair ||
           k == vellum_world::key_grains || k == vellum_world::key_constraints_geo ||
           k == vellum_world::key_state || k == vellum_world::key_prev_colliders ||
-          k == vellum_world::key_carried_world)
+          k == vellum_world::key_carried_world || k == "__post_custom_geo" ||
+          k == "__post_custom_cons" || k == "__post_custom_cons_bilateral_only")
       {
         continue;
       }
@@ -834,11 +1403,22 @@ static vellum_world::VellumDomainStepResult step_vellum_domain_impl(
   if (post_custom_applied) {
     vellum_world::bundle_set_val<GeometrySet>(
         out, "__post_custom_geo", SOCK_GEOMETRY, sim.combined_geometry);
-    vellum_world::bundle_set_val<GeometrySet>(
-        out, "__post_custom_cons", SOCK_GEOMETRY, sim.constraints_geometry);
+    if (post_custom_uses_constraints) {
+      vellum_world::bundle_set_val<GeometrySet>(
+          out, "__post_custom_cons", SOCK_GEOMETRY, post_custom_cons_geo);
+      if (post_custom_cons_bilat) {
+        vellum_world::bundle_set_val<bool>(
+            out, "__post_custom_cons_bilateral_only", SOCK_BOOLEAN, true);
+      }
+    }
   }
 
   out.ensure_owns_direct_data();
+
+  if (has_post_world_custom) {
+    multi_physics_world::evaluate_physics_world_custom_effectors(
+        params, ueff.custom_effectors.as_span(), 1, out_ptr, prev_time + dt, dt);
+  }
 
   vellum_world::VellumDomainStepResult result;
   result.world_out = std::move(out_ptr);
@@ -876,8 +1456,35 @@ static void node_geo_exec(GeoNodeExecParams params)
   settings.nedo_query_radius = std::clamp(
       params.extract_input<float>("DAT Query Radius"_ustr), 0.004f, 0.2f);
   settings.nedo_weights_path = params.extract_input<std::string>("Weights Path"_ustr);
+  const bool enforce_rate =
+      params.extract_input<bool>("Enforce Minimum Rate"_ustr);
+  const int rate = params.extract_input<int>("NeDO Minimum Rate"_ustr);
+  const float contact =
+      params.extract_input<float>("NeDO Contact Stiffness"_ustr);
+  if (settings.engine == geometry::DeformableEngineMode::NEDO) {
+    if (enforce_rate && rate > 0) {
+      settings.substeps = std::max(
+          settings.substeps,
+          int(std::ceil(std::min(opts.dt * rate, float(INT_MAX / 64)))));
+    }
+    settings.contact_stiffness = std::max(contact, 0.0f);
+    if (BLI_path_is_rel(settings.nedo_weights_path.c_str())) {
+      const char *base =
+          ID_BLEND_PATH(params.bmain(), &params.node().owner_tree().id);
+      if (base && *base && settings.nedo_weights_path.size() < FILE_MAX) {
+        char path[FILE_MAX];
+        STRNCPY(path, settings.nedo_weights_path.c_str());
+        BLI_path_abs(path, base);
+        settings.nedo_weights_path = path;
+      }
+    }
+  }
   settings.smoothing_iterations = std::max(
       params.extract_input<int>("Smoothing Iterations"_ustr), 0);
+  const bool stabilize = params.extract_input<bool>("Stabilize Updates"_ustr);
+  if (settings.engine == geometry::DeformableEngineMode::NEDO) {
+    settings.smoothing_iterations = int(stabilize);
+  }
   settings.collision_passes = std::max(params.extract_input<int>("Collision Passes"_ustr), 0);
   settings.post_collision_passes = std::max(
       params.extract_input<int>("Post Collision Passes"_ustr), 0);

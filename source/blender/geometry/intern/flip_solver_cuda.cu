@@ -8804,14 +8804,8 @@ bool flip_solver_cuda_step(const FlipCudaSolverConfig &config_in,
         const float fim_band = config.enable_narrow_band ? (config.narrow_band_width + 3.0f) : 4.0f;
         const int fim_sweeps = config.enable_narrow_band ?
                                    6 :
-                                   ((config.surface_tension > 0.0f) ?
-                                        8 :
-                                        ((in_vdb.has_solid_vdb || mesh_col.enabled ||
-                                          config.store_coupling_grid) ?
-                                             2 :
-                                             0));
-        if (fim_sweeps > 0 &&
-            !gpu_fim_reinitialize_sdf(g, g.phi_surface, fim_band, fim_sweeps, stream, r_error)) {
+                                   ((config.surface_tension > 0.0f) ? 8 : 2);
+        if (!gpu_fim_reinitialize_sdf(g, g.phi_surface, fim_band, fim_sweeps, stream, r_error)) {
           return false;
         }
         if (pt_sub_ub > 0 && delta_erode > 0.0f) {
@@ -9491,7 +9485,7 @@ bool flip_solver_cuda_step(const FlipCudaSolverConfig &config_in,
           config.extrapolation_layers,
           config.auto_extrapolate_cfl ? (int(std::ceil(1.25f * phys_cfl_number)) + 2) : 0);
       if (max_sub == 1 && !has_any_solid && !has_boundaries && !use_bspline) {
-        extrap_layers = std::min(extrap_layers, 3);
+        extrap_layers = std::min(extrap_layers, 5);
       }
       if (!gpu_extrapolate_mac(
               g, extrap_layers, has_any_solid, use_apic, has_boundaries, stream, r_error))
@@ -12618,8 +12612,6 @@ struct FlipViewportScratch {
   GrowBuffer<float> d_depth_b;
   GrowBuffer<float> d_thick_a;
   GrowBuffer<float> d_thick_b;
-  GrowBuffer<float> d_vel;
-  GrowBuffer<float> d_wsum;
   GrowBuffer<float> d_scene_eye_z;
   GrowBuffer<float4> d_cpu_rgba;
 
@@ -12633,8 +12625,7 @@ struct FlipViewportScratch {
     }
     const size_t npix = size_t(w) * size_t(h);
     bool ok = d_depth_u32.ensure(npix) && d_depth_a.ensure(npix) && d_depth_b.ensure(npix) &&
-              d_thick_a.ensure(npix) && d_thick_b.ensure(npix) && d_vel.ensure(npix) &&
-              d_wsum.ensure(npix) && d_scene_eye_z.ensure(npix);
+              d_thick_a.ensure(npix) && d_thick_b.ensure(npix) && d_scene_eye_z.ensure(npix);
     if (need_cpu_rgba) {
       ok = ok && d_cpu_rgba.ensure(npix);
     }
@@ -12692,8 +12683,6 @@ static bool launch_flip_viewport_kernels(FlipViewportScratch &sc,
       scene_depth_surf != 0 ? 1 : 0,
       sc.d_depth_u32.data(),
       sc.d_thick_a.data(),
-      sc.d_vel.data(),
-      sc.d_wsum.data(),
       sc.d_scene_eye_z.data());
 
   const int count = handle.count;
@@ -12701,14 +12690,11 @@ static bool launch_flip_viewport_kernels(FlipViewportScratch &sc,
     k_flip_viewport_splat_particles<<<grid_blocks(count, 256), 256, 0, stream>>>(
         dcam,
         handle.pos.ptr,
-        handle.vel.ptr,
         handle.radius.ptr,
         count,
         sc.d_scene_eye_z.data(),
         sc.d_depth_u32.data(),
-        sc.d_thick_a.data(),
-        sc.d_vel.data(),
-        sc.d_wsum.data());
+        sc.d_thick_a.data());
   }
 
   k_flip_viewport_unpack_depth<<<grid_blocks(npix, 256), 256, 0, stream>>>(
@@ -12730,8 +12716,6 @@ static bool launch_flip_viewport_kernels(FlipViewportScratch &sc,
   k_flip_viewport_shade_composite<<<grid2d, block2d, 0, stream>>>(dcam,
                                                                    final_depth,
                                                                    final_thick,
-                                                                   sc.d_vel.data(),
-                                                                   sc.d_wsum.data(),
                                                                    sc.d_scene_eye_z.data(),
                                                                    color_surf,
                                                                    color_bits,

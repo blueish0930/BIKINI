@@ -142,7 +142,6 @@ uv unwrap新增bijective，arap；
 Flip,Pyro Dynamics System.
 3个new gizmo 节点；
 78个NURBS节点；
-Flip、Pyro、RBD、Vellum、MPM Solver与Multi-Solver耦合等一系列Dynamics相关节点
 
 GTE：flow，pyro，reaction diffusion， ripple simulation等等
 adjacency相关节点，许多工具类节点等等
@@ -151,3 +150,7 @@ adjacency相关节点，许多工具类节点等等
 解除了ev的属性引用数量限制，采用缓冲区来读取更多属性
 
 新增任务编辑器：类UE蓝图的Execute Graph处理任务；支持wedge zone，替换参数值
+
+---V5：
+GN：
+Flip、Pyro、RBD、Vellum、MPM Solver与Multi-Solver耦合等一系列Dynamics相关节点

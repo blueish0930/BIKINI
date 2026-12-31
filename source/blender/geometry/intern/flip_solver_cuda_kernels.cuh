@@ -2732,7 +2732,7 @@ __global__ void k_particles_to_sdf(const DeviceGridTopo topo,
   /* Search center cell first, then 6 face neighbors, then 20 edge/corner neighbors with
    * exact conservative box-min-distance early skip using max_r_eff! */
   const float box_unit_dsq = 0.249f * topo.dx * topo.dx;
-  const float deep_interior_phi = -0.5f * topo.dx;
+  const float deep_interior_phi = -fmaxf(topo.dx, max_r_eff);
   {
     const int s = s_cstart[lz + 1][ly + 1][lx + 1];
     if (s >= 0) {
@@ -6302,18 +6302,20 @@ __global__ void k_pressure_assemble_variational(const DeviceGridTopo topo,
       const int ce = cell_end[v];
       const float ppc = (cs >= 0 && ce > cs) ? float(ce - cs) : 0.0f;
       /* Maintain physical incompressible volume smoothly without discontinuous surface-to-interior
-       * jumps: ramp gain & cap smoothly with SDF depth from free surface to interior. */
-      const float thresh = drift_rest_ppc * 1.28f;
+       * jumps: ramp gain & cap smoothly with SDF depth from free surface to interior, and allow
+       * gentler drift recovery in wall-adjacent interior cells where impacts compress fluid. */
+      const float thresh = drift_rest_ppc * 1.10f;
       if (ppc > thresh) {
         const float dt_eff = fmaxf((d_dt_sub != nullptr) ? (*d_dt_sub) : dt_sub_host, 1.0e-4f);
         const bool is_interior = (dir_excess <= 1.0e-9f);
         const float cell_open =
             fclamp((b_mx + b_px + b_my + b_py + b_mz + b_pz) * (1.0f / 6.0f), 0.0f, 1.0f);
-        if (is_interior && !wall_adj) {
+        if (is_interior) {
           const float depth_t = fclamp((-phi_i) / fmaxf(1.5f * topo.dx, 1.0e-6f), 0.0f, 1.0f);
           const float smooth_d = depth_t * depth_t * (3.0f - 2.0f * depth_t);
-          const float max_exc = 0.15f + 0.65f * smooth_d;
-          const float gain = (0.025f + 0.175f * smooth_d) * cell_open;
+          const float wall_scale = wall_adj ? 0.5f : 1.0f;
+          const float max_exc = 0.25f + 0.75f * smooth_d;
+          const float gain = (0.06f + 0.28f * smooth_d) * cell_open * wall_scale;
           const float excess = fminf((ppc - thresh) / fmaxf(drift_rest_ppc, 1.0f), max_exc);
           goal_d += (gain / dt_eff) * excess;
         }
@@ -11629,47 +11631,67 @@ __device__ __forceinline__ void d_g2p_finalize_particle(const DeviceGridTopo &to
     else {
       tcache.init(topo, xp);
     }
-    const float3 x_mid = vmad(v_new, 0.5f * dt_sub, xp);
-    const float3 v_trace = tcache.sample_mac_vel_or_fallback(topo, vel_u, vel_v, vel_w, x_mid, v_prev);
-    const float3 v_move = vmix(v_trace, v_prev, b);
-    float3 x_new = vmad(v_move, dt_sub, xp);
+    const float v_mag = vlen(v_new);
+    const float max_step = fmaxf(particle_cfl, 0.25f) * topo.dx;
+    const int n_sub = (v_mag * dt_sub > max_step && max_step > 1.0e-6f) ?
+                          min(8, max(1, int(ceilf((v_mag * dt_sub) / max_step)))) :
+                          1;
+    const float h = dt_sub / float(n_sub);
+    float3 x_new = xp;
     float3 v_final = v_new;
 
-    if (topo.closed_bounds_mask & BOUND_X_NEG) {
-      if (x_new.x < topo.domain_min.x + padding) {
-        x_new.x = topo.domain_min.x + padding;
-        if (v_final.x < 0.0f) v_final.x = 0.0f;
+    auto clamp_closed_bounds = [&](float3 &pos_io, float3 &vel_io) {
+      if (topo.closed_bounds_mask & BOUND_X_NEG) {
+        if (pos_io.x < topo.domain_min.x + padding) {
+          pos_io.x = topo.domain_min.x + padding;
+          if (vel_io.x < 0.0f) vel_io.x = 0.0f;
+        }
       }
-    }
-    if (topo.closed_bounds_mask & BOUND_X_POS) {
-      if (x_new.x > topo.domain_max.x - padding) {
-        x_new.x = topo.domain_max.x - padding;
-        if (v_final.x > 0.0f) v_final.x = 0.0f;
+      if (topo.closed_bounds_mask & BOUND_X_POS) {
+        if (pos_io.x > topo.domain_max.x - padding) {
+          pos_io.x = topo.domain_max.x - padding;
+          if (vel_io.x > 0.0f) vel_io.x = 0.0f;
+        }
       }
-    }
-    if (topo.closed_bounds_mask & BOUND_Y_NEG) {
-      if (x_new.y < topo.domain_min.y + padding) {
-        x_new.y = topo.domain_min.y + padding;
-        if (v_final.y < 0.0f) v_final.y = 0.0f;
+      if (topo.closed_bounds_mask & BOUND_Y_NEG) {
+        if (pos_io.y < topo.domain_min.y + padding) {
+          pos_io.y = topo.domain_min.y + padding;
+          if (vel_io.y < 0.0f) vel_io.y = 0.0f;
+        }
       }
-    }
-    if (topo.closed_bounds_mask & BOUND_Y_POS) {
-      if (x_new.y > topo.domain_max.y - padding) {
-        x_new.y = topo.domain_max.y - padding;
-        if (v_final.y > 0.0f) v_final.y = 0.0f;
+      if (topo.closed_bounds_mask & BOUND_Y_POS) {
+        if (pos_io.y > topo.domain_max.y - padding) {
+          pos_io.y = topo.domain_max.y - padding;
+          if (vel_io.y > 0.0f) vel_io.y = 0.0f;
+        }
       }
-    }
-    if (topo.closed_bounds_mask & BOUND_Z_NEG) {
-      if (x_new.z < topo.domain_min.z + padding) {
-        x_new.z = topo.domain_min.z + padding;
-        if (v_final.z < 0.0f) v_final.z = 0.0f;
+      if (topo.closed_bounds_mask & BOUND_Z_NEG) {
+        if (pos_io.z < topo.domain_min.z + padding) {
+          pos_io.z = topo.domain_min.z + padding;
+          if (vel_io.z < 0.0f) vel_io.z = 0.0f;
+        }
       }
-    }
-    if (topo.closed_bounds_mask & BOUND_Z_POS) {
-      if (x_new.z > topo.domain_max.z - padding) {
-        x_new.z = topo.domain_max.z - padding;
-        if (v_final.z > 0.0f) v_final.z = 0.0f;
+      if (topo.closed_bounds_mask & BOUND_Z_POS) {
+        if (pos_io.z > topo.domain_max.z - padding) {
+          pos_io.z = topo.domain_max.z - padding;
+          if (vel_io.z > 0.0f) vel_io.z = 0.0f;
+        }
       }
+    };
+
+    for (int s = 0; s < n_sub; ++s) {
+      const float3 v0 = (s == 0) ?
+                            v_final :
+                            vmix(tcache.sample_mac_vel_or_fallback(
+                                     topo, vel_u, vel_v, vel_w, x_new, v_final),
+                                 v_final,
+                                 b);
+      const float3 x_mid = vmad(v0, 0.5f * h, x_new);
+      const float3 v_trace =
+          tcache.sample_mac_vel_or_fallback(topo, vel_u, vel_v, vel_w, x_mid, v0);
+      const float3 v_move = vmix(v_trace, v0, b);
+      x_new = vmad(v_move, h, x_new);
+      clamp_closed_bounds(x_new, v_final);
     }
     if (kill_outside_domain && topo.closed_bounds_mask != 0x3Fu) {
       const bool out = ((!(topo.closed_bounds_mask & BOUND_X_NEG)) && x_new.x < topo.domain_min.x) ||
@@ -16046,8 +16068,6 @@ __global__ void k_flip_viewport_clear_and_depth(const DeviceFlipViewportCam cam,
                                                 const int has_scene_depth,
                                                 uint32_t *d_depth_u32,
                                                 float *d_thick,
-                                                float *d_vel,
-                                                float *d_wsum,
                                                 float *d_scene_eye_z)
 {
   const int u = blockIdx.x * blockDim.x + threadIdx.x;
@@ -16058,8 +16078,6 @@ __global__ void k_flip_viewport_clear_and_depth(const DeviceFlipViewportCam cam,
   const int idx = v * cam.w + u;
   d_depth_u32[idx] = 0x7F800000u; /* +inf */
   d_thick[idx] = 0.0f;
-  d_vel[idx] = 0.0f;
-  d_wsum[idx] = 0.0f;
 
   float scene_z = 1.0e30f;
   if (has_scene_depth && scene_depth_surf != 0) {
@@ -16079,14 +16097,11 @@ __global__ void k_flip_viewport_clear_and_depth(const DeviceFlipViewportCam cam,
 
 __global__ void k_flip_viewport_splat_particles(const DeviceFlipViewportCam cam,
                                                 const float3 *pos,
-                                                const float3 *vel,
                                                 const float *rad,
                                                 const int count,
                                                 const float *d_scene_eye_z,
                                                 uint32_t *d_depth_u32,
-                                                float *d_thick,
-                                                float *d_vel,
-                                                float *d_wsum)
+                                                float *d_thick)
 {
   const int p = blockIdx.x * blockDim.x + threadIdx.x;
   if (p >= count) {
@@ -16142,7 +16157,6 @@ __global__ void k_flip_viewport_splat_particles(const DeviceFlipViewportCam cam,
 
   const float inv_rx = 1.0f / r_px_x;
   const float inv_ry = 1.0f / r_px_y;
-  const float speed = (vel != nullptr) ? vlen(vel[p]) : 0.0f;
   const float z_bias = is_persp ? 0.0f : 1.0e4f;
   /* Compute exact Beer-Lambert optical saturation cap where exp(-sigma * thick) < 3e-4
    * across all RGB channels, avoiding redundant thickness atomics on deeply opaque pixels. */
@@ -16181,18 +16195,11 @@ __global__ void k_flip_viewport_splat_particles(const DeviceFlipViewportCam cam,
       const uint32_t key_u32 = __float_as_uint(z_key);
       /* Early-Z non-atomic pre-check eliminates >90% of atomicMin contention on deep interior
        * particles while guaranteeing bit-exact minimum depth. */
-      const uint32_t existing_u32 = d_depth_u32[pix];
-      uint32_t old_u32 = existing_u32;
-      if (key_u32 < existing_u32) {
-        old_u32 = atomicMin(&d_depth_u32[pix], key_u32);
+      if (key_u32 < d_depth_u32[pix]) {
+        atomicMin(&d_depth_u32[pix], key_u32);
       }
       if (d_thick[pix] < thick_cap) {
         atomicAdd(&d_thick[pix], 2.0f * r_splat * h_sph);
-      }
-      const float cur_min = (old_u32 == 0x7F800000u) ? 1.0e30f : __uint_as_float(old_u32);
-      if (z_key <= cur_min + 2.5f * r_splat) {
-        atomicAdd(&d_vel[pix], speed * h_sph);
-        atomicAdd(&d_wsum[pix], h_sph);
       }
     }
   }
@@ -16290,8 +16297,6 @@ __global__ void k_flip_viewport_bilateral_1d(const DeviceFlipViewportCam cam,
 __global__ void k_flip_viewport_shade_composite(const DeviceFlipViewportCam cam,
                                                 const float *d_depth,
                                                 const float *d_thick,
-                                                const float *d_vel,
-                                                const float *d_wsum,
                                                 const float *d_scene_eye_z,
                                                 const cudaSurfaceObject_t color_surf,
                                                 const int color_bits,
@@ -16377,7 +16382,6 @@ __global__ void k_flip_viewport_shade_composite(const DeviceFlipViewportCam cam,
   }
 
   const float thick = fmaxf(0.0f, d_thick[idx]);
-  const float avg_speed = (d_wsum[idx] > 1.0e-5f) ? (d_vel[idx] / d_wsum[idx]) : 0.0f;
 
   /* Beer-Lambert optical absorption through fluid thickness. */
   const float absorb_scale = viscous_default ? 6.0f : 3.2f;
@@ -16413,12 +16417,6 @@ __global__ void k_flip_viewport_shade_composite(const DeviceFlipViewportCam cam,
   const float spec_val = fminf(ggx * (0.25f + 0.75f * NdotL) * 0.35f, 4.0f);
   const float3 spec_col = vmul(cam.sun_color, spec_val);
 
-  /* Subtle velocity whitewater foam on energetic water crests (disabled for viscous liquids). */
-  const float foam = (!viscous_default && cam.viscosity < 5.0f) ?
-                         fclamp((avg_speed - 2.2f) * 0.18f, 0.0f, 0.55f) *
-                             fclamp(0.4f + 0.6f * (1.0f - atten.x), 0.0f, 1.0f) :
-                         0.0f;
-
   /* Subsurface / transmitted body color + direct & ambient lighting. */
   const float3 body_lit = make_float3(
       base_col.x * (cam.ambient_color.x + cam.sun_color.x * wrap_diff * 0.85f),
@@ -16431,16 +16429,12 @@ __global__ void k_flip_viewport_shade_composite(const DeviceFlipViewportCam cam,
 
   float3 col = vadd(vmul(deep_col, 1.0f - fresnel), vmul(env_col, fresnel));
   col = vadd(col, spec_col);
-  if (foam > 1.0e-4f) {
-    const float3 foam_col = make_float3(0.92f, 0.96f, 1.0f);
-    col = vadd(vmul(col, 1.0f - foam), vmul(foam_col, foam));
-  }
 
   const float thick_cov = 1.0f - expf(-thick * (viscous_default ? 5.5f : 4.2f));
   const float base_alpha = (trans_w > 0.5f && !viscous_default) ?
                                (0.72f + 0.28f * thick_cov) :
                                (0.90f + 0.10f * thick_cov);
-  const float alpha = fclamp(base_alpha + fresnel * 0.30f + foam * 0.30f, 0.72f, 1.0f);
+  const float alpha = fclamp(base_alpha + fresnel * 0.30f, 0.72f, 1.0f);
 
   const float out_a = cam.alpha_is_transmittance ? (1.0f - alpha) : alpha;
   const float4 out_rgba = make_float4(col.x * alpha, col.y * alpha, col.z * alpha, out_a);

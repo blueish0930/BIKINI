@@ -18,6 +18,8 @@
 #include <Jolt/Physics/Body/BodyActivationListener.h>
 #include <Jolt/Physics/Body/BodyLock.h>
 #include <Jolt/Physics/Body/MotionProperties.h>
+#include <Jolt/Physics/Collision/ContactListener.h>
+#include <Jolt/Physics/Collision/GroupFilterTable.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
@@ -31,7 +33,6 @@
 #include <Jolt/Physics/Collision/Shape/HeightFieldShape.h>
 #include <Jolt/Physics/Collision/Shape/EmptyShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
-#include <Jolt/Physics/Collision/Shape/OffsetCenterOfMassShape.h>
 #include <Jolt/Physics/Constraints/FixedConstraint.h>
 #include <Jolt/Physics/Constraints/DistanceConstraint.h>
 #include <Jolt/Physics/Constraints/PointConstraint.h>
@@ -51,6 +52,7 @@
 #include <Jolt/Geometry/IndexedTriangle.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -537,10 +539,6 @@ static ShapeRefC make_shape(const JoltBodyDesc &b)
   if (shape == nullptr) {
     shape = new BoxShape(Vec3(0.25f, 0.25f, 0.25f));
   }
-  /* Keep the true physical Center of Mass of the shape!
-   * Jolt's BodyInterface::GetPosition() already returns the shape origin (not COM),
-   * so forcing OffsetCenterOfMassShape(-com) previously corrupted inertia/balance and
-   * caused phantom wobble/drift on asymmetric convex hulls and compounds. */
   return shape;
 }
 
@@ -592,12 +590,89 @@ static void apply_motor(TwoBodyConstraint *c, int type, const JoltConstraintDesc
   }
 }
 
+enum : uint8_t {
+  kContactAny = 1u << 0,
+  kFrictionContact = 1u << 1,
+  kLevelSupport = 1u << 2,
+};
+
+/**
+ * Lock-free per-body contact tracker invoked concurrently on Jolt worker threads while body locks
+ * are held. Never call BodyInterface or BodyLockInterface inside these callbacks.
+ */
+class ContactFlagsListener final : public ContactListener {
+ public:
+  std::atomic<uint8_t> *flags = nullptr;
+  uint32_t capacity = 0;
+
+  /* Constant throughout Update, read by concurrent contact callbacks. */
+  Vec3 up = Vec3::sZero();
+
+  void record(const Body &inBody1,
+              const Body &inBody2,
+              const ContactManifold &inManifold,
+              const ContactSettings &ioSettings)
+  {
+    if (!flags || ioSettings.mIsSensor || inBody1.IsSensor() || inBody2.IsSensor()) {
+      return;
+    }
+    uint8_t mask = kContactAny;
+    /* Speculative manifolds have negative penetration depth while still airborne (1-3 cm away).
+     * Gate physical rolling resistance strictly on touching / near-touching manifolds. */
+    if (inManifold.mPenetrationDepth >= -1.0e-3f && ioSettings.mCombinedFriction > 0.0f) {
+      mask |= kFrictionContact;
+      /* Only a stationary support can absorb a tangential impulse without a reaction
+       * on a second moving body. Never use this approximation for slopes or speculative hits. */
+      if (inManifold.mPenetrationDepth >= 0.0f && (inBody1.IsStatic() || inBody2.IsStatic())) {
+        const Vec3 n = inBody1.IsStatic() ? inManifold.mWorldSpaceNormal :
+                                           -inManifold.mWorldSpaceNormal;
+        const Body &moving = inBody1.IsStatic() ? inBody2 : inBody1;
+        if (n.Dot(up) > 0.999999f && ioSettings.mCombinedFriction >= moving.GetFriction()) {
+          mask |= kLevelSupport;
+        }
+      }
+    }
+    const uint32_t idx1 = inBody1.GetID().GetIndex();
+    const uint32_t idx2 = inBody2.GetID().GetIndex();
+    if (idx1 < capacity) {
+      flags[idx1].fetch_or(mask, std::memory_order_relaxed);
+    }
+    if (idx2 < capacity) {
+      flags[idx2].fetch_or(mask, std::memory_order_relaxed);
+    }
+  }
+
+  void OnContactAdded(const Body &inBody1,
+                      const Body &inBody2,
+                      const ContactManifold &inManifold,
+                      ContactSettings &ioSettings) override
+  {
+    record(inBody1, inBody2, inManifold, ioSettings);
+  }
+
+  void OnContactPersisted(const Body &inBody1,
+                          const Body &inBody2,
+                          const ContactManifold &inManifold,
+                          ContactSettings &ioSettings) override
+  {
+    record(inBody1, inBody2, inManifold, ioSettings);
+  }
+};
+
 struct BodyPropCache {
   float friction = -1.0f;
   float restitution = -1.0f;
   float linear_damping = -1.0f;
   float angular_damping = -1.0f;
   int ccd = -1;
+  JoltVec3 shape_size = {0.0f, 0.0f, 0.0f};
+  float convex_radius = -1.0f;
+  float radius_top = -1.0f;
+  float density = -1.0f;
+  JoltVec3 first_vert = {0.0f, 0.0f, 0.0f};
+  JoltVec3 last_vert = {0.0f, 0.0f, 0.0f};
+  char has_shape = 0;
+  char has_verts = 0;
 };
 
 struct Engine {
@@ -605,6 +680,8 @@ struct Engine {
   ObjectVsBroadPhaseLayerFilterImpl obj_vs_bp;
   ObjectLayerPairFilterImpl obj_vs_obj;
   std::unique_ptr<PhysicsSystem> physics;
+  std::unique_ptr<std::atomic<uint8_t>[]> contact_flags;
+  ContactFlagsListener contact_listener;
   std::vector<BodyID> bodies;
   std::vector<std::string> names;
   std::vector<uint64_t> shape_fp;
@@ -618,6 +695,11 @@ struct Engine {
   std::vector<JoltVec3> out_lv;
   std::vector<JoltVec3> out_av;
   std::vector<char> has_out;
+  /** External continuous force/torque/accel applied on the previous step, per body slot. */
+  std::vector<JoltVec3> last_force;
+  std::vector<JoltVec3> last_torque;
+  std::vector<JoltVec3> last_accel;
+  std::vector<char> has_last_force;
   std::vector<Ref<Constraint>> constraints;
   std::vector<Ref<VehicleConstraint>> vehicles;
   /** Main constraint per input constraint index, for motor updates. */
@@ -684,6 +766,10 @@ struct Engine {
     out_lv.clear();
     out_av.clear();
     has_out.clear();
+    last_force.clear();
+    last_torque.clear();
+    last_accel.clear();
+    has_last_force.clear();
     n_bodies = 0;
     n_constraints = 0;
     topology = 0;
@@ -695,6 +781,12 @@ struct Engine {
   {
     reset_bodies();
     constraint_ref.clear();
+    if (physics) {
+      physics->SetContactListener(nullptr);
+    }
+    contact_listener.flags = nullptr;
+    contact_listener.capacity = 0;
+    contact_flags.reset();
     physics.reset();
     capacity_bodies = 0;
   }
@@ -785,28 +877,208 @@ static uint32 quant_mm(float x)
   return uint32(int32(std::lround(double(x) * 500.0))); /* 2 mm */
 }
 
+/**
+ * Discrete topology fingerprint only (no float rounding buckets, avoiding half-millimeter
+ * rounding cliffs such as 0.475 m or 1.175 m on 1-ULP matrix round-trips). Continuous shape
+ * dimensions are compared with explicit float tolerances against BodyPropCache.
+ */
 static uint64_t shape_fp_of(const JoltBodyDesc &b)
 {
   uint64_t h = uint64_t(uint32_t(b.shape_type));
   h = mix64(h, uint64_t(uint32_t(b.nverts)));
   h = mix64(h, uint64_t(uint32_t(b.nindices)));
   h = mix64(h, uint64_t(uint32_t(b.nislands)));
-  h = mix64(h, quant_mm(b.shape_size.x));
-  h = mix64(h, quant_mm(b.shape_size.y));
-  h = mix64(h, quant_mm(b.shape_size.z));
-  h = mix64(h, quant_mm(b.convex_radius));
-  h = mix64(h, quant_mm(b.density));
-  if (b.verts_xyz && b.nverts > 0) {
-    h = mix64(h, quant_mm(b.verts_xyz[0]));
-    h = mix64(h, quant_mm(b.verts_xyz[1]));
-    h = mix64(h, quant_mm(b.verts_xyz[2]));
-    const int last = (b.nverts - 1) * 3;
-    h = mix64(h, quant_mm(b.verts_xyz[last]));
-    h = mix64(h, quant_mm(b.verts_xyz[last + 1]));
-    h = mix64(h, quant_mm(b.verts_xyz[last + 2]));
-  }
+  h = mix64(h, uint64_t(uint32_t(b.height_size)));
   return h;
 }
+
+static bool float_tol_differs(const float a, const float b, const float tol = 1.0e-4f)
+{
+  return std::fabs(a - b) > tol * std::max(1.0f, std::fabs(b));
+}
+
+static bool vec_tol_differs(const JoltVec3 &a, const JoltVec3 &b, const float tol = 1.0e-4f)
+{
+  return float_tol_differs(a.x, b.x, tol) || float_tol_differs(a.y, b.y, tol) ||
+         float_tol_differs(a.z, b.z, tol);
+}
+
+static void fill_shape_cache(BodyPropCache &c, const JoltBodyDesc &b)
+{
+  c.shape_size = b.shape_size;
+  c.convex_radius = b.convex_radius;
+  c.radius_top = b.radius_top;
+  c.density = b.density;
+  c.has_shape = 1;
+  if (b.verts_xyz && b.nverts > 0) {
+    c.first_vert = {b.verts_xyz[0], b.verts_xyz[1], b.verts_xyz[2]};
+    const int last = (b.nverts - 1) * 3;
+    c.last_vert = {b.verts_xyz[last], b.verts_xyz[last + 1], b.verts_xyz[last + 2]};
+    c.has_verts = 1;
+  }
+  else {
+    c.first_vert = {0.0f, 0.0f, 0.0f};
+    c.last_vert = {0.0f, 0.0f, 0.0f};
+    c.has_verts = 0;
+  }
+}
+
+static bool shape_params_differ(const JoltBodyDesc &b, const BodyPropCache &c)
+{
+  if (!c.has_shape) {
+    return true;
+  }
+  if (vec_tol_differs(b.shape_size, c.shape_size) ||
+      std::fabs(b.convex_radius - c.convex_radius) > 1.0e-4f ||
+      std::fabs(b.radius_top - c.radius_top) > 1.0e-4f ||
+      float_tol_differs(b.density, c.density))
+  {
+    return true;
+  }
+  const char has_v = (b.verts_xyz && b.nverts > 0) ? 1 : 0;
+  if (has_v != c.has_verts) {
+    return true;
+  }
+  if (has_v) {
+    const JoltVec3 fv{b.verts_xyz[0], b.verts_xyz[1], b.verts_xyz[2]};
+    const int last = (b.nverts - 1) * 3;
+    const JoltVec3 lv{b.verts_xyz[last], b.verts_xyz[last + 1], b.verts_xyz[last + 2]};
+    if (vec_tol_differs(fv, c.first_vert) || vec_tol_differs(lv, c.last_vert)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool rolling_shape_radii(const JoltBodyDesc &b, float &r_eff, float &r_bound)
+{
+  switch (b.shape_type) {
+    case JOLT_SHAPE_SPHERE: {
+      r_eff = std::max(b.shape_size.x, 1.0e-3f);
+      r_bound = r_eff;
+      return true;
+    }
+    case JOLT_SHAPE_CAPSULE: {
+      r_eff = std::max(b.shape_size.x, 1.0e-3f);
+      r_bound = std::max(r_eff, b.shape_size.y);
+      return true;
+    }
+    case JOLT_SHAPE_TAPERED_CAPSULE: {
+      const float rb = std::max(b.shape_size.x, 1.0e-3f);
+      const float rt = b.radius_top > 1.0e-4f ? b.radius_top : rb;
+      r_eff = std::max(0.5f * (rb + rt), 1.0e-3f);
+      r_bound = std::max(std::max(rb, rt), b.shape_size.y);
+      return true;
+    }
+    case JOLT_SHAPE_CYLINDER: {
+      r_eff = std::max(b.shape_size.x, 1.0e-3f);
+      r_bound = std::hypot(r_eff, std::max(b.shape_size.y, 1.0e-3f));
+      return true;
+    }
+    case JOLT_SHAPE_TAPERED_CYLINDER: {
+      const float rb = std::max(b.shape_size.x, 1.0e-3f);
+      const float rt = b.radius_top > 1.0e-4f ? b.radius_top : rb;
+      r_eff = std::max(0.5f * (rb + rt), 1.0e-3f);
+      r_bound = std::hypot(std::max(rb, rt), std::max(b.shape_size.y, 1.0e-3f));
+      return true;
+    }
+    default:
+      return false;
+  }
+}
+
+/* For a solid sphere I = 2/5 m r^2. Braking spin alone creates slip on every
+ * substep, even when the contact solver has just found a rolling solution. In
+ * the static-friction regime, solve the tangential contact again after braking.
+ * The effective mass is 2/7 m. This preserves normal velocity and cannot add
+ * kinetic energy. Leave impacts, sliding and non-standard inertia to Jolt. */
+static void couple_sphere_roll(BodyInterface &bi,
+                               const BodyID id,
+                               const JoltBodyDesc &b,
+                               const Vec3 up,
+                               const float radius,
+                               const float traction,
+                               const float braking,
+                               const Vec3 old_spin,
+                               Vec3 &spin)
+{
+  if (b.allowed_dofs != JOLT_DOFS_ALL || v3(b.acceleration) != Vec3::sZero() ||
+      v3(b.force) != Vec3::sZero() || v3(b.torque) != Vec3::sZero())
+  {
+    return;
+  }
+  if (v3(b.inertia) != Vec3::sZero()) {
+    const float inertia = 0.4f * b.mass * radius * radius;
+    if (inertia <= 0.0f ||
+        (v3(b.inertia) - Vec3::sReplicate(inertia)).Length() > 1.0e-4f * inertia)
+    {
+      return;
+    }
+  }
+  const Vec3 v = bi.GetLinearVelocity(id);
+  const Vec3 tangent = v - up * v.Dot(up);
+  const Vec3 surface = old_spin.Cross(up) * radius;
+  if ((v - surface).Length() >= traction) {
+    return;
+  }
+  /* No-slip speed from angular momentum about the contact. Stop only if the
+   * existing rolling torque can dissipate that momentum within this substep
+   * AND the support can supply the required static friction. Keep normal motion. */
+  const Vec3 roll = (5.0f * tangent + 2.0f * surface) / 7.0f;
+  if (roll.Length() <= (2.0f / 7.0f) * braking * radius &&
+      tangent.LengthSq() <= traction * traction)
+  {
+    bi.SetLinearVelocity(id, v - tangent);
+    spin = up * spin.Dot(up);
+  }
+}
+
+/* An off-center hinge couples the pivot impulse to the angular stop. Jolt solves
+ * those rows sequentially. For a single lever the error contracts by q = L/(1+L)
+ * per sweep, L = m r_perp^2 / I_axis. Request extra native sweeps only near a stop
+ * with poor conditioning. Jolt takes the maximum request within the active island. */
+static void configure_hinge_solver(HingeConstraint &hinge, const PhysicsSettings &ps, float dt)
+{
+  auto leverage = [](const Body &body, Vec3 point, Vec3 axis) {
+    if (!body.IsDynamic()) {
+      return 0.0f;
+    }
+    const MotionProperties *mp = body.GetMotionProperties();
+    const float inv_mass = mp->GetInverseMassUnchecked();
+    const float inv_i = axis.Dot(mp->GetLocalSpaceInverseInertia().Multiply3x3(axis));
+    return inv_mass > 0.0f ? point.Cross(axis).LengthSq() * inv_i / inv_mass : 0.0f;
+  };
+  const Body &a = *hinge.GetBody1();
+  const Body &b = *hinge.GetBody2();
+  const Vec3 axis = hinge.GetLocalSpaceHingeAxis1();
+  const float arm = std::max(leverage(a, hinge.GetLocalSpacePoint1(), axis),
+                             leverage(b, hinge.GetLocalSpacePoint2(), hinge.GetLocalSpaceHingeAxis2()));
+  /* The angular motor uses inertia about the COM, while a fixed pivot adds
+   * m r^2. Scale stiffness and damping by the parallel-axis inertia ratio
+   * to retain the native spring frequency and damping at an eccentric pivot. */
+  if (hinge.GetMotorState() == EMotorState::Position && a.IsDynamic() != b.IsDynamic()) {
+    const float scale = std::sqrt(1.0f + arm);
+    const MotorSettings defaults;
+    SpringSettings &spring = hinge.GetMotorSettings().mSpringSettings;
+    spring.mFrequency = defaults.mSpringSettings.mFrequency * scale;
+    spring.mDamping = defaults.mSpringSettings.mDamping * scale;
+  }
+  uint extra = 0;
+  if (hinge.HasLimits() && arm > 1.0f) {
+    const float angle = hinge.GetCurrentAngle();
+    const float gap = std::min(angle - hinge.GetLimitsMin(), hinge.GetLimitsMax() - angle);
+    const Vec3 relative = b.GetAngularVelocity() - a.GetAngularVelocity();
+    const float sweep = std::fabs(relative.Dot(a.GetRotation() * axis)) * dt;
+    if (gap <= sweep + 1.0e-3f) {
+      /* Aim for 1% residual, with a bounded cost even for very long levers. */
+      extra = uint(std::min(128.0f, std::ceil(std::log(100.0f) / std::log1p(1.0f / arm))));
+    }
+  }
+  hinge.SetNumVelocityStepsOverride(extra > ps.mNumVelocitySteps ? extra : 0);
+  hinge.SetNumPositionStepsOverride(extra > ps.mNumPositionSteps ? extra : 0);
+}
+
+
 
 static uint64_t mix_vec(uint64_t h, const JoltVec3 &v)
 {
@@ -829,6 +1101,9 @@ static uint64_t constraints_fp(int n, const JoltConstraintDesc *c)
     h = mix_vec(h, d.anchor2);
     h = mix_vec(h, d.axis);
     h = mix_vec(h, d.axis2);
+    h = mix_vec(h, d.pulley1);
+    h = mix_vec(h, d.pulley2);
+    h = mix64(h, uint64_t(uint32_t(d.has_pulley_points)));
     h = mix64(h, quant_mm(d.min_limit));
     h = mix64(h, quant_mm(d.max_limit));
     h = mix64(h, quant_mm(d.min_limit2));
@@ -856,7 +1131,7 @@ static ShapeRefC shape_for_desc(const JoltBodyDesc &b, EMotionType &motion)
   if (shape && shape->MustBeStatic() && motion != EMotionType::Static) {
     shape = make_hull(b);
     if (shape == nullptr || shape->MustBeStatic()) {
-      if (motion == EMotionType::Dynamic) {
+      if (b.motion_type == JOLT_MOTION_DYNAMIC) {
         motion = EMotionType::Static;
       }
       else {
@@ -956,6 +1231,7 @@ static void refresh_existing_body(PhysicsSystem &physics,
     if (shape) {
       bi.SetShape(id, shape.GetPtr(), true, EActivation::Activate);
     }
+    fill_shape_cache(cache, b);
   }
   const float fric = std::max(b.friction, 0.0f);
   const float rest = std::max(b.restitution, 0.0f);
@@ -1008,6 +1284,13 @@ static bool ensure_world(Engine &eng, int n_bodies)
   eng.physics = std::make_unique<PhysicsSystem>();
   eng.physics->Init(max_bodies, 0, max_pairs, max_contacts, eng.bp, eng.obj_vs_bp, eng.obj_vs_obj);
   eng.capacity_bodies = max_bodies;
+  eng.contact_flags = std::make_unique<std::atomic<uint8_t>[]>(max_bodies);
+  for (uint idx = 0; idx < max_bodies; idx++) {
+    eng.contact_flags[idx].store(0, std::memory_order_relaxed);
+  }
+  eng.contact_listener.flags = eng.contact_flags.get();
+  eng.contact_listener.capacity = max_bodies;
+  eng.physics->SetContactListener(&eng.contact_listener);
   JoltStepSettings dummy{};
   dummy.velocity_steps = 12;
   dummy.position_steps = 4;
@@ -1042,6 +1325,57 @@ static bool has_range(const float min, const float max)
   return max > min;
 }
 
+/* A fixed assembly may have overlapping parts (e.g. a cross-shaped rotor). Solving
+ * their mutual penetration against the weld produces large, persistent impulses.
+ * Use a single subgroup per connected assembly. Other bodies still collide normally. */
+static void sync_weld_groups(BodyInterface &bi,
+                             const std::vector<BodyID> &ids,
+                             const int count,
+                             const JoltConstraintDesc *constraints)
+{
+  std::vector<int> parent(ids.size(), -1);
+  auto root = [&](int a) {
+    while (parent[a] >= 0) {
+      a = parent[a];
+    }
+    return a;
+  };
+  for (int i = 0; i < count; i++) {
+    const JoltConstraintDesc &c = constraints[i];
+    if (c.type != JOLT_CONSTRAINT_FIXED || uint(c.body_a) >= ids.size() ||
+        uint(c.body_b) >= ids.size() || ids[c.body_a].IsInvalid() || ids[c.body_b].IsInvalid())
+    {
+      continue;
+    }
+    int a = root(c.body_a);
+    int b = root(c.body_b);
+    if (a != b) {
+      if (parent[a] > parent[b]) {
+        std::swap(a, b);
+      }
+      parent[a] += parent[b];
+      parent[b] = a;
+    }
+  }
+  Ref<GroupFilterTable> filter;
+  for (uint i = 0; i < ids.size(); i++) {
+    if (ids[i].IsInvalid()) {
+      continue;
+    }
+    CollisionGroup group;
+    if (parent[i] != -1) {
+      if (!filter) {
+        filter = new GroupFilterTable(1);
+      }
+      group = CollisionGroup(filter.GetPtr(), uint(root(int(i))), 0);
+    }
+    if (bi.GetCollisionGroup(ids[i]) != group) {
+      bi.SetCollisionGroup(ids[i], group);
+      bi.InvalidateContactCache(ids[i]);
+    }
+  }
+}
+
 /**
  * Create all constraints. Anchors and axes are world space in the pose the bodies had when a
  * constraint was first seen (normally the rest pose); `constraint_ref` maps them onto the
@@ -1054,6 +1388,7 @@ static void add_constraints(Engine &eng,
                             const JoltConstraintDesc *constraints)
 {
   BodyInterface &bi = eng.physics->GetBodyInterface();
+  sync_weld_groups(bi, eng.bodies, n_constraints, constraints);
   eng.constraint_by_index.assign(size_t(std::max(n_constraints, 0)), Ref<Constraint>());
   eng.drive_hinge_by_index.assign(size_t(std::max(n_constraints, 0)), Ref<TwoBodyConstraint>());
   eng.vehicle_by_index.assign(size_t(std::max(n_constraints, 0)), Ref<VehicleConstraint>());
@@ -1320,7 +1655,7 @@ static void add_constraints(Engine &eng,
         h2.mNormalAxis1 = VB(nrm_b);
         h2.mNormalAxis2 = nrm_b;
         TwoBodyConstraint *c1 = add_two(h1, d.body_a, -1);
-        TwoBodyConstraint *c2 = add_two(h2, d.body_b, -1);
+        add_two(h2, d.body_b, -1);
         if (c1) {
           apply_motor(c1, JOLT_CONSTRAINT_HINGE, d);
           eng.drive_hinge_by_index[uint(i)] = c1;
@@ -1384,14 +1719,23 @@ static void add_constraints(Engine &eng,
         break;
       }
       case JOLT_CONSTRAINT_PULLEY: {
-        /* Rope from Anchor (on A) up to Anchor + Axis, over to Anchor 2 + Axis, down to
-         * Anchor 2 (on B). Max Limit = max rope length (0 = current length). */
+        /* Rope from Anchor (on A) up to Pulley 1, over to Pulley 2, down to Anchor 2 (on B).
+         * Max Length = max rope length (0 = current length). */
         PulleyConstraintSettings s;
         s.mSpace = EConstraintSpace::WorldSpace;
         s.mBodyPoint1 = PA(p1);
         s.mBodyPoint2 = PB(p2);
-        s.mFixedPoint1 = p1 + RVec3(axis.GetX(), axis.GetY(), axis.GetZ());
-        s.mFixedPoint2 = p2 + RVec3(axis.GetX(), axis.GetY(), axis.GetZ());
+        if (d.has_pulley_points) {
+          s.mFixedPoint1 = rv3(d.pulley1);
+          s.mFixedPoint2 = rv3(d.pulley2);
+        }
+        else {
+          /* Legacy offset fallback: use raw d.axis without unit normalization. */
+          const RVec3 raw_off(d.axis.x, d.axis.y, d.axis.z);
+          const RVec3 off = (raw_off.LengthSq() > 1.0e-12) ? raw_off : RVec3(0.0, 0.0, 3.0);
+          s.mFixedPoint1 = p1 + off;
+          s.mFixedPoint2 = p2 + off;
+        }
         s.mRatio = d.ratio != 0.0f ? d.ratio : 1.0f;
         if (d.max_limit > 0.0f) {
           s.mMaxLength = d.max_limit;
@@ -1575,6 +1919,7 @@ static BodyPropCache cache_from_desc(const JoltBodyDesc &b, const JoltStepSettin
   c.linear_damping = std::max(b.linear_damping, 0.0f);
   c.angular_damping = std::max(b.angular_damping, 0.0f);
   c.ccd = ((b.ccd || st.ccd) && b.motion_type == JOLT_MOTION_DYNAMIC) ? 1 : 0;
+  fill_shape_cache(c, b);
   return c;
 }
 
@@ -1608,6 +1953,10 @@ static bool rebuild(Engine &eng,
   eng.shape_fp.resize(uint(n_bodies));
   eng.req_motion.resize(uint(n_bodies));
   eng.prop_cache.resize(uint(n_bodies));
+  eng.last_force.assign(uint(n_bodies), JoltVec3{0.0f, 0.0f, 0.0f});
+  eng.last_torque.assign(uint(n_bodies), JoltVec3{0.0f, 0.0f, 0.0f});
+  eng.last_accel.assign(uint(n_bodies), JoltVec3{0.0f, 0.0f, 0.0f});
+  eng.has_last_force.assign(uint(n_bodies), 0);
   for (int i = 0; i < n_bodies; i++) {
     const JoltBodyDesc &b = bodies[i];
     const BodyID id = spawn_from_desc(eng, st, b);
@@ -1720,6 +2069,7 @@ static bool sync_world(Engine &eng,
     }
   }
   apply_physics_quality(*eng.physics, st, has_kinematic, n_bodies);
+  const bool gravity_changed = eng.physics->GetGravity() != v3(st.gravity);
   eng.physics->SetGravity(v3(st.gravity));
 
   BodyInterface &bi = eng.physics->GetBodyInterface();
@@ -1735,6 +2085,10 @@ static bool sync_world(Engine &eng,
   std::vector<uint64_t> next_fp(static_cast<size_t>(n_bodies));
   std::vector<int> next_motion(static_cast<size_t>(n_bodies));
   std::vector<BodyPropCache> next_props(static_cast<size_t>(n_bodies));
+  std::vector<JoltVec3> next_last_force(static_cast<size_t>(n_bodies), JoltVec3{0.0f, 0.0f, 0.0f});
+  std::vector<JoltVec3> next_last_torque(static_cast<size_t>(n_bodies), JoltVec3{0.0f, 0.0f, 0.0f});
+  std::vector<JoltVec3> next_last_accel(static_cast<size_t>(n_bodies), JoltVec3{0.0f, 0.0f, 0.0f});
+  std::vector<char> next_has_last_force(static_cast<size_t>(n_bodies), 0);
   std::vector<int> prev_slot(static_cast<size_t>(n_bodies), -1);
   std::vector<char> spawned(static_cast<size_t>(n_bodies), 0);
   std::vector<char> shape_dirty(static_cast<size_t>(n_bodies), 0);
@@ -1757,9 +2111,17 @@ static bool sync_world(Engine &eng,
     next_ids[uint(i)] = id;
     next_props[uint(i)] = (slot < int(eng.prop_cache.size())) ? eng.prop_cache[uint(slot)] :
                                                                 BodyPropCache{};
+    if (slot < int(eng.has_last_force.size()) && eng.has_last_force[uint(slot)]) {
+      next_last_force[uint(i)] = eng.last_force[uint(slot)];
+      next_last_torque[uint(i)] = eng.last_torque[uint(slot)];
+      next_last_accel[uint(i)] = eng.last_accel[uint(slot)];
+      next_has_last_force[uint(i)] = 1;
+    }
     prev_slot[uint(i)] = slot;
     spawned[uint(i)] = 0;
-    if (eng.shape_fp[uint(slot)] != next_fp[uint(i)]) {
+    if (eng.shape_fp[uint(slot)] != next_fp[uint(i)] ||
+        shape_params_differ(b, next_props[uint(i)]))
+    {
       shape_dirty[uint(i)] = 1;
     }
     return true;
@@ -1851,6 +2213,9 @@ static bool sync_world(Engine &eng,
       bi.SetMotionType(id, want, EActivation::Activate);
     }
     refresh_existing_body(*eng.physics, st, b, id, shape_dirty[uint(i)] != 0, next_props[uint(i)]);
+    if (gravity_changed && want == EMotionType::Dynamic && !bi.IsActive(id)) {
+      bi.ActivateBody(id);
+    }
     if (want == EMotionType::Kinematic) {
       Quat q_dst = quat(b.rotation);
       const RVec3 p_dst = rv3(b.position);
@@ -1932,6 +2297,10 @@ static bool sync_world(Engine &eng,
   eng.shape_fp = std::move(next_fp);
   eng.req_motion = std::move(next_motion);
   eng.prop_cache = std::move(next_props);
+  eng.last_force = std::move(next_last_force);
+  eng.last_torque = std::move(next_last_torque);
+  eng.last_accel = std::move(next_last_accel);
+  eng.has_last_force = std::move(next_has_last_force);
   eng.n_bodies = n_bodies;
 
   const uint64_t cfp = constraints_fp(n_constraints, constraints);
@@ -2136,13 +2505,105 @@ int JOLT_step(const JoltStepSettings *settings,
     return 0;
   }
 
-  /* Enforce <= 1/60s per Jolt substep so 24fps / 30fps frames never drift or tunnel. */
+  /* Aim for at least 60 Hz, subject to the substep limit. */
   const int min_60hz = int(std::ceil(double(settings->dt) * 60.0 - 1.0e-4));
   const int steps = std::clamp(std::max(settings->collision_steps, min_60hz), 1, 16);
   const float h = settings->dt / float(steps);
   BodyInterface &bi_step = eng.physics->GetBodyInterface();
+
+  /* Precompute exact Jolt body masses (for acceleration fields) and whether each body's external
+   * wrench changed since the previous step. Constant external forces/accelerations (such as a
+   * custom gravity field) do NOT force-wake already-sleeping bodies; changed forces wake them. */
+  const int n_live = std::min(n_bodies, int(eng.bodies.size()));
+  std::vector<float> live_mass(static_cast<size_t>(n_live), 0.0f);
+  std::vector<char> force_changed(static_cast<size_t>(n_live), 0);
+  for (int i = 0; i < n_live; i++) {
+    if (bodies[i].motion_type != JOLT_MOTION_DYNAMIC) {
+      continue;
+    }
+    const BodyID id = eng.bodies[uint(i)];
+    if (id.IsInvalid()) {
+      continue;
+    }
+    const JoltVec3 f = bodies[i].force;
+    const JoltVec3 t = bodies[i].torque;
+    const JoltVec3 a = bodies[i].acceleration;
+    const bool has_a = (a.x * a.x + a.y * a.y + a.z * a.z > 1e-12f);
+    if (has_a) {
+      BodyLockRead lock(eng.physics->GetBodyLockInterface(), id);
+      if (lock.Succeeded()) {
+        const MotionProperties *mp = lock.GetBody().GetMotionProperties();
+        if (mp != nullptr) {
+          const float inv_m = mp->GetInverseMassUnchecked();
+          if (inv_m > 1.0e-12f) {
+            live_mass[uint(i)] = 1.0f / inv_m;
+          }
+        }
+      }
+    }
+    if (i < int(eng.has_last_force.size()) && eng.has_last_force[uint(i)]) {
+      if (vec_differs(f, eng.last_force[uint(i)]) || vec_differs(t, eng.last_torque[uint(i)]) ||
+          vec_differs(a, eng.last_accel[uint(i)]))
+      {
+        force_changed[uint(i)] = 1;
+      }
+    }
+  }
+
+  /* A hard limit is only active in Jolt once the angle has already reached the stop.
+   * For a passive hinge, use the unused velocity row as a unilateral speculative
+   * constraint. Its impulse can only oppose motion across the remaining gap.
+   * Restore the row after each update, leaving authored drives and friction alone. */
+  struct PassiveStop {
+    HingeConstraint *joint;
+    float min_torque, max_torque, target;
+  };
+  std::vector<PassiveStop> stops;
+  /* The motor already controls angular velocity. Post-step rolling resistance
+   * would brake the axle after the last velocity solve of every substep. */
+  std::vector<char> driven_axle(size_t(n_live), 0);
+  for (int i = 0; i < n_constraints; i++) {
+    const JoltConstraintDesc &c = constraints[i];
+    if (c.type == JOLT_CONSTRAINT_HINGE &&
+        (has_range(c.min_limit, c.max_limit) || c.motor_state == JOLT_MOTOR_POSITION) &&
+        uint(i) < eng.constraint_by_index.size())
+    {
+      if (Constraint *joint = eng.constraint_by_index[uint(i)].GetPtr()) {
+        auto &hinge = static_cast<HingeConstraint &>(*joint);
+        configure_hinge_solver(hinge, eng.physics->GetPhysicsSettings(), settings->dt);
+        if (hinge.HasLimits() && hinge.GetMotorState() == EMotorState::Off &&
+            hinge.GetMaxFrictionTorque() == 0.0f)
+        {
+          const MotorSettings &motor = hinge.GetMotorSettings();
+          stops.push_back({&hinge,
+                           motor.mMinTorqueLimit,
+                           motor.mMaxTorqueLimit,
+                           hinge.GetTargetAngularVelocity()});
+        }
+      }
+    }
+    if (c.motor_state != JOLT_MOTOR_OFF && c.type == JOLT_CONSTRAINT_HINGE) {
+      for (int body : {c.body_a, c.body_b}) {
+        if (body >= 0 && body < n_live) {
+          driven_axle[body] = 1;
+        }
+      }
+    }
+  }
+  eng.contact_listener.up = -v3(settings->gravity).NormalizedOr(Vec3::sZero());
   for (int s = 0; s < steps; s++) {
-    for (int i = 0; i < n_bodies && i < int(eng.bodies.size()); i++) {
+    if (eng.contact_flags) {
+      for (int i = 0; i < n_live; i++) {
+        if (bodies[i].motion_type != JOLT_MOTION_DYNAMIC) {
+          continue;
+        }
+        const BodyID id = eng.bodies[uint(i)];
+        if (!id.IsInvalid() && id.GetIndex() < eng.capacity_bodies) {
+          eng.contact_flags[id.GetIndex()].store(0, std::memory_order_relaxed);
+        }
+      }
+    }
+    for (int i = 0; i < n_live; i++) {
       if (bodies[i].motion_type != JOLT_MOTION_DYNAMIC) {
         continue;
       }
@@ -2152,14 +2613,127 @@ int JOLT_step(const JoltStepSettings *settings,
       }
       const JoltVec3 f = bodies[i].force;
       const JoltVec3 t = bodies[i].torque;
-      if (f.x * f.x + f.y * f.y + f.z * f.z > 1e-12f) {
-        bi_step.AddForce(id, Vec3(f.x, f.y, f.z), EActivation::Activate);
+      const JoltVec3 a = bodies[i].acceleration;
+      const float m = live_mass[uint(i)];
+      const Vec3 total_f(f.x + a.x * m, f.y + a.y * m, f.z + a.z * m);
+      const Vec3 total_t(t.x, t.y, t.z);
+      const bool has_f = total_f.LengthSq() > 1e-12f;
+      const bool has_t = total_t.LengthSq() > 1e-12f;
+      if (!has_f && !has_t) {
+        continue;
       }
-      if (t.x * t.x + t.y * t.y + t.z * t.z > 1e-12f) {
-        bi_step.AddTorque(id, Vec3(t.x, t.y, t.z), EActivation::Activate);
+      const bool is_active = bi_step.IsActive(id);
+      if (!is_active && !(s == 0 && force_changed[uint(i)] != 0)) {
+        /* Keep sleeping bodies asleep under steady external force/acceleration (e.g. custom gravity). */
+        continue;
+      }
+      const EActivation act = is_active ? EActivation::DontActivate : EActivation::Activate;
+      if (has_f) {
+        bi_step.AddForce(id, total_f, act);
+      }
+      if (has_t) {
+        bi_step.AddTorque(id, total_t, act);
+      }
+    }
+    for (const PassiveStop &stop : stops) {
+      HingeConstraint &hinge = *stop.joint;
+      const float angle = hinge.GetCurrentAngle();
+      const float lower = angle - hinge.GetLimitsMin();
+      const float upper = hinge.GetLimitsMax() - angle;
+      if (lower > 0.0f && upper > 0.0f) {
+        const Body &a = *hinge.GetBody1();
+        const Body &b = *hinge.GetBody2();
+        const Vec3 axis = a.GetRotation() * hinge.GetLocalSpaceHingeAxis1();
+        const float sweep = (b.GetAngularVelocity() - a.GetAngularVelocity()).Dot(axis) * h;
+        const bool at_min = lower + sweep < upper - sweep;
+        hinge.GetMotorSettings().SetTorqueLimits(at_min ? 0.0f : -FLT_MAX,
+                                                 at_min ? FLT_MAX : 0.0f);
+        hinge.SetTargetAngularVelocity((at_min ? -lower : upper) / h);
+        hinge.SetMotorState(EMotorState::Velocity);
       }
     }
     eng.physics->Update(h, 1, g_temp.get(), g_jobs.get());
+    for (const PassiveStop &stop : stops) {
+      stop.joint->SetMotorState(EMotorState::Off);
+      stop.joint->GetMotorSettings().SetTorqueLimits(stop.min_torque, stop.max_torque);
+      stop.joint->SetTargetAngularVelocity(stop.target);
+    }
+
+    /* Cached contacts on rolling shapes can lag the rotating surface. Refresh only
+     * moving curved contacts. Leave flat stacks and their warm starts alone.
+     * Approximate rolling resistance by angular damping at frictional contacts.
+     * The constant term scales with gravity, the viscous term with surface speed. */
+    if (eng.contact_flags) {
+      constexpr float k_mu_roll = 0.04f;
+      constexpr float k_c_roll = 0.4f;
+      for (int i = 0; i < n_live; i++) {
+        const JoltBodyDesc &b = bodies[i];
+        if (b.motion_type != JOLT_MOTION_DYNAMIC || b.sensor != 0) {
+          continue;
+        }
+        float r_eff = 0.0f;
+        float r_bound = 0.0f;
+        if (!rolling_shape_radii(b, r_eff, r_bound)) {
+          continue;
+        }
+        const BodyID id = eng.bodies[uint(i)];
+        if (id.IsInvalid() || id.GetIndex() >= eng.capacity_bodies || !bi_step.IsActive(id)) {
+          continue;
+        }
+        const uint8_t cflags = eng.contact_flags[id.GetIndex()].load(std::memory_order_relaxed);
+        if (cflags == 0) {
+          continue;
+        }
+        Vec3 w = bi_step.GetAngularVelocity(id);
+        float w_len = w.Length();
+        if (!driven_axle[i] && (cflags & kFrictionContact) != 0 && w_len > 1.0e-7f &&
+            b.friction > 1.0e-5f)
+        {
+          const float g_mag = (v3(settings->gravity) + v3(b.acceleration)).Length();
+          const float max_a = 0.85f * b.friction * g_mag;
+          const float a_target = std::min(k_mu_roll * g_mag + k_c_roll * (w_len * r_eff), max_a);
+          const Vec3 old_spin = w;
+          const float dw = (3.0f * a_target / r_eff) * h;
+          if (dw >= w_len) {
+            w = Vec3::sZero();
+            w_len = 0.0f;
+          }
+          else if (dw > 0.0f) {
+            const float scale = (w_len - dw) / w_len;
+            w *= scale;
+            w_len *= scale;
+          }
+          if (dw > 0.0f) {
+            if (b.shape_type == JOLT_SHAPE_SPHERE && (cflags & kLevelSupport) != 0) {
+              couple_sphere_roll(bi_step,
+                                 id,
+                                 b,
+                                 eng.contact_listener.up,
+                                 r_eff,
+                                 b.friction * g_mag * h,
+                                 dw,
+                                 old_spin,
+                                 w);
+              w_len = w.Length();
+            }
+            bi_step.SetAngularVelocity(id, w);
+          }
+        }
+        if ((cflags & kContactAny) != 0 && w_len * r_bound * h > 1.0e-4f) {
+          bi_step.InvalidateContactCache(id);
+        }
+      }
+    }
+  }
+
+  eng.last_force.resize(uint(n_live));
+  eng.last_torque.resize(uint(n_live));
+  eng.last_accel.resize(uint(n_live));
+  eng.has_last_force.assign(uint(n_live), 1);
+  for (int i = 0; i < n_live; i++) {
+    eng.last_force[uint(i)] = bodies[i].force;
+    eng.last_torque[uint(i)] = bodies[i].torque;
+    eng.last_accel[uint(i)] = bodies[i].acceleration;
   }
 
   eng.last_step_index = settings->step_index;

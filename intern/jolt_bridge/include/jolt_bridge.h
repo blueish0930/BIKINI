@@ -90,9 +90,10 @@ typedef struct JoltBodyDesc {
   JoltQuat rotation;
   JoltVec3 linear_velocity;
   JoltVec3 angular_velocity;
-  /** External continuous force (N) and torque (N*m) applied each substep to dynamic bodies. */
+  /** External continuous force (N), torque (N*m), and acceleration (m/s^2) applied each substep. */
   JoltVec3 force;
   JoltVec3 torque;
+  JoltVec3 acceleration;
   /** Half-extents / radius depending on shape (same convention as Box Engine). */
   JoltVec3 shape_size;
   float density;
@@ -156,6 +157,9 @@ typedef struct JoltConstraintDesc {
   JoltVec3 axis;
   JoltVec3 axis2;
   JoltVec3 anchor2;
+  JoltVec3 pulley1;
+  JoltVec3 pulley2;
+  int has_pulley_points;
   float min_limit;
   float max_limit;
   float min_limit2;

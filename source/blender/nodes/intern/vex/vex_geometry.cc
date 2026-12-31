@@ -2295,77 +2295,10 @@ Mesh *ensure_mesh_for_prims(bke::GeometrySet &geometry)
   return geometry.get_mesh_for_write();
 }
 
-Span<float3> prim_source_positions(const bke::GeometrySet &geometry)
-{
-  if (const Mesh *mesh = geometry.get_mesh()) {
-    return mesh->vert_positions();
-  }
-  if (const PointCloud *pc = geometry.get_pointcloud()) {
-    return pc->positions();
-  }
-  return {};
-}
-
 struct PendingAddCurve {
   Vector<int> pts;
   bool cyclic = false;
 };
-
-void merge_add_curves(bke::GeometrySet &geometry,
-                      const Span<PendingAddCurve> curves,
-                      const Span<float3> positions)
-{
-  if (curves.is_empty()) {
-    return;
-  }
-  int extra_pts = 0;
-  for (const PendingAddCurve &c : curves) {
-    extra_pts += int(c.pts.size());
-  }
-  if (extra_pts <= 0) {
-    return;
-  }
-  Curves *id = geometry.get_curves_for_write();
-  int old_pts = 0;
-  int old_cu = 0;
-  if (id == nullptr) {
-    id = bke::curves_new_nomain(extra_pts, int(curves.size()));
-    geometry.replace_curves(id);
-    id = geometry.get_curves_for_write();
-  }
-  else {
-    bke::CurvesGeometry &cg = id->geometry.wrap();
-    old_pts = cg.points_num();
-    old_cu = cg.curves_num();
-    cg.resize(old_pts + extra_pts, old_cu + int(curves.size()));
-  }
-  if (id == nullptr) {
-    return;
-  }
-  bke::CurvesGeometry &cg = id->geometry.wrap();
-  MutableSpan<float3> pos = cg.positions_for_write();
-  MutableSpan<int> offsets = cg.offsets_for_write();
-  int p = old_pts;
-  for (int i = 0; i < int(curves.size()); i++) {
-    offsets[old_cu + i] = p;
-    for (const int vi : curves[i].pts) {
-      pos[p++] = (vi >= 0 && vi < positions.size()) ? positions[vi] : float3(0.0f);
-    }
-  }
-  offsets[old_cu + int(curves.size())] = old_pts + extra_pts;
-  {
-    MutableSpan<int8_t> types = cg.curve_types_for_write();
-    for (int i = 0; i < int(curves.size()); i++) {
-      types[old_cu + i] = CURVE_TYPE_POLY;
-    }
-    cg.update_curve_types();
-  }
-  MutableSpan<bool> cyclic = cg.cyclic_for_write();
-  for (int i = 0; i < int(curves.size()); i++) {
-    cyclic[old_cu + i] = curves[i].cyclic;
-  }
-  cg.tag_topology_changed();
-}
 
 bool program_uses_addpoint(const Program &program)
 {
@@ -3708,6 +3641,200 @@ int add_point_atomic(TopoUser &u, const float3 &p, const int src)
   return i;
 }
 
+void write_pending_set_value(GMutableSpan span, const int index, const TopoUser::PendingSet &p)
+{
+  Value val;
+  val.type = p.type;
+  val.i = p.i;
+  val.v = p.v;
+  if (span.type().is<float>()) {
+    span.typed<float>()[index] = val.as_float();
+  }
+  else if (span.type().is<int>()) {
+    span.typed<int>()[index] = val.as_int();
+  }
+  else if (span.type().is<bool>()) {
+    span.typed<bool>()[index] = val.as_bool();
+  }
+  else if (span.type().is<float3>()) {
+    span.typed<float3>()[index] = val.as_vec();
+  }
+  else if (span.type().is<float4>()) {
+    span.typed<float4>()[index] = val.as_vec4();
+  }
+  else if (span.type().is<math::Quaternion>()) {
+    span.typed<math::Quaternion>()[index] = value_as_quat(val);
+  }
+  else if (span.type().is<ColorGeometry4f>()) {
+    const float4 c = val.v;
+    span.typed<ColorGeometry4f>()[index] = ColorGeometry4f(c.x, c.y, c.z, c.w);
+  }
+}
+
+void merge_add_curves(bke::GeometrySet &geometry, TopoUser &user)
+{
+  if (user.add_curves.is_empty()) {
+    return;
+  }
+  int extra_pts = 0;
+  for (const PendingAddCurve &c : user.add_curves) {
+    extra_pts += int(c.pts.size());
+  }
+  if (extra_pts <= 0) {
+    return;
+  }
+  /* Resolve all curve point positions before resizing any geometry component. */
+  const int old_n = user.npoints_orig;
+  Span<float3> orig_pos;
+  if (const Mesh *mesh = geometry.get_mesh()) {
+    orig_pos = mesh->vert_positions();
+  }
+  else if (const PointCloud *pc = geometry.get_pointcloud()) {
+    orig_pos = pc->positions();
+  }
+  else if (const Curves *curves_ro = geometry.get_curves()) {
+    orig_pos = curves_ro->geometry.wrap().positions();
+  }
+  Vector<float3> new_positions;
+  new_positions.reserve(extra_pts);
+  for (const PendingAddCurve &c : user.add_curves) {
+    for (const int vi : c.pts) {
+      float3 pt(0.0f);
+      if (vi >= old_n) {
+        const int slot = vi - old_n;
+        if (slot >= 0 && slot < user.add_pos.size()) {
+          pt = user.add_pos[slot];
+        }
+      }
+      else if (vi >= 0 && vi < orig_pos.size()) {
+        pt = orig_pos[vi];
+      }
+      else if (vi >= 0 && vi < user.positions.size()) {
+        pt = user.positions[vi];
+      }
+      new_positions.append(pt);
+    }
+  }
+
+  Curves *id = geometry.get_curves_for_write();
+  int old_pts = 0;
+  int old_cu = 0;
+  if (id == nullptr) {
+    id = bke::curves_new_nomain(extra_pts, int(user.add_curves.size()));
+    geometry.replace_curves(id);
+    id = geometry.get_curves_for_write();
+  }
+  else {
+    bke::CurvesGeometry &cg = id->geometry.wrap();
+    old_pts = cg.points_num();
+    old_cu = cg.curves_num();
+    cg.resize(old_pts + extra_pts, old_cu + int(user.add_curves.size()));
+  }
+  if (id == nullptr) {
+    return;
+  }
+  bke::CurvesGeometry &cg = id->geometry.wrap();
+
+  /* CurvesGeometry::resize leaves newly grown POD attribute elements uninitialized; default-fill
+   * all non-position point attributes and custom curve attributes on the appended tail. */
+  if (old_pts > 0 || old_cu > 0) {
+    bke::MutableAttributeAccessor attrs = cg.attributes_for_write();
+    Vector<std::pair<std::string, bke::AttrDomain>> attr_names;
+    attrs.foreach_attribute([&](const bke::AttributeIter &iter) {
+      if (iter.domain == bke::AttrDomain::Point && iter.name != "position") {
+        attr_names.append({std::string(iter.name), iter.domain});
+      }
+      else if (iter.domain == bke::AttrDomain::Curve &&
+               !ELEM(iter.name, "curve_type", "cyclic"))
+      {
+        attr_names.append({std::string(iter.name), iter.domain});
+      }
+    });
+    for (const auto &[name, domain] : attr_names) {
+      bke::GSpanAttributeWriter writer = attrs.lookup_for_write_span(name);
+      if (!writer) {
+        continue;
+      }
+      const int start = (domain == bke::AttrDomain::Point) ? old_pts : old_cu;
+      const int count = (domain == bke::AttrDomain::Point) ? extra_pts :
+                                                             int(user.add_curves.size());
+      if (count > 0 && writer.span.size() >= start + count) {
+        GMutableSpan tail = writer.span.slice(start, count);
+        tail.type().fill_assign_n(tail.type().default_value(), tail.data(), tail.size());
+      }
+      writer.finish();
+    }
+  }
+
+  MutableSpan<float3> pos = cg.positions_for_write();
+  MutableSpan<int> offsets = cg.offsets_for_write();
+  int p = old_pts;
+  int np_idx = 0;
+  Map<int, Vector<int>> slot_to_curve_pts;
+  const bool transfer_sets = !user.pending_sets.is_empty();
+  for (int i = 0; i < int(user.add_curves.size()); i++) {
+    offsets[old_cu + i] = p;
+    for (const int vi : user.add_curves[i].pts) {
+      if (transfer_sets && vi >= old_n) {
+        slot_to_curve_pts.lookup_or_add_default(vi - old_n).append(p);
+      }
+      pos[p++] = new_positions[np_idx++];
+    }
+  }
+  offsets[old_cu + int(user.add_curves.size())] = old_pts + extra_pts;
+  {
+    MutableSpan<int8_t> types = cg.curve_types_for_write();
+    for (int i = 0; i < int(user.add_curves.size()); i++) {
+      types[old_cu + i] = CURVE_TYPE_POLY;
+    }
+    cg.update_curve_types();
+  }
+  MutableSpan<bool> cyclic = cg.cyclic_for_write();
+  for (int i = 0; i < int(user.add_curves.size()); i++) {
+    cyclic[old_cu + i] = user.add_curves[i].cyclic;
+  }
+  cg.tag_topology_changed();
+
+  /* Transfer setattribute() writes on newly added points onto the newly added curve points. */
+  if (transfer_sets && !slot_to_curve_pts.is_empty()) {
+    bke::MutableAttributeAccessor attrs = cg.attributes_for_write();
+    Map<std::string, Vector<int>> sets_by_attr;
+    for (const int i : user.pending_sets.index_range()) {
+      const TopoUser::PendingSet &ps = user.pending_sets[i];
+      if (ps.domain == bke::AttrDomain::Point && ps.is_new &&
+          slot_to_curve_pts.contains(ps.index))
+      {
+        sets_by_attr.lookup_or_add_default(sample_attr_name(ps.name)).append(i);
+      }
+    }
+    for (const auto &item : sets_by_attr.items()) {
+      const Span<int> indices = item.value;
+      if (indices.is_empty()) {
+        continue;
+      }
+      const TopoUser::PendingSet &first = user.pending_sets[indices[0]];
+      bke::GSpanAttributeWriter writer = attrs.lookup_or_add_for_write_span(
+          item.key, bke::AttrDomain::Point, to_attr_type(first.type));
+      if (!writer) {
+        continue;
+      }
+      for (const int si : indices) {
+        const TopoUser::PendingSet &ps = user.pending_sets[si];
+        const Vector<int> *dst_pts = slot_to_curve_pts.lookup_ptr(ps.index);
+        if (!dst_pts) {
+          continue;
+        }
+        for (const int dst_idx : *dst_pts) {
+          if (dst_idx >= 0 && dst_idx < writer.span.size()) {
+            write_pending_set_value(writer.span, dst_idx, ps);
+          }
+        }
+      }
+      writer.finish();
+    }
+  }
+}
+
 void merge_addprims(bke::GeometrySet &geometry, TopoUser &user)
 {
   std::lock_guard lock(user.add_mutex);
@@ -3766,7 +3893,7 @@ void merge_addprims(bke::GeometrySet &geometry, TopoUser &user)
     user.add_faces.clear();
   }
   if (!user.add_curves.is_empty()) {
-    merge_add_curves(geometry, user.add_curves, prim_source_positions(geometry));
+    merge_add_curves(geometry, user);
     user.add_curves.clear();
   }
 }
@@ -4026,24 +4153,28 @@ void finish_extra_writers(TopoUser &u)
   u.attr_sinks.clear();
 }
 
-void apply_pending_sets(TopoUser &u, bke::GeometrySet &geo)
+void apply_pending_sets(TopoUser &u, bke::GeometrySet &geo, const int added_count)
 {
   if (u.pending_sets.is_empty()) {
     return;
   }
   std::optional<bke::MutableAttributeAccessor> attrs;
+  int new_base = u.npoints_orig;
   if (geo.has_mesh()) {
-    attrs = geo.get_mesh_for_write()->attributes_for_write();
+    Mesh *mesh = geo.get_mesh_for_write();
+    attrs = mesh->attributes_for_write();
+    new_base = std::max(0, mesh->verts_num - added_count);
   }
   else if (geo.has_pointcloud()) {
-    attrs = geo.get_pointcloud_for_write()->attributes_for_write();
+    PointCloud *pc = geo.get_pointcloud_for_write();
+    attrs = pc->attributes_for_write();
+    new_base = std::max(0, pc->totpoint - added_count);
   }
   if (!attrs) {
     return;
   }
-  const int old_n = u.npoints_orig;
   for (const TopoUser::PendingSet &p : u.pending_sets) {
-    const int index = p.is_new ? old_n + p.index : p.index;
+    const int index = p.is_new ? new_base + p.index : p.index;
     const std::string aname = sample_attr_name(p.name);
     bke::GSpanAttributeWriter writer = attrs->lookup_or_add_for_write_span(
         aname, p.domain, to_attr_type(p.type));
@@ -4053,32 +4184,7 @@ void apply_pending_sets(TopoUser &u, bke::GeometrySet &geo)
       }
       continue;
     }
-    Value val;
-    val.type = p.type;
-    val.i = p.i;
-    val.v = p.v;
-    if (writer.span.type().is<float>()) {
-      writer.span.typed<float>()[index] = val.as_float();
-    }
-    else if (writer.span.type().is<int>()) {
-      writer.span.typed<int>()[index] = val.as_int();
-    }
-    else if (writer.span.type().is<bool>()) {
-      writer.span.typed<bool>()[index] = val.as_bool();
-    }
-    else if (writer.span.type().is<float3>()) {
-      writer.span.typed<float3>()[index] = val.as_vec();
-    }
-    else if (writer.span.type().is<float4>()) {
-      writer.span.typed<float4>()[index] = val.as_vec4();
-    }
-    else if (writer.span.type().is<math::Quaternion>()) {
-      writer.span.typed<math::Quaternion>()[index] = value_as_quat(val);
-    }
-    else if (writer.span.type().is<ColorGeometry4f>()) {
-      const float4 c = val.v;
-      writer.span.typed<ColorGeometry4f>()[index] = ColorGeometry4f(c.x, c.y, c.z, c.w);
-    }
+    write_pending_set_value(writer.span, index, p);
     writer.finish();
   }
 }
@@ -8773,13 +8879,23 @@ ExecOutput run_on_accessor(const Program &program,
       std::lock_guard lock(topo.add_mutex);
       addpoints = topo.add_pos;
     }
+    const int added_count = int(addpoints.size());
+    const bool curves_only_add = owner.has_curves() && !owner.has_mesh() &&
+                                 !owner.has_pointcloud() && topo.add_edges.is_empty() &&
+                                 topo.add_faces.is_empty() && !topo.add_curves.is_empty();
     if (!addpoints.is_empty()) {
-      merge_addpoints(owner, addpoints);
+      if (!curves_only_add) {
+        merge_addpoints(owner, addpoints);
+      }
       addpoints.clear();
-      apply_pending_sets(topo, owner);
+      if (!curves_only_add) {
+        apply_pending_sets(topo, owner, added_count);
+      }
     }
     else if (!topo.pending_sets.is_empty()) {
-      apply_pending_sets(topo, owner);
+      if (!curves_only_add) {
+        apply_pending_sets(topo, owner, 0);
+      }
     }
     merge_addprims(owner, topo);
 

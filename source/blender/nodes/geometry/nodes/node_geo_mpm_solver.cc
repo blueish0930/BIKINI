@@ -408,9 +408,13 @@ static MpmDownstreamNeeds analyze_downstream_requirements(
         }
       }
       if (dst.is_group_output()) {
-        const bool force_cpu = (std::getenv("BLENDER_MPM_FORCE_CPU_OUTPUT") != nullptr) ||
-                               (std::getenv("BLENDER_MPM_DISABLE_DIRECT_VIEWPORT") != nullptr);
-        if (cur.is_world || force_cpu) {
+        /* Always materialize a standard Geometry Nodes PointCloud at Group Output by default so
+         * MPM particles are directly visible in the 3D Viewport, Spreadsheet, and usable by any
+         * downstream node without requiring a Viewer node. */
+        const bool use_gpu_proxy = (std::getenv("BLENDER_MPM_USE_GPU_PROXY") != nullptr) &&
+                                   (std::getenv("BLENDER_MPM_FORCE_CPU_OUTPUT") == nullptr) &&
+                                   (std::getenv("BLENDER_MPM_DISABLE_DIRECT_VIEWPORT") == nullptr);
+        if (cur.is_world || !use_gpu_proxy) {
           res.need_cpu_pointcloud = true;
         }
         continue;

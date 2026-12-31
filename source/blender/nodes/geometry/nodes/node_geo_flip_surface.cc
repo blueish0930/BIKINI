@@ -28,7 +28,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .subtype(PROP_DISTANCE)
       .description("Grid voxel size used for liquid surface reconstruction");
   b.add_input<decl::Float>("Particle Radius"_ustr)
-      .default_value(0.045f)
+      .default_value(0.025f)
       .min(0.001f)
       .max(2.0f)
       .subtype(PROP_DISTANCE)
@@ -64,34 +64,41 @@ static void node_geo_exec(GeoNodeExecParams params)
   const int smooth_iters = std::clamp(params.extract_input<int>("Smoothing Iterations"_ustr), 0, 10);
   const float adaptivity = std::clamp(params.extract_input<float>("Adaptivity"_ustr), 0.0f, 1.0f);
 
-  if (const PointCloud *src_pc = points_geo.get_pointcloud();
-      src_pc != nullptr && src_pc->totpoint == 0 && src_pc->runtime != nullptr &&
-      src_pc->runtime->gpu_display_source != nullptr)
-  {
-    const std::shared_ptr<const bke::PointCloudGpuDisplaySource> display_src =
-        src_pc->runtime->gpu_display_source;
-    if (PointCloud *pc_mut = points_geo.get_pointcloud_for_write()) {
-      if (display_src->materialize_into_pointcloud(*pc_mut) && pc_mut->runtime != nullptr) {
-        pc_mut->runtime->gpu_display_source.reset();
+  const std::shared_ptr<const geometry::FlipResidentFluidHandle> resident_handle =
+      flip_node_common::read_resident_fluid_bundle(points_geo);
+  const bool can_use_resident_gpu = (resident_handle != nullptr && adaptivity <= 1.0e-5f);
+
+  if (!can_use_resident_gpu) {
+    if (const PointCloud *src_pc = points_geo.get_pointcloud();
+        src_pc != nullptr && src_pc->totpoint == 0 && src_pc->runtime != nullptr &&
+        src_pc->runtime->gpu_display_source != nullptr)
+    {
+      const std::shared_ptr<const bke::PointCloudGpuDisplaySource> display_src =
+          src_pc->runtime->gpu_display_source;
+      if (PointCloud *pc_mut = points_geo.get_pointcloud_for_write()) {
+        if (display_src->materialize_into_pointcloud(*pc_mut) && pc_mut->runtime != nullptr) {
+          pc_mut->runtime->gpu_display_source.reset();
+        }
       }
     }
-  }
-  else if (points_geo.get_pointcloud() == nullptr) {
-    points_geo = flip_node_common::realize_geometry_for_flip(points_geo);
+    else if (points_geo.get_pointcloud() == nullptr) {
+      points_geo = flip_node_common::realize_geometry_for_flip(points_geo);
+    }
   }
 
   const PointCloud *pc = points_geo.get_pointcloud();
-  if (pc == nullptr || pc->totpoint <= 0) {
+  if ((pc == nullptr || pc->totpoint <= 0) && !can_use_resident_gpu) {
     params.set_output("Mesh"_ustr, GeometrySet());
     return;
   }
 
   geometry::FlipSurfaceMeshParams sp;
+  sp.resident_handle = resident_handle;
   sp.method = geometry::FlipSurfaceMethod::AveragePosition;
   sp.voxel_scale = 0.75f;
   sp.particle_separation = std::max(0.002f, voxel_size / sp.voxel_scale);
   sp.grid_scale = 2.0f;
-  sp.radius_scale = std::clamp(particle_radius / sp.particle_separation, 0.25f, 4.0f);
+  sp.radius_scale = std::clamp((2.0f * particle_radius) / sp.particle_separation, 0.25f, 8.0f);
   sp.influence_radius = 3.0f;
   sp.surface_distance = 1.0f;
   sp.droplet_scale = 0.85f;

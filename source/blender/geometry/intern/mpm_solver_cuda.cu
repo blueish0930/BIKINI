@@ -39,6 +39,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -61,6 +62,9 @@ struct SnapshotSlotBuffers;
 
 struct MpmCudaResidentHandle {
   MpmCudaResidentHandleMeta meta{};
+  mutable std::mutex state_mutex;
+  uint64_t uid = 0;
+  size_t vram_bytes = 0;
   std::unique_ptr<SnapshotSlotBuffers> backing;
   float4 *d_pos_mass = nullptr;
   float4 *d_vel_vol = nullptr;
@@ -74,6 +78,30 @@ struct MpmCudaResidentHandle {
   float *d_def_F[9] = {};  /* 9 SoA planes, each solid_particle_count floats */
   float *d_stress[6] = {}; /* 6 SoA planes (xx,yy,zz,xy,xz,yz), each solid_particle_count floats */
   std::vector<MpmCudaActiveBrickBounds> cached_active_bricks;
+
+  std::unique_ptr<SnapshotSlotBuffers> detach_backing_locked(size_t *r_freed_bytes = nullptr)
+  {
+    if (r_freed_bytes != nullptr) {
+      *r_freed_bytes = vram_bytes;
+    }
+    vram_bytes = 0;
+    d_pos_mass = nullptr;
+    d_vel_vol = nullptr;
+    d_apic_r0 = nullptr;
+    d_apic_r1 = nullptr;
+    d_apic_r2 = nullptr;
+    d_ids = nullptr;
+    d_mat_ids = nullptr;
+    d_flags = nullptr;
+    d_sleep_counters = nullptr;
+    for (int k = 0; k < 9; ++k) {
+      d_def_F[k] = nullptr;
+    }
+    for (int k = 0; k < 6; ++k) {
+      d_stress[k] = nullptr;
+    }
+    return std::move(backing);
+  }
 
   ~MpmCudaResidentHandle();
 };
@@ -530,13 +558,137 @@ struct SessionManager {
   std::unordered_map<uint64_t, std::unique_ptr<MpmCudaSession>> sessions;
   std::mutex pool_mutex;
   std::vector<std::unique_ptr<SnapshotSlotBuffers>> snapshot_pool;
+  std::list<uint64_t> resident_lru;
+  std::unordered_map<
+      uint64_t,
+      std::pair<std::weak_ptr<MpmCudaResidentHandle>, std::list<uint64_t>::iterator>>
+      resident_entries;
   std::atomic<uint64_t> next_version{1};
+  std::atomic<uint64_t> next_handle_uid{1};
+  std::atomic<size_t> total_snapshot_vram_bytes{0};
   std::atomic<bool> shutting_down{false};
 
   static SessionManager &get()
   {
     static SessionManager *inst = new SessionManager();
     return *inst;
+  }
+
+  static size_t estimate_slot_vram_bytes(const ParticleSoABuffers &b)
+  {
+    const size_t pt_cap = b.pos_mass.capacity();
+    const size_t solid_cap = b.def_F[0].capacity();
+    return pt_cap * (sizeof(float4) * 5u + sizeof(int64_t) + sizeof(int32_t) + sizeof(uint8_t) * 2u) +
+           solid_cap * (sizeof(float) * 15u);
+  }
+
+  void register_resident_handle(const std::shared_ptr<MpmCudaResidentHandle> &h)
+  {
+    if (!h || h->uid == 0 || h->vram_bytes == 0) {
+      return;
+    }
+    std::lock_guard<std::mutex> lk(pool_mutex);
+    if (shutting_down.load()) {
+      return;
+    }
+    resident_lru.push_back(h->uid);
+    resident_entries[h->uid] = {h, std::prev(resident_lru.end())};
+    total_snapshot_vram_bytes.fetch_add(h->vram_bytes, std::memory_order_relaxed);
+  }
+
+  void unregister_resident_handle(uint64_t uid, size_t freed_bytes)
+  {
+    if (freed_bytes > 0) {
+      size_t cur = total_snapshot_vram_bytes.load(std::memory_order_relaxed);
+      while (cur > 0 && !total_snapshot_vram_bytes.compare_exchange_weak(
+                            cur,
+                            (cur > freed_bytes) ? (cur - freed_bytes) : 0u,
+                            std::memory_order_relaxed))
+      {
+      }
+    }
+    if (uid == 0) {
+      return;
+    }
+    std::lock_guard<std::mutex> lk(pool_mutex);
+    auto it = resident_entries.find(uid);
+    if (it != resident_entries.end()) {
+      resident_lru.erase(it->second.second);
+      resident_entries.erase(it);
+    }
+  }
+
+  void trim_resident_snapshots(uint64_t keep_uid, size_t max_live_slots = 3u)
+  {
+    if (shutting_down.load()) {
+      return;
+    }
+    size_t free_b = 0;
+    size_t total_b = 0;
+    size_t vram_budget = 768ull * 1024ull * 1024ull;
+    if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess && total_b > 0) {
+      vram_budget = std::min<size_t>(total_b / 4u, 768ull * 1024ull * 1024ull);
+      if (free_b < 768ull * 1024ull * 1024ull) {
+        max_live_slots = std::min<size_t>(max_live_slots, 2u);
+        vram_budget = std::min<size_t>(vram_budget, 256ull * 1024ull * 1024ull);
+      }
+    }
+
+    std::vector<std::pair<uint64_t, std::weak_ptr<MpmCudaResidentHandle>>> candidates;
+    {
+      std::lock_guard<std::mutex> lk(pool_mutex);
+      if (resident_lru.size() <= max_live_slots &&
+          total_snapshot_vram_bytes.load(std::memory_order_relaxed) <= vram_budget)
+      {
+        return;
+      }
+      candidates.reserve(resident_lru.size());
+      for (const uint64_t cid : resident_lru) {
+        if (cid == keep_uid) {
+          continue;
+        }
+        auto it = resident_entries.find(cid);
+        if (it != resident_entries.end()) {
+          candidates.push_back({cid, it->second.first});
+        }
+      }
+    }
+
+    bool synced_device = false;
+    size_t live_est = candidates.size() + (keep_uid != 0 ? 1u : 0u);
+    for (const auto &cw : candidates) {
+      const size_t cur_bytes = total_snapshot_vram_bytes.load(std::memory_order_relaxed);
+      if (live_est <= max_live_slots && cur_bytes <= vram_budget) {
+        break;
+      }
+      std::shared_ptr<MpmCudaResidentHandle> cand = cw.second.lock();
+      if (!cand) {
+        unregister_resident_handle(cw.first, 0);
+        if (live_est > 0) {
+          --live_est;
+        }
+        continue;
+      }
+      if (!synced_device) {
+        cudaDeviceSynchronize();
+        synced_device = true;
+      }
+      std::unique_ptr<SnapshotSlotBuffers> evicted;
+      size_t freed_bytes = 0;
+      {
+        std::lock_guard<std::mutex> hlk(cand->state_mutex);
+        if (cand->backing) {
+          evicted = cand->detach_backing_locked(&freed_bytes);
+        }
+      }
+      unregister_resident_handle(cw.first, freed_bytes);
+      if (evicted) {
+        release_snapshot_slot(std::move(evicted));
+      }
+      if (live_est > 0) {
+        --live_est;
+      }
+    }
   }
 
   std::unique_ptr<SnapshotSlotBuffers> acquire_snapshot_slot()
@@ -559,8 +711,12 @@ struct SessionManager {
       slot->bufs.clear();
       return;
     }
+    size_t free_b = 0;
+    size_t total_b = 0;
+    const bool low_vram = (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess &&
+                           free_b < 768ull * 1024ull * 1024ull);
     std::lock_guard<std::mutex> lk(pool_mutex);
-    if (snapshot_pool.size() < 8) {
+    if (!low_vram && snapshot_pool.size() < 2) {
       snapshot_pool.push_back(std::move(slot));
     }
     else {
@@ -573,8 +729,15 @@ struct SessionManager {
 
 MpmCudaResidentHandle::~MpmCudaResidentHandle()
 {
-  if (backing) {
-    SessionManager::get().release_snapshot_slot(std::move(backing));
+  std::unique_ptr<SnapshotSlotBuffers> to_release;
+  size_t freed_bytes = 0;
+  {
+    std::lock_guard<std::mutex> hlk(state_mutex);
+    to_release = detach_backing_locked(&freed_bytes);
+  }
+  SessionManager::get().unregister_resident_handle(uid, freed_bytes);
+  if (to_release) {
+    SessionManager::get().release_snapshot_slot(std::move(to_release));
   }
 }
 
@@ -719,8 +882,13 @@ static bool restore_session_from_handle(MpmCudaSession &sess,
                                         const MpmCudaResidentHandle &handle,
                                         std::string &r_error)
 {
+  std::lock_guard<std::mutex> hlk(handle.state_mutex);
   const int32_t n = handle.meta.particle_count;
   const int32_t n_solid = handle.meta.solid_particle_count;
+  if (n > 0 && (handle.d_pos_mass == nullptr || handle.d_apic_r0 == nullptr)) {
+    r_error = "MPM CUDA resident handle VRAM was evicted";
+    return false;
+  }
   ParticleSoABuffers &buf = sess.pt_buf[sess.active_buf];
   if (!buf.ensure(size_t(n), size_t(n_solid))) {
     r_error = "MPM CUDA error: out of VRAM restoring resident handle";
@@ -1197,6 +1365,8 @@ static std::shared_ptr<const MpmCudaResidentHandle> build_resident_handle_from_s
 
   if (sess.particle_count > 0 && slot) {
     ParticleSoABuffers &b = slot->bufs;
+    handle->uid = SessionManager::get().next_handle_uid.fetch_add(1, std::memory_order_relaxed);
+    handle->vram_bytes = SessionManager::estimate_slot_vram_bytes(b);
     handle->d_pos_mass = b.pos_mass.data();
     handle->d_vel_vol = b.vel_vol.data();
     handle->d_apic_r0 = b.apic_r0.data();
@@ -1372,6 +1542,7 @@ static bool launch_mpm_viewport_kernels(MpmViewportScratch &sc,
       sc.d_wsum.data(),
       sc.d_scene_eye_z.data());
 
+  std::lock_guard<std::mutex> hlk(handle.state_mutex);
   const int32_t count = handle.meta.particle_count;
   if (count > 0 && handle.d_pos_mass != nullptr) {
     k_mpm_viewport_splat_particles<<<grid_blocks(count, 256), 256, 0, stream>>>(
@@ -1607,12 +1778,15 @@ bool mpm_solver_cuda_step(const MpmCudaSolverConfig &config,
   bool restored_from_handle = false;
   stats.cache_hit = cache_hit;
   if (!cache_hit) {
+    bool handle_has_vram = false;
+    if (io_particles.initialized && config.input_resident_handle != nullptr) {
+      std::lock_guard<std::mutex> hlk(config.input_resident_handle->state_mutex);
+      handle_has_vram = (config.input_resident_handle->meta.particle_count > 0 &&
+                         config.input_resident_handle->d_pos_mass != nullptr &&
+                         config.input_resident_handle->d_apic_r0 != nullptr);
+    }
     const bool can_restore_handle =
-        (io_particles.initialized && config.input_resident_handle != nullptr &&
-         config.input_resident_handle->meta.particle_count > 0 &&
-         config.input_resident_handle->d_pos_mass != nullptr &&
-         config.input_resident_handle->d_apic_r0 != nullptr &&
-         (config.input_pc_matches_resident || io_particles.positions.empty()));
+        (handle_has_vram && (config.input_pc_matches_resident || io_particles.positions.empty()));
     if (can_restore_handle) {
       if (!restore_session_from_handle(sess, *config.input_resident_handle, r_error)) {
         return false;
@@ -2439,6 +2613,9 @@ bool mpm_solver_cuda_step(const MpmCudaSolverConfig &config,
     if (start_particle_count > 0) {
       k_reduce_bounds<<<pt_blocks, 256, 0, st>>>(
           final_pt.pos_mass.data(), final_pt.flags.data(), sess.d_ctrl);
+      if (!config.export_cpu_pointcloud) {
+        SessionManager::get().trim_resident_snapshots(0u, 2u);
+      }
       if (!enqueue_pooled_snapshot_copies(
               sess, start_particle_count, start_solid_count, snap_slot, r_error))
       {
@@ -2678,15 +2855,16 @@ bool mpm_solver_cuda_step(const MpmCudaSolverConfig &config,
   sess.version = mgr.next_version.fetch_add(1);
 
   /* 9. Finalize immutable resident handle backed by recycled snapshot slot (0 cudaMallocs!). */
-  stats.resident_handle = build_resident_handle_from_slot(
-      sess, config, std::move(snap_slot), local_bricks.empty() ? nullptr : &local_bricks);
-  if (!stats.resident_handle) {
+  std::shared_ptr<MpmCudaResidentHandle> mutable_handle =
+      std::const_pointer_cast<MpmCudaResidentHandle>(build_resident_handle_from_slot(
+          sess, config, std::move(snap_slot), local_bricks.empty() ? nullptr : &local_bricks));
+  if (!mutable_handle) {
     return false;
   }
 
   /* 10. Optional CPU PointCloud export (skipped for zero-readback GPU viewport mode). */
   if (config.export_cpu_pointcloud) {
-    if (!mpm_cuda_resident_materialize_particles(*stats.resident_handle,
+    if (!mpm_cuda_resident_materialize_particles(*mutable_handle,
                                                  config.export_velocity,
                                                  config.export_material_id,
                                                  config.export_volume_ratio,
@@ -2698,12 +2876,26 @@ bool mpm_solver_cuda_step(const MpmCudaSolverConfig &config,
     {
       return false;
     }
+    /* Release the VRAM snapshot immediately once CPU PointCloud is materialized so Simulation
+     * Zone frame caches do not accumulate hundreds of MB of VRAM per frame; handle->meta.version
+     * remains valid for zero-upload next-frame cache_hit on the persistent GPU session. */
+    std::unique_ptr<SnapshotSlotBuffers> detached;
+    {
+      std::lock_guard<std::mutex> hlk(mutable_handle->state_mutex);
+      detached = mutable_handle->detach_backing_locked();
+    }
+    if (detached) {
+      mgr.release_snapshot_slot(std::move(detached));
+    }
   }
   else {
     io_particles.next_id = sess.next_id;
     io_particles.sim_frame = sess.sim_frame;
     io_particles.initialized = true;
+    mgr.register_resident_handle(mutable_handle);
+    mgr.trim_resident_snapshots(mutable_handle->uid, 3u);
   }
+  stats.resident_handle = std::move(mutable_handle);
 
   stats.particle_count = sess.particle_count;
   stats.solid_particle_count = sess.solid_count;
@@ -2749,6 +2941,7 @@ bool mpm_cuda_resident_materialize_particles(const MpmCudaResidentHandle &handle
                                              std::string &r_error,
                                              bool want_internal_state)
 {
+  std::lock_guard<std::mutex> hlk(handle.state_mutex);
   const int32_t n = handle.meta.particle_count;
   const int32_t n_solid = handle.meta.solid_particle_count;
   r_particles.positions.clear();

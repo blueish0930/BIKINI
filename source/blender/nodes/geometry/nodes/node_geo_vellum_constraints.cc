@@ -460,6 +460,8 @@ static void node_declare(NodeDeclarationBuilder &b)
                                   int(VellumConstraintMenu::Tether),
                                   int(VellumConstraintMenu::Glue),
                                   int(VellumConstraintMenu::Cloth),
+                                  int(VellumConstraintMenu::Hair),
+                                  int(VellumConstraintMenu::String),
                                   int(VellumConstraintMenu::Pressure),
                                   int(VellumConstraintMenu::TriStretch),
                                   int(VellumConstraintMenu::DistanceEdges)})
@@ -802,8 +804,9 @@ static void node_declare(NodeDeclarationBuilder &b)
         .evaluated_geometry_field()
         .usage_by_menu("Constraint Type"_ustr, body_modes())
         .description(
-            "Material volumetric mass density in kg/m³ or per-vertex Field (water = 1000, "
-            "cloth/wood ≈ 500, rubber ≈ 1100, sand ≈ 1600)");
+            "Material volumetric mass density in kg/m³ or per-vertex Field "
+            "(Softbody/Grains use solid volume, Cloth/Balloon use hollow shell area * thickness, "
+            "Hair uses strand cylinder volume; e.g. cloth ≈ 500, water = 1000, rubber ≈ 1100, sand ≈ 1600)");
     col.add_input<decl::Float>("Thickness"_ustr)
         .default_value(0.0f)
         .min(0.0f)
@@ -871,7 +874,11 @@ static void node_geo_exec(GeoNodeExecParams params)
     }
     GeometrySet geo = vellum_world::realize_geometry_for_vellum(
         params.extract_input<GeometrySet>("Geometry"_ustr));
-    if (geo.is_empty()) {
+    const bool has_geo_elems =
+        (geo.get_mesh() != nullptr && geo.get_mesh()->verts_num > 0) ||
+        (geo.get_curves() != nullptr && geo.get_curves()->geometry.point_num > 0) ||
+        (geo.get_pointcloud() != nullptr && geo.get_pointcloud()->totpoint > 0);
+    if (geo.is_empty() || !has_geo_elems) {
       params.set_output("World"_ustr, Bundle::create());
       return;
     }
@@ -1017,7 +1024,6 @@ static void node_geo_exec(GeoNodeExecParams params)
         bd.softbody_stiffness = std::max(
             params.extract_input<float>("Softbody Stiffness"_ustr) * sm, 0.01f);
         bd.preserve_volume = params.extract_input<bool>("Preserve Volume"_ustr);
-        bd.youngs_modulus = std::max(bd.softbody_stiffness * 50.0f, 10.0f);
         bd.tet_voxel_size = std::max(params.extract_input<float>("Tet Voxel Size"_ustr), 0.005f);
         bd.fiber_contraction = std::clamp(
             params.extract_input<float>("Fiber Contraction"_ustr), 0.25f, 2.5f);
@@ -1034,7 +1040,7 @@ static void node_geo_exec(GeoNodeExecParams params)
         else if (mode == VellumConstraintMenu::TetVolume) {
           bd.softbody_mode = geometry::DeformableSoftbodyMode::TetVolume;
           bd.preserve_volume = true;
-          bd.softbody_stiffness = 400.0f;
+          bd.softbody_stiffness *= 12.0f;
         }
         else if (mode == VellumConstraintMenu::TetFiber) {
           bd.softbody_mode = geometry::DeformableSoftbodyMode::TetFiber;
@@ -1045,6 +1051,7 @@ static void node_geo_exec(GeoNodeExecParams params)
           bd.softbody_mode = geometry::DeformableSoftbodyMode::AutoTet;
           bd.softbody_stiffness *= 12.0f;
         }
+        bd.youngs_modulus = std::max(bd.softbody_stiffness * 50.0f, 10.0f);
         bd.volume_preservation = bd.preserve_volume ? 1.0f : 0.1f;
         break;
       }

@@ -100,8 +100,9 @@ TetrahedralizeResult tetrahedralize_surface_mesh(const bke::GeometrySet &surface
   }
 
   const float h = std::max(options.voxel_size, 1e-3f);
-  const float3 bmin = bounds_opt->min - float3(h * 0.25f);
-  const float3 bmax = bounds_opt->max + float3(h * 0.25f);
+  const float3 pad_eps = float3(h * 0.02f);
+  const float3 bmin = bounds_opt->min - pad_eps;
+  const float3 bmax = bounds_opt->max + pad_eps;
   const float3 extent = bmax - bmin;
 
   const int nx = std::clamp(int(std::ceil(extent.x / h)) + 1, 2, 64);
@@ -111,14 +112,14 @@ TetrahedralizeResult tetrahedralize_surface_mesh(const bke::GeometrySet &surface
 
   bke::BVHTreeFromMesh bvh = src_mesh->bvh_corner_tris();
 
-  /* Pass 1: Parallel voxel inside/near-surface classification (read-only BVH queries). */
+  /* Pass 1: Parallel voxel inside/intersecting-surface classification (read-only BVH queries). */
   const int cx_n = nx - 1;
   const int cy_n = ny - 1;
   const int cz_n = nz - 1;
   const int total_cells = cx_n * cy_n * cz_n;
   Array<uint8_t> keep_cell(total_cells, 0);
-  const float surface_pad = math::length(step) * 0.75f;
-  const float surface_pad_sq = surface_pad * surface_pad;
+  const float3 half_pad = step * 0.60f;
+  const float surface_pad_sq = math::length_squared(half_pad);
 
   threading::parallel_for(IndexRange(total_cells), 256, [&](const IndexRange range) {
     for (const int cid : range) {
@@ -137,7 +138,13 @@ TetrahedralizeResult tetrahedralize_surface_mesh(const bke::GeometrySet &surface
         if (BLI_bvhtree_find_nearest(
                 bvh.tree, center, &nearest, bvh.nearest_callback, &bvh) != -1)
         {
-          keep = true;
+          const float3 cp(nearest.co);
+          if (std::fabs(cp.x - center.x) <= half_pad.x &&
+              std::fabs(cp.y - center.y) <= half_pad.y &&
+              std::fabs(cp.z - center.z) <= half_pad.z)
+          {
+            keep = true;
+          }
         }
       }
       keep_cell[cid] = keep ? 1 : 0;
@@ -193,11 +200,16 @@ TetrahedralizeResult tetrahedralize_surface_mesh(const bke::GeometrySet &surface
     }
   }
 
-  /* Parallel surface-conforming snap for outer cage vertices. */
-  if (options.surface_conforming && bvh.tree) {
-    threading::parallel_for(IndexRange(tet_verts.size()), 256, [&](const IndexRange range) {
+  /* Inversion-safe conforming snap for exterior cage vertices so softbodies rest flush on
+   * ground/colliders instead of hovering on an inflated voxel border. */
+  if (options.surface_conforming && bvh.tree && !tets.is_empty()) {
+    const int num_v = int(tet_verts.size());
+    const int num_t = int(tets.size());
+    Array<uint8_t> is_outside(num_v, 0);
+    Array<float3> nearest_pt(num_v, float3(0.0f));
+    threading::parallel_for(IndexRange(num_v), 256, [&](const IndexRange range) {
       for (const int vi : range) {
-        float3 &p = tet_verts[vi];
+        const float3 &p = tet_verts[vi];
         if (!point_inside_mesh_raycast(bvh, p)) {
           BVHTreeNearest nearest = {};
           nearest.index = -1;
@@ -205,13 +217,82 @@ TetrahedralizeResult tetrahedralize_surface_mesh(const bke::GeometrySet &surface
           if (BLI_bvhtree_find_nearest(
                   bvh.tree, p, &nearest, bvh.nearest_callback, &bvh) != -1)
           {
-            const float3 cp(nearest.co);
-            /* Pull exterior cage vertices gently toward surface without collapsing tets. */
-            p = math::interpolate(p, cp, 0.35f);
+            is_outside[vi] = 1;
+            nearest_pt[vi] = float3(nearest.co);
           }
         }
       }
     });
+
+    auto tet_signed_vol6 = [&](const int4 &t, const int vi_override, const float3 &p_override) {
+      const float3 p0 = (t.x == vi_override) ? p_override : tet_verts[t.x];
+      const float3 p1 = (t.y == vi_override) ? p_override : tet_verts[t.y];
+      const float3 p2 = (t.z == vi_override) ? p_override : tet_verts[t.z];
+      const float3 p3 = (t.w == vi_override) ? p_override : tet_verts[t.w];
+      return math::dot(p1 - p0, math::cross(p2 - p0, p3 - p0));
+    };
+
+    Array<float> init_vol6(num_t, 0.0f);
+    Array<int> v_tet_count(num_v, 0);
+    for (int ti = 0; ti < num_t; ++ti) {
+      const int4 &t = tets[ti];
+      init_vol6[ti] = tet_signed_vol6(t, -1, float3(0.0f));
+      v_tet_count[t.x]++;
+      v_tet_count[t.y]++;
+      v_tet_count[t.z]++;
+      v_tet_count[t.w]++;
+    }
+    Array<int> v_tet_off(num_v + 1, 0);
+    for (int vi = 0; vi < num_v; ++vi) {
+      v_tet_off[vi + 1] = v_tet_off[vi] + v_tet_count[vi];
+    }
+    Array<int> v_tet_idx(v_tet_off[num_v]);
+    Array<int> cursor(num_v, 0);
+    for (int ti = 0; ti < num_t; ++ti) {
+      const int4 &t = tets[ti];
+      v_tet_idx[v_tet_off[t.x] + cursor[t.x]++] = ti;
+      v_tet_idx[v_tet_off[t.y] + cursor[t.y]++] = ti;
+      v_tet_idx[v_tet_off[t.z] + cursor[t.z]++] = ti;
+      v_tet_idx[v_tet_off[t.w] + cursor[t.w]++] = ti;
+    }
+
+    /* Four damped passes shrink exterior vertices smoothly in lockstep (~94% toward surface)
+     * while strictly preserving every incident tet's orientation and >= 15% of rest volume. */
+    constexpr float kStepFracs[4] = {1.0f, 0.7f, 0.4f, 0.2f};
+    for (int pass = 0; pass < 4; ++pass) {
+      for (int vi = 0; vi < num_v; ++vi) {
+        if (!is_outside[vi]) {
+          continue;
+        }
+        const float3 p_cur = tet_verts[vi];
+        const float3 delta = (nearest_pt[vi] - p_cur) * 0.50f;
+        if (math::length_squared(delta) <= 1e-10f) {
+          continue;
+        }
+        const int s = v_tet_off[vi];
+        const int e = v_tet_off[vi + 1];
+        for (const float frac : kStepFracs) {
+          const float3 p_try = p_cur + delta * frac;
+          bool valid = true;
+          for (int k = s; k < e; ++k) {
+            const int ti = v_tet_idx[k];
+            const float v0 = init_vol6[ti];
+            if (std::fabs(v0) <= 1e-12f) {
+              continue;
+            }
+            const float v1 = tet_signed_vol6(tets[ti], vi, p_try);
+            if (v1 * v0 <= 0.0f || std::fabs(v1) < std::max(0.15f * std::fabs(v0), 1e-8f)) {
+              valid = false;
+              break;
+            }
+          }
+          if (valid) {
+            tet_verts[vi] = p_try;
+            break;
+          }
+        }
+      }
+    }
   }
 
   /* bvh is RAII-owned by src_mesh / bke::BVHTreeFromMesh. */

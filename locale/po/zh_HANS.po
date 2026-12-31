@@ -169111,7 +169111,7 @@ msgid "Preserve Scale"
 msgstr "保持缩放"
 
 msgid "Max Length"
-msgstr "最大长度"
+msgstr "最大绳长"
 
 msgid "Self Intersects"
 msgstr "自相交"
@@ -170580,7 +170580,7 @@ msgid "How far edges may slide sideways (scene units) when snapping to the longe
 msgstr "吸附到主方向/正交方向时，边可横向滑动的最大距离（场景单位）。越大规整越强（更 CAD 方），形状改动越大。越小只修细小偏差。建议从轮廓对角线的 1–5% 试起。"
 
 msgid "Min Length"
-msgstr "最小边长"
+msgstr "最小绳长"
 
 msgid "Minimum edge length (scene units). Consecutive verts closer than this are merged, then Douglas–Peucker removes low-amplitude jogs. Applied before and after regularization. 0 = keep all verts. Try ~0.5–2% of the contour diagonal."
 msgstr "最小边长（场景单位）。近于该距离的相邻顶点会合并，再用 Douglas–Peucker 去掉小振幅毛刺。规整前后都应用。0=保留全部顶点。可从轮廓对角线的 0.5–2% 试起。"
@@ -204197,11 +204197,86 @@ msgstr "启用撕裂"
 msgid "Enable flame-driven tangential shredding and procedural micro-detail"
 msgstr "启用火焰驱动的切向撕裂与程序化微细节"
 
+msgid "Z-up. Size.X/Y = diameter, Size.Z = total height (falls back to Y if Z <= 0)"
+msgstr "Z 向上。Size.X/Y = 直径，Size.Z = 总高度（若 Z <= 0 则回退到 Y）"
+
+msgid "Z-up. Size.X/Y = diameter, Size.Z = height (falls back to Y if Z <= 0)"
+msgstr "Z 向上。Size.X/Y = 直径，Size.Z = 高度（若 Z <= 0 则回退到 Y）"
+
+msgid "Full XYZ extents for Box / Sphere(X) / Capsule(X/Y=diameter, Z=height) / Cylinder(X/Y=diameter, Z=height). Axes <= 0 automatically fit the geometry bounding box"
+msgstr "立方体 / 球体(X) / 胶囊(X/Y=直径, Z=高度) / 圆柱(X/Y=直径, Z=高度) 的完整 XYZ 尺寸。分量 <= 0 时自动匹配几何体包围盒"
+
+msgid "Updated RBD World State Bundle for next Simulation Zone step or Multi-Physics Solver"
+msgstr "用于下一步模拟区域步进或多物理求解器的已更新 RBD 世界状态捆绑包"
+
+msgid "Optional per-frame effectors (Physics Force, Physics Collider, Physics Property, Physics Custom Effector, or live RbdBodies spawners)"
+msgstr "可选的每帧效应器（物理力场、物理碰撞体、物理属性、物理自定义效应器或实时 RbdBodies 生成器）"
+
+msgid "Rigid body backend, substeps, iterations, contact stiffness, sleeping, and penetration slop controls"
+msgstr "刚体物理后端、子步数、迭代次数、接触刚度、休眠与穿透容差控制"
+
+msgid "Unified rigid body solver supporting Jolt (3D), Box3D (3D), and Box2D (2D XY) with World force bundles, constraints, and sleeping"
+msgstr "统一刚体求解器，支持 Jolt (3D)、Box3D (3D) 与 Box2D (2D XY)，支持世界力场捆绑包、约束与休眠"
+
+msgid "Box collider fitting geometry bounds (or manual full XYZ extents when Size > 0)"
+msgstr "拟合几何体边界的盒体碰撞体（当尺寸 > 0 时使用手动指定的完整 XYZ 尺寸）"
+
+msgid "Follow the animation as a kinematic body while true. Keyframe it or toggle the 'animated' attribute in a Physics Custom Effector to hand off seamlessly between animation and physics"
+msgstr "为真时作为运动学物体跟随动画。可对其打关键帧或在物理自定义效应器中切换 'animated' 属性，实现动画与物理之间的无缝交接"
+
+msgid "Mass density (kg/m³) and surface contact properties"
+msgstr "质量密度（kg/m³）与表面接触属性"
+
+msgid "Mass density in kg/m³ for Dynamic bodies (water = 1000, wood ≈ 500, stone ≈ 2500)"
+msgstr "动态物体的质量密度（kg/m³，水 = 1000，木头 ≈ 500，石头 ≈ 2500）"
+
+msgid "Extract and join renderable geometry from all active physics domains"
+msgstr "从所有启用的物理域提取并合并可渲染几何体"
+
+msgid "RBD"
+msgstr "刚体 (RBD)"
+
+msgid "Multi-Physics World or single-solver World bundle (RBD, Vellum, FLIP, Pyro, MPM)"
+msgstr "多物理世界或单求解器世界捆绑包（RBD、Vellum、FLIP、烟火、MPM）"
+
+msgid "Universal Physics Force, Physics Collider, Physics Property, Physics Custom Effector, or dynamic Pyro Source bundles"
+msgstr "通用物理力场、物理碰撞体、物理属性、物理自定义效应器或动态烟火发射源捆绑包"
+
 msgid "Ground Explosion"
 msgstr "地面单心爆炸"
 
 msgid "Single-center hemispherical burst without secondary centers or debris trails"
 msgstr "无次级中心与碎片烟迹的单中心半球形爆裂"
+
+msgid "Allow resting contact islands to sleep after settling. Moving colliders and changes to body motion can wake them again"
+msgstr "接触的刚体组稳定后允许其休眠。碰撞体移动或刚体运动状态改变时可再次唤醒"
+
+msgid "Speed threshold in m/s for sleep tests. Jolt tracks points on each body over 0.35 seconds. Higher values allow earlier sleep"
+msgstr "休眠检测的速度阈值，单位为米/秒。Jolt 在 0.35 秒内跟踪每个刚体上的检测点。值越大越容易提前休眠"
+
+msgid "Increase substeps for smaller integration intervals. Jolt uses at least one step per 1/60 second, up to 16 steps per frame"
+msgstr "增加子步数可缩短积分间隔。Jolt 每 1/60 秒至少计算一步，每帧最多 16 步"
+
+msgid "Time to advance in seconds. Connect Delta Time from Simulation Input inside a simulation zone"
+msgstr "本次推进的时间，单位为秒。在模拟区域内连接模拟输入的时间增量"
+
+msgid "Local Z is the cylinder axis. A bare two-ring wheel can recover a baked X or Y axis when its height matches Size.Z"
+msgstr "圆柱轴沿局部 Z 轴。若双端轮形网格的高度与尺寸 Z 匹配，可恢复烘焙到网格中的 X 或 Y 轴向"
+
+msgid "Fit a box to the mesh bounds. Preserve the edge orientation of a bare rectangular cuboid"
+msgstr "根据网格边界生成盒体。单个长方体网格会保留边的方向"
+
+msgid "Choose a collision shape. Use instances before rotating geometry to preserve the local axes of a custom collider"
+msgstr "选择碰撞形状。先将几何体转为实例再旋转，可保留自定义碰撞体的局部轴向"
+
+msgid "Rotate around the hinge axis. Set Min and Max in radians relative to the initial pose. Equal limits allow free rotation"
+msgstr "绕铰链轴旋转。最小和最大角度相对于初始姿态，以弧度为单位。两者相等时可自由旋转"
+
+msgid "Slide along Axis without relative rotation. Set travel limits in meters from the starting pose. Equal limits allow free travel"
+msgstr "沿轴滑动，保持相对朝向。行程以米为单位，相对于初始位置。最小和最大值相等时行程不限"
+
+msgid "Weld the bodies at their initial relative pose. Parts of a welded assembly do not collide with each other in Jolt"
+msgstr "按初始相对姿态焊接刚体。Jolt 中同一焊接组件内的部件不互相碰撞"
 
 msgid "Thermal Roll"
 msgstr "热力翻卷"
@@ -204217,3 +204292,803 @@ msgstr "将部分升力分配给热烟柱的翻卷运动。零表示仅使用局
 
 msgid "Smoothing radius in meters for Thermal Roll. Larger radii merge neighboring plumes. Zero uses one fifteenth of the shortest domain side. Limited to one to five brick widths on that side"
 msgstr "热力翻卷的平滑半径，单位为米。增大半径可合并相邻烟柱。零表示使用域最短边的十五分之一。实际范围为该方向一到五个体素块的宽度"
+
+msgid "Physics steps per frame. NeDO also respects its minimum simulation rate when enabled"
+msgstr "每帧的物理子步数。启用 NeDO 最低模拟频率时，实际子步数还需满足该频率"
+
+msgid "Number of neural updates per physics substep. More updates allow additional relaxation of material and contact forces"
+msgstr "每个物理子步的神经网络更新次数。增加次数可进一步平衡材料力与接触力"
+
+msgid "Distance used to find potential self-contacts and bound the motion between collision searches. The search expands to cover material thickness"
+msgstr "查找潜在自接触并限制两次碰撞搜索之间位移的距离。搜索范围会扩大以覆盖材料厚度"
+
+msgid "With Self Collision enabled, limit vertex-face and edge-edge motion using separating planes before accepting each update"
+msgstr "启用自碰撞时，在接受每次更新前通过分离平面限制点与面、边与边的相对运动"
+
+msgid "NeDO binary weights file. Leave empty for the bundled checkpoint. An invalid custom path stops the step and reports a warning"
+msgstr "NeDO 二进制权重文件。留空使用内置权重。自定义路径无效时将停止当前步并提示警告"
+
+msgid "NeDO Minimum Rate"
+msgstr "NeDO 最低模拟频率"
+
+msgid "Minimum physics steps per simulated second. The default follows the official 300 Hz configuration. Set to zero to use Substeps alone"
+msgstr "每模拟一秒至少执行的物理步数。默认采用官方配置的 300 Hz。设为零时仅使用子步数"
+
+msgid "NeDO Contact Stiffness"
+msgstr "NeDO 接触刚度"
+
+msgid "Stiffness of the cubic contact potential for surfaces and colliders. Zero disables the penalty force while keeping geometric projections"
+msgstr "表面与碰撞体的三次接触势能刚度。设为零关闭惩罚力，同时保留几何投影"
+
+msgid "NeDO could not complete this step"
+msgstr "NeDO 无法完成当前步"
+
+msgid "NeDO switched to the CPU after a CUDA error"
+msgstr "NeDO 遇到 CUDA 错误，已切换到 CPU"
+
+msgid "Stabilize Updates"
+msgstr "稳定更新"
+
+msgid "Use mass and membrane stiffness to limit neural steps and reject uphill motion. Disable for direct neural steps on surfaces"
+msgstr "根据质量和膜刚度限制神经网络步长，拒绝使局部能量上升的方向。关闭后表面直接采用神经网络步长"
+
+msgid "Enforce Minimum Rate"
+msgstr "启用最低模拟频率"
+
+msgid "Raise the base substep count to reach NeDO Minimum Rate. When off, use Substeps as the base count"
+msgstr "提高基础子步数以达到 NeDO 最低模拟频率。关闭时使用子步数输入作为基础值"
+
+msgid "Minimum physics steps per simulated second when Enforce Minimum Rate is enabled. Zero disables the lower bound"
+msgstr "启用最低模拟频率后，每模拟一秒至少运行的物理步数。设为零取消下限"
+
+msgid "Limit neural steps by mass and stiffness. CUDA distributes cloth tension and resolves contact thickness. For elements without cloth stabilization it can add steps based on acceleration and contact size"
+msgstr "按质量和刚度限制神经网络步长。CUDA 会传递布料张力并处理接触厚度。对未使用布料稳定化的单元，可根据加速度与接触尺寸增加子步"
+
+msgid "Base physics steps per frame. The CUDA cloth solver may split the iteration budget into smaller steps for fast pins or colliders"
+msgstr "每帧的基础物理步数。固定点或碰撞体快速运动时，CUDA 布料求解器可在迭代预算内将时间步进一步细分"
+
+msgid "Number of physics substeps per frame (default: 1 for real-time GPU; raise to 2-4 for high-speed impacts or complex multi-layer stacking)"
+msgstr "每帧的物理子步数（默认 1 以实现 GPU 实时解算；高速撞击或复杂多层堆叠时可提高至 2-4）"
+
+msgid "Material volumetric mass density in kg/m³ or per-vertex Field (Softbody/Grains use solid volume, Cloth/Balloon use hollow shell area * thickness, Hair uses strand cylinder volume; e.g. cloth ≈ 500, water = 1000, rubber ≈ 1100, sand ≈ 1600)"
+msgstr "材料体积质量密度（单位 kg/m³，支持逐顶点场；软体/颗粒按实心体积计算，布料/气球按空心薄壳面积×厚度计算，毛发按发丝圆柱体积计算；例如布料 ≈ 500、水 = 1000、橡胶 ≈ 1100、沙粒 ≈ 1600）"
+
+msgid "Maximum neural updates per base substep. Stabilized CUDA cloth with DAT stops early when all vertex updates converge. More iterations can improve contact at a higher cost"
+msgstr "每个基础子步的神经网络最大更新次数。使用 CUDA 并开启稳定更新和 DAT 时，布料的所有顶点更新收敛后可提前结束迭代。增加迭代次数有助于改善接触效果，但会增加耗时"
+
+msgid "Wave speed in texels per simulation time unit, limited for stability at large time steps"
+msgstr "每单位模拟时间波传播的纹素数。时间步长较大时会限制波速以保持稳定"
+
+msgid "Rate of exponential velocity decay. Higher values make ripples fade faster"
+msgstr "垂直速度的指数衰减率。值越大，涟漪消退越快"
+
+msgid "Simulation time advanced per substep. Zero pauses propagation"
+msgstr "每个子步推进的模拟时间。设为零时暂停传播"
+
+msgid "Steps per frame. More steps advance the waves farther at the same time step"
+msgstr "每帧的求解步数。时间步长不变时，子步数越多，波每帧传播得越远"
+
+msgid "Steps per evaluation. More steps advance the waves farther at the same time step"
+msgstr "每次求值的求解步数。时间步长不变时，子步数越多，波传播得越远"
+
+msgid "Advance wave height and vertical velocity with a nine-point stencil and reflective obstacles"
+msgstr "使用九点差分推进波高和垂直速度，波遇到障碍物时反射"
+
+msgid "Propagate ripples with a nine-point stencil to reduce directional bias and cache wave height and vertical velocity for the next frame"
+msgstr "使用九点差分减小涟漪传播的方向偏差，并缓存波高和垂直速度供下一帧使用"
+
+msgid "RBD World State Bundle fragment containing this constraint. Combine with Join Bundle into RBD Solver"
+msgstr "包含此约束的 RBD 世界状态捆绑包片段。使用合并捆绑包输入到 RBD 求解器"
+
+msgid "Name of the first rigid body (matches its body_name attribute from RBD Set Rigid Body)"
+msgstr "第一个刚体的名称（匹配“RBD 设置刚体”生成的 body_name 属性）"
+
+msgid "Name of the second rigid body. Leave empty to attach Body A to the static world"
+msgstr "第二个刚体的名称。留空表示将刚体 A 固定连接到静态世界"
+
+msgid "Name of the second gear rigid body (must be a distinct Dynamic body)"
+msgstr "第二个齿轮刚体的名称（必须是另一个不同的动态刚体）"
+
+msgid "Name of the second rigid body hanging from the other end of the pulley rope"
+msgstr "悬挂在滑轮绳另一端的第二个刚体名称"
+
+msgid "Constraint joint type controlling how Body A and Body B move relative to each other"
+msgstr "约束关节类型，用于控制刚体 A 与刚体 B 之间的相对运动方式"
+
+msgid "World-space attachment or pivot point for the constraint"
+msgstr "约束在世界空间中的连接点或枢轴点"
+
+msgid "World-space primary constraint axis"
+msgstr "约束在世界空间中的主轴方向"
+
+msgid "Secondary attachment point and axis for multi-anchor joints"
+msgstr "多锚点约束的次级连接点与次级轴设置"
+
+msgid "World-space secondary attachment point on Body B"
+msgstr "刚体 B 在世界空间中的次级连接点"
+
+msgid "World-space hinge rotation axis for Gear B (defaults to Gear A's Axis if zero)"
+msgstr "齿轮 B 在世界空间中的铰链旋转轴（为零向量时默认与齿轮 A 的轴向相同）"
+
+msgid "Joint travel limits, rotation limits, ratio, and spring settings"
+msgstr "关节行程限制、旋转角度限制、传动比与弹簧参数"
+
+msgid "Minimum linear or angular limit (equal to Max Limit = unlimited)"
+msgstr "最小平移或旋转限制（与最大限制相等时表示无限制）"
+
+msgid "Maximum linear, angular, or swing cone limit"
+msgstr "最大平移、旋转或摆动锥角限制"
+
+msgid "Minimum twist rotation angle around Axis in radians. Equal to Twist Max = free twist"
+msgstr "绕轴向的最小扭转角度（弧度）。与最大扭转相等时可自由扭转"
+
+msgid "Maximum twist rotation angle around Axis in radians. Equal to Twist Min = free twist"
+msgstr "绕轴向的最大扭转角度（弧度）。与最小扭转相等时可自由扭转"
+
+msgid "Gear or pulley coupling ratio"
+msgstr "齿轮传动比或滑轮机械增益比"
+
+msgid "Elastic spring stiffness as natural oscillation frequency in Hz (e.g. 1–10 Hz). Set to 0 for a rigid inextensible rod or rope"
+msgstr "弹性弹簧刚度，以固有振荡频率（Hz，如 1–10 Hz）表示；设为 0 表示不可伸缩的刚性杆/绳"
+
+msgid "Spring damping ratio (active when Frequency > 0): 0 = undamped bounce, 0.2–0.5 = soft settle, 1.0 = critically damped without overshoot"
+msgstr "弹簧阻尼比（仅在频率 > 0 时生效）：0 = 无阻尼持续弹跳，0.2–0.5 = 柔和衰减，1.0 = 临界阻尼无过冲"
+
+msgid "Motor drive settings for powered joints"
+msgstr "动力关节的马达驱动设置"
+
+msgid "Joint motor mode: Off, Velocity, or Position"
+msgstr "关节马达模式：关闭、速度或位置"
+
+msgid "Target angular speed (rad/s) or angle (rad) for hinges/gears, or speed (m/s) or offset (m) for sliders"
+msgstr "铰链/齿轮的目标角速度（rad/s）或目标角度（rad），或滑块的目标速度（m/s）或目标位移（m）"
+
+msgid "Maximum motor force (N) or torque (N·m)"
+msgstr "马达允许施加的最大推力（N）或最大扭矩（N·m）"
+
+msgid "World-space weld point when Body B is empty (ignored when welding two bodies together, which locks their initial relative pose)"
+msgstr "刚体 B 留空时的世界空间焊接点（焊接两个刚体时将自动锁定它们的初始相对位姿，忽略此点）"
+
+msgid "World-space attachment point on the world or Body B (when Anchor 2 is set, this becomes the attachment point on Body A)"
+msgstr "位于世界或刚体 B 上的世界空间连接点（当设置了锚点 2 时，此锚点改为刚体 A 上的连接点）"
+
+msgid "Optional second attachment point on Body B (when non-zero, Anchor attaches to Body A and Anchor 2 to Body B)"
+msgstr "刚体 B 上可选的第二连接点（非零时，锚点连在刚体 A 上，锚点 2 连在刚体 B 上）"
+
+msgid "Optional world-space attachment point on Body B (leave at (0, 0, 0) to attach Body A's origin to Anchor)"
+msgstr "刚体 B 上可选的世界空间连接点（保持 (0, 0, 0) 时将刚体 A 原点直接连接到锚点）"
+
+msgid "Distance range and elastic spring stiffness/damping settings"
+msgstr "距离限制范围以及弹性弹簧的刚度/阻尼设置"
+
+msgid "Minimum allowed distance in meters (0 = no lower bound when Max Limit > 0; if only Min Limit > 0, fixes rod length to Min Limit)"
+msgstr "允许的最小距离（米）；当最大限制 > 0 且此项为 0 时无下限；仅最小限制 > 0 时锁定为定长杆"
+
+msgid "Maximum allowed distance in meters (0 = lock to the initial rest distance between the two attachment points)"
+msgstr "允许的最大距离（米）；设为 0 时锁定为两连接点之间的初始静止距离"
+
+msgid "World-space pivot point through which the hinge rotation axis passes"
+msgstr "铰链旋转轴在世界空间中穿过的枢轴点"
+
+msgid "World-space rotation axis of the hinge (in Box2D 2D XY mode, rotation is always around World Z and this axis is ignored)"
+msgstr "铰链在世界空间中的旋转轴（在 Box2D 2D XY 模式下固定绕世界 Z 轴旋转，此轴向会被忽略）"
+
+msgid "Minimum and maximum hinge rotation angles in radians"
+msgstr "铰链允许旋转的最小和最大角度（弧度）"
+
+msgid "Minimum rotation angle in radians relative to the initial pose (negative, e.g. -1.57 for -90°). Equal to Max Limit = free rotation"
+msgstr "相对初始姿态的最小旋转角度（弧度，负值如 -1.57 表示 -90°）；与最大限制相等时自由旋转"
+
+msgid "Maximum rotation angle in radians relative to the initial pose (positive, e.g. 1.57 for +90°). Equal to Min Limit = free rotation"
+msgstr "相对初始姿态的最大旋转角度（弧度，正值如 1.57 表示 +90°）；与最小限制相等时自由旋转"
+
+msgid "Angular motor driving hinge rotation around Axis"
+msgstr "驱动铰链绕轴向旋转的角向马达"
+
+msgid "Hinge motor mode: Off, Velocity (constant angular speed), or Position (drive to target angle). Values can be animated"
+msgstr "铰链马达模式：关闭、速度（恒定角速度）或位置（驱动到目标角度），参数支持动画"
+
+msgid "Maximum torque in Newton-meters (N·m) the angular motor may apply (0 = no torque)"
+msgstr "角向马达允许施加的最大扭矩（N·m，0 表示不施加扭矩）"
+
+msgid "Target angular speed around Axis in radians per second (rad/s)"
+msgstr "绕铰链轴向的目标角速度（弧度/秒，rad/s）"
+
+msgid "Target rotation angle around Axis in radians (rad) relative to the initial pose"
+msgstr "相对初始姿态绕铰链轴向的目标旋转角度（弧度，rad）"
+
+msgid "Target angular speed (rad/s) in Velocity mode, or target angle (rad) in Position mode"
+msgstr "速度模式下为目标角速度（rad/s），位置模式下为目标旋转角度（rad）"
+
+msgid "World-space reference point along the sliding line"
+msgstr "滑轨直线上的世界空间参考点"
+
+msgid "World-space direction vector along which Body A slides relative to Body B"
+msgstr "刚体 A 相对刚体 B 滑动的世界空间方向向量"
+
+msgid "Minimum and maximum sliding travel distance in meters"
+msgstr "滑块允许滑动的最小和最大行程（米）"
+
+msgid "Minimum slide offset in meters along Axis from the initial pose (negative or zero). Equal to Max Limit = free travel"
+msgstr "相对初始位置沿轴向的最小滑动偏移（米，负值或 0）；与最大限制相等时自由滑动"
+
+msgid "Maximum slide offset in meters along Axis from the initial pose (positive or zero). Equal to Min Limit = free travel"
+msgstr "相对初始位置沿轴向的最大滑动偏移（米，正值或 0）；与最小限制相等时自由滑动"
+
+msgid "Linear motor driving sliding motion along Axis"
+msgstr "驱动滑块沿轴向平移的线性马达"
+
+msgid "Slider motor mode: Off, Velocity (constant linear speed), or Position (drive to target offset). Values can be animated"
+msgstr "滑块马达模式：关闭、速度（恒定线速度）或位置（驱动到目标位移），参数支持动画"
+
+msgid "Maximum pushing/pulling force in Newtons (N) the linear motor may apply (0 = no force)"
+msgstr "线性马达允许施加的最大推力/拉力（牛顿 N，0 表示不施加力）"
+
+msgid "Target sliding speed along Axis in meters per second (m/s)"
+msgstr "沿滑块轴向的目标滑动速度（米/秒，m/s）"
+
+msgid "Target slide offset along Axis in meters (m) relative to the initial pose"
+msgstr "相对初始位置沿滑块轴向的目标滑动偏移量（米，m）"
+
+msgid "Target sliding speed (m/s) in Velocity mode, or target offset (m) in Position mode"
+msgstr "速度模式下为目标滑动速度（m/s），位置模式下为目标滑动位移（m）"
+
+msgid "World-space ball-and-socket pivot point between the two bodies"
+msgstr "两刚体之间球铰连接的世界空间枢轴点"
+
+msgid "World-space twist axis defining the center of the swing cone and the twist rotation axis"
+msgstr "世界空间中的扭转轴，同时定义摆动锥体的中心方向和自转轴向"
+
+msgid "Swing cone half-angle and twist rotation limits in radians"
+msgstr "摆动锥半角与自转扭转角度限制（弧度）"
+
+msgid "Maximum swing cone half-angle in radians (0 = unrestricted 360° ball joint)"
+msgstr "最大摆动锥半角（弧度；0 表示不受限的 360° 自由球铰）"
+
+msgid "World-space pivot point for the sliding and twisting axis"
+msgstr "平移与扭转共用轴在世界空间中的枢轴点"
+
+msgid "World-space primary axis along which Body A can both slide and rotate (all other axes are locked)"
+msgstr "刚体 A 可同时沿其滑动和绕其旋转的世界空间主轴（其余自由度全部锁定）"
+
+msgid "Linear travel limits (meters) and twist rotation limits (radians) along Axis"
+msgstr "沿轴向的线性行程限制（米）和扭转角度限制（弧度）"
+
+msgid "Minimum linear travel in meters along Axis from the initial pose. Equal to Max Limit = free linear travel"
+msgstr "相对初始位置沿轴向的最小线性行程（米）；与最大限制相等时自由滑动"
+
+msgid "Maximum linear travel in meters along Axis from the initial pose. Equal to Min Limit = free linear travel"
+msgstr "相对初始位置沿轴向的最大线性行程（米）；与最小限制相等时自由滑动"
+
+msgid "World-space hinge pivot point for Gear A"
+msgstr "齿轮 A 在世界空间中的铰链枢轴点"
+
+msgid "World-space hinge rotation axis for Gear A"
+msgstr "齿轮 A 在世界空间中的铰链旋转轴"
+
+msgid "Hinge pivot point and rotation axis for Gear B"
+msgstr "齿轮 B 的铰链枢轴点与旋转轴设置"
+
+msgid "World-space hinge pivot point for Gear B"
+msgstr "齿轮 B 在世界空间中的铰链枢轴点"
+
+msgid "Gear angular velocity ratio between Gear A and Gear B"
+msgstr "齿轮 A 与齿轮 B 之间的角速度传动比"
+
+msgid "Gear ratio (teeth_B / teeth_A): couples angular velocities as omega_A + Ratio * omega_B = 0"
+msgstr "齿轮传动比（齿数 B / 齿数 A），按 ω_A + 比例 × ω_B = 0 耦合两齿轮角速度"
+
+msgid "Angular motor driving Gear A's hinge (which drives Gear B through Ratio)"
+msgstr "驱动齿轮 A 铰链旋转的角向马达（并通过传动比带动齿轮 B）"
+
+msgid "Drive motor mode on Gear A's hinge: Off, Velocity (rad/s), or Position (rad). Values can be animated"
+msgstr "齿轮 A 铰链上的驱动马达模式：关闭、速度（rad/s）或位置（rad），参数支持动画"
+
+msgid "Maximum torque in Newton-meters (N·m) applied to Gear A's hinge (0 = no torque)"
+msgstr "施加在齿轮 A 铰链上的最大扭矩（N·m，0 表示不施加扭矩）"
+
+msgid "Target angular speed of Gear A in radians per second (rad/s)"
+msgstr "齿轮 A 的目标角速度（弧度/秒，rad/s）"
+
+msgid "Target rotation angle of Gear A in radians (rad) relative to the initial pose"
+msgstr "齿轮 A 相对初始姿态的目标旋转角度（弧度，rad）"
+
+msgid "Target angular speed (rad/s) in Velocity mode, or target angle (rad) in Position mode for Gear A"
+msgstr "速度模式下为齿轮 A 的目标角速度（rad/s），位置模式下为目标旋转角度（rad）"
+
+msgid "World-space rope attachment point on Body A"
+msgstr "绳索在刚体 A 上的世界空间系结点"
+
+msgid "World-space offset vector from Anchor (and Anchor 2) up to the fixed overhead pulley sheaves"
+msgstr "从锚点（及锚点 2）指向上方固定滑轮定滑点的世界空间偏移向量"
+
+msgid "Second rope attachment point on Body B"
+msgstr "绳索在刚体 B 上的第二系结点"
+
+msgid "World-space rope attachment point on Body B"
+msgstr "绳索在刚体 B 上的世界空间系结点"
+
+msgid "Rope length limits and pulley mechanical ratio"
+msgstr "滑轮绳总长度限制与机械增益比"
+
+msgid "Minimum total rope length in meters (active when Max Limit > 0)"
+msgstr "滑轮绳允许的最小总长度（米，仅当最大限制 > 0 时生效）"
+
+msgid "Maximum total rope length in meters (0 = lock to the initial rest rope length)"
+msgstr "滑轮绳允许的最大总长度（米；0 表示锁定为初始静止绳长）"
+
+msgid "Mechanical advantage ratio weighting Body B's rope length change relative to Body A"
+msgstr "滑轮机械增益比，用于加权刚体 B 侧绳长变化相对于刚体 A 的比例"
+
+msgid "Driven by keyframe/node-graph transforms (not simulated); pushes Dynamic bodies with computed motion velocity"
+msgstr "由关键帧或节点图变换驱动（不参与重力/碰撞动力学模拟），并根据运动速度推动动态刚体"
+
+msgid "Temporarily drive this Dynamic body as Kinematic so it follows animation transforms; turn off (or keyframe/drive via Field or Custom Effector) to hand off seamlessly to physics simulation"
+msgstr "勾选时临时将此动态刚体转为运动学模式以跟随动画变换；取消勾选（或通过场/自定义效应器切换）即可无缝交接给物理模拟"
+
+msgid "Full box width, depth, and height (XYZ) in meters. Components <= 0 automatically fit the geometry bounding box"
+msgstr "立方体碰撞体的完整长宽高（XYZ，单位米）；任一分量 <= 0 时自动贴合几何体边界框"
+
+msgid "Sphere diameter in meters (uses X component). Leave <= 0 to auto-fit from geometry bounds"
+msgstr "球体碰撞体的直径（米，取 X 分量）；<= 0 时自动贴合几何体边界框"
+
+msgid "Z-up capsule dimensions in meters: X/Y = diameter, Z = total height including caps (<= 0 auto-fits geometry bounds)"
+msgstr "Z 轴朝上的胶囊碰撞体尺寸（米）：X/Y 为直径，Z 为含两端半球的总高度（<= 0 时自动贴合几何体边界框）"
+
+msgid "Z-up cylinder dimensions in meters: X/Y = diameter, Z = total height (<= 0 auto-fits geometry bounds)"
+msgstr "Z 轴朝上的圆柱碰撞体尺寸（米）：X/Y 为直径，Z 为总高度（<= 0 时自动贴合几何体边界框）"
+
+msgid "World gravity vector. Box2D (2D XY) uses (X, Y) and ignores Z"
+msgstr "世界重力向量。Box2D（2D XY）仅使用 (X, Y) 分量并忽略 Z"
+
+msgid "Connect two rigid bodies (or pin one to the world) with a joint such as a hinge, slider, rope/spring, gear, pulley, or weld. Combine with Join Bundle into RBD Solver"
+msgstr "用关节把两个刚体连起来（或把一个刚体固定在世界上），支持门轴铰链、滑轨、绳索/弹簧、齿轮、滑轮、焊接等；合并捆绑包后接入 RBD 求解器"
+
+msgid "Glue/weld two bodies together so they move as one solid piece (leave Body B empty to nail Body A in place). Welded parts ignore collisions with each other"
+msgstr "像胶水或电焊一样把两个刚体焊成一整块同步运动（刚体 B 留空等于把刚体 A 钉死在原地）；焊在一起的零件之间不会互相碰撞"
+
+msgid "Rigid rod, hanging rope, or elastic spring between two points: keeps a fixed length, limits max stretch like a rope, or bounces like a spring when Frequency > 0"
+msgstr "像刚性连杆、拴住物体的绳子或弹性弹簧一样连住两点：可保持固定距离，也可像绳子只限制最大拉长，把频率设为 > 0 就会变成有弹性的弹簧"
+
+msgid "Like a door hinge, wheel axle, or seesaw: rotates around a single pin axis at Anchor. Supports angle limits and motorized spinning"
+msgstr "像门合页、车轮轴或跷跷板：让物体绕锚点处的一根转轴转动（只能像开门一样单轴转），支持限制摆动角度范围和加装旋转马达"
+
+msgid "Like a drawer rail or hydraulic piston: slides straight back and forth along Axis without rotating. Supports travel limits and a push/pull motor"
+msgstr "像抽屉滑轨或液压推杆：只允许物体沿轴向直线来回滑动，不能旋转；支持限制滑动行程和加装推拉马达"
+
+msgid "Like a shoulder, ragdoll joint, or chain link: swings freely in any direction around Anchor (cone limit) and spins around Axis (twist limit)"
+msgstr "像人的肩膀、布娃娃关节或铁链环：既能绕连接点向四面八方摆动（像吊灯/手臂摆动，可设锥形摆幅限制），又能绕自身轴拧转（可设扭转角度限制）"
+
+msgid "Like a telescoping swivel pole: slides back and forth along Axis and also spins around Axis, while locking all sideways movement and tilting"
+msgstr "像可伸缩的旋转杆/带旋转的活塞：物体可以沿同一根轴一边来回伸缩滑动、一边绕这根轴自转，其余方向的平移和歪斜全部锁死"
+
+msgid "Meshes two spinning gears on fixed axles: turning Gear A automatically spins Gear B in the opposite direction at the set speed ratio (no tooth collision needed)"
+msgstr "像两个咬合在固定轴上的齿轮：转动齿轮 A 会按设定比例自动带动齿轮 B 反向旋转，不需要靠精细齿牙碰撞就能实现稳定传动"
+
+msgid "Like an elevator counterweight or crane pulley: links two bodies by a rope over two fixed overhead pulleys so when one drops, the other is pulled up"
+msgstr "像电梯配重或吊车滑轮：用一根绕过上方两个固定滑轮的绳子吊住两个刚体，一边往下降，另一边就会被拉上去"
+
+msgid "Motor disabled (joint moves freely)"
+msgstr "关闭马达（关节靠重力或外力自由运动）"
+
+msgid "Keep driving the joint at a constant target speed"
+msgstr "持续按设定的目标速度驱动关节转动或滑动"
+
+msgid "Drive and hold the joint at a target angle or slide position"
+msgstr "将关节驱动并保持到指定的目标角度或滑动位置"
+
+msgid "Name of the second body to connect to (leave empty to anchor Body A directly to the world)"
+msgstr "要连接的第二个刚体名称（留空表示把刚体 A 直接固定在世界空间中）"
+
+msgid "World-space position of the joint pivot or attachment point"
+msgstr "关节转轴中心或连接点在世界空间中的位置"
+
+msgid "Main direction axis of the joint in world space"
+msgstr "关节在世界空间中的主方向轴"
+
+msgid "Second attachment point or second gear axle"
+msgstr "第二个连接点或齿轮 B 的转轴设置"
+
+msgid "World-space attachment point on Body B"
+msgstr "连接在刚体 B 上的世界空间位置"
+
+msgid "Movement range limits, gear/pulley ratio, and spring settings"
+msgstr "运动范围限制、齿轮/滑轮比例与弹簧弹性设置"
+
+msgid "Minimum movement limit (same as Max Limit = no limit)"
+msgstr "最小运动限制（与最大限制相等时表示不限制）"
+
+msgid "Maximum movement or swing angle limit"
+msgstr "最大运动距离或摆动角度限制"
+
+msgid "Speed or movement ratio between Body A and Body B"
+msgstr "刚体 A 与刚体 B 之间的转速比或行程比"
+
+msgid "Motor settings to actively spin or push this joint"
+msgstr "主动驱动该关节旋转或推拉的马达设置"
+
+msgid "Choose Off, Velocity (constant speed), or Position (target pose)"
+msgstr "选择关闭、速度模式（匀速驱动）或位置模式（转到/移到目标位置）"
+
+msgid "Target speed or target angle/position driven by the motor"
+msgstr "马达驱动的目标速度，或目标角度/位置"
+
+msgid "Maximum strength (force or torque) the motor can apply"
+msgstr "马达能输出的最大力气（推力或扭矩）"
+
+msgid "World-space nail point when Body B is empty (not needed when gluing two bodies together—they stay locked at their starting positions)"
+msgstr "刚体 B 留空时的固定钉点位置（把两个刚体焊在一起时无需填写，会自动锁住它们当前的相对位置）"
+
+msgid "Where the rod/rope attaches on the world or Body B (if Anchor 2 is set, this point attaches to Body A instead)"
+msgstr "连杆/绳索拴在世界或刚体 B 上的点（若填了锚点 2，则此点改为拴在刚体 A 上）"
+
+msgid "Optional second rope/rod endpoint on Body B (leave at zero to attach from Body A's center to Anchor)"
+msgstr "可选：连杆/绳索拴在刚体 B 上的第二个端点（留零则默认从刚体 A 中心连到锚点）"
+
+msgid "Second endpoint on Body B in world space (leave at (0, 0, 0) to use Body A's center as the first endpoint)"
+msgstr "刚体 B 上第二个端点的世界坐标（保持 (0, 0, 0) 时，直接从刚体 A 中心连到锚点）"
+
+msgid "Rope/rod length limits and optional elastic spring bounce"
+msgstr "绳长/杆长限制以及可选的弹簧弹性设置"
+
+msgid "Shortest allowed length in meters (0 = rope can go slack when Max Limit > 0; if only Min Limit > 0, keeps a fixed rod length)"
+msgstr "允许的最短长度（米）：当最大限制 > 0 且此项为 0 时像绳子一样可松弛；只填最小限制时变成固定长度硬杆"
+
+msgid "Longest allowed length in meters (0 = lock to the starting distance between both endpoints)"
+msgstr "允许的最长长度（米）；设为 0 时锁定为两端点初始的距离"
+
+msgid "Spring bounciness/stiffness in Hz (higher = stiffer spring, e.g. 2–8 Hz). Set to 0 for a rigid rod or non-stretchy rope"
+msgstr "弹簧的软硬弹性（单位 Hz，数值越大越硬，常用 2–8 Hz）；设为 0 表示完全没有弹性的硬杆或死绳"
+
+msgid "How quickly the spring stops bouncing (only active when Frequency > 0): 0 = bounces forever, 0.2–0.5 = gentle bounce, 1.0 = stops smoothly without bouncing"
+msgstr "弹簧回弹后多快停稳（仅在频率 > 0 时有效）：0 = 一直弹不停，0.2–0.5 = 柔和弹几下，1.0 = 平滑停住不来回弹"
+
+msgid "Position of the hinge pin / wheel axle center in world space"
+msgstr "门轴销钉或车轮轴心在世界空间中的位置"
+
+msgid "Direction the hinge pin points—the body spins around this axis (in Box2D 2D XY mode, rotation is always around Z and this vector is ignored)"
+msgstr "转轴的朝向——物体会像车轮一样绕这根轴旋转（在 Box2D 2D XY 模式下固定绕 Z 轴转，此参数会被忽略）"
+
+msgid "Allowed forward and backward swing angles of the hinge (in radians)"
+msgstr "铰链允许往正反两个方向摆动的最大角度（弧度）"
+
+msgid "How far the hinge can swing backward in radians (negative, e.g. -1.57 = -90°). Same as Max Limit = spins freely 360°"
+msgstr "铰链往反方向最多能转多少弧度（填负数，如 -1.57 约等于 -90°）；与最大限制相等时可 360° 自由旋转"
+
+msgid "How far the hinge can swing forward in radians (positive, e.g. 1.57 = +90°). Same as Min Limit = spins freely 360°"
+msgstr "铰链往正方向最多能转多少弧度（填正数，如 1.57 约等于 +90°）；与最小限制相等时可 360° 自由旋转"
+
+msgid "Motor to spin the hinge like a fan, wheel, or motorized door"
+msgstr "给铰链加装马达，像风扇、车轮或电动门一样主动旋转"
+
+msgid "Off = free hinge, Velocity = spin at constant speed, Position = turn to a target angle (can be animated)"
+msgstr "关闭 = 自由转动；速度 = 匀速旋转；位置 = 自动转到指定角度（数值可 K 帧动画）"
+
+msgid "Maximum turning strength (torque in N·m) the motor can apply (0 = motor has no power)"
+msgstr "马达转动的最大力气（扭矩 N·m；设为 0 表示马达没有力气）"
+
+msgid "Target spinning speed around the hinge axis (radians per second)"
+msgstr "绕铰链轴旋转的目标转速（弧度/秒，约 6.28 为每秒转 1 圈）"
+
+msgid "Target hinge angle in radians relative to its starting pose (e.g. 1.57 = 90°)"
+msgstr "相对初始姿态要转到的目标角度（弧度，如 1.57 约等于 90°）"
+
+msgid "Spin speed (rad/s) in Velocity mode, or target angle (rad) in Position mode"
+msgstr "速度模式下为目标转速（弧度/秒），位置模式下为目标角度（弧度）"
+
+msgid "Reference point along the sliding rail in world space"
+msgstr "滑轨上的世界空间参考点位置"
+
+msgid "Direction the body slides along (like the track of a drawer or piston)"
+msgstr "物体来回滑动的直线方向（就像抽屉轨道或活塞杆方向）"
+
+msgid "How far the body can slide forward and backward (in meters)"
+msgstr "物体沿滑轨往前后最多能滑动的距离（米）"
+
+msgid "Maximum backward slide distance in meters (negative or 0). Same as Max Limit = slides freely"
+msgstr "往反方向最多能滑多少米（填负数或 0）；与最大限制相等时可自由滑动"
+
+msgid "Maximum forward slide distance in meters (positive or 0). Same as Min Limit = slides freely"
+msgstr "往正方向最多能滑多少米（填正数或 0）；与最小限制相等时可自由滑动"
+
+msgid "Motor to push or pull the slider like a hydraulic piston"
+msgstr "给滑块加装马达，像液压推杆一样主动推拉物体"
+
+msgid "Off = free slider, Velocity = push at constant speed, Position = move to a target distance (can be animated)"
+msgstr "关闭 = 自由滑动；速度 = 匀速推拉；位置 = 移动到指定距离（数值可 K 帧动画）"
+
+msgid "Maximum push/pull strength (force in Newtons) the motor can apply (0 = no power)"
+msgstr "马达推拉的最大力气（推力牛顿 N；设为 0 表示没有力气）"
+
+msgid "Target sliding speed along Axis (meters per second)"
+msgstr "沿滑轨移动的目标速度（米/秒）"
+
+msgid "Target slide position in meters relative to where it started"
+msgstr "相对起始位置要滑动到的目标距离（米）"
+
+msgid "Sliding speed (m/s) in Velocity mode, or target offset (m) in Position mode"
+msgstr "速度模式下为滑动速度（米/秒），位置模式下为目标距离（米）"
+
+msgid "Center of the ball joint where the two bodies pivot (e.g. shoulder or chain link)"
+msgstr "球形关节的旋转中心点位置（例如肩膀关节中心或铁链环扣接处）"
+
+msgid "Center direction of the swing cone—also the axis Body A spins/twists around"
+msgstr "摆动圆锥的中心朝向，同时也是物体自身拧转的轴线"
+
+msgid "How wide the joint can swing (cone) and how much it can twist (roll)"
+msgstr "控制关节能摆开多大范围（锥角）以及能绕自身拧转多少角度"
+
+msgid "How wide Body A can swing away from Axis (cone half-angle in radians; 0 = free 360° ball joint)"
+msgstr "物体偏离轴向最多能摆开多大角度（圆锥半角，弧度；0 表示不限制的 360° 自由球铰）"
+
+msgid "How far Body A can twist/spin backward around Axis (in radians). Same as Twist Max = spins freely"
+msgstr "物体绕自身轴向往反方向最多能拧转多少弧度；与最大扭转相等时可自由拧转"
+
+msgid "How far Body A can twist/spin forward around Axis (in radians). Same as Twist Min = spins freely"
+msgstr "物体绕自身轴向往正方向最多能拧转多少弧度；与最小扭转相等时可自由拧转"
+
+msgid "Pivot point of the telescoping/swivel axis in world space"
+msgstr "伸缩旋转轴在世界空间中的中心点位置"
+
+msgid "Axis along which Body A can both slide in/out and spin around (all sideways movement and tilting are locked)"
+msgstr "物体可同时沿它伸缩滑动并绕它自转的主轴（其他方向的侧移和歪斜全锁死）"
+
+msgid "Sliding distance limits (meters) and spinning angle limits (radians)"
+msgstr "沿轴向的伸缩距离限制（米）和自转角度限制（弧度）"
+
+msgid "Maximum backward slide along Axis in meters. Same as Max Limit = slides freely"
+msgstr "沿轴往反方向最多能滑多少米；与最大限制相等时可自由滑动"
+
+msgid "Maximum forward slide along Axis in meters. Same as Min Limit = slides freely"
+msgstr "沿轴往正方向最多能滑多少米；与最小限制相等时可自由滑动"
+
+msgid "Name of the second spinning gear (must be another Dynamic body)"
+msgstr "第二个联动齿轮的名称（必须是另一个动态刚体）"
+
+msgid "Axle center of Gear A in world space (pinned to the world automatically)"
+msgstr "齿轮 A 的转轴中心位置（会自动钉在世界空间中）"
+
+msgid "Spinning axle direction of Gear A"
+msgstr "齿轮 A 的旋转轴朝向"
+
+msgid "Axle center and spinning direction for Gear B"
+msgstr "齿轮 B 的转轴中心与旋转轴方向"
+
+msgid "Axle center of Gear B in world space (pinned to the world automatically)"
+msgstr "齿轮 B 的转轴中心位置（会自动钉在世界空间中）"
+
+msgid "Spinning axle direction of Gear B (uses Gear A's Axis if left at zero)"
+msgstr "齿轮 B 的旋转轴朝向（留零向量时默认与齿轮 A 相同）"
+
+msgid "Speed ratio between Gear A and Gear B"
+msgstr "齿轮 A 与齿轮 B 之间的转速传动比"
+
+msgid "Gear ratio (teeth_B / teeth_A): 1 = same speed in opposite directions, 2 = Gear A spins twice as fast as Gear B"
+msgstr "齿轮转速比（齿数 B / 齿数 A）：1 = 两个齿轮等速反向转，2 = 齿轮 A 的转速是齿轮 B 的 2 倍"
+
+msgid "Motor that spins Gear A (which automatically drives Gear B through Ratio)"
+msgstr "驱动齿轮 A 旋转的马达（会自动按传动比带动齿轮 B 一起转）"
+
+msgid "Drive motor on Gear A: Off = free spinning, Velocity = constant spin speed, Position = target angle (can be animated)"
+msgstr "齿轮 A 的驱动马达：关闭 = 自由转，速度 = 匀速转，位置 = 转到目标角度（支持 K 帧动画）"
+
+msgid "Maximum turning strength (torque in N·m) applied to Gear A (0 = no power)"
+msgstr "作用在齿轮 A 上的最大旋转力气（扭矩 N·m；0 表示无动力）"
+
+msgid "Target spinning speed of Gear A (radians per second)"
+msgstr "齿轮 A 的目标转速（弧度/秒）"
+
+msgid "Target rotation angle of Gear A in radians from its starting pose"
+msgstr "齿轮 A 相对初始姿态要转到的目标角度（弧度）"
+
+msgid "Spin speed (rad/s) in Velocity mode, or target angle (rad) in Position mode for Gear A"
+msgstr "速度模式下为齿轮 A 目标转速（弧度/秒），位置模式下为目标角度（弧度）"
+
+msgid "Name of the second body hanging on the other end of the pulley rope"
+msgstr "挂在滑轮绳另一端的第二个刚体名称"
+
+msgid "Where the rope ties onto Body A in world space"
+msgstr "绳子拴在刚体 A 上的世界坐标位置"
+
+msgid "Offset vector from each body's tie point up to its fixed overhead pulley wheel (e.g. (0, 0, 3) puts both pulleys 3 m straight above)"
+msgstr "从两个刚体的拴绳点指向上方固定滑轮的偏移方向与高度（例如填 (0, 0, 3) 表示两个滑轮分别固定在它们正上方 3 米处）"
+
+msgid "Where the rope ties onto Body B"
+msgstr "绳子拴在刚体 B 上的位置"
+
+msgid "Where the rope ties onto Body B in world space"
+msgstr "绳子拴在刚体 B 上的世界坐标位置"
+
+msgid "Total rope length limits and pulley lifting ratio"
+msgstr "绳子总长度限制与滑轮省力比例"
+
+msgid "Shortest allowed total rope length in meters (used when Max Limit > 0)"
+msgstr "允许的最短绳子总长（米，需最大限制 > 0 时生效）"
+
+msgid "Longest allowed total rope length in meters (0 = keep the starting rope length)"
+msgstr "允许的最长绳子总长（米；设为 0 表示锁定为初始绳长）"
+
+msgid "Pulley leverage ratio: 1 = both sides move equally; 2 = Body A moves twice as far as Body B with half the pull"
+msgstr "滑轮省力/行程比：1 = 两边升降距离相等；2 = 刚体 A 移动距离是刚体 B 的 2 倍（省一半力）"
+
+msgid "Pulley 1"
+msgstr "滑轮 1 位置"
+
+msgid "Pulley 2"
+msgstr "滑轮 2 位置"
+
+msgid "Min Slide"
+msgstr "最小滑动"
+
+msgid "Max Slide"
+msgstr "最大滑动"
+
+msgid "Swing Limit"
+msgstr "摆动限制"
+
+msgid "Target Speed"
+msgstr "目标转速"
+
+msgid "Target Angle"
+msgstr "目标角度"
+
+msgid "Max Torque"
+msgstr "最大扭矩"
+
+msgid "Slide Speed"
+msgstr "滑动速度"
+
+msgid "Max Force"
+msgstr "最大推力"
+
+msgid "Like an elevator counterweight or crane pulley: links two bodies by a rope over two fixed overhead pulley wheels so when one drops, the other is pulled up"
+msgstr "像电梯配重或吊车滑轮：用一根绕过上方两个固定滑轮的绳子吊住两个刚体，一边往下降，另一边就会被拉上去"
+
+msgid "Movement range limits and spring settings"
+msgstr "运动范围限制与弹簧设置"
+
+msgid "Target rotation angle around Axis relative to its starting pose"
+msgstr "相对初始姿态绕轴向要转到的目标角度"
+
+msgid "Optional second endpoint on Body B in world space (leave at (0, 0, 0) to attach from Body A's center to Anchor)"
+msgstr "可选：刚体 B 上第二个端点的世界坐标（保持 (0, 0, 0) 时，直接从刚体 A 中心连到锚点）"
+
+msgid "Allowed forward and backward swing angles of the hinge"
+msgstr "铰链允许往正反两个方向摆动的最大角度"
+
+msgid "How far the body can slide forward and backward along Axis"
+msgstr "物体沿滑轨往前后最多能滑动的距离"
+
+msgid "Sliding distance limits and spinning angle limits along Axis"
+msgstr "沿轴向的伸缩距离限制与自转角度限制"
+
+msgid "Target rotation angle of Gear A from its starting pose"
+msgstr "齿轮 A 相对初始姿态要转到的目标角度"
+
+msgid "Total rope length limits between both sides of the pulley"
+msgstr "滑轮两侧绳子的总长度限制"
+
+msgid "World-space position of fixed overhead pulley wheel 1 (place directly above Anchor for a vertical rope on Body A)"
+msgstr "固定滑轮 1 在世界空间中的位置（放在锚点正上方即可让刚体 A 侧的绳子竖直升降）"
+
+msgid "World-space position of fixed overhead pulley wheel 2 (place directly above Anchor 2 for a vertical rope on Body B)"
+msgstr "固定滑轮 2 在世界空间中的位置（放在锚点 2 正上方即可让刚体 B 侧的绳子竖直升降）"
+
+msgid "Shortest allowed length (0 = rope can go slack when Max Distance > 0; if only Min Distance > 0, keeps a fixed rod length)"
+msgstr "允许的最短长度（当最大距离 > 0 且此项为 0 时像绳子一样可松弛；只填最小距离时变成固定长度硬杆）"
+
+msgid "Longest allowed length (0 = lock to the starting distance between both endpoints)"
+msgstr "允许的最长长度（设为 0 时锁定为两端点初始的距离）"
+
+msgid "How far the hinge can swing backward (negative, e.g. -90°). Same as Max Angle = spins freely 360°"
+msgstr "铰链往反方向最多能转多少度（填负数，如 -90°）；与最大角度相等时可 360° 自由旋转"
+
+msgid "How far the hinge can swing forward (positive, e.g. +90°). Same as Min Angle = spins freely 360°"
+msgstr "铰链往正方向最多能转多少度（填正数，如 +90°）；与最小角度相等时可 360° 自由旋转"
+
+msgid "Maximum backward slide distance along Axis (negative or 0). Same as Max Slide = slides freely"
+msgstr "沿轴向往反方向最多能滑多远（填负数或 0）；与最大滑动相等时可自由滑动"
+
+msgid "Maximum forward slide distance along Axis (positive or 0). Same as Min Slide = slides freely"
+msgstr "沿轴向往正方向最多能滑多远（填正数或 0）；与最小滑动相等时可自由滑动"
+
+msgid "How wide Body A can swing away from Axis (cone half-angle; 0° = free 360° ball joint)"
+msgstr "物体偏离轴向最多能摆开多大角度（圆锥半角；0° 表示不限制的 360° 自由球铰）"
+
+msgid "How far Body A can twist/spin backward around Axis. Same as Twist Max = spins freely"
+msgstr "物体绕自身轴向往反方向最多能拧转多少度；与最大扭转相等时可自由拧转"
+
+msgid "How far Body A can twist/spin forward around Axis. Same as Twist Min = spins freely"
+msgstr "物体绕自身轴向往正方向最多能拧转多少度；与最小扭转相等时可自由拧转"
+
+msgid "Shortest allowed total rope length (used when Max Length > 0)"
+msgstr "允许的最短绳子总长（仅在最大绳长 > 0 时生效）"
+
+msgid "Longest allowed total rope length (0 = keep the starting rope length)"
+msgstr "允许的最长绳子总长（设为 0 表示锁定为初始绳长）"
+
+msgid "Target slide position along Axis relative to where it started"
+msgstr "相对起始位置沿轴向要滑动到的目标距离"
+
+# BIKINI Auto-Updater
+
+msgid "Check for Updates..."
+msgstr "检查更新..."
+
+msgid "Update Settings..."
+msgstr "更新设置..."
+
+msgid "Update Available"
+msgstr "发现新版本"
+
+msgid "Check for Updates"
+msgstr "检查更新"
+
+msgid "Check GitHub Releases for a newer BIKINI build and open the update dialog"
+msgstr "联网检查 GitHub 发布页是否有更新的 BIKINI 版本，并打开更新窗口"
+
+msgid "BIKINI Update Prompt"
+msgstr "BIKINI 更新提示"
+
+msgid "Review the latest BIKINI release information and start one-click download and installation"
+msgstr "查看最新 BIKINI 版本信息，并一键下载、自动替换安装新版本"
+
+msgid "Skip This Update"
+msgstr "忽略本次更新"
+
+msgid "Ignore the currently detected release asset during automatic startup checks"
+msgstr "在启动自动检测时忽略当前版本，直到作者上传更新的安装包"
+
+msgid "BIKINI Update Settings"
+msgstr "BIKINI 更新设置"
+
+msgid "Configure automatic startup update checks and optional GitHub download mirror settings"
+msgstr "配置启动时自动检查更新开关及可选的 GitHub 下载加速镜像"
+
+msgid "Auto-Check on Startup"
+msgstr "启动时自动检查更新"
+
+msgid "Check GitHub Releases in the background each time Blender starts without blocking startup"
+msgstr "每次打开 Blender 时在后台静默检查 GitHub 更新，不会卡顿启动速度"
+
+msgid "Download Source"
+msgstr "下载线路"
+
+msgid "Select whether to download the release archive directly from GitHub or via an acceleration mirror"
+msgstr "选择直接从 GitHub 下载安装包，还是通过加速镜像前缀下载"
+
+msgid "Direct (GitHub)"
+msgstr "直连 (GitHub)"
+
+msgid "Download directly from github.com using your current network or system proxy"
+msgstr "使用当前网络或系统代理直接从 github.com 下载"
+
+msgid "Mirror: gh-proxy.com"
+msgstr "镜像加速：gh-proxy.com"
+
+msgid "Download through the gh-proxy.com GitHub mirror prefix"
+msgstr "通过 gh-proxy.com 镜像前缀加速下载 GitHub 安装包"
+
+msgid "Mirror: ghproxy.net"
+msgstr "镜像加速：ghproxy.net"
+
+msgid "Download through the ghproxy.net GitHub mirror prefix"
+msgstr "通过 ghproxy.net 镜像前缀加速下载 GitHub 安装包"
+
+msgid "Custom Mirror"
+msgstr "自定义镜像"
+
+msgid "Prepend a custom GitHub mirror URL prefix before the GitHub download URL"
+msgstr "在 GitHub 下载链接前拼接自定义的镜像加速 URL 前缀"
+
+msgid "Custom Mirror Prefix"
+msgstr "自定义镜像前缀"
+
+msgid "URL prefix prepended to the GitHub asset URL (for example, https://gh-proxy.com/)"
+msgstr "拼接在 GitHub 文件下载链接前的镜像地址前缀（例如 https://gh-proxy.com/）"
+
+msgid "Reopen Current File"
+msgstr "更新后重新打开当前工程"
+
+msgid "Automatically reopen the current saved .blend file after the new Blender version launches"
+msgstr "新版 Blender 安装并重启后，自动重新打开当前已保存的 .blend 文件"

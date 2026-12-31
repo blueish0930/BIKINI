@@ -183,6 +183,8 @@ struct ClothTriangle {
   float tear_threshold = 0.0f;
   bool torn = false;
   bool collision_only = false;
+  /* First or second triangle of a quad in the original 0-2 split. */
+  uint8_t quad_part = 0;
 };
 
 struct DihedralHinge {
@@ -197,6 +199,9 @@ struct DihedralHinge {
   float stiffness = 1.0f;
   float damping = 0.01f;
   bool active = true;
+  /* 0 = standard tri hinge (1.0x), 1 = quad primary '/' diag (0.5x),
+   * 2 = quad cross '\' diag (0.5x), 3 = quad shared axis-edge symmetric pair (0.5x). */
+  uint8_t quad_split_kind = 0;
 };
 
 struct SoftbodyTet {
@@ -260,6 +265,7 @@ struct XpbdBendConstraint {
   float stiffness = 1e-4f;
   float damping_ratio = 0.01f;
   int active = 1;
+  uint8_t quad_split_kind = 0;
 };
 
 struct XpbdTetArapConstraint {
@@ -348,7 +354,8 @@ struct BodySlice {
   Vector<int> surface_tet_idx;
   Vector<float4> surface_tet_bary;
   /* Plasticity / tearing & XPBD rebuild parameters. */
-  float density = 0.1f;
+  float density = 500.0f;
+  float eff_cloth_thick = 0.0005f;
   float stretch_stiffness = 1e10f;
   float compress_stiffness = 1000.0f;
   float stretch_damping = 0.001f;
@@ -403,6 +410,7 @@ struct UnifiedDeformableState {
   Vector<float3> vlast_vel;
   Vector<uint8_t> fallback_flag;
   Vector<float> inv_mass;
+  Vector<float> rest_inv_mass;
   Vector<float> radius;
   Vector<float> rest_edge_len;
   Vector<float> damping;
@@ -477,6 +485,7 @@ struct UnifiedDeformableState {
   std::shared_ptr<void> cuda_handle;
   std::shared_ptr<void> cuda_pack_cache;
   bool gpu_dirty_topology = true;
+  bool gpu_dirty_state = false;
   bool gpu_dirty_tris = false;
   bool gpu_dirty_hinges = false;
   bool gpu_dirty_constraints = true;

@@ -164,6 +164,31 @@ static void solve_ripple_gpu(Context &context,
   v_b.reset();
 }
 
+/* Each complete 2x2 square contributes a mixed difference. In the interior this gives
+ * (4 * axial + diagonal - 20 * center) / 6, whose leading error is rotationally
+ * invariant. Omit the entire correction for incomplete squares so flux stays symmetric
+ * at obstacles and only the original edge samples cross UV seams. Keep in sync with
+ * compositor_ripple.glsl. */
+template<typename Sample>
+static float ripple_laplacian(const float center, const Sample &sample)
+{
+  bool left, right, bottom, top;
+  const float l = sample(-1, 0, left) - center;
+  const float r = sample(1, 0, right) - center;
+  const float b = sample(0, -1, bottom) - center;
+  const float t = sample(0, 1, top) - center;
+  auto corner = [&](const int dx, const int dy, const float edges) {
+    bool local;
+    const float diagonal = sample(dx, dy, local);
+    return local ? (diagonal - center) - edges : 0.0f;
+  };
+  const float correction = (left && bottom ? corner(-1, -1, l + b) : 0.0f) +
+                           (right && bottom ? corner(1, -1, r + b) : 0.0f) +
+                           (left && top ? corner(-1, 1, l + t) : 0.0f) +
+                           (right && top ? corner(1, 1, r + t) : 0.0f);
+  return (l + r) + (b + t) + correction * (1.0f / 6.0f);
+}
+
 static void solve_ripple_cpu(Context &context,
                              const Domain &domain,
                              const Result &in_h,
@@ -295,7 +320,8 @@ static void solve_ripple_cpu(Context &context,
           return;
         }
         const float hC = h_cur[i];
-        auto tap = [&](const int dx, const int dy) -> float {
+        auto tap = [&](const int dx, const int dy, bool &local) -> float {
+          local = false;
           const int nx = texel.x + dx;
           const int ny = texel.y + dy;
           if (nx < 0 || nx >= size.x || ny < 0 || ny >= size.y) {
@@ -303,11 +329,10 @@ static void solve_ripple_cpu(Context &context,
           }
           const float2 nuv((float(nx) + 0.5f) / float(size.x), (float(ny) + 0.5f) / float(size.y));
           if (fetch_f(adj->mask, nuv) > 0.5f) {
-            return (vobs.get().load_pixel_extended<float, true>(int2(nx, ny)) > 0.5f) ?
-                       hC :
-                       h_cur[idx(nx, ny)];
+            local = vobs.get().load_pixel_extended<float, true>(int2(nx, ny)) <= 0.5f;
+            return local ? h_cur[idx(nx, ny)] : hC;
           }
-          if (fetch_f(adj->seam_mask, nuv) > 0.75f) {
+          if ((dx == 0 || dy == 0) && fetch_f(adj->seam_mask, nuv) > 0.75f) {
             const float2 p_uv = fetch_uv(nuv);
             if (sample_masked_obs(p_uv) > 0.5f) {
               return hC;
@@ -316,7 +341,7 @@ static void solve_ripple_cpu(Context &context,
           }
           return hC;
         };
-        const float lap = (tap(-1, 0) + tap(1, 0) + tap(0, -1) + tap(0, 1)) - 4.0f * hC;
+        const float lap = ripple_laplacian(hC, tap);
         const float src = vsrc.get().load_pixel_extended<float, true>(texel) * src_w;
         const float vn = (v_cur[i] + (c2 * lap + src) * dt) * damp;
         v_nxt[i] = vn;
@@ -352,23 +377,13 @@ static void solve_ripple_cpu(Context &context,
           return;
         }
         const float hC = h_cur[i];
-        const int2 tL(math::max(texel.x - 1, 0), texel.y);
-        const int2 tR(math::min(texel.x + 1, size.x - 1), texel.y);
-        const int2 tB(texel.x, math::max(texel.y - 1, 0));
-        const int2 tT(texel.x, math::min(texel.y + 1, size.y - 1));
-        const float hL = (vobs.get().load_pixel_extended<float, true>(tL) > 0.5f) ?
-                             hC :
-                             h_cur[idx(tL.x, tL.y)];
-        const float hR = (vobs.get().load_pixel_extended<float, true>(tR) > 0.5f) ?
-                             hC :
-                             h_cur[idx(tR.x, tR.y)];
-        const float hB = (vobs.get().load_pixel_extended<float, true>(tB) > 0.5f) ?
-                             hC :
-                             h_cur[idx(tB.x, tB.y)];
-        const float hT = (vobs.get().load_pixel_extended<float, true>(tT) > 0.5f) ?
-                             hC :
-                             h_cur[idx(tT.x, tT.y)];
-        const float lap = (hL + hR + hB + hT) - 4.0f * hC;
+        auto tap = [&](const int dx, const int dy, bool &local) {
+          const int2 p = texel + int2(dx, dy);
+          local = p.x >= 0 && p.x < size.x && p.y >= 0 && p.y < size.y &&
+                  vobs.get().load_pixel_extended<float, true>(p) <= 0.5f;
+          return local ? h_cur[idx(p.x, p.y)] : hC;
+        };
+        const float lap = ripple_laplacian(hC, tap);
         const float src = vsrc.get().load_pixel_extended<float, true>(texel) * src_w;
         const float vn = (v_cur[i] + (c2 * lap + src) * dt) * damp;
         v_nxt[i] = vn;
@@ -409,6 +424,20 @@ static void declare_ripple_zone_sockets(NodeDeclarationBuilder &b, const bool is
   if (is_input_node) {
     b.add_output<decl::Float>("Delta Time"_ustr)
         .description("Time in seconds since the previous ripple simulation frame");
+    b.add_output<decl::Float>("Height"_ustr)
+        .structure_type(StructureType::Dynamic)
+        .description("Carried wave height field entering the ripple zone");
+    b.add_output<decl::Float>("Velocity"_ustr)
+        .structure_type(StructureType::Dynamic)
+        .description("Carried vertical wave velocity field entering the ripple zone");
+    b.add_output<decl::Float>("Source"_ustr)
+        .structure_type(StructureType::Dynamic)
+        .description("Wave impulse / excitation source pass-through");
+    b.add_output<decl::Float>("Obstacle Mask"_ustr)
+        .structure_type(StructureType::Dynamic)
+        .description("Reflective obstacle mask pass-through");
+    b.add_output<decl::Bundle>("Adjacency"_ustr)
+        .description("Adjacency Bundle pass-through");
   }
 
   PanelDeclarationBuilder &wave = b.add_panel("Wave"_ustr).description(
@@ -420,12 +449,12 @@ static void declare_ripple_zone_sockets(NodeDeclarationBuilder &b, const bool is
       .description(is_input_node ?
                        "Initial wave height field on the start frame" :
                        "Incoming wave height field from inside the ripple zone");
-  wave.add_output<decl::Float>("Height"_ustr)
-      .structure_type(StructureType::Dynamic)
-      .align_with_previous()
-      .description(is_input_node ?
-                       "Carried wave height field entering the ripple zone" :
-                       "Updated wave height field after this frame");
+  if (!is_input_node) {
+    wave.add_output<decl::Float>("Height"_ustr)
+        .structure_type(StructureType::Dynamic)
+        .align_with_previous()
+        .description("Updated wave height field after this frame");
+  }
 
   wave.add_input<decl::Float>("Velocity"_ustr)
       .default_value(0.0f)
@@ -433,12 +462,12 @@ static void declare_ripple_zone_sockets(NodeDeclarationBuilder &b, const bool is
       .description(is_input_node ?
                        "Initial vertical wave velocity field on the start frame" :
                        "Incoming vertical wave velocity field from inside the ripple zone");
-  wave.add_output<decl::Float>("Velocity"_ustr)
-      .structure_type(StructureType::Dynamic)
-      .align_with_previous()
-      .description(is_input_node ?
-                       "Carried vertical wave velocity field entering the ripple zone" :
-                       "Updated vertical wave velocity field after this frame");
+  if (!is_input_node) {
+    wave.add_output<decl::Float>("Velocity"_ustr)
+        .structure_type(StructureType::Dynamic)
+        .align_with_previous()
+        .description("Updated vertical wave velocity field after this frame");
+  }
 
   PanelDeclarationBuilder &forces = b.add_panel("Forces"_ustr).description(
       "External wave excitation sources and reflective obstacle masks");
@@ -447,12 +476,6 @@ static void declare_ripple_zone_sockets(NodeDeclarationBuilder &b, const bool is
       .default_value(0.0f)
       .structure_type(StructureType::Dynamic)
       .description("Wave impulse / excitation source (evaluated live every frame)");
-  if (is_input_node) {
-    forces.add_output<decl::Float>("Source"_ustr)
-        .structure_type(StructureType::Dynamic)
-        .align_with_previous()
-        .description("Wave impulse / excitation source pass-through");
-  }
 
   forces.add_input<decl::Float>("Obstacle Mask"_ustr)
       .default_value(0.0f)
@@ -460,22 +483,11 @@ static void declare_ripple_zone_sockets(NodeDeclarationBuilder &b, const bool is
       .max(1.0f)
       .structure_type(StructureType::Dynamic)
       .description("Reflective obstacle mask (>0.5 reflects waves; evaluated live every frame)");
-  if (is_input_node) {
-    forces.add_output<decl::Float>("Obstacle Mask"_ustr)
-        .structure_type(StructureType::Dynamic)
-        .align_with_previous()
-        .description("Reflective obstacle mask pass-through");
-  }
 
   forces.add_input<decl::Bundle>("Adjacency"_ustr)
       .description(
           "Optional Adjacency Bundle from Geometry to Adjacency for seamless UV-space wave "
           "propagation");
-  if (is_input_node) {
-    forces.add_output<decl::Bundle>("Adjacency"_ustr)
-        .align_with_previous()
-        .description("Adjacency Bundle pass-through");
-  }
 
   if (!is_input_node) {
     PanelDeclarationBuilder &solver = b.add_panel("Solver"_ustr).description(
@@ -485,25 +497,27 @@ static void declare_ripple_zone_sockets(NodeDeclarationBuilder &b, const bool is
         .min(0.0f)
         .max(2.0f)
         .structure_type(StructureType::Single)
-        .description("Wave propagation speed c");
+        .description(
+            "Wave speed in texels per simulation time unit, limited for stability at large "
+            "time steps");
     solver.add_input<decl::Float>("Damping"_ustr)
         .default_value(0.01f)
         .min(0.0f)
         .max(10.0f)
         .structure_type(StructureType::Single)
-        .description("Exponential wave energy damping");
+        .description("Rate of exponential velocity decay. Higher values make ripples fade faster");
     solver.add_input<decl::Float>("Time Step"_ustr)
         .default_value(0.5f)
         .min(0.0f)
         .max(2.0f)
         .structure_type(StructureType::Single)
-        .description("Integration step size per substep");
+        .description("Simulation time advanced per substep. Zero pauses propagation");
     solver.add_input<decl::Int>("Substeps"_ustr)
         .default_value(8)
         .min(1)
         .max(128)
         .structure_type(StructureType::Single)
-        .description("Number of wave solver substeps per frame");
+        .description("Steps per frame. More steps advance the waves farther at the same time step");
   }
 }
 
@@ -818,8 +832,8 @@ static void node_register()
   img_node_type_base(&ntype, "ImageNodeRippleOutput"_ustr, IMG_NODE_RIPPLE_OUTPUT);
   ntype.ui_name = "Ripple Simulation Output";
   ntype.ui_description =
-      "Output of a 2D Ripple wave simulation zone integrating the wave equation with Wave Speed, "
-      "Damping, Source, and Obstacles and caching Height/Velocity for the next frame";
+      "Propagate ripples with a nine-point stencil to reduce directional bias and cache wave height "
+      "and vertical velocity for the next frame";
   ntype.enum_name_legacy = "RIPPLE_OUTPUT";
   ntype.nclass = NODE_CLASS_INTERFACE;
   ntype.declare = node_declare;
@@ -843,14 +857,24 @@ NOD_REGISTER_NODE(node_register)
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
+  b.use_custom_socket_order();
+  b.allow_any_socket_order();
   b.add_input<decl::Float>("Height"_ustr)
       .default_value(0.0f)
       .structure_type(StructureType::Dynamic)
       .description("Current wave height field");
+  b.add_output<decl::Float>("Height"_ustr)
+      .structure_type(StructureType::Dynamic)
+      .align_with_previous()
+      .description("Updated wave height field");
   b.add_input<decl::Float>("Velocity"_ustr)
       .default_value(0.0f)
       .structure_type(StructureType::Dynamic)
       .description("Current vertical wave velocity field");
+  b.add_output<decl::Float>("Velocity"_ustr)
+      .structure_type(StructureType::Dynamic)
+      .align_with_previous()
+      .description("Updated vertical wave velocity field");
   b.add_input<decl::Float>("Source"_ustr)
       .default_value(0.0f)
       .structure_type(StructureType::Dynamic)
@@ -866,36 +890,32 @@ static void node_declare(NodeDeclarationBuilder &b)
       .min(0.0f)
       .max(2.0f)
       .structure_type(StructureType::Single)
-      .description("Wave propagation speed c");
+      .description(
+          "Wave speed in texels per simulation time unit, limited for stability at large "
+          "time steps");
   b.add_input<decl::Float>("Damping"_ustr)
       .default_value(0.02f)
       .min(0.0f)
       .max(10.0f)
       .structure_type(StructureType::Single)
-      .description("Exponential wave energy damping");
+      .description("Rate of exponential velocity decay. Higher values make ripples fade faster");
   b.add_input<decl::Float>("Time Step"_ustr)
       .default_value(0.5f)
       .min(0.0f)
       .max(2.0f)
       .structure_type(StructureType::Single)
-      .description("Integration step per substep");
+      .description("Simulation time advanced per substep. Zero pauses propagation");
   b.add_input<decl::Int>("Substeps"_ustr)
       .default_value(4)
       .min(1)
       .max(128)
       .structure_type(StructureType::Single)
-      .description("Number of wave solver substeps per evaluation");
+      .description(
+          "Steps per evaluation. More steps advance the waves farther at the same time step");
   b.add_input<decl::Bundle>("Adjacency"_ustr)
       .description(
           "Optional Adjacency Bundle from Geometry to Adjacency for seamless UV-space wave "
           "propagation");
-
-  b.add_output<decl::Float>("Height"_ustr)
-      .structure_type(StructureType::Dynamic)
-      .description("Updated wave height field");
-  b.add_output<decl::Float>("Velocity"_ustr)
-      .structure_type(StructureType::Dynamic)
-      .description("Updated vertical wave velocity field");
 }
 
 class RippleOperation : public NodeOperation {
@@ -1030,7 +1050,8 @@ static void node_register()
 
   img_node_type_base(&ntype, "ImageNodeRipple"_ustr);
   ntype.ui_name = "Ripple Solver (Step)";
-  ntype.ui_description = "Stateless GPU 2D wave equation ripple step solver with obstacles";
+  ntype.ui_description =
+      "Advance wave height and vertical velocity with a nine-point stencil and reflective obstacles";
   ntype.nclass = NODE_CLASS_OP_FILTER;
   ntype.declare = node_declare;
   ntype.get_compositor_operation = get_compositor_operation;

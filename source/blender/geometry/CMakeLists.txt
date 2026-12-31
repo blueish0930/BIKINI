@@ -317,6 +317,8 @@ if(WIN32 AND CUDA_NVCC_EXECUTABLE)
       "${CMAKE_CURRENT_LIST_FILE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/intern/deformable_solver_cuda.cu"
       "${CMAKE_CURRENT_SOURCE_DIR}/intern/deformable_solver_cuda_kernels.cuh"
+      "${CMAKE_CURRENT_SOURCE_DIR}/intern/deformable_tension.cuh"
+      "${CMAKE_CURRENT_SOURCE_DIR}/intern/deformable_surface_contact.cuh"
       "${CMAKE_CURRENT_SOURCE_DIR}/intern/deformable_xpbd_kernels.cuh"
       "${CMAKE_CURRENT_SOURCE_DIR}/intern/deformable_cuda.hh"
       "${CMAKE_CURRENT_SOURCE_DIR}/GEO_multi_physics_coupling.hh"
@@ -328,7 +330,7 @@ if(WIN32 AND CUDA_NVCC_EXECUTABLE)
   set(DEFORMABLE_NEDO_CUDA_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/deformable_nedo_cuda.obj")
   add_custom_command(
     OUTPUT "${DEFORMABLE_NEDO_CUDA_OBJECT}"
-    COMMAND "${CUDA_NVCC_EXECUTABLE}" -std=c++17 -O3 ${solver_cuda_flags} -cudart static
+    COMMAND "${CUDA_NVCC_EXECUTABLE}" -std=c++17 -O3 ${solver_cuda_flags} -use_fast_math -cudart static
             -Xcompiler=/MD
             -c "${CMAKE_CURRENT_SOURCE_DIR}/intern/deformable_nedo_cuda.cu"
             -o "${DEFORMABLE_NEDO_CUDA_OBJECT}"
@@ -336,6 +338,8 @@ if(WIN32 AND CUDA_NVCC_EXECUTABLE)
       "${CMAKE_CURRENT_LIST_FILE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/intern/deformable_nedo_cuda.cu"
       "${CMAKE_CURRENT_SOURCE_DIR}/intern/deformable_nedo_kernels.cuh"
+      "${CMAKE_CURRENT_SOURCE_DIR}/intern/deformable_tension.cuh"
+      "${CMAKE_CURRENT_SOURCE_DIR}/intern/deformable_surface_contact.cuh"
       "${CMAKE_CURRENT_SOURCE_DIR}/intern/deformable_cuda.hh"
     VERBATIM
   )

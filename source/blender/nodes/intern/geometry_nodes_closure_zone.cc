@@ -855,12 +855,44 @@ void evaluate_closure_eagerly(const Closure &closure, ClosureEagerEvalParams &pa
   const int fn_inputs_num = fn.inputs().size();
   const int fn_outputs_num = fn.outputs().size();
 
+  GeoNodesUserData *effective_user_data = params.user_data;
+  std::optional<bke::EvaluateClosureComputeContext> closure_compute_context;
+  GeoNodesUserData closure_user_data;
+  if (params.caller_node != nullptr && params.user_data != nullptr &&
+      params.user_data->compute_context != nullptr)
+  {
+    if (params.user_data->is_stack_limit_reached()) {
+      for (ClosureEagerEvalParams::OutputItem &item : params.outputs) {
+        construct_socket_default_value(*item.type, item.value);
+      }
+      return;
+    }
+    const bNodeTree &caller_btree = params.caller_node->owner_tree();
+    const bNodeTree &btree_orig = *DEG_get_original(&caller_btree);
+    ClosureEvalLocation eval_location{btree_orig.id.session_uid,
+                                      params.caller_node->identifier,
+                                      params.user_data->compute_context->hash()};
+    closure.log_evaluation(eval_location);
+
+    closure_compute_context.emplace(params.user_data->compute_context,
+                                    params.caller_node->identifier,
+                                    &caller_btree,
+                                    closure.source_location());
+    closure_user_data = *params.user_data;
+    closure_user_data.compute_context = &*closure_compute_context;
+    closure_user_data.verbose_log = should_log_verbose_in_context(
+        *params.user_data, closure_compute_context->hash());
+    closure_user_data.output_cache_caller_token = geometry_nodes_output_cache_child_token(
+        *params.user_data, OutputCacheSite{&caller_btree, params.caller_node});
+    effective_user_data = &closure_user_data;
+  }
+
   ResourceScope scope;
   LinearAllocator<> &allocator = scope.allocator();
 
-  GeoNodesLocalUserData local_user_data(*params.user_data);
+  GeoNodesLocalUserData local_user_data(*effective_user_data);
   void *storage = fn.init_storage(allocator);
-  lf::Context lf_context{storage, params.user_data, &local_user_data};
+  lf::Context lf_context{storage, effective_user_data, &local_user_data};
 
   Array<GMutablePointer> lf_input_values(fn_inputs_num);
   Array<GMutablePointer> lf_output_values(fn_outputs_num);

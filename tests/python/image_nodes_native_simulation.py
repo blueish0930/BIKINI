@@ -70,19 +70,22 @@ def check_feedback_counter(scene, area, zone_name, field, vector=False):
 def check_spatial_zone(scene, area, zone_name):
     scene.frame_set(1)
     tree, zone_in, zone_out = native_zone(zone_name)
-    coords = tree.nodes.new("CompositorNodeImageCoordinates")
-    seed = tree.nodes.new("ImageNodeUVShape")
-    seed.inputs["Shape"].default_value = "Circle"
-    seed.inputs["Size"].default_value = (0.20, 0.20, 0.0)
-    tree.links.new(coords.outputs["Uniform"], seed.inputs["UV"])
+    # The z=0 slice of a sphere gives a circular mask in the default [-1, 1] domain.
+    shape = tree.nodes.new("ImageNodeSDFShape")
+    shape.shape_type = "SPHERE"
+    shape.inputs["Radius"].default_value = 0.20
+    seed = tree.nodes.new("ShaderNodeMath")
+    seed.operation = "LESS_THAN"
+    seed.inputs[1].default_value = 0.0
+    tree.links.new(shape.outputs["Distance"], seed.inputs[0])
 
     if zone_name == "ReactionDiffusion":
-        tree.links.new(seed.outputs["Mask"], zone_in.inputs["Seed"])
+        tree.links.new(seed.outputs[0], zone_in.inputs["Seed"])
         zone_out.inputs["Substeps"].default_value = 4
         state_sockets = ("State", "Feed Rate", "Kill Rate")
         field = "B"
     else:
-        tree.links.new(seed.outputs["Mask"], zone_in.inputs["Height"])
+        tree.links.new(seed.outputs[0], zone_in.inputs["Height"])
         state_sockets = ("Height", "Velocity", "Source", "Obstacle Mask")
         field = "Height"
     for name in state_sockets:

@@ -28,6 +28,9 @@
 #include <numeric>
 #include <string>
 #include <unordered_map>
+#ifdef _MSC_VER
+#  include <intrin.h>
+#endif
 
 #include "BLI_array.hh"
 #include "BLI_bounds.hh"
@@ -47,6 +50,7 @@
 #include "BKE_geometry_set.hh"
 #include "BKE_mesh.hh"
 #include "BKE_mesh_edges.hh"
+#include "BKE_mesh_types.hh"
 #include "BKE_pointcloud.hh"
 
 #include "DNA_curves_types.h"
@@ -84,6 +88,7 @@ static std::unordered_map<std::string, std::shared_ptr<UnifiedDeformableState>> 
 struct RigidColliderRef {
   int verts_num = 0;
   int faces_num = 0;
+  int corners_num = 0;
   uint64_t rest_geom_hash = 0;
   int ref_v[3] = {-1, -1, -1};
   float3 ref_o = float3(0.0f);
@@ -92,8 +97,16 @@ struct RigidColliderRef {
   float3 ref_e2 = float3(0.0f, 0.0f, 1.0f);
   float ref_l01 = 0.0f;
   float ref_l02 = 0.0f;
-  Vector<int> sample_indices;
-  Vector<float3> sample_rest_pos;
+  std::vector<int> sample_indices;
+  std::vector<float3> sample_rest_pos;
+  /* Cached Frame-1 rest geometry, 0-based BVH, and sharp points for O(N) rigid fast-path.
+   * Uses std::vector so persistent world caches never report MEM_guardedalloc blocks at exit. */
+  bool has_rest_cache = false;
+  bool is_closed = false;
+  float rest_thickness = 0.0f;
+  std::vector<cuda::DeformableCudaColliderTri> rest_tris;
+  std::vector<cuda::DeformableCudaBvhNode> rest_bvh_nodes;
+  std::vector<cuda::DeformableCudaColliderPt> rest_pts;
 };
 
 struct HostColliderCache {
@@ -101,7 +114,24 @@ struct HostColliderCache {
   Vector<cuda::DeformableCudaColliderTri> tris;
   Vector<cuda::DeformableCudaColliderPt> pts;
   Vector<cuda::DeformableCudaBvhNode> bvh_nodes;
-  Map<std::string, RigidColliderRef> rigid_refs;
+  std::unordered_map<std::string, RigidColliderRef> rigid_refs;
+};
+
+struct CachedStructuralConstraints {
+  bool valid = false;
+  int n_stretch = 0;
+  int n_bend = 0;
+  std::vector<int2> edges;
+  std::vector<int> cids;
+  std::vector<int> pt0;
+  std::vector<int> pt1;
+  std::vector<float> stiff;
+  std::vector<float> damp;
+  std::vector<float> restl;
+  std::vector<float> brk;
+  std::vector<MStringProperty> cname;
+  std::vector<MStringProperty> ctype;
+  std::vector<MStringProperty> ctag;
 };
 
 struct HostCudaPackCache {
@@ -127,8 +157,13 @@ struct HostCudaPackCache {
   Vector<int32_t> xpbd_cons_color_indices;
   HostColliderCache colliders;
   std::shared_ptr<void> nedo_handle;
+  int32_t num_islands = 1;
   bool avbd_colored_for_gpu = false;
   bool avbd_colored_with_hinges = false;
+  float max_xpbd_bend_stiffness = 0.0f;
+  float max_hinge_stiffness = 0.0f;
+  bool max_bend_stiffness_dirty = true;
+  CachedStructuralConstraints structural_cons_cache;
 };
 
 struct SymMat3d {
@@ -417,7 +452,107 @@ static bool compute_tet_rest_metric(const float3 &p0,
   return true;
 }
 
-static void build_csr_adjacency(UnifiedDeformableState &st)
+static void rebuild_tri_hinge_csr(UnifiedDeformableState &st)
+{
+  const int n = int(st.pos.size());
+
+  auto build = [&](const int elem_count,
+                   auto &&for_each_vert,
+                   Vector<int> &offsets,
+                   Vector<int> &indices) {
+    offsets.reinitialize(n + 1);
+    offsets.fill(0);
+    for (int e = 0; e < elem_count; ++e) {
+      for_each_vert(e, [&](const int v) {
+        if (v >= 0 && v < n) {
+          offsets[v + 1]++;
+        }
+      });
+    }
+    for (int v = 0; v < n; ++v) {
+      offsets[v + 1] += offsets[v];
+    }
+    indices.reinitialize(offsets.last());
+    Vector<int> cursor = offsets;
+    for (int e = 0; e < elem_count; ++e) {
+      for_each_vert(e, [&](const int v) {
+        if (v >= 0 && v < n) {
+          indices[cursor[v]++] = e;
+        }
+      });
+    }
+  };
+
+  const bool run_par = (st.cloth_tris.size() + st.hinges.size() >= 4096);
+  threading::parallel_invoke(
+      run_par,
+      [&]() {
+        build(
+            int(st.cloth_tris.size()),
+            [&](const int e, auto &&fn) {
+              if (!st.cloth_tris[e].torn && !st.cloth_tris[e].collision_only) {
+                fn(st.cloth_tris[e].v[0]);
+                fn(st.cloth_tris[e].v[1]);
+                fn(st.cloth_tris[e].v[2]);
+              }
+            },
+            st.vert_tri_offsets,
+            st.vert_tri_indices);
+      },
+      [&]() {
+        build(
+            int(st.hinges.size()),
+            [&](const int e, auto &&fn) {
+              if (st.hinges[e].active) {
+                fn(st.hinges[e].v[0]);
+                fn(st.hinges[e].v[1]);
+                fn(st.hinges[e].v[2]);
+                fn(st.hinges[e].v[3]);
+              }
+            },
+            st.vert_hinge_offsets,
+            st.vert_hinge_indices);
+      });
+}
+
+static void rebuild_cons_csr(UnifiedDeformableState &st)
+{
+  const int n = int(st.pos.size());
+  st.vert_cons_offsets.reinitialize(n + 1);
+  st.vert_cons_offsets.fill(0);
+  const int elem_count = int(st.constraints.size());
+  for (int e = 0; e < elem_count; ++e) {
+    if (!st.constraints[e].broken) {
+      const int v0 = st.constraints[e].v0;
+      const int v1 = st.constraints[e].v1;
+      if (v0 >= 0 && v0 < n) {
+        st.vert_cons_offsets[v0 + 1]++;
+      }
+      if (v1 >= 0 && v1 < n) {
+        st.vert_cons_offsets[v1 + 1]++;
+      }
+    }
+  }
+  for (int v = 0; v < n; ++v) {
+    st.vert_cons_offsets[v + 1] += st.vert_cons_offsets[v];
+  }
+  st.vert_cons_indices.reinitialize(st.vert_cons_offsets.last());
+  Vector<int> cursor = st.vert_cons_offsets;
+  for (int e = 0; e < elem_count; ++e) {
+    if (!st.constraints[e].broken) {
+      const int v0 = st.constraints[e].v0;
+      const int v1 = st.constraints[e].v1;
+      if (v0 >= 0 && v0 < n) {
+        st.vert_cons_indices[cursor[v0]++] = e;
+      }
+      if (v1 >= 0 && v1 < n) {
+        st.vert_cons_indices[cursor[v1]++] = e;
+      }
+    }
+  }
+}
+
+static void rebuild_other_csr(UnifiedDeformableState &st)
 {
   const int n = int(st.pos.size());
 
@@ -449,31 +584,6 @@ static void build_csr_adjacency(UnifiedDeformableState &st)
   };
 
   build(
-      int(st.cloth_tris.size()),
-      [&](const int e, auto &&fn) {
-        if (!st.cloth_tris[e].torn && !st.cloth_tris[e].collision_only) {
-          fn(st.cloth_tris[e].v[0]);
-          fn(st.cloth_tris[e].v[1]);
-          fn(st.cloth_tris[e].v[2]);
-        }
-      },
-      st.vert_tri_offsets,
-      st.vert_tri_indices);
-
-  build(
-      int(st.hinges.size()),
-      [&](const int e, auto &&fn) {
-        if (st.hinges[e].active) {
-          fn(st.hinges[e].v[0]);
-          fn(st.hinges[e].v[1]);
-          fn(st.hinges[e].v[2]);
-          fn(st.hinges[e].v[3]);
-        }
-      },
-      st.vert_hinge_offsets,
-      st.vert_hinge_indices);
-
-  build(
       int(st.tets.size()),
       [&](const int e, auto &&fn) {
         if (!st.tets[e].torn) {
@@ -498,19 +608,17 @@ static void build_csr_adjacency(UnifiedDeformableState &st)
       st.vert_rod_offsets,
       st.vert_rod_indices);
 
-  build(
-      int(st.constraints.size()),
-      [&](const int e, auto &&fn) {
-        if (!st.constraints[e].broken) {
-          fn(st.constraints[e].v0);
-          fn(st.constraints[e].v1);
-        }
-      },
-      st.vert_cons_offsets,
-      st.vert_cons_indices);
+  rebuild_cons_csr(st);
 }
 
-static void rebuild_particle_lists(UnifiedDeformableState &st)
+static void build_csr_adjacency(UnifiedDeformableState &st)
+{
+  rebuild_tri_hinge_csr(st);
+  rebuild_other_csr(st);
+}
+
+static void rebuild_particle_lists(UnifiedDeformableState &st,
+                                   const bool preserve_rest_edge_len = false)
 {
   st.grain_indices.clear();
   st.surface_indices.clear();
@@ -519,6 +627,8 @@ static void rebuild_particle_lists(UnifiedDeformableState &st)
   st.has_grain_cohesion = false;
 
   const int n = int(st.pos.size());
+  st.grain_indices.reserve(n);
+  st.surface_indices.reserve(n);
   for (int i = 0; i < n; ++i) {
     if (st.is_grain_flag[i]) {
       st.grain_indices.append(i);
@@ -540,34 +650,37 @@ static void rebuild_particle_lists(UnifiedDeformableState &st)
   }
 
   /* Compute representative rest edge length per vertex & global average triangle edge length. */
-  st.rest_edge_len.reinitialize(n);
-  st.rest_edge_len.fill(0.0f);
-  Vector<int> edge_cnt(n, 0);
-  double edge_sum = 0.0;
-  int64_t edge_total = 0;
-  for (const ClothTriangle &t : st.cloth_tris) {
-    if (t.torn) {
-      continue;
+  if (!preserve_rest_edge_len || int(st.rest_edge_len.size()) != n || st.avg_tri_edge_len <= 0.0f)
+  {
+    st.rest_edge_len.reinitialize(n);
+    st.rest_edge_len.fill(0.0f);
+    Vector<int> edge_cnt(n, 0);
+    double edge_sum = 0.0;
+    int64_t edge_total = 0;
+    for (const ClothTriangle &t : st.cloth_tris) {
+      if (t.torn) {
+        continue;
+      }
+      const int pairs[3][2] = {{t.v[0], t.v[1]}, {t.v[1], t.v[2]}, {t.v[2], t.v[0]}};
+      for (int k = 0; k < 3; ++k) {
+        const int a = pairs[k][0];
+        const int b = pairs[k][1];
+        const float el = math::distance(st.rest_pos[a], st.rest_pos[b]);
+        st.rest_edge_len[a] += el;
+        st.rest_edge_len[b] += el;
+        edge_cnt[a]++;
+        edge_cnt[b]++;
+        edge_sum += double(el);
+        edge_total++;
+      }
     }
-    const int pairs[3][2] = {{t.v[0], t.v[1]}, {t.v[1], t.v[2]}, {t.v[2], t.v[0]}};
-    for (int k = 0; k < 3; ++k) {
-      const int a = pairs[k][0];
-      const int b = pairs[k][1];
-      const float el = math::distance(st.rest_pos[a], st.rest_pos[b]);
-      st.rest_edge_len[a] += el;
-      st.rest_edge_len[b] += el;
-      edge_cnt[a]++;
-      edge_cnt[b]++;
-      edge_sum += double(el);
-      edge_total++;
+    for (int i = 0; i < n; ++i) {
+      if (edge_cnt[i] > 0) {
+        st.rest_edge_len[i] /= float(edge_cnt[i]);
+      }
     }
+    st.avg_tri_edge_len = (edge_total > 0) ? float(edge_sum / double(edge_total)) : 0.03f;
   }
-  for (int i = 0; i < n; ++i) {
-    if (edge_cnt[i] > 0) {
-      st.rest_edge_len[i] /= float(edge_cnt[i]);
-    }
-  }
-  st.avg_tri_edge_len = (edge_total > 0) ? float(edge_sum / double(edge_total)) : 0.03f;
 
   /* Compute exact connected-component island IDs via Union-Find so multiple stacked sheets or
    * separate pieces inside a single mesh NEVER disable self-collision against each other! */
@@ -684,6 +797,199 @@ static void build_dihedral_hinges_for_range(UnifiedDeformableState &st,
       }
       else {
         edge_map.add(key, EdgeTri{ti, v2});
+      }
+    }
+  }
+}
+
+/* Exact D4-symmetric quad dihedral hinge builder:
+ * - Every intact quad gets BOTH '/' and '\' diagonal hinges at 0.5x bend_stiffness.
+ * - Every shared edge touching a quad gets BOTH mirror-symmetric straight wing pairs at 0.5x
+ *   bend_stiffness.
+ * - Pure triangle meshes (or triangle-triangle edges) keep exact 1.0x single triangle hinges. */
+static void build_dihedral_hinges_for_mesh(UnifiedDeformableState &st,
+                                           const Mesh *mesh,
+                                           const int vert_offset,
+                                           const Span<int> face_tri0,
+                                           const Span<int> face_tri1,
+                                           const int tri_begin,
+                                           const int tri_end,
+                                           const int body_idx,
+                                           const float bend_stiffness,
+                                           const float bend_damping)
+{
+  if (bend_stiffness <= 0.0f) {
+    return;
+  }
+  if (!mesh || mesh->faces_num <= 0) {
+    build_dihedral_hinges_for_range(st, tri_begin, tri_end, body_idx, bend_stiffness, bend_damping);
+    return;
+  }
+
+  const OffsetIndices<int> faces = mesh->faces();
+  const Span<int> cverts = mesh->corner_verts();
+  bool has_quads = false;
+  bool has_ngons = false;
+  for (const int fi : faces.index_range()) {
+    const int sz = int(faces[fi].size());
+    if (sz == 4) {
+      has_quads = true;
+    }
+    else if (sz > 4) {
+      has_ngons = true;
+    }
+  }
+  if (!has_quads || has_ngons) {
+    build_dihedral_hinges_for_range(st, tri_begin, tri_end, body_idx, bend_stiffness, bend_damping);
+    return;
+  }
+
+  auto edge_key = [](const int a, const int b) -> int64_t {
+    const int lo = std::min(a, b);
+    const int hi = std::max(a, b);
+    return (int64_t(lo) << 32) | uint32_t(hi);
+  };
+
+  auto append_hinge = [&](const int v0,
+                          const int v1,
+                          const int v2,
+                          const int v3,
+                          const int t0,
+                          const int t1,
+                          const float stiff,
+                          const uint8_t kind) {
+    if (v0 == v1 || v0 == v2 || v0 == v3 || v1 == v2 || v1 == v3 || v2 == v3) {
+      return;
+    }
+    DihedralHinge hg;
+    hg.v[0] = v0;
+    hg.v[1] = v1;
+    hg.v[2] = v2;
+    hg.v[3] = v3;
+    hg.tri0 = t0;
+    hg.tri1 = t1;
+    hg.body_index = body_idx;
+    hg.quad_split_kind = kind;
+    const float3 p0 = st.pos[v0];
+    const float3 p1 = st.pos[v1];
+    const float3 p2 = st.pos[v2];
+    const float3 p3 = st.pos[v3];
+    const float3 e = p1 - p0;
+    hg.rest_edge_len = math::length(e);
+    const float3 n1_raw = math::cross(e, p2 - p0);
+    const float3 n2_raw = math::cross(p3 - p0, e);
+    const float a1 = math::length(n1_raw);
+    const float a2 = math::length(n2_raw);
+    if (hg.rest_edge_len > 1e-6f && a1 > 1e-7f && a2 > 1e-7f) {
+      const float3 n1 = n1_raw / a1;
+      const float3 n2 = n2_raw / a2;
+      const float cos_t = std::clamp(math::dot(n1, n2), -1.0f, 1.0f);
+      const float sin_t = math::dot(math::cross(n1, n2), e / hg.rest_edge_len);
+      hg.rest_angle = std::atan2(sin_t, cos_t);
+      hg.rest_area = 0.5f * (a1 + a2);
+      hg.stiffness = stiff;
+      hg.damping = bend_damping;
+      st.hinges.append(hg);
+    }
+  };
+
+  auto tri_has_edge = [&](const int ti, const int a, const int b) -> bool {
+    if (ti < tri_begin || ti >= tri_end) {
+      return false;
+    }
+    const ClothTriangle &t = st.cloth_tris[ti];
+    const bool ha = (t.v[0] == a || t.v[1] == a || t.v[2] == a);
+    const bool hb = (t.v[0] == b || t.v[1] == b || t.v[2] == b);
+    return ha && hb;
+  };
+
+  struct PolyEdgeInfo {
+    int u;
+    int v;
+    int opp_u;
+    int opp_v;
+    int tri_idx;
+    bool is_quad;
+  };
+  Map<int64_t, PolyEdgeInfo> poly_edge_map;
+  const float half_k = 0.5f * bend_stiffness;
+
+  for (const int fi : faces.index_range()) {
+    const IndexRange f = faces[fi];
+    const int sz = int(f.size());
+    if (sz != 3 && sz != 4) {
+      continue;
+    }
+    const int ft0 = face_tri0[fi];
+    const int ft1 = face_tri1[fi];
+    if (ft0 < tri_begin) {
+      continue;
+    }
+
+    if (sz == 4 && ft1 >= tri_begin) {
+      const int q[4] = {
+          vert_offset + cverts[f[0]],
+          vert_offset + cverts[f[1]],
+          vert_offset + cverts[f[2]],
+          vert_offset + cverts[f[3]],
+      };
+      /* Determine which diagonal (q0-q2 vs q1-q3) is the actual triangulation diagonal of ft0/ft1.
+       * Alternate emit order on (fi & 1) so greedy bend coloring never biases '/' before '\'. */
+      const bool split_02 = tri_has_edge(ft0, q[0], q[2]) && tri_has_edge(ft1, q[0], q[2]);
+      const bool flip_order = ((fi & 1) != 0);
+      if (split_02) {
+        if (!flip_order) {
+          append_hinge(q[0], q[2], q[1], q[3], ft0, ft1, half_k, 1);
+          append_hinge(q[1], q[3], q[2], q[0], ft0, ft1, half_k, 2);
+        }
+        else {
+          append_hinge(q[1], q[3], q[2], q[0], ft0, ft1, half_k, 2);
+          append_hinge(q[0], q[2], q[1], q[3], ft0, ft1, half_k, 1);
+        }
+      }
+      else {
+        if (!flip_order) {
+          append_hinge(q[1], q[3], q[2], q[0], ft0, ft1, half_k, 1);
+          append_hinge(q[0], q[2], q[1], q[3], ft0, ft1, half_k, 2);
+        }
+        else {
+          append_hinge(q[0], q[2], q[1], q[3], ft0, ft1, half_k, 2);
+          append_hinge(q[1], q[3], q[2], q[0], ft0, ft1, half_k, 1);
+        }
+      }
+    }
+
+    const bool is_q = (sz == 4);
+    for (int k = 0; k < sz; ++k) {
+      const int u = vert_offset + cverts[f[k]];
+      const int v = vert_offset + cverts[f[(k + 1) % sz]];
+      const int opp_u = is_q ? (vert_offset + cverts[f[(k + 3) & 3]]) :
+                               (vert_offset + cverts[f[(k + 2) % 3]]);
+      const int opp_v = is_q ? (vert_offset + cverts[f[(k + 2) & 3]]) : opp_u;
+      int tri_touch = ft0;
+      if (is_q && ft1 >= tri_begin && !tri_has_edge(ft0, u, v) && tri_has_edge(ft1, u, v)) {
+        tri_touch = ft1;
+      }
+      const int64_t key = edge_key(u, v);
+      if (const PolyEdgeInfo *other = poly_edge_map.lookup_ptr(key)) {
+        if (!is_q && !other->is_quad) {
+          append_hinge(u, v, opp_u, other->opp_u, tri_touch, other->tri_idx, bend_stiffness, 0);
+        }
+        else {
+          const int other_at_u = (other->u == u) ? other->opp_u : other->opp_v;
+          const int other_at_v = (other->u == u) ? other->opp_v : other->opp_u;
+          if (((u + v) & 1) == 0) {
+            append_hinge(u, v, opp_u, other_at_u, tri_touch, other->tri_idx, half_k, 3);
+            append_hinge(u, v, opp_v, other_at_v, tri_touch, other->tri_idx, half_k, 3);
+          }
+          else {
+            append_hinge(u, v, opp_v, other_at_v, tri_touch, other->tri_idx, half_k, 3);
+            append_hinge(u, v, opp_u, other_at_u, tri_touch, other->tri_idx, half_k, 3);
+          }
+        }
+      }
+      else {
+        poly_edge_map.add(key, PolyEdgeInfo{u, v, opp_u, opp_v, tri_touch, is_q});
       }
     }
   }
@@ -827,6 +1133,263 @@ static void build_collider_cache(const Span<DeformableColliderDesc> colliders,
     const bool has_prev = prev_mesh && prev_mesh->verts_num == curr_mesh->verts_num;
     const Span<float3> curr_pos = curr_mesh->vert_positions();
     const Span<float3> prev_pos = has_prev ? prev_mesh->vert_positions() : curr_pos;
+    const std::string ref_key = col.collider_key.empty() ?
+                                    ("col_" + std::to_string(ci)) :
+                                    col.collider_key;
+
+    /* Fast-Path Rigid Animated Collider Transform (~2 us check):
+     * On exact rigid match (same mesh topology + exact orthonormal rigid frame on curr & prev),
+     * skip vertex welding, acos corner angles, both edge hash maps, sharp-pt filtering, and BVH
+     * construction completely; transform cached rest tris/pts in parallel and refit BVH bottom-up! */
+    if (curr_mesh->verts_num >= 3) {
+      auto existing_it = r_cache.rigid_refs.find(ref_key);
+      if (existing_it != r_cache.rigid_refs.end()) {
+        RigidColliderRef *existing = &existing_it->second;
+        if (existing->has_rest_cache && existing->verts_num == curr_mesh->verts_num &&
+            existing->faces_num == curr_mesh->faces_num &&
+            existing->corners_num == curr_mesh->corners_num &&
+            std::fabs(existing->rest_thickness - col.thickness) <= 1e-7f &&
+            existing->ref_v[0] >= 0 && !existing->rest_tris.empty() &&
+            !existing->rest_bvh_nodes.empty())
+        {
+          auto apply_m3 = [](const float m[9], const float3 &v) -> float3 {
+            return float3(m[0] * v.x + m[1] * v.y + m[2] * v.z,
+                          m[3] * v.x + m[4] * v.y + m[5] * v.z,
+                          m[6] * v.x + m[7] * v.y + m[8] * v.z);
+          };
+          auto apply_m3_cvec = [](const float m[9],
+                                  const cuda::DeformableCudaVec3 &v) -> cuda::DeformableCudaVec3 {
+            return {m[0] * v.x + m[1] * v.y + m[2] * v.z,
+                    m[3] * v.x + m[4] * v.y + m[5] * v.z,
+                    m[6] * v.x + m[7] * v.y + m[8] * v.z};
+          };
+          auto apply_rt_cvec = [](const float m[9],
+                                  const float3 &t,
+                                  const cuda::DeformableCudaVec3 &v) -> cuda::DeformableCudaVec3 {
+            return {m[0] * v.x + m[1] * v.y + m[2] * v.z + t.x,
+                    m[3] * v.x + m[4] * v.y + m[5] * v.z + t.y,
+                    m[6] * v.x + m[7] * v.y + m[8] * v.z + t.z};
+          };
+          auto match_rigid_pose = [&](const Span<float3> pts_pos,
+                                      float r_fwd[9],
+                                      float3 &t_fwd,
+                                      float r_inv[9],
+                                      float3 &t_inv) -> bool {
+            const float3 &c0 = pts_pos[existing->ref_v[0]];
+            const float3 &c1 = pts_pos[existing->ref_v[1]];
+            const float3 &c2 = pts_pos[existing->ref_v[2]];
+            float3 ce0, ce1, ce2;
+            float cl01 = 0.0f, cl02 = 0.0f;
+            if (!compute_rigid_frame_from_3pts(c0, c1, c2, ce0, ce1, ce2, cl01, cl02)) {
+              return false;
+            }
+            const float tol01 = 1e-4f * std::max(1.0f, existing->ref_l01);
+            const float tol02 = 1e-4f * std::max(1.0f, existing->ref_l02);
+            if (std::fabs(cl01 - existing->ref_l01) > tol01 ||
+                std::fabs(cl02 - existing->ref_l02) > tol02)
+            {
+              return false;
+            }
+            const float3 re[3] = {existing->ref_e0, existing->ref_e1, existing->ref_e2};
+            const float3 ce[3] = {ce0, ce1, ce2};
+            for (int r = 0; r < 3; ++r) {
+              for (int c = 0; c < 3; ++c) {
+                const float val = re[0][r] * ce[0][c] + re[1][r] * ce[1][c] +
+                                  re[2][r] * ce[2][c];
+                r_inv[r * 3 + c] = val;
+                r_fwd[c * 3 + r] = val; /* R_fwd = R_inv^T (orthonormal rigid rotation). */
+              }
+            }
+            t_inv = existing->ref_o - apply_m3(r_inv, c0);
+            t_fwd = c0 - apply_m3(r_fwd, existing->ref_o);
+            for (const int k : IndexRange(existing->sample_indices.size())) {
+              const float3 mapped = apply_m3(r_inv, pts_pos[existing->sample_indices[k]]) + t_inv;
+              if (math::distance_squared(mapped, existing->sample_rest_pos[k]) > 1e-6f) {
+                return false;
+              }
+            }
+            return true;
+          };
+
+          float rc_fwd[9], rc_inv[9], rp_fwd[9], rp_inv[9];
+          float3 tc_fwd(0.0f), tc_inv(0.0f), tp_fwd(0.0f), tp_inv(0.0f);
+          if (match_rigid_pose(curr_pos, rc_fwd, tc_fwd, rc_inv, tc_inv) &&
+              (!has_prev || match_rigid_pose(prev_pos, rp_fwd, tp_fwd, rp_inv, tp_inv)))
+          {
+            if (!has_prev) {
+              std::memcpy(rp_fwd, rc_fwd, sizeof(rc_fwd));
+              tp_fwd = tc_fwd;
+            }
+            float max_disp2 = 0.0f;
+            if (has_prev) {
+              for (const int vi : IndexRange(curr_pos.size())) {
+                max_disp2 = std::max(max_disp2, math::distance_squared(curr_pos[vi], prev_pos[vi]));
+              }
+            }
+            const bool col_is_static = (col.motion_mode == 1 || max_disp2 < 1e-12f);
+            const int32_t cur_col_idx = int32_t(r_cache.metas.size());
+            const int32_t tri_offset = int32_t(r_cache.tris.size());
+            const int n_valid = int(existing->rest_tris.size());
+            r_cache.tris.resize(tri_offset + n_valid);
+            const Span<cuda::DeformableCudaColliderTri> rtris = existing->rest_tris;
+            threading::parallel_for(IndexRange(n_valid), 512, [&](const IndexRange range) {
+              for (const int i : range) {
+                const cuda::DeformableCudaColliderTri &src = rtris[i];
+                cuda::DeformableCudaColliderTri &dst = r_cache.tris[tri_offset + i];
+                dst.p0_curr = apply_rt_cvec(rc_fwd, tc_fwd, src.p0_curr);
+                dst.p1_curr = apply_rt_cvec(rc_fwd, tc_fwd, src.p1_curr);
+                dst.p2_curr = apply_rt_cvec(rc_fwd, tc_fwd, src.p2_curr);
+                dst.n_face = apply_m3_cvec(rc_fwd, src.n_face);
+                dst.n_e01 = apply_m3_cvec(rc_fwd, src.n_e01);
+                dst.n_e12 = apply_m3_cvec(rc_fwd, src.n_e12);
+                dst.n_e20 = apply_m3_cvec(rc_fwd, src.n_e20);
+                dst.n_v0 = apply_m3_cvec(rc_fwd, src.n_v0);
+                dst.n_v1 = apply_m3_cvec(rc_fwd, src.n_v1);
+                dst.n_v2 = apply_m3_cvec(rc_fwd, src.n_v2);
+                if (has_prev && !col_is_static) {
+                  dst.p0_prev = apply_rt_cvec(rp_fwd, tp_fwd, src.p0_curr);
+                  dst.p1_prev = apply_rt_cvec(rp_fwd, tp_fwd, src.p1_curr);
+                  dst.p2_prev = apply_rt_cvec(rp_fwd, tp_fwd, src.p2_curr);
+                  dst.n_face_prev = apply_m3_cvec(rp_fwd, src.n_face);
+                  dst.n_e01_prev = apply_m3_cvec(rp_fwd, src.n_e01);
+                  dst.n_e12_prev = apply_m3_cvec(rp_fwd, src.n_e12);
+                  dst.n_e20_prev = apply_m3_cvec(rp_fwd, src.n_e20);
+                  dst.n_v0_prev = apply_m3_cvec(rp_fwd, src.n_v0);
+                  dst.n_v1_prev = apply_m3_cvec(rp_fwd, src.n_v1);
+                  dst.n_v2_prev = apply_m3_cvec(rp_fwd, src.n_v2);
+                }
+                else {
+                  dst.p0_prev = dst.p0_curr;
+                  dst.p1_prev = dst.p1_curr;
+                  dst.p2_prev = dst.p2_curr;
+                  dst.n_face_prev = dst.n_face;
+                  dst.n_e01_prev = dst.n_e01;
+                  dst.n_e12_prev = dst.n_e12;
+                  dst.n_e20_prev = dst.n_e20;
+                  dst.n_v0_prev = dst.n_v0;
+                  dst.n_v1_prev = dst.n_v1;
+                  dst.n_v2_prev = dst.n_v2;
+                }
+                dst.collider_index = cur_col_idx;
+              }
+            });
+
+            /* Exact bottom-up O(nodes) BVH refit using tight swept triangle AABBs! */
+            const int32_t bvh_offset = int32_t(r_cache.bvh_nodes.size());
+            const int n_nodes = int(existing->rest_bvh_nodes.size());
+            r_cache.bvh_nodes.resize(bvh_offset + n_nodes);
+            const Span<cuda::DeformableCudaBvhNode> rnodes = existing->rest_bvh_nodes;
+            for (int ni = n_nodes - 1; ni >= 0; --ni) {
+              const cuda::DeformableCudaBvhNode &rn = rnodes[ni];
+              cuda::DeformableCudaBvhNode &dst = r_cache.bvh_nodes[bvh_offset + ni];
+              if (rn.left_or_tri >= 0) {
+                const int32_t t0 = tri_offset + rn.left_or_tri;
+                const int32_t cnt = rn.right_or_count;
+                dst.left_or_tri = t0;
+                dst.right_or_count = cnt;
+                float3 nmin(1e30f), nmax(-1e30f);
+                for (int k = 0; k < cnt; ++k) {
+                  const auto &ct = r_cache.tris[t0 + k];
+                  const float3 p0c(ct.p0_curr.x, ct.p0_curr.y, ct.p0_curr.z);
+                  const float3 p1c(ct.p1_curr.x, ct.p1_curr.y, ct.p1_curr.z);
+                  const float3 p2c(ct.p2_curr.x, ct.p2_curr.y, ct.p2_curr.z);
+                  const float3 p0p(ct.p0_prev.x, ct.p0_prev.y, ct.p0_prev.z);
+                  const float3 p1p(ct.p1_prev.x, ct.p1_prev.y, ct.p1_prev.z);
+                  const float3 p2p(ct.p2_prev.x, ct.p2_prev.y, ct.p2_prev.z);
+                  nmin = math::min(nmin,
+                                   math::min(math::min(p0p, p1p),
+                                             math::min(p2p, math::min(p0c, math::min(p1c, p2c)))));
+                  nmax = math::max(nmax,
+                                   math::max(math::max(p0p, p1p),
+                                             math::max(p2p, math::max(p0c, math::max(p1c, p2c)))));
+                }
+                dst.bmin_x = nmin.x;
+                dst.bmin_y = nmin.y;
+                dst.bmin_z = nmin.z;
+                dst.bmax_x = nmax.x;
+                dst.bmax_y = nmax.y;
+                dst.bmax_z = nmax.z;
+              }
+              else {
+                const int32_t lc = bvh_offset + (~rn.left_or_tri);
+                const int32_t rc = bvh_offset + rn.right_or_count;
+                dst.left_or_tri = ~lc;
+                dst.right_or_count = rc;
+                const auto &ln = r_cache.bvh_nodes[lc];
+                const auto &rnn = r_cache.bvh_nodes[rc];
+                dst.bmin_x = std::min(ln.bmin_x, rnn.bmin_x);
+                dst.bmin_y = std::min(ln.bmin_y, rnn.bmin_y);
+                dst.bmin_z = std::min(ln.bmin_z, rnn.bmin_z);
+                dst.bmax_x = std::max(ln.bmax_x, rnn.bmax_x);
+                dst.bmax_y = std::max(ln.bmax_y, rnn.bmax_y);
+                dst.bmax_z = std::max(ln.bmax_z, rnn.bmax_z);
+              }
+            }
+
+            /* Transform cached sharp/sparse collider points. */
+            const int pt_offset = int(r_cache.pts.size());
+            const int n_pts = int(existing->rest_pts.size());
+            r_cache.pts.resize(pt_offset + n_pts);
+            const Span<cuda::DeformableCudaColliderPt> rpts = existing->rest_pts;
+            const int is_closed_i = existing->is_closed ? 1 : 0;
+            const int is_static_i = col_is_static ? 1 : 0;
+            const int double_sided_i = col.double_sided ? 1 : 0;
+            for (int pi = 0; pi < n_pts; ++pi) {
+              const auto &src = rpts[pi];
+              auto &dst = r_cache.pts[pt_offset + pi];
+              dst.p_curr = apply_rt_cvec(rc_fwd, tc_fwd, src.p_curr);
+              dst.n_curr = apply_m3_cvec(rc_fwd, src.n_curr);
+              if (has_prev && !col_is_static) {
+                dst.p_prev = apply_rt_cvec(rp_fwd, tp_fwd, src.p_curr);
+                dst.n_prev = apply_m3_cvec(rp_fwd, src.n_curr);
+              }
+              else {
+                dst.p_prev = dst.p_curr;
+                dst.n_prev = dst.n_curr;
+              }
+              dst.thickness = col.thickness;
+              dst.friction_static = col.friction_static;
+              dst.friction_dynamic = col.friction_dynamic;
+              dst.collider_index = cur_col_idx;
+              dst.is_closed = is_closed_i;
+              dst.is_static = is_static_i;
+              dst.double_sided = double_sided_i;
+            }
+
+            const auto &root_n = r_cache.bvh_nodes[bvh_offset];
+            cuda::DeformableCudaColliderMeta meta = {};
+            meta.bvh_root = bvh_offset;
+            meta.tri_offset = tri_offset;
+            meta.tri_count = n_valid;
+            meta.is_closed = is_closed_i;
+            meta.is_static = is_static_i;
+            meta.double_sided = double_sided_i;
+            meta.thickness = col.thickness;
+            meta.friction_static = col.friction_static;
+            meta.friction_dynamic = col.friction_dynamic;
+            meta.bounce = col.bounce;
+            meta.sticky = col.sticky;
+            meta.geom_hash = existing->rest_geom_hash;
+            meta.aabb_min = {root_n.bmin_x, root_n.bmin_y, root_n.bmin_z};
+            meta.aabb_max = {root_n.bmax_x, root_n.bmax_y, root_n.bmax_z};
+            meta.sdf_has_rigid_xform = existing->is_closed ? 1 : 0;
+            meta.sdf_motion_pad = col_is_static ? 0.0f : std::sqrt(max_disp2);
+            for (int k = 0; k < 9; ++k) {
+              meta.sdf_inv_r[k] = rc_inv[k];
+            }
+            meta.sdf_inv_t[0] = tc_inv.x;
+            meta.sdf_inv_t[1] = tc_inv.y;
+            meta.sdf_inv_t[2] = tc_inv.z;
+            meta.source_collider_index = ci;
+            meta.rbd_body_id = -1;
+            meta.rbd_com = {0.0f, 0.0f, 0.0f};
+            r_cache.metas.append(meta);
+            continue;
+          }
+        }
+      }
+    }
+
     const Span<int> cverts = curr_mesh->corner_verts();
     const Span<int3> ctris = curr_mesh->corner_tris();
 
@@ -1060,8 +1623,10 @@ static void build_collider_cache(const Span<DeformableColliderDesc> colliders,
     });
 
     /* Partition compact 40B items instead of 244B tris, then permute tris in parallel! */
+    const int32_t bvh_offset = int32_t(r_cache.bvh_nodes.size());
     const int32_t bvh_root = build_bvh_indexed_recursive(
         r_cache.bvh_nodes, bvh_items, tri_offset, 0, n_valid);
+    const int32_t bvh_count = int32_t(r_cache.bvh_nodes.size()) - bvh_offset;
     r_cache.tris.resize(tri_offset + n_valid);
     threading::parallel_for(IndexRange(n_valid), 1024, [&](const IndexRange range) {
       for (const int i : range) {
@@ -1105,183 +1670,20 @@ static void build_collider_cache(const Span<DeformableColliderDesc> colliders,
     float sdf_inv_t[3] = {0.0f, 0.0f, 0.0f};
     uint64_t effective_sdf_hash = ghash;
 
-    const std::string ref_key = col.collider_key.empty() ?
-                                    ("col_" + std::to_string(ci)) :
-                                    col.collider_key;
-    if (!col_is_static && is_closed && curr_mesh->verts_num >= 3) {
-      RigidColliderRef *existing = r_cache.rigid_refs.lookup_ptr(ref_key);
-      bool matched_rigid = false;
-      if (existing && existing->verts_num == curr_mesh->verts_num &&
-          existing->faces_num == curr_mesh->faces_num && existing->ref_v[0] >= 0)
+    /* Prepare new RigidColliderRef anchor on first appearance (or thickness change) so
+     * subsequent frames hit the O(N) rigid fast-path at the top of build_collider_cache! */
+    bool record_new_rigid_ref = false;
+    if (curr_mesh->verts_num >= 3) {
+      auto existing_it = r_cache.rigid_refs.find(ref_key);
+      if (existing_it == r_cache.rigid_refs.end() ||
+          std::fabs(existing_it->second.rest_thickness - col.thickness) > 1e-7f)
       {
-        const float3 &c0 = curr_pos[existing->ref_v[0]];
-        const float3 &c1 = curr_pos[existing->ref_v[1]];
-        const float3 &c2 = curr_pos[existing->ref_v[2]];
-        float3 ce0, ce1, ce2;
-        float cl01 = 0.0f, cl02 = 0.0f;
-        if (compute_rigid_frame_from_3pts(c0, c1, c2, ce0, ce1, ce2, cl01, cl02)) {
-          const float tol01 = 1e-4f * std::max(1.0f, existing->ref_l01);
-          const float tol02 = 1e-4f * std::max(1.0f, existing->ref_l02);
-          if (std::fabs(cl01 - existing->ref_l01) <= tol01 &&
-              std::fabs(cl02 - existing->ref_l02) <= tol02)
-          {
-            /* R_inv = [ref_e0, ref_e1, ref_e2] * [ce0, ce1, ce2]^T (row-major). */
-            const float3 re[3] = {existing->ref_e0, existing->ref_e1, existing->ref_e2};
-            const float3 ce[3] = {ce0, ce1, ce2};
-            float rinv[9];
-            for (int r = 0; r < 3; ++r) {
-              for (int c = 0; c < 3; ++c) {
-                rinv[r * 3 + c] = re[0][r] * ce[0][c] + re[1][r] * ce[1][c] + re[2][r] * ce[2][c];
-              }
-            }
-            auto apply_rinv = [&](const float3 &v) -> float3 {
-              return float3(rinv[0] * v.x + rinv[1] * v.y + rinv[2] * v.z,
-                            rinv[3] * v.x + rinv[4] * v.y + rinv[5] * v.z,
-                            rinv[6] * v.x + rinv[7] * v.y + rinv[8] * v.z);
-            };
-            const float3 tinv = existing->ref_o - apply_rinv(c0);
-            matched_rigid = true;
-            for (const int k : IndexRange(existing->sample_indices.size())) {
-              const float3 mapped = apply_rinv(curr_pos[existing->sample_indices[k]]) + tinv;
-              if (math::distance_squared(mapped, existing->sample_rest_pos[k]) > 1e-6f) {
-                matched_rigid = false;
-                break;
-              }
-            }
-            if (matched_rigid) {
-              sdf_has_rigid = 1;
-              sdf_motion_pad = std::sqrt(max_disp2);
-              for (int k = 0; k < 9; ++k) {
-                sdf_inv_r[k] = rinv[k];
-              }
-              sdf_inv_t[0] = tinv.x;
-              sdf_inv_t[1] = tinv.y;
-              sdf_inv_t[2] = tinv.z;
-              effective_sdf_hash = existing->rest_geom_hash;
-            }
-          }
-        }
-      }
-      if (!matched_rigid && existing == nullptr) {
-        /* First appearance: record rest reference anchor so subsequent rigid frames hit cache! */
-        const float3 cen = 0.5f * (bmin + bmax);
-        int i0 = 0;
-        float best_d2 = -1.0f;
-        const int step = std::max(1, curr_mesh->verts_num / 256);
-        for (int vi = 0; vi < curr_mesh->verts_num; vi += step) {
-          const float d2 = math::distance_squared(curr_pos[vi], cen);
-          if (d2 > best_d2) {
-            best_d2 = d2;
-            i0 = vi;
-          }
-        }
-        int i1 = i0;
-        best_d2 = -1.0f;
-        for (int vi = 0; vi < curr_mesh->verts_num; vi += step) {
-          const float d2 = math::distance_squared(curr_pos[vi], curr_pos[i0]);
-          if (d2 > best_d2) {
-            best_d2 = d2;
-            i1 = vi;
-          }
-        }
-        const float3 e0_try = safe_normalize(curr_pos[i1] - curr_pos[i0], float3(1, 0, 0));
-        int i2 = i1;
-        best_d2 = -1.0f;
-        for (int vi = 0; vi < curr_mesh->verts_num; vi += step) {
-          const float3 d = curr_pos[vi] - curr_pos[i0];
-          const float3 perp = d - e0_try * math::dot(d, e0_try);
-          const float d2 = math::dot(perp, perp);
-          if (d2 > best_d2) {
-            best_d2 = d2;
-            i2 = vi;
-          }
-        }
-        RigidColliderRef nref;
-        nref.verts_num = curr_mesh->verts_num;
-        nref.faces_num = curr_mesh->faces_num;
-        nref.rest_geom_hash = ghash;
-        nref.ref_v[0] = i0;
-        nref.ref_v[1] = i1;
-        nref.ref_v[2] = i2;
-        nref.ref_o = curr_pos[i0];
-        if (compute_rigid_frame_from_3pts(curr_pos[i0],
-                                          curr_pos[i1],
-                                          curr_pos[i2],
-                                          nref.ref_e0,
-                                          nref.ref_e1,
-                                          nref.ref_e2,
-                                          nref.ref_l01,
-                                          nref.ref_l02))
-        {
-          const int sstride = std::max(1, curr_mesh->verts_num / 64);
-          for (int vi = 0; vi < curr_mesh->verts_num; vi += sstride) {
-            nref.sample_indices.append(vi);
-            nref.sample_rest_pos.append(curr_pos[vi]);
-          }
-          r_cache.rigid_refs.add_overwrite(ref_key, std::move(nref));
+        record_new_rigid_ref = true;
+        if (!col_is_static && is_closed) {
           /* Identity rigid xform on Frame 1 ensures GPU caches the 96^3 rest SDF immediately! */
           sdf_has_rigid = 1;
           sdf_motion_pad = std::sqrt(max_disp2);
         }
-      }
-    }
-    else if (col_is_static && is_closed && curr_mesh->verts_num >= 3 &&
-             !r_cache.rigid_refs.contains(ref_key))
-    {
-      /* Record rest reference on static Frame 1 too in case collider begins moving on Frame 2! */
-      const float3 cen = 0.5f * (bmin + bmax);
-      int i0 = 0, i1 = 0, i2 = 0;
-      float best_d2 = -1.0f;
-      const int step = std::max(1, curr_mesh->verts_num / 256);
-      for (int vi = 0; vi < curr_mesh->verts_num; vi += step) {
-        const float d2 = math::distance_squared(curr_pos[vi], cen);
-        if (d2 > best_d2) {
-          best_d2 = d2;
-          i0 = vi;
-        }
-      }
-      best_d2 = -1.0f;
-      for (int vi = 0; vi < curr_mesh->verts_num; vi += step) {
-        const float d2 = math::distance_squared(curr_pos[vi], curr_pos[i0]);
-        if (d2 > best_d2) {
-          best_d2 = d2;
-          i1 = vi;
-        }
-      }
-      const float3 e0_try = safe_normalize(curr_pos[i1] - curr_pos[i0], float3(1, 0, 0));
-      best_d2 = -1.0f;
-      for (int vi = 0; vi < curr_mesh->verts_num; vi += step) {
-        const float3 d = curr_pos[vi] - curr_pos[i0];
-        const float3 perp = d - e0_try * math::dot(d, e0_try);
-        const float d2 = math::dot(perp, perp);
-        if (d2 > best_d2) {
-          best_d2 = d2;
-          i2 = vi;
-        }
-      }
-      RigidColliderRef nref;
-      nref.verts_num = curr_mesh->verts_num;
-      nref.faces_num = curr_mesh->faces_num;
-      nref.rest_geom_hash = ghash;
-      nref.ref_v[0] = i0;
-      nref.ref_v[1] = i1;
-      nref.ref_v[2] = i2;
-      nref.ref_o = curr_pos[i0];
-      if (compute_rigid_frame_from_3pts(curr_pos[i0],
-                                        curr_pos[i1],
-                                        curr_pos[i2],
-                                        nref.ref_e0,
-                                        nref.ref_e1,
-                                        nref.ref_e2,
-                                        nref.ref_l01,
-                                        nref.ref_l02))
-      {
-        const int sstride = std::max(1, curr_mesh->verts_num / 64);
-        for (int vi = 0; vi < curr_mesh->verts_num; vi += sstride) {
-          nref.sample_indices.append(vi);
-          nref.sample_rest_pos.append(curr_pos[vi]);
-        }
-        r_cache.rigid_refs.add_overwrite(ref_key, std::move(nref));
       }
     }
 
@@ -1391,6 +1793,84 @@ static void build_collider_cache(const Span<DeformableColliderDesc> colliders,
       const int sstride = std::max(1, num_welded / 48);
       for (int w = 0; w < num_welded; w += sstride) {
         append_welded_pt(w);
+      }
+    }
+
+    if (record_new_rigid_ref) {
+      const float3 cen = 0.5f * (bmin + bmax);
+      int i0 = 0, i1 = 0, i2 = 0;
+      float best_d2 = -1.0f;
+      const int step = std::max(1, curr_mesh->verts_num / 256);
+      for (int vi = 0; vi < curr_mesh->verts_num; vi += step) {
+        const float d2 = math::distance_squared(curr_pos[vi], cen);
+        if (d2 > best_d2) {
+          best_d2 = d2;
+          i0 = vi;
+        }
+      }
+      best_d2 = -1.0f;
+      for (int vi = 0; vi < curr_mesh->verts_num; vi += step) {
+        const float d2 = math::distance_squared(curr_pos[vi], curr_pos[i0]);
+        if (d2 > best_d2) {
+          best_d2 = d2;
+          i1 = vi;
+        }
+      }
+      const float3 e0_try = safe_normalize(curr_pos[i1] - curr_pos[i0], float3(1, 0, 0));
+      best_d2 = -1.0f;
+      for (int vi = 0; vi < curr_mesh->verts_num; vi += step) {
+        const float3 d = curr_pos[vi] - curr_pos[i0];
+        const float3 perp = d - e0_try * math::dot(d, e0_try);
+        const float d2 = math::dot(perp, perp);
+        if (d2 > best_d2) {
+          best_d2 = d2;
+          i2 = vi;
+        }
+      }
+      RigidColliderRef nref;
+      nref.verts_num = curr_mesh->verts_num;
+      nref.faces_num = curr_mesh->faces_num;
+      nref.corners_num = curr_mesh->corners_num;
+      nref.rest_geom_hash = ghash;
+      nref.is_closed = is_closed;
+      nref.rest_thickness = col.thickness;
+      nref.ref_v[0] = i0;
+      nref.ref_v[1] = i1;
+      nref.ref_v[2] = i2;
+      nref.ref_o = curr_pos[i0];
+      if (compute_rigid_frame_from_3pts(curr_pos[i0],
+                                        curr_pos[i1],
+                                        curr_pos[i2],
+                                        nref.ref_e0,
+                                        nref.ref_e1,
+                                        nref.ref_e2,
+                                        nref.ref_l01,
+                                        nref.ref_l02))
+      {
+        const int sstride = std::max(1, curr_mesh->verts_num / 64);
+        for (int vi = 0; vi < curr_mesh->verts_num; vi += sstride) {
+          nref.sample_indices.push_back(vi);
+          nref.sample_rest_pos.push_back(curr_pos[vi]);
+        }
+        nref.rest_tris.assign(r_cache.tris.begin() + tri_offset,
+                              r_cache.tris.begin() + tri_offset + n_valid);
+        nref.rest_bvh_nodes.resize(size_t(bvh_count));
+        for (int ni = 0; ni < bvh_count; ++ni) {
+          cuda::DeformableCudaBvhNode bn = r_cache.bvh_nodes[bvh_offset + ni];
+          if (bn.left_or_tri >= 0) {
+            bn.left_or_tri -= tri_offset;
+          }
+          else {
+            bn.left_or_tri = ~((~bn.left_or_tri) - bvh_offset);
+            bn.right_or_count -= bvh_offset;
+          }
+          nref.rest_bvh_nodes[size_t(ni)] = bn;
+        }
+        const int pts_col_count = int(r_cache.pts.size()) - pts_before_col;
+        nref.rest_pts.assign(r_cache.pts.begin() + pts_before_col,
+                             r_cache.pts.begin() + pts_before_col + pts_col_count);
+        nref.has_rest_cache = true;
+        r_cache.rigid_refs[ref_key] = std::move(nref);
       }
     }
 
@@ -1679,6 +2159,7 @@ static void clear_unified_state(UnifiedDeformableState &st)
   st.vlast_vel.clear();
   st.fallback_flag.clear();
   st.inv_mass.clear();
+  st.rest_inv_mass.clear();
   st.radius.clear();
   st.rest_edge_len.clear();
   st.damping.clear();
@@ -1739,6 +2220,7 @@ static void append_body_to_state(UnifiedDeformableState &st, const DeformableBod
     st.vlast_vel.append(v);
     st.fallback_flag.append(1);
     st.inv_mass.append(inv_m);
+    st.rest_inv_mass.append(inv_m);
     st.radius.append(rad);
     st.rest_edge_len.append(0.0f);
     st.damping.append(bd.damping);
@@ -1874,9 +2356,18 @@ static void append_body_to_state(UnifiedDeformableState &st, const DeformableBod
         const float mu = std::min(std::max(b.shear_stiffness, E_mod / (2.0f * (1.0f + nu))), 4000.0f);
         const float lam = E_mod * nu / std::max((1.0f + nu) * (1.0f - 2.0f * nu), 0.05f);
 
+        /* Unify Cloth/Balloon volumetric kg/m³ density into areal mass via fabric thickness. */
+        const float eff_cloth_thick = (b.thickness > 0.0f) ? std::min(b.thickness, 0.01f) :
+                                                             0.0005f;
+        slice.eff_cloth_thick = eff_cloth_thick;
+        const Span<int> tri_faces = mesh->corner_tri_faces();
+        const OffsetIndices<int> source_faces = mesh->faces();
+        Array<int> face_tri0(mesh->faces_num, -1);
+        Array<int> face_tri1(mesh->faces_num, -1);
         double closed_vol = 0.0;
         const float3 vol_ref = st.pos[slice.vert_offset];
-        for (const int3 &ct : corner_tris) {
+        for (const int ti : corner_tris.index_range()) {
+          const int3 &ct = corner_tris[ti];
           const int lv0 = corner_verts[ct[0]];
           const int lv1 = corner_verts[ct[1]];
           const int lv2 = corner_verts[ct[2]];
@@ -1913,14 +2404,51 @@ static void append_body_to_state(UnifiedDeformableState &st, const DeformableBod
               tri.dm_inv11 *= inv_rls;
               tri.rest_area *= tri_rls * tri_rls;
             }
+            const int face_idx = tri_faces[ti];
+            const IndexRange face = source_faces[face_idx];
+            if (face.size() == 4 && tri.tear_threshold <= 0) {
+              if (ct[0] == face.start() && ct[2] == face.start() + 2) {
+                tri.quad_part = 1;
+              }
+              else if (ct[0] == face.start() && ct[1] == face.start() + 2) {
+                tri.quad_part = 2;
+              }
+            }
+            const int new_tri_idx = int(st.cloth_tris.size());
             st.cloth_tris.append(tri);
-            /* Unify Cloth/Balloon volumetric kg/m³ density into areal mass via fabric thickness. */
-            const float eff_cloth_thick = (b.thickness > 0.0f) ? std::min(b.thickness, 0.01f) :
-                                                                 0.0005f;
-            const float m_share = (tri.rest_area * eff_cloth_thick * tri_dens) / 3.0f;
-            vert_mass[lv0] += m_share;
-            vert_mass[lv1] += m_share;
-            vert_mass[lv2] += m_share;
+            if (face_tri0[face_idx] < 0) {
+              face_tri0[face_idx] = new_tri_idx;
+            }
+            else if (face_tri1[face_idx] < 0) {
+              face_tri1[face_idx] = new_tri_idx;
+            }
+            if (face.size() == 4) {
+              /* D4-symmetric quad lumped mass: 1/4 of quad area to each of the 4 corners
+               * (eliminates the 2x corner-mass asymmetry of diagonal triangulation!). */
+              const int ql[4] = {
+                  corner_verts[face[0]],
+                  corner_verts[face[1]],
+                  corner_verts[face[2]],
+                  corner_verts[face[3]],
+              };
+              const float q_dens =
+                  (!dens_span.is_empty()) ?
+                      std::max(0.25f * (dens_span[ql[0]] + dens_span[ql[1]] + dens_span[ql[2]] +
+                                        dens_span[ql[3]]),
+                               1e-4f) :
+                      slice.density;
+              const float m_share = (tri.rest_area * eff_cloth_thick * q_dens) * 0.25f;
+              vert_mass[ql[0]] += m_share;
+              vert_mass[ql[1]] += m_share;
+              vert_mass[ql[2]] += m_share;
+              vert_mass[ql[3]] += m_share;
+            }
+            else {
+              const float m_share = (tri.rest_area * eff_cloth_thick * tri_dens) / 3.0f;
+              vert_mass[lv0] += m_share;
+              vert_mass[lv1] += m_share;
+              vert_mass[lv2] += m_share;
+            }
             const float3 q0 = st.pos[tri.v[0]] - vol_ref;
             const float3 q1 = st.pos[tri.v[1]] - vol_ref;
             const float3 q2 = st.pos[tri.v[2]] - vol_ref;
@@ -1930,12 +2458,22 @@ static void append_body_to_state(UnifiedDeformableState &st, const DeformableBod
 
         for (const int i : IndexRange(mesh->verts_num)) {
           const int gidx = slice.vert_offset + i;
+          const float unpinned_im = 1.0f / std::max(vert_mass[i], 1e-8f);
+          st.rest_inv_mass[gidx] = unpinned_im;
           const bool pinned = (!pin_span.is_empty() && pin_span[i]);
-          st.inv_mass[gidx] = pinned ? 0.0f : (1.0f / std::max(vert_mass[i], 1e-8f));
+          st.inv_mass[gidx] = pinned ? 0.0f : unpinned_im;
         }
 
-        build_dihedral_hinges_for_range(
-            st, slice.tri_offset, int(st.cloth_tris.size()), bi, b.bend_stiffness, b.bend_damping);
+        build_dihedral_hinges_for_mesh(st,
+                                       mesh,
+                                       slice.vert_offset,
+                                       face_tri0,
+                                       face_tri1,
+                                       slice.tri_offset,
+                                       int(st.cloth_tris.size()),
+                                       bi,
+                                       b.bend_stiffness,
+                                       b.bend_damping);
 
         if (b.kind == DeformableBodyKind::Balloon) {
           BalloonCavity bal;
@@ -1977,9 +2515,9 @@ static void append_body_to_state(UnifiedDeformableState &st, const DeformableBod
           const Span<float3> mpos = sim_mesh->vert_positions();
           const float sb_thick = (b.thickness > 0.0f) ?
                                      b.thickness :
-                                     std::clamp(0.125f * std::max(b.tet_voxel_size, 0.01f),
-                                                0.002f,
-                                                0.05f);
+                                     std::clamp(0.025f * std::max(b.tet_voxel_size, 0.01f),
+                                                0.0015f,
+                                                0.003f);
           Vector<float> vert_mass(sim_mesh->verts_num, 0.0f);
           for (const int i : IndexRange(sim_mesh->verts_num)) {
             push_particle(mpos[i], b.initial_velocity, 1.0f, sb_thick, b, bi, false);
@@ -2096,7 +2634,7 @@ static void append_body_to_state(UnifiedDeformableState &st, const DeformableBod
                   btri.body_index = bi;
                   btri.mu = 0.0f;
                   btri.lambda = 0.0f;
-                  btri.thickness = b.thickness;
+                  btri.thickness = sb_thick;
                   btri.friction_static = b.friction_static;
                   btri.friction_dynamic = b.friction_dynamic;
                   btri.collision_only = true;
@@ -2197,7 +2735,15 @@ static void append_body_to_state(UnifiedDeformableState &st, const DeformableBod
           else {
             const Span<int> corner_verts = sim_mesh->corner_verts();
             const Span<int3> corner_tris = sim_mesh->corner_tris();
-            for (const int3 &ct : corner_tris) {
+            const Span<int> tri_faces = sim_mesh->corner_tri_faces();
+            const OffsetIndices<int> source_faces = sim_mesh->faces();
+            Array<int> face_tri0(sim_mesh->faces_num, -1);
+            Array<int> face_tri1(sim_mesh->faces_num, -1);
+            const float3 vol_ref = st.pos[slice.vert_offset];
+            double closed_vol = 0.0;
+            double total_area = 0.0;
+            for (const int ti : corner_tris.index_range()) {
+              const int3 &ct = corner_tris[ti];
               ClothTriangle tri;
               tri.v[0] = slice.vert_offset + corner_verts[ct[0]];
               tri.v[1] = slice.vert_offset + corner_verts[ct[1]];
@@ -2205,28 +2751,61 @@ static void append_body_to_state(UnifiedDeformableState &st, const DeformableBod
               tri.body_index = bi;
               tri.mu = mu;
               tri.lambda = lam;
-              tri.thickness = b.thickness;
+              tri.thickness = sb_thick;
               tri.friction_static = b.friction_static;
               tri.friction_dynamic = b.friction_dynamic;
               if (compute_tri_rest_metric(
                       st.pos[tri.v[0]], st.pos[tri.v[1]], st.pos[tri.v[2]], tri))
               {
+                const int face_idx = tri_faces[ti];
+                const IndexRange face = source_faces[face_idx];
+                const int new_tri_idx = int(st.cloth_tris.size());
                 st.cloth_tris.append(tri);
-                const float eff_shell_thick = (b.thickness > 0.0f) ? b.thickness : 0.05f;
-                const float m_share = (tri.rest_area * eff_shell_thick * std::max(b.density, 1e-3f)) /
-                                      3.0f;
-                vert_mass[corner_verts[ct[0]]] += m_share;
-                vert_mass[corner_verts[ct[1]]] += m_share;
-                vert_mass[corner_verts[ct[2]]] += m_share;
+                if (face_tri0[face_idx] < 0) {
+                  face_tri0[face_idx] = new_tri_idx;
+                }
+                else if (face_tri1[face_idx] < 0) {
+                  face_tri1[face_idx] = new_tri_idx;
+                }
+                if (face.size() == 4) {
+                  const float a_share = tri.rest_area * 0.25f;
+                  vert_mass[corner_verts[face[0]]] += a_share;
+                  vert_mass[corner_verts[face[1]]] += a_share;
+                  vert_mass[corner_verts[face[2]]] += a_share;
+                  vert_mass[corner_verts[face[3]]] += a_share;
+                }
+                else {
+                  const float a_share = tri.rest_area / 3.0f;
+                  vert_mass[corner_verts[ct[0]]] += a_share;
+                  vert_mass[corner_verts[ct[1]]] += a_share;
+                  vert_mass[corner_verts[ct[2]]] += a_share;
+                }
+                total_area += double(tri.rest_area);
+                const float3 q0 = st.pos[tri.v[0]] - vol_ref;
+                const float3 q1 = st.pos[tri.v[1]] - vol_ref;
+                const float3 q2 = st.pos[tri.v[2]] - vol_ref;
+                closed_vol += double(math::dot(q0, math::cross(q1, q2))) / 6.0;
               }
             }
+            const float soft_dens = std::max(b.density, 1e-3f);
+            const float eff_thick = (std::abs(closed_vol) > 1e-6 && total_area > 1e-6) ?
+                                        float(std::abs(closed_vol) / total_area) :
+                                        ((b.thickness > 0.0f) ? b.thickness : 0.05f);
+            const float area_to_mass = eff_thick * soft_dens;
+            for (float &vm : vert_mass) {
+              vm *= area_to_mass;
+            }
             /* Surface dihedral bend for both Struts and Shape Match softbody shells. */
-            build_dihedral_hinges_for_range(st,
-                                            slice.tri_offset,
-                                            int(st.cloth_tris.size()),
-                                            bi,
-                                            std::max(b.bend_stiffness, 1e-3f),
-                                            std::max(b.bend_damping, 0.01f));
+            build_dihedral_hinges_for_mesh(st,
+                                           sim_mesh,
+                                           slice.vert_offset,
+                                           face_tri0,
+                                           face_tri1,
+                                           slice.tri_offset,
+                                           int(st.cloth_tris.size()),
+                                           bi,
+                                           std::max(b.bend_stiffness, 1e-3f),
+                                           std::max(b.bend_damping, 0.01f));
             const int n_v = sim_mesh->verts_num;
             if (b.softbody_mode == DeformableSoftbodyMode::ShapeMatch) {
               /* True Polar-Decomposition Shape Match: NO sparse internal struts (zero dimples at
@@ -2316,7 +2895,9 @@ static void append_body_to_state(UnifiedDeformableState &st, const DeformableBod
 
           for (const int i : IndexRange(sim_mesh->verts_num)) {
             const int gidx = slice.vert_offset + i;
-            st.inv_mass[gidx] = 1.0f / std::max(vert_mass[i], 1e-8f);
+            const float im = 1.0f / std::max(vert_mass[i], 1e-8f);
+            st.inv_mass[gidx] = im;
+            st.rest_inv_mass[gidx] = im;
           }
         }
       }
@@ -2334,6 +2915,11 @@ static void append_body_to_state(UnifiedDeformableState &st, const DeformableBod
         const float strand_r = std::max(b.thickness, 0.002f);
         const float cross_area = float(M_PI) * strand_r * strand_r;
         const float strand_dens = std::max(b.density, 1e-3f);
+        const auto rls_attr = cg.attributes().lookup<float>("vellum_rest_scale",
+                                                            bke::AttrDomain::Point);
+        const VArraySpan<float> rls_span = rls_attr ? VArraySpan<float>(rls_attr.varray) :
+                                                      VArraySpan<float>();
+        const float body_rls = std::clamp(b.rest_length_scale, 0.1f, 3.0f);
         for (const int ci : IndexRange(cg.curves_num())) {
           const IndexRange pts = pts_by_curve[ci];
           if (pts.size() < 2) {
@@ -2346,7 +2932,15 @@ static void append_body_to_state(UnifiedDeformableState &st, const DeformableBod
             seg.v1 = slice.vert_offset + int(pts[k + 1]);
             seg.next_seg = (k + 2 < int(pts.size())) ? (first_seg + k + 1) : -1;
             seg.body_index = bi;
-            seg.rest_length = std::max(math::distance(st.pos[seg.v0], st.pos[seg.v1]), 1e-5f);
+            const float seg_rls = (!rls_span.is_empty()) ?
+                                      std::clamp(
+                                          0.5f * (rls_span[int(pts[k])] +
+                                                  rls_span[int(pts[k + 1])]),
+                                          0.1f,
+                                          3.0f) :
+                                      body_rls;
+            const float base_l = std::max(math::distance(st.pos[seg.v0], st.pos[seg.v1]), 1e-5f);
+            seg.rest_length = std::max(base_l * seg_rls, 1e-5f);
             seg.stretch_stiffness = std::max(b.stretch_stiffness, 100.0f);
             seg.bend_stiffness = b.hair_bend_stiffness;
             seg.twist_stiffness = b.hair_twist_stiffness;
@@ -2358,7 +2952,9 @@ static void append_body_to_state(UnifiedDeformableState &st, const DeformableBod
           }
         }
         for (const int i : IndexRange(cpos.size())) {
-          st.inv_mass[slice.vert_offset + i] = 1.0f / std::max(hair_mass[i], 1e-6f);
+          const float im = 1.0f / std::max(hair_mass[i], 1e-6f);
+          st.inv_mass[slice.vert_offset + i] = im;
+          st.rest_inv_mass[slice.vert_offset + i] = im;
         }
         if (b.hair_pin_roots) {
           for (const int ci : IndexRange(cg.curves_num())) {
@@ -2648,54 +3244,85 @@ static void append_constraints_for_desc(UnifiedDeformableState &st,
                                         const bool use_live_pos,
                                         const Span<uint8_t> live_mask = {},
                                         const Span<uint8_t> live_covered = {},
-                                        const Set<uint64_t> *existing_pairs = nullptr)
+                                        const Set<uint64_t> *existing_pairs = nullptr,
+                                        const int min_new_vert = 0)
 {
   if (!cd.enable) {
+    return;
+  }
+  const int total_v_all = int(st.pos.size());
+  if (min_new_vert >= total_v_all) {
     return;
   }
   const Span<float3> ref_pos = use_live_pos ? st.pos.as_span() : st.rest_pos.as_span();
   if (!cd.constraint_key.empty()) {
     st.active_constraint_keys.add(cd.constraint_key);
   }
-  const bool has_live_mask = (!live_mask.is_empty() && int(live_mask.size()) == int(st.pos.size()));
+  const bool has_live_mask = (!live_mask.is_empty() && int(live_mask.size()) == total_v_all);
   auto pair_key = [](const int a, const int b) -> uint64_t {
     const uint32_t lo = uint32_t(std::min(a, b));
     const uint32_t hi = uint32_t(std::max(a, b));
     return (uint64_t(lo) << 32) | uint64_t(hi);
   };
-  auto lookup_body_mask = [](const BodySlice &bs, const std::string &attr_name) -> VArraySpan<bool> {
+  auto lookup_body_mask = [](const BodySlice &bs, const std::string &attr_name) -> Array<uint8_t> {
     if (attr_name.empty()) {
-      return VArraySpan<bool>();
+      return {};
     }
+    auto read_mask = [&](const bke::AttributeAccessor attrs, const int n) -> Array<uint8_t> {
+      if (n <= 0) {
+        return {};
+      }
+      if (const auto attr = attrs.lookup<bool>(attr_name, bke::AttrDomain::Point)) {
+        const VArraySpan<bool> s(attr.varray);
+        Array<uint8_t> out(n);
+        for (int i = 0; i < n; ++i) {
+          out[i] = s[i] ? 1 : 0;
+        }
+        return out;
+      }
+      if (const auto attr = attrs.lookup<int>(attr_name, bke::AttrDomain::Point)) {
+        const VArraySpan<int> s(attr.varray);
+        Array<uint8_t> out(n);
+        for (int i = 0; i < n; ++i) {
+          out[i] = (s[i] != 0) ? 1 : 0;
+        }
+        return out;
+      }
+      if (const auto attr = attrs.lookup<float>(attr_name, bke::AttrDomain::Point)) {
+        const VArraySpan<float> s(attr.varray);
+        Array<uint8_t> out(n);
+        for (int i = 0; i < n; ++i) {
+          out[i] = (s[i] > 0.5f) ? 1 : 0;
+        }
+        return out;
+      }
+      return {};
+    };
     if (const Mesh *m = bs.template_geo.get_mesh()) {
-      if (const auto attr = m->attributes().lookup<bool>(attr_name, bke::AttrDomain::Point)) {
-        return VArraySpan<bool>(attr.varray);
-      }
+      return read_mask(m->attributes(), m->verts_num);
     }
-    else if (const Curves *c = bs.template_geo.get_curves()) {
-      if (const auto attr = c->geometry.wrap().attributes().lookup<bool>(
-              attr_name, bke::AttrDomain::Point))
-      {
-        return VArraySpan<bool>(attr.varray);
-      }
+    if (const Curves *c = bs.template_geo.get_curves()) {
+      const bke::CurvesGeometry &cg = c->geometry.wrap();
+      return read_mask(cg.attributes(), cg.points_num());
     }
-    else if (const PointCloud *pc = bs.template_geo.get_pointcloud()) {
-      if (const auto attr = pc->attributes().lookup<bool>(attr_name, bke::AttrDomain::Point)) {
-        return VArraySpan<bool>(attr.varray);
-      }
+    if (const PointCloud *pc = bs.template_geo.get_pointcloud()) {
+      return read_mask(pc->attributes(), pc->totpoint);
     }
-    return VArraySpan<bool>();
+    return {};
   };
 
   if (cd.kind == DeformableConstraintKind::Pin) {
     const Mesh *target_mesh = cd.target_geometry.get_mesh();
     const Span<float3> tgt_pos = target_mesh ? target_mesh->vert_positions() : Span<float3>();
     for (const BodySlice &bs : st.bodies) {
-      if (!match_tag_pattern(cd.body_tag, bs.tag)) {
+      if (bs.vert_offset + bs.vert_count <= min_new_vert ||
+          !match_tag_pattern(cd.body_tag, bs.tag))
+      {
         continue;
       }
-      const VArraySpan<bool> mask_span = lookup_body_mask(bs, cd.selection_attribute);
-      for (int local_i = 0; local_i < bs.vert_count; ++local_i) {
+      const Array<uint8_t> mask_span = lookup_body_mask(bs, cd.selection_attribute);
+      const int start_local = std::max(0, min_new_vert - bs.vert_offset);
+      for (int local_i = start_local; local_i < bs.vert_count; ++local_i) {
         if (!mask_span.is_empty() && !mask_span[local_i]) {
           continue;
         }
@@ -2756,11 +3383,14 @@ static void append_constraints_for_desc(UnifiedDeformableState &st,
     const Span<int3> t_ctris = target_mesh->corner_tris();
     const float r2 = cd.search_radius * cd.search_radius;
     for (const BodySlice &bs : st.bodies) {
-      if (!match_tag_pattern(cd.body_tag, bs.tag)) {
+      if (bs.vert_offset + bs.vert_count <= min_new_vert ||
+          !match_tag_pattern(cd.body_tag, bs.tag))
+      {
         continue;
       }
-      const VArraySpan<bool> mask_span = lookup_body_mask(bs, cd.selection_attribute);
-      for (int local_i = 0; local_i < bs.vert_count; ++local_i) {
+      const Array<uint8_t> mask_span = lookup_body_mask(bs, cd.selection_attribute);
+      const int start_local = std::max(0, min_new_vert - bs.vert_offset);
+      for (int local_i = start_local; local_i < bs.vert_count; ++local_i) {
         if (!mask_span.is_empty() && !mask_span[local_i]) {
           continue;
         }
@@ -2820,11 +3450,14 @@ static void append_constraints_for_desc(UnifiedDeformableState &st,
     }
     const float max_r2 = (cd.search_radius > 0.0f) ? (cd.search_radius * cd.search_radius) : 1e30f;
     for (const BodySlice &bs : st.bodies) {
-      if (!match_tag_pattern(cd.body_tag, bs.tag)) {
+      if (bs.vert_offset + bs.vert_count <= min_new_vert ||
+          !match_tag_pattern(cd.body_tag, bs.tag))
+      {
         continue;
       }
-      const VArraySpan<bool> mask_span = lookup_body_mask(bs, cd.selection_attribute);
-      for (int local_i = 0; local_i < bs.vert_count; ++local_i) {
+      const Array<uint8_t> mask_span = lookup_body_mask(bs, cd.selection_attribute);
+      const int start_local = std::max(0, min_new_vert - bs.vert_offset);
+      for (int local_i = start_local; local_i < bs.vert_count; ++local_i) {
         if (!mask_span.is_empty() && !mask_span[local_i]) {
           continue;
         }
@@ -2912,20 +3545,51 @@ static void append_constraints_for_desc(UnifiedDeformableState &st,
 
     Array<uint8_t> eligible_a(total_v, 0);
     Array<uint8_t> eligible_b(total_v, 0);
+    bool any_new_eligible = (min_new_vert <= 0);
     for (const BodySlice &bs : st.bodies) {
       const bool match_a = match_tag_pattern(cd.body_tag, bs.tag);
       const bool match_b = match_tag_pattern(cd.target_body_tag, bs.tag);
       if (!match_a && !match_b) {
         continue;
       }
-      const VArraySpan<bool> mask_span = has_live_mask ? VArraySpan<bool>() :
-                                                         lookup_body_mask(bs, cd.selection_attribute);
+      const Array<uint8_t> mask_span = has_live_mask ? Array<uint8_t>() :
+                                                       lookup_body_mask(bs, cd.selection_attribute);
       for (int local_i = 0; local_i < bs.vert_count; ++local_i) {
         const int vi = bs.vert_offset + local_i;
         const bool ok_mask = has_live_mask ?
                                  (live_covered[vi] ? (live_mask[vi] != 0) : true) :
-                                 (mask_span.is_empty() || mask_span[local_i]);
-        if (ok_mask) {
+                                 (mask_span.is_empty() || mask_span[local_i] != 0);
+        if (min_new_vert > 0) {
+          /* Incremental Scheme B binding for newly spawned vertices [min_new_vert, total_v)
+           * onto pre-existing particles [0, min_new_vert):
+           * - Newly spawned vertices must satisfy `selection_attribute` (e.g. "tip" on new
+           *   bridges) and only act as source endpoints.
+           * - Pre-existing target vertices (`vi < min_new_vert`) matching `target_body_tag`
+           *   (or any existing body when empty) remain valid targets even if an earlier spawned
+           *   body with the same tag also carries `selection_attribute` (enabling
+           *   multi-generation web-on-web welding onto earlier bridge interior points). */
+          if (vi >= min_new_vert) {
+            if (ok_mask) {
+              if (match_a) {
+                eligible_a[vi] = 1;
+                any_new_eligible = true;
+              }
+              else if (match_b) {
+                eligible_b[vi] = 1;
+                any_new_eligible = true;
+              }
+            }
+          }
+          else {
+            if (match_b && (!has_live_mask || ok_mask)) {
+              eligible_b[vi] = 1;
+            }
+            if (match_a && !match_b && ok_mask) {
+              eligible_a[vi] = 1;
+            }
+          }
+        }
+        else if (ok_mask) {
           if (match_a) {
             eligible_a[vi] = 1;
           }
@@ -2934,6 +3598,9 @@ static void append_constraints_for_desc(UnifiedDeformableState &st,
           }
         }
       }
+    }
+    if (!any_new_eligible) {
+      return;
     }
 
     const uint32_t tsize = 65536u;
@@ -2965,6 +3632,7 @@ static void append_constraints_for_desc(UnifiedDeformableState &st,
      * so large Search Radius NEVER collapses multiple vertices onto one target singularity! */
     const bool one_to_one = (cd.kind == DeformableConstraintKind::Weld ||
                              cd.kind == DeformableConstraintKind::Stitch);
+    const int i_start = std::max(0, min_new_vert);
     if (one_to_one) {
       struct PairCand {
         int i;
@@ -2972,7 +3640,7 @@ static void append_constraints_for_desc(UnifiedDeformableState &st,
         float d2;
       };
       Vector<PairCand> all_pairs;
-      for (int i = 0; i < total_v; ++i) {
+      for (int i = i_start; i < total_v; ++i) {
         if (!eligible_a[i] && !eligible_b[i]) {
           continue;
         }
@@ -2987,10 +3655,11 @@ static void append_constraints_for_desc(UnifiedDeformableState &st,
             for (int dx = -1; dx <= 1; ++dx) {
               int j = head[shash(cx + dx, cy + dy, cz + dz, tmask)];
               while (j >= 0) {
+                const bool order_ok = (min_new_vert > 0) ? (j < min_new_vert) : (j > i);
                 const bool pair_matches_tags =
                     (eligible_a[i] && eligible_b[j]) || (eligible_b[i] && eligible_a[j]);
                 const bool ok_pair =
-                    (j > i) && pair_matches_tags &&
+                    order_ok && pair_matches_tags &&
                     (!cross_body_only || st.body_id[i] != st.body_id[j]) &&
                     (!cross_island_only ||
                      (i < int(st.island_id.size()) && j < int(st.island_id.size()) ?
@@ -3057,7 +3726,7 @@ static void append_constraints_for_desc(UnifiedDeformableState &st,
       float d2;
     };
     Vector<NeighborCand> cands;
-    for (int i = 0; i < total_v; ++i) {
+    for (int i = i_start; i < total_v; ++i) {
       if (!eligible_a[i] && !eligible_b[i]) {
         continue;
       }
@@ -3071,10 +3740,11 @@ static void append_constraints_for_desc(UnifiedDeformableState &st,
           for (int dx = -1; dx <= 1; ++dx) {
             int j = head[shash(cx + dx, cy + dy, cz + dz, tmask)];
             while (j >= 0) {
+              const bool order_ok = (min_new_vert > 0) ? (j < min_new_vert) : (j > i);
               const bool pair_matches_tags =
                   (eligible_a[i] && eligible_b[j]) || (eligible_b[i] && eligible_a[j]);
               const bool ok_pair =
-                  (j > i) && pair_matches_tags &&
+                  order_ok && pair_matches_tags &&
                   (!cross_body_only || st.body_id[i] != st.body_id[j]) &&
                   (!cross_island_only ||
                    (i < int(st.island_id.size()) && j < int(st.island_id.size()) ?
@@ -3165,6 +3835,17 @@ static void assemble_unified_state(
 /* -------------------------------------------------------------------- */
 /** Houdini 22 XPBD Constraint Assembly & Linear-Time Graph Coloring */
 
+static inline int ctz64_nonzero(const uint64_t x)
+{
+#ifdef _MSC_VER
+  unsigned long idx = 0;
+  _BitScanForward64(&idx, x);
+  return int(idx);
+#else
+  return __builtin_ctzll(x);
+#endif
+}
+
 template<typename T, typename GetVertsFn>
 static void color_and_sort_xpbd_constraints(const int num_verts,
                                             const Span<float> inv_mass,
@@ -3198,19 +3879,10 @@ static void color_and_sort_xpbd_constraints(const int num_verts,
     }
     int c = 0;
     if (~used_lo != 0ULL) {
-      uint64_t avail = ~used_lo;
-      while ((avail & 1ULL) == 0ULL) {
-        avail >>= 1;
-        ++c;
-      }
+      c = ctz64_nonzero(~used_lo);
     }
     else if (~used_hi != 0ULL) {
-      c = 64;
-      uint64_t avail = ~used_hi;
-      while ((avail & 1ULL) == 0ULL) {
-        avail >>= 1;
-        ++c;
-      }
+      c = 64 + ctz64_nonzero(~used_hi);
     }
     else {
       /* Fallback for ultra-high-valence vertices (>128 incident constraints). */
@@ -3246,26 +3918,36 @@ static void color_and_sort_xpbd_constraints(const int num_verts,
     sorted[cursor[item_color[i]]++] = items[i];
   }
   /* Sort constraints within each independent color batch by minimum vertex index so GPU warps
-   * access nearby vertex memory addresses (higher L1/L2 hit rate, zero math change!). */
+   * access nearby vertex memory addresses (skip O(B log B) sort when already monotonic!). */
   threading::parallel_for(IndexRange(num_colors), 1, [&](const IndexRange crange) {
+    auto min_vert = [&](const T &x) -> int {
+      int vx[4] = {-1, -1, -1, -1};
+      const int nx = get_verts(x, vx);
+      int mx = (nx > 0) ? vx[0] : -1;
+      for (int k = 1; k < nx; ++k) {
+        mx = std::min(mx, vx[k]);
+      }
+      return mx;
+    };
     for (const int c : crange) {
       const int bs = r_color_offsets[c];
       const int be = r_color_offsets[c + 1];
       if (be - bs > 1) {
-        std::sort(sorted.begin() + bs, sorted.begin() + be, [&](const T &a, const T &b) {
-          int va[4] = {-1, -1, -1, -1}, vb[4] = {-1, -1, -1, -1};
-          const int na = get_verts(a, va);
-          const int nb = get_verts(b, vb);
-          int ma = (na > 0) ? va[0] : -1;
-          for (int k = 1; k < na; ++k) {
-            ma = std::min(ma, va[k]);
+        bool already_sorted = true;
+        int prev_m = min_vert(sorted[bs]);
+        for (int idx = bs + 1; idx < be; ++idx) {
+          const int cur_m = min_vert(sorted[idx]);
+          if (cur_m < prev_m) {
+            already_sorted = false;
+            break;
           }
-          int mb = (nb > 0) ? vb[0] : -1;
-          for (int k = 1; k < nb; ++k) {
-            mb = std::min(mb, vb[k]);
-          }
-          return ma < mb;
-        });
+          prev_m = cur_m;
+        }
+        if (!already_sorted) {
+          std::sort(sorted.begin() + bs, sorted.begin() + be, [&](const T &a, const T &b) {
+            return min_vert(a) < min_vert(b);
+          });
+        }
       }
     }
   });
@@ -3278,14 +3960,9 @@ static void build_xpbd_constraints_and_coloring(UnifiedDeformableState &st)
   st.xpbd_edges.clear();
   st.xpbd_bends.clear();
   st.xpbd_tets.clear();
-
-  /* 1. Extract unique DISTANCE edges from Cloth & Balloon triangles (matches Houdini 22). */
-  Map<int64_t, int> seen_edges;
-  auto edge_key = [](const int a, const int b) -> int64_t {
-    const int lo = std::min(a, b);
-    const int hi = std::max(a, b);
-    return (int64_t(lo) << 32) | uint32_t(hi);
-  };
+  st.xpbd_edges.reserve(st.cloth_tris.size() * 2 + st.hair_segs.size() * 2);
+  st.xpbd_bends.reserve(st.hinges.size());
+  st.xpbd_tets.reserve(st.tets.size());
 
   /* Lookup optional per-vertex Field / Named Attributes per body for edges & bends. */
   struct BodyFieldAttrs {
@@ -3317,62 +3994,197 @@ static void build_xpbd_constraints_and_coloring(UnifiedDeformableState &st)
     }
   }
 
-  for (const ClothTriangle &t : st.cloth_tris) {
-    if (t.torn || t.collision_only) {
-      continue;
-    }
-    const BodySlice &bs = st.bodies[t.body_index];
-    const BodyFieldAttrs &ba = body_attrs[t.body_index];
-    const int pairs[3][2] = {{t.v[0], t.v[1]}, {t.v[1], t.v[2]}, {t.v[2], t.v[0]}};
-    for (int k = 0; k < 3; ++k) {
-      const int a = pairs[k][0];
-      const int b = pairs[k][1];
-      const int64_t ek = edge_key(a, b);
-      if (seen_edges.contains(ek)) {
-        continue;
+  /* 1. Parallel hash-free extraction of unique DISTANCE edges from Cloth & Balloon triangles
+   *    using CSR `vert_tri_offsets` (each undirected edge a < b is emitted once by vertex a,
+   *    already sorted by v0 so per-color sorting is skipped!). */
+  const bool have_tri_csr = (!st.cloth_tris.is_empty() && int(st.vert_tri_offsets.size()) > n);
+  Array<int> edge_offsets;
+  if (have_tri_csr) {
+    edge_offsets.reinitialize(n + 1);
+    edge_offsets.fill(0);
+    threading::parallel_for(IndexRange(n), 512, [&](const IndexRange range) {
+      Vector<int, 16> nbrs;
+      for (const int a : range) {
+        const int tb = st.vert_tri_offsets[a];
+        const int te = st.vert_tri_offsets[a + 1];
+        if (tb == te) {
+          continue;
+        }
+        nbrs.clear();
+        for (int e = tb; e < te; ++e) {
+          const ClothTriangle &t = st.cloth_tris[st.vert_tri_indices[e]];
+          if (t.torn || t.collision_only) {
+            continue;
+          }
+          for (int k = 0; k < 3; ++k) {
+            const int b = t.v[k];
+            if (b > a && !nbrs.contains(b)) {
+              const BodySlice &bs = st.bodies[t.body_index];
+              const BodyFieldAttrs &ba = body_attrs[t.body_index];
+              const int la = a - bs.vert_offset;
+              const int lb = b - bs.vert_offset;
+              const bool valid_l = (la >= 0 && la < bs.vert_count && lb >= 0 &&
+                                    lb < bs.vert_count);
+              const float rls = (valid_l && !ba.rls.is_empty()) ?
+                                    std::clamp(0.5f * (ba.rls[la] + ba.rls[lb]), 0.1f, 3.0f) :
+                                    std::clamp(bs.rest_length_scale, 0.1f, 3.0f);
+              const float rest_l = math::distance(st.rest_pos[a], st.rest_pos[b]) * rls;
+              if (rest_l >= 1e-6f) {
+                nbrs.append(b);
+              }
+            }
+          }
+        }
+        edge_offsets[a + 1] = int(nbrs.size());
       }
-      const int la = a - bs.vert_offset;
-      const int lb = b - bs.vert_offset;
-      const bool valid_l = (la >= 0 && la < bs.vert_count && lb >= 0 && lb < bs.vert_count);
-      const float rls = (valid_l && !ba.rls.is_empty()) ?
-                            std::clamp(0.5f * (ba.rls[la] + ba.rls[lb]), 0.1f, 3.0f) :
-                            std::clamp(bs.rest_length_scale, 0.1f, 3.0f);
-      const float base_l = math::distance(st.rest_pos[a], st.rest_pos[b]);
-      const float rest_l = base_l * rls;
-      if (rest_l < 1e-6f) {
-        continue;
-      }
-      seen_edges.add(ek, int(st.xpbd_edges.size()));
-      XpbdEdgeConstraint e;
-      e.v0 = a;
-      e.v1 = b;
-      e.body_index = t.body_index;
-      e.base_rest_length = base_l;
-      e.rest_length = rest_l;
-      e.stiffness = (valid_l && !ba.stretch.is_empty()) ?
-                        std::max(0.5f * (ba.stretch[la] + ba.stretch[lb]), 0.0f) :
-                        bs.stretch_stiffness;
-      e.compress_stiffness = (valid_l && !ba.compress.is_empty()) ?
-                                 std::max(0.5f * (ba.compress[la] + ba.compress[lb]), 0.0f) :
-                                 bs.compress_stiffness;
-      e.damping_ratio = bs.stretch_damping;
-      e.break_threshold = bs.enable_tearing ?
-                              ((valid_l && !ba.tear.is_empty()) ?
-                                   std::max(0.5f * (ba.tear[la] + ba.tear[lb]), 1.01f) :
-                                   bs.tear_threshold) :
-                              0.0f;
-      e.flags = 0;
-      st.xpbd_edges.append(e);
+    });
+    for (int i = 0; i < n; ++i) {
+      edge_offsets[i + 1] += edge_offsets[i];
     }
+    const int total_tri_edges = edge_offsets[n];
+    st.xpbd_edges.resize(total_tri_edges);
+    threading::parallel_for(IndexRange(n), 512, [&](const IndexRange range) {
+      struct NbrInfo {
+        int b;
+        int body_index;
+      };
+      Vector<NbrInfo, 16> nbrs;
+      for (const int a : range) {
+        const int out_base = edge_offsets[a];
+        const int out_end = edge_offsets[a + 1];
+        if (out_base == out_end) {
+          continue;
+        }
+        const int tb = st.vert_tri_offsets[a];
+        const int te = st.vert_tri_offsets[a + 1];
+        nbrs.clear();
+        for (int e = tb; e < te; ++e) {
+          const ClothTriangle &t = st.cloth_tris[st.vert_tri_indices[e]];
+          if (t.torn || t.collision_only) {
+            continue;
+          }
+          for (int k = 0; k < 3; ++k) {
+            const int b = t.v[k];
+            if (b > a) {
+              bool dup = false;
+              for (const NbrInfo &ni : nbrs) {
+                if (ni.b == b) {
+                  dup = true;
+                  break;
+                }
+              }
+              if (!dup) {
+                const BodySlice &bs = st.bodies[t.body_index];
+                const BodyFieldAttrs &ba = body_attrs[t.body_index];
+                const int la = a - bs.vert_offset;
+                const int lb = b - bs.vert_offset;
+                const bool valid_l = (la >= 0 && la < bs.vert_count && lb >= 0 &&
+                                      lb < bs.vert_count);
+                const float rls = (valid_l && !ba.rls.is_empty()) ?
+                                      std::clamp(0.5f * (ba.rls[la] + ba.rls[lb]), 0.1f, 3.0f) :
+                                      std::clamp(bs.rest_length_scale, 0.1f, 3.0f);
+                const float base_l = math::distance(st.rest_pos[a], st.rest_pos[b]);
+                const float rest_l = base_l * rls;
+                if (rest_l >= 1e-6f) {
+                  nbrs.append(NbrInfo{b, t.body_index});
+                }
+              }
+            }
+          }
+        }
+        std::sort(nbrs.begin(), nbrs.end(), [](const NbrInfo &x, const NbrInfo &y) {
+          return x.b < y.b;
+        });
+        const int write_cnt = std::min(int(nbrs.size()), out_end - out_base);
+        for (int k = 0; k < write_cnt; ++k) {
+          const int b = nbrs[k].b;
+          const int body_idx = nbrs[k].body_index;
+          const BodySlice &bs = st.bodies[body_idx];
+          const BodyFieldAttrs &ba = body_attrs[body_idx];
+          const int la = a - bs.vert_offset;
+          const int lb = b - bs.vert_offset;
+          const bool valid_l = (la >= 0 && la < bs.vert_count && lb >= 0 && lb < bs.vert_count);
+          const float rls = (valid_l && !ba.rls.is_empty()) ?
+                                std::clamp(0.5f * (ba.rls[la] + ba.rls[lb]), 0.1f, 3.0f) :
+                                std::clamp(bs.rest_length_scale, 0.1f, 3.0f);
+          const float base_l = math::distance(st.rest_pos[a], st.rest_pos[b]);
+          XpbdEdgeConstraint ec;
+          ec.v0 = a;
+          ec.v1 = b;
+          ec.body_index = body_idx;
+          ec.base_rest_length = base_l;
+          ec.rest_length = base_l * rls;
+          ec.stiffness = (valid_l && !ba.stretch.is_empty()) ?
+                             std::max(0.5f * (ba.stretch[la] + ba.stretch[lb]), 0.0f) :
+                             bs.stretch_stiffness;
+          ec.compress_stiffness = (valid_l && !ba.compress.is_empty()) ?
+                                      std::max(0.5f * (ba.compress[la] + ba.compress[lb]), 0.0f) :
+                                      bs.compress_stiffness;
+          ec.damping_ratio = bs.stretch_damping;
+          ec.break_threshold = bs.enable_tearing ?
+                                   ((valid_l && !ba.tear.is_empty()) ?
+                                        std::max(0.5f * (ba.tear[la] + ba.tear[lb]), 1.01f) :
+                                        bs.tear_threshold) :
+                                   0.0f;
+          ec.flags = 0;
+          st.xpbd_edges[out_base + k] = ec;
+        }
+      }
+    });
   }
+
+  /* O(valence) read-only check whether (a, b) already exists as a live triangle edge. */
+  auto has_tri_edge = [&](const int a, const int b) -> bool {
+    if (!have_tri_csr || a < 0 || a >= n || b < 0 || b >= n) {
+      return false;
+    }
+    const int tb = st.vert_tri_offsets[a];
+    const int te = st.vert_tri_offsets[a + 1];
+    for (int e = tb; e < te; ++e) {
+      const ClothTriangle &t = st.cloth_tris[st.vert_tri_indices[e]];
+      if (!t.torn && !t.collision_only && (t.v[0] == b || t.v[1] == b || t.v[2] == b)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  /* O(valence) lookup of an existing triangle edge (a, b) in st.xpbd_edges[0..total_tri_edges). */
+  auto find_tri_edge = [&](const int a, const int b) -> XpbdEdgeConstraint * {
+    if (!have_tri_csr || a < 0 || a >= n || b < 0 || b >= n || a == b) {
+      return nullptr;
+    }
+    const int lo = std::min(a, b);
+    const int hi = std::max(a, b);
+    const int eb = edge_offsets[lo];
+    const int ee = edge_offsets[lo + 1];
+    for (int idx = eb; idx < ee; ++idx) {
+      if (st.xpbd_edges[idx].v1 == hi) {
+        return &st.xpbd_edges[idx];
+      }
+    }
+    return nullptr;
+  };
 
   /* Add missing cross-diagonals for quad faces on Cloth/Balloon meshes so quad grids are 100%
    * isotropic and left-right symmetric (mesh->corner_tris() splits every quad along a single
    * fixed diagonal, causing strong directional bias when pinning opposite corners!).
+   * For Cloth bodies ONLY (never Balloon or Softbody), make BOTH diagonals of every quad
+   * tension-only (compress_stiffness = 0.0f) while keeping symmetric stretch stiffness and full
+   * warp/weft perimeter compression: folding along diagonal 1 shortens diagonal 2 without
+   * stretching either diagonal, so zero diagonal compression eliminates fake diagonal bending
+   * lock and unlocks isotropic bias/radial wrinkles!
    * CRITICAL FOR TEARING: once vertices split (bs.has_splits), NEVER synthesize diagonals from
    * original pre-split template_geo vertex IDs across a tear! Instead, inspect the live triangle
    * pair (t0, t1) of quad fi: add the live post-split opposite diagonal (u0, u1) ONLY when t0 and
    * t1 are both intact and still share 2 live vertices (not split down their diagonal!). */
+  /* Collect quad diagonal pairs ('/' flags=32 and '\' flags=16) separately so structural H/V
+   * edges are colored cleanly first (Colors 0..3) and each quad's vertex-disjoint ('/', '\')
+   * diagonals are paired side-by-side and automatically packed into the EXACT SAME diagonal
+   * colors (eliminating all '/' vs '\' Gauss-Seidel color-order asymmetry!). */
+  Vector<XpbdEdgeConstraint> paired_quad_diags;
+  bool any_moved_tri_diag = false;
+
   for (const int bi : IndexRange(st.bodies.size())) {
     const BodySlice &bs = st.bodies[bi];
     if (!ELEM(bs.kind, DeformableBodyKind::Cloth, DeformableBodyKind::Balloon) ||
@@ -3380,6 +4192,7 @@ static void build_xpbd_constraints_and_coloring(UnifiedDeformableState &st)
     {
       continue;
     }
+    const bool is_cloth = (bs.kind == DeformableBodyKind::Cloth);
     const Mesh *m = bs.template_geo.get_mesh();
     if (!m || m->faces_num <= 0) {
       continue;
@@ -3411,12 +4224,39 @@ static void build_xpbd_constraints_and_coloring(UnifiedDeformableState &st)
       return best_l;
     };
 
+    auto mark_cloth_tri_diag = [&](const int a, const int b) {
+      if (XpbdEdgeConstraint *tri_e = find_tri_edge(a, b)) {
+        if (tri_e->body_index == bi && tri_e->v0 >= 0) {
+          if (is_cloth) {
+            /* bit 5 (32) = Cloth quad triangulation diagonal: tension-only (compress_stiffness=0)
+             * matching the synthetic cross-diagonal (flags=16) for 100% left-right symmetry. */
+            tri_e->compress_stiffness = 0.0f;
+            tri_e->flags |= 32;
+          }
+          paired_quad_diags.append(*tri_e);
+          tri_e->v0 = -1;
+          any_moved_tri_diag = true;
+        }
+      }
+    };
+
     auto append_quad_diag = [&](const int a, const int b, const int la, const int lb) {
       if (a < 0 || b < 0 || a == b) {
         return;
       }
-      const int64_t ek = edge_key(a, b);
-      if (seen_edges.contains(ek)) {
+      if (XpbdEdgeConstraint *tri_e = find_tri_edge(a, b)) {
+        if (tri_e->body_index == bi && tri_e->v0 >= 0) {
+          if (is_cloth) {
+            tri_e->compress_stiffness = 0.0f;
+            tri_e->flags |= 32;
+          }
+          paired_quad_diags.append(*tri_e);
+          tri_e->v0 = -1;
+          any_moved_tri_diag = true;
+        }
+        return;
+      }
+      if (has_tri_edge(a, b)) {
         return;
       }
       const float rls = !ba.rls.is_empty() ?
@@ -3427,19 +4267,20 @@ static void build_xpbd_constraints_and_coloring(UnifiedDeformableState &st)
       if (rest_l < 1e-6f) {
         return;
       }
-      seen_edges.add(ek, int(st.xpbd_edges.size()));
       XpbdEdgeConstraint e;
-      e.v0 = a;
-      e.v1 = b;
+      e.v0 = std::min(a, b);
+      e.v1 = std::max(a, b);
       e.body_index = bi;
       e.base_rest_length = base_l;
       e.rest_length = rest_l;
       e.stiffness = !ba.stretch.is_empty() ?
                         std::max(0.5f * (ba.stretch[la] + ba.stretch[lb]), 0.0f) :
                         bs.stretch_stiffness;
-      e.compress_stiffness = !ba.compress.is_empty() ?
-                                 std::max(0.5f * (ba.compress[la] + ba.compress[lb]), 0.0f) :
-                                 bs.compress_stiffness;
+      e.compress_stiffness = is_cloth ?
+                                 0.0f :
+                                 (!ba.compress.is_empty() ?
+                                      std::max(0.5f * (ba.compress[la] + ba.compress[lb]), 0.0f) :
+                                      bs.compress_stiffness);
       e.damping_ratio = bs.stretch_damping;
       e.break_threshold = bs.enable_tearing ?
                               (!ba.tear.is_empty() ?
@@ -3448,7 +4289,7 @@ static void build_xpbd_constraints_and_coloring(UnifiedDeformableState &st)
                               0.0f;
       /* bit 4 (16) = synthetic quad cross-diagonal: solved in elastic XPBD, skipped in EE hash! */
       e.flags = 16;
-      st.xpbd_edges.append(e);
+      paired_quad_diags.append(e);
     };
 
     for (const int fi : faces.index_range()) {
@@ -3461,9 +4302,15 @@ static void build_xpbd_constraints_and_coloring(UnifiedDeformableState &st)
       }
 
       if (!bs.has_splits) {
+        const int lc[4] = {cverts[f[0]], cverts[f[1]], cverts[f[2]], cverts[f[3]]};
+        if (lc[0] == lc[1] || lc[1] == lc[2] || lc[2] == lc[3] || lc[3] == lc[0] ||
+            lc[0] == lc[2] || lc[1] == lc[3])
+        {
+          continue;
+        }
         const int diags[2][2] = {
-            {cverts[f[0]], cverts[f[2]]},
-            {cverts[f[1]], cverts[f[3]]},
+            {lc[0], lc[2]},
+            {lc[1], lc[3]},
         };
         for (int d = 0; d < 2; ++d) {
           const int la = diags[d][0];
@@ -3481,11 +4328,15 @@ static void build_xpbd_constraints_and_coloring(UnifiedDeformableState &st)
           continue;
         }
         int shared_cnt = 0;
+        int shared_v[2] = {-1, -1};
         int u0 = -1;
         int u1 = -1;
         for (int k0 = 0; k0 < 3; ++k0) {
           const int v0 = t0.v[k0];
           if (v0 == t1.v[0] || v0 == t1.v[1] || v0 == t1.v[2]) {
+            if (shared_cnt < 2) {
+              shared_v[shared_cnt] = v0;
+            }
             ++shared_cnt;
           }
           else {
@@ -3499,6 +4350,9 @@ static void build_xpbd_constraints_and_coloring(UnifiedDeformableState &st)
           }
         }
         if (shared_cnt == 2 && u0 >= 0 && u1 >= 0 && u0 != u1) {
+          if (shared_v[0] >= 0 && shared_v[1] >= 0 && shared_v[0] != shared_v[1]) {
+            mark_cloth_tri_diag(shared_v[0], shared_v[1]);
+          }
           const int la = resolve_local_attr_idx(u0, f);
           const int lb = resolve_local_attr_idx(u1, f);
           append_quad_diag(u0, u1, la, lb);
@@ -3521,7 +4375,7 @@ static void build_xpbd_constraints_and_coloring(UnifiedDeformableState &st)
         }
         if (quad_intact) {
           for (int k = 0; k < 4; ++k) {
-            if (!seen_edges.contains(edge_key(gc[k], gc[(k + 1) & 3]))) {
+            if (!has_tri_edge(gc[k], gc[(k + 1) & 3])) {
               quad_intact = false;
               break;
             }
@@ -3535,13 +4389,32 @@ static void build_xpbd_constraints_and_coloring(UnifiedDeformableState &st)
     }
   }
 
+  if (any_moved_tri_diag) {
+    int write_i = 0;
+    for (int read_i = 0; read_i < int(st.xpbd_edges.size()); ++read_i) {
+      if (st.xpbd_edges[read_i].v0 >= 0) {
+        if (write_i != read_i) {
+          st.xpbd_edges[write_i] = st.xpbd_edges[read_i];
+        }
+        ++write_i;
+      }
+    }
+    st.xpbd_edges.resize(write_i);
+  }
+  if (!paired_quad_diags.is_empty()) {
+    st.xpbd_edges.reserve(st.xpbd_edges.size() + paired_quad_diags.size());
+    for (const XpbdEdgeConstraint &qd : paired_quad_diags) {
+      st.xpbd_edges.append(qd);
+    }
+  }
+
   /* Add Hair stretch + 2-hop bending distance constraints (bit 3 = hair edge for endpoint EE!). */
   for (const HairSegment &seg : st.hair_segs) {
     XpbdEdgeConstraint e;
     e.v0 = seg.v0;
     e.v1 = seg.v1;
     e.body_index = seg.body_index;
-    e.base_rest_length = seg.rest_length;
+    e.base_rest_length = std::max(math::distance(st.rest_pos[seg.v0], st.rest_pos[seg.v1]), 1e-5f);
     e.rest_length = seg.rest_length;
     e.stiffness = seg.stretch_stiffness;
     e.compress_stiffness = seg.stretch_stiffness;
@@ -3552,12 +4425,17 @@ static void build_xpbd_constraints_and_coloring(UnifiedDeformableState &st)
       const HairSegment &nxt = st.hair_segs[seg.next_seg];
       const float rl2 = math::distance(st.rest_pos[seg.v0], st.rest_pos[nxt.v1]);
       if (rl2 > 1e-6f) {
+        const float rls_b = (seg.body_index >= 0 && seg.body_index < int(st.bodies.size())) ?
+                                std::clamp(st.bodies[seg.body_index].rest_length_scale,
+                                           0.1f,
+                                           3.0f) :
+                                1.0f;
         XpbdEdgeConstraint eb;
         eb.v0 = seg.v0;
         eb.v1 = nxt.v1;
         eb.body_index = seg.body_index;
         eb.base_rest_length = rl2;
-        eb.rest_length = rl2;
+        eb.rest_length = rl2 * rls_b;
         /* Scale 2-hop XPBD hair bending stiffness into natural flexible filament range! */
         const float hair_bend_k = seg.bend_stiffness * 0.005f;
         eb.stiffness = hair_bend_k;
@@ -3569,69 +4447,101 @@ static void build_xpbd_constraints_and_coloring(UnifiedDeformableState &st)
     }
   }
 
-  /* 2. Convert DihedralHinges into exact Houdini BEND constraints (v0,v1 = wings; v2,v3 = edge).
+  /* 2. Parallel conversion of DihedralHinges into exact Houdini BEND constraints (v0,v1=wings; v2,v3=edge).
    *    Validate live triangle connectivity after tearing so zero cross-crack hinges ever survive! */
   const int total_tris = int(st.cloth_tris.size());
-  for (DihedralHinge &hg : st.hinges) {
-    if (!hg.active || hg.stiffness <= 0.0f) {
-      continue;
-    }
-    if (hg.tri0 >= 0 && hg.tri0 < total_tris && hg.tri1 >= 0 && hg.tri1 < total_tris) {
-      const ClothTriangle &t0 = st.cloth_tris[hg.tri0];
-      const ClothTriangle &t1 = st.cloth_tris[hg.tri1];
+  const int num_hinges = int(st.hinges.size());
+  if (num_hinges > 0) {
+    Array<XpbdBendConstraint> tmp_bends(num_hinges);
+    Array<uint8_t> bend_valid(num_hinges, 0);
+    threading::parallel_for(IndexRange(num_hinges), 512, [&](const IndexRange range) {
       auto in_tri = [](const ClothTriangle &t, const int v) {
         return t.v[0] == v || t.v[1] == v || t.v[2] == v;
       };
-      if (t0.torn || t1.torn || !in_tri(t0, hg.v[0]) || !in_tri(t0, hg.v[1]) ||
-          !in_tri(t1, hg.v[0]) || !in_tri(t1, hg.v[1]) || !in_tri(t0, hg.v[2]) ||
-          !in_tri(t1, hg.v[3]))
-      {
-        hg.active = false;
-        continue;
+      for (const int hi : range) {
+        DihedralHinge &hg = st.hinges[hi];
+        if (!hg.active || hg.stiffness <= 0.0f) {
+          continue;
+        }
+        if (hg.tri0 >= 0 && hg.tri0 < total_tris && hg.tri1 >= 0 && hg.tri1 < total_tris) {
+          const ClothTriangle &t0 = st.cloth_tris[hg.tri0];
+          const ClothTriangle &t1 = st.cloth_tris[hg.tri1];
+          bool valid_topo = (!t0.torn && !t1.torn);
+          if (valid_topo) {
+            if (hg.quad_split_kind == 2) {
+              /* Cross-diagonal '\' hinge: wings (v2, v3) form the shared diagonal of t0, t1. */
+              valid_topo = in_tri(t0, hg.v[2]) && in_tri(t0, hg.v[3]) && in_tri(t1, hg.v[2]) &&
+                           in_tri(t1, hg.v[3]) &&
+                           ((in_tri(t0, hg.v[0]) && in_tri(t1, hg.v[1])) ||
+                            (in_tri(t0, hg.v[1]) && in_tri(t1, hg.v[0])));
+            }
+            else if (hg.quad_split_kind == 3) {
+              /* Quad shared axis-edge hinge: (v0, v1) is shared edge of t0 and t1. */
+              valid_topo = in_tri(t0, hg.v[0]) && in_tri(t0, hg.v[1]) && in_tri(t1, hg.v[0]) &&
+                           in_tri(t1, hg.v[1]);
+            }
+            else {
+              valid_topo = in_tri(t0, hg.v[0]) && in_tri(t0, hg.v[1]) && in_tri(t1, hg.v[0]) &&
+                           in_tri(t1, hg.v[1]) && in_tri(t0, hg.v[2]) && in_tri(t1, hg.v[3]);
+            }
+          }
+          if (!valid_topo) {
+            hg.active = false;
+            continue;
+          }
+        }
+        const int p0_i = hg.v[2];
+        const int p1_i = hg.v[3];
+        const int p2_i = hg.v[0];
+        const int p3_i = hg.v[1];
+        const float3 p0 = st.rest_pos[p0_i];
+        const float3 p1 = st.rest_pos[p1_i];
+        const float3 p2 = st.rest_pos[p2_i];
+        const float3 p3 = st.rest_pos[p3_i];
+        const float3 e = p3 - p2;
+        const float elen = math::length(e);
+        const float3 n1_r = math::cross(p3 - p0, p2 - p0);
+        const float3 n2_r = math::cross(p2 - p1, p3 - p1);
+        const float n1l2 = math::dot(n1_r, n1_r);
+        const float n2l2 = math::dot(n2_r, n2_r);
+        if (elen < 1e-7f || n1l2 < 1e-12f || n2l2 < 1e-12f) {
+          continue;
+        }
+        const float3 n1 = n1_r / std::sqrt(n1l2);
+        const float3 n2 = n2_r / std::sqrt(n2l2);
+        const float phi = std::atan2(math::dot(math::cross(n1, n2), e / elen),
+                                     std::clamp(math::dot(n1, n2), -1.0f, 1.0f));
+
+        XpbdBendConstraint bc;
+        bc.v0 = p0_i;
+        bc.v1 = p1_i;
+        bc.v2 = p2_i;
+        bc.v3 = p3_i;
+        bc.tri0 = hg.tri0;
+        bc.tri1 = hg.tri1;
+        bc.body_index = hg.body_index;
+        bc.quad_split_kind = hg.quad_split_kind;
+        bc.rest_angle_rad = phi;
+        const BodySlice &hbs = st.bodies[hg.body_index];
+        const BodyFieldAttrs &hba = body_attrs[hg.body_index];
+        const int le0 = p2_i - hbs.vert_offset;
+        const int le1 = p3_i - hbs.vert_offset;
+        const float split_scale = (hg.quad_split_kind != 0) ? 0.5f : 1.0f;
+        bc.stiffness = (!hba.bend.is_empty() && le0 >= 0 && le0 < hbs.vert_count && le1 >= 0 &&
+                        le1 < hbs.vert_count) ?
+                           (std::max(0.5f * (hba.bend[le0] + hba.bend[le1]), 0.0f) * split_scale) :
+                           hg.stiffness;
+        bc.damping_ratio = hg.damping;
+        bc.active = 1;
+        tmp_bends[hi] = bc;
+        bend_valid[hi] = 1;
+      }
+    });
+    for (int hi = 0; hi < num_hinges; ++hi) {
+      if (bend_valid[hi] != 0) {
+        st.xpbd_bends.append(tmp_bends[hi]);
       }
     }
-    const int p0_i = hg.v[2];
-    const int p1_i = hg.v[3];
-    const int p2_i = hg.v[0];
-    const int p3_i = hg.v[1];
-    const float3 p0 = st.rest_pos[p0_i];
-    const float3 p1 = st.rest_pos[p1_i];
-    const float3 p2 = st.rest_pos[p2_i];
-    const float3 p3 = st.rest_pos[p3_i];
-    const float3 e = p3 - p2;
-    const float elen = math::length(e);
-    const float3 n1_r = math::cross(p3 - p0, p2 - p0);
-    const float3 n2_r = math::cross(p2 - p1, p3 - p1);
-    const float n1l2 = math::dot(n1_r, n1_r);
-    const float n2l2 = math::dot(n2_r, n2_r);
-    if (elen < 1e-7f || n1l2 < 1e-12f || n2l2 < 1e-12f) {
-      continue;
-    }
-    const float3 n1 = n1_r / std::sqrt(n1l2);
-    const float3 n2 = n2_r / std::sqrt(n2l2);
-    const float phi = std::atan2(math::dot(math::cross(n1, n2), e / elen),
-                                 std::clamp(math::dot(n1, n2), -1.0f, 1.0f));
-
-    XpbdBendConstraint bc;
-    bc.v0 = p0_i;
-    bc.v1 = p1_i;
-    bc.v2 = p2_i;
-    bc.v3 = p3_i;
-    bc.tri0 = hg.tri0;
-    bc.tri1 = hg.tri1;
-    bc.body_index = hg.body_index;
-    bc.rest_angle_rad = phi;
-    const BodySlice &hbs = st.bodies[hg.body_index];
-    const BodyFieldAttrs &hba = body_attrs[hg.body_index];
-    const int le0 = p2_i - hbs.vert_offset;
-    const int le1 = p3_i - hbs.vert_offset;
-    bc.stiffness = (!hba.bend.is_empty() && le0 >= 0 && le0 < hbs.vert_count && le1 >= 0 &&
-                    le1 < hbs.vert_count) ?
-                       std::max(0.5f * (hba.bend[le0] + hba.bend[le1]), 0.0f) :
-                       hg.stiffness;
-    bc.damping_ratio = hg.damping;
-    bc.active = 1;
-    st.xpbd_bends.append(bc);
   }
 
   /* 3. Convert SoftbodyTets into exact Houdini TETARAPNORMVOL constraints. */
@@ -3707,47 +4617,57 @@ static void build_xpbd_constraints_and_coloring(UnifiedDeformableState &st)
     st.xpbd_tets.append(xt);
   }
 
-  /* 4. Linear-time greedy graph coloring for race-free GPU Gauss-Seidel XPBD! */
-  color_and_sort_xpbd_constraints(
-      n, st.inv_mass, st.xpbd_edges, st.xpbd_edge_color_offsets,
-      [](const XpbdEdgeConstraint &e, int vs[4]) {
-        vs[0] = e.v0;
-        vs[1] = e.v1;
-        return 2;
-      });
-  color_and_sort_xpbd_constraints(
-      n, st.inv_mass, st.xpbd_bends, st.xpbd_bend_color_offsets,
-      [](const XpbdBendConstraint &b, int vs[4]) {
-        vs[0] = b.v0;
-        vs[1] = b.v1;
-        vs[2] = b.v2;
-        vs[3] = b.v3;
-        return 4;
-      });
-  color_and_sort_xpbd_constraints(
-      n, st.inv_mass, st.xpbd_tets, st.xpbd_tet_color_offsets,
-      [](const XpbdTetArapConstraint &t, int vs[4]) {
-        vs[0] = t.v0;
-        vs[1] = t.v1;
-        vs[2] = t.v2;
-        vs[3] = t.v3;
-        return 4;
-      });
-
-  /* Color bilateral constraints by index (preserves original st.constraints indexing!). */
+  /* 4. Linear-time greedy graph coloring in parallel across constraint families! */
   st.xpbd_cons_color_indices.reinitialize(st.constraints.size());
   for (int i = 0; i < int(st.constraints.size()); ++i) {
     st.xpbd_cons_color_indices[i] = i;
   }
-  color_and_sort_xpbd_constraints(
-      n, st.inv_mass, st.xpbd_cons_color_indices, st.xpbd_cons_color_offsets,
-      [&](const int ci, int vs[4]) {
-        vs[0] = st.constraints[ci].v0;
-        if (st.constraints[ci].v1 >= 0) {
-          vs[1] = st.constraints[ci].v1;
-          return 2;
-        }
-        return 1;
+  const bool parallel_color = (st.xpbd_edges.size() + st.xpbd_bends.size() + st.xpbd_tets.size() >
+                               2048);
+  threading::parallel_invoke(
+      parallel_color,
+      [&]() {
+        color_and_sort_xpbd_constraints(
+            n, st.inv_mass, st.xpbd_edges, st.xpbd_edge_color_offsets,
+            [](const XpbdEdgeConstraint &e, int vs[4]) {
+              vs[0] = e.v0;
+              vs[1] = e.v1;
+              return 2;
+            });
+      },
+      [&]() {
+        color_and_sort_xpbd_constraints(
+            n, st.inv_mass, st.xpbd_bends, st.xpbd_bend_color_offsets,
+            [](const XpbdBendConstraint &b, int vs[4]) {
+              vs[0] = b.v0;
+              vs[1] = b.v1;
+              vs[2] = b.v2;
+              vs[3] = b.v3;
+              return 4;
+            });
+      },
+      [&]() {
+        color_and_sort_xpbd_constraints(
+            n, st.inv_mass, st.xpbd_tets, st.xpbd_tet_color_offsets,
+            [](const XpbdTetArapConstraint &t, int vs[4]) {
+              vs[0] = t.v0;
+              vs[1] = t.v1;
+              vs[2] = t.v2;
+              vs[3] = t.v3;
+              return 4;
+            });
+      },
+      [&]() {
+        color_and_sort_xpbd_constraints(
+            n, st.inv_mass, st.xpbd_cons_color_indices, st.xpbd_cons_color_offsets,
+            [&](const int ci, int vs[4]) {
+              vs[0] = st.constraints[ci].v0;
+              if (st.constraints[ci].v1 >= 0) {
+                vs[1] = st.constraints[ci].v1;
+                return 2;
+              }
+              return 1;
+            });
       });
 
   /* Build CSR vertex -> xpbd_edge adjacency (after color-sorting!) for Unified AVBD 3x3 Newton. */
@@ -3940,7 +4860,7 @@ static bool compute_host_fluid_pyro_coupling(UnifiedDeformableState &st,
     if (!st.bodies.is_empty()) {
       for (const BodySlice &bd : st.bodies) {
         if (bd.kind == DeformableBodyKind::Cloth || bd.kind == DeformableBodyKind::Balloon) {
-          rep_cloth_density = std::max(bd.density, 100.0f);
+          rep_cloth_density = std::max(bd.density, 1e-3f);
           break;
         }
       }
@@ -3954,7 +4874,7 @@ static bool compute_host_fluid_pyro_coupling(UnifiedDeformableState &st,
                               (st.is_grain_flag.is_empty() || st.is_grain_flag[i] == 0);
       const float body_dens = (i < int(st.body_id.size()) && st.body_id[i] >= 0 &&
                                st.body_id[i] < int(st.bodies.size())) ?
-                                  std::max(st.bodies[st.body_id[i]].density, 100.0f) :
+                                  std::max(st.bodies[st.body_id[i]].density, 1e-3f) :
                                   rep_cloth_density;
       const float liq = f_liq[size_t(i)];
       if (liq <= 1e-4f) {
@@ -4173,14 +5093,43 @@ static void step_cpu_avbd(UnifiedDeformableState &st,
         cf.falloff_radius = f.falloff_radius;
         cf.scale = f.turbulence_scale;
         cf.speed = f.turbulence_speed;
+        if (f.kind == DeformableForceKind::GravityWind) {
+          if (math::length_squared(f.gravity) > 0.0f) {
+            extra_forces.append(cf);
+          }
+          if (math::length_squared(f.wind_velocity) > 0.0f || f.air_drag > 0.0f ||
+              f.air_lift > 0.0f)
+          {
+            cf.kind = 6; /* Local wind and drag/lift. */
+            cf.vec = {f.wind_velocity.x, f.wind_velocity.y, f.wind_velocity.z};
+            cf.strength = f.air_drag;
+            cf.pull_strength = f.air_lift;
+            extra_forces.append(cf);
+          }
+          return;
+        }
         extra_forces.append(cf);
       };
       if (!has_tag) {
         emit_force(-1);
       }
       else {
+        Vector<int> matched;
         for (const int bi : IndexRange(st.bodies.size())) {
-          if (st.bodies[bi].tag == f.body_tag) {
+          if (match_tag_pattern(f.body_tag, st.bodies[bi].tag)) {
+            matched.append(bi);
+          }
+        }
+        if (f.kind == DeformableForceKind::GravityWind && !matched.is_empty() &&
+            int(matched.size()) == int(st.bodies.size()))
+        {
+          gravity += f.gravity;
+          wind_vel += f.wind_velocity;
+          air_drag += f.air_drag;
+          air_lift += f.air_lift;
+        }
+        else {
+          for (const int bi : matched) {
             emit_force(bi);
           }
         }
@@ -4406,6 +5355,13 @@ static void step_cpu_avbd(UnifiedDeformableState &st,
             const float dk = std::max(ef.strength * fall, 0.0f);
             if (dk > 0.0f) {
               v *= 1.0f / (1.0f + dk * h);
+            }
+          }
+          else if (ef.kind == 6) {
+            const float dk = std::clamp(ef.strength * fall, 0.0f, 20.0f);
+            if (dk > 0.0f) {
+              const float3 wv(ef.vec.x, ef.vec.y, ef.vec.z);
+              acc += (wv - v_cur) * dk;
             }
           }
         }
@@ -5197,6 +6153,33 @@ static void step_cpu_avbd(UnifiedDeformableState &st,
 
     /* CPU Point-Triangle self-collision & multi-layer cloth stacking (matches GPU logic). */
     if (!st.cloth_tris.is_empty() && settings.enable_self_collision) {
+      /* Build active stitch/glue seam exclusion set (Houdini Vellum parity: stitched seam pairs
+       * do not push each other apart via self-collision!). */
+      Set<uint64_t> stitched_pairs;
+      for (const BilateralConstraint &bc : st.constraints) {
+        if (!bc.broken && !bc.user_disabled && bc.v0 >= 0 && bc.v1 >= 0 &&
+            bc.v0 < n && bc.v1 < n)
+        {
+          const float r_pad = st.radius[bc.v0] + st.radius[bc.v1] +
+                              settings.collision_margin * 2.0f + 0.002f;
+          if (bc.kind == DeformableConstraintKind::Stitch ||
+              bc.kind == DeformableConstraintKind::Glue ||
+              (bc.kind == DeformableConstraintKind::Distance && bc.rest_length <= r_pad))
+          {
+            const uint32_t lo = uint32_t(std::min(bc.v0, bc.v1));
+            const uint32_t hi = uint32_t(std::max(bc.v0, bc.v1));
+            stitched_pairs.add((uint64_t(lo) << 32) | uint64_t(hi));
+          }
+        }
+      }
+      auto is_stitched_cpu = [&](const int a, const int b) -> bool {
+        if (stitched_pairs.is_empty()) {
+          return false;
+        }
+        const uint32_t lo = uint32_t(std::min(a, b));
+        const uint32_t hi = uint32_t(std::max(a, b));
+        return stitched_pairs.contains((uint64_t(lo) << 32) | uint64_t(hi));
+      };
       const float t_cell = std::clamp(st.avg_tri_edge_len * 1.5f, 0.02f, 0.15f);
       const float inv_tc = 1.0f / t_cell;
       const uint32_t tsize = 65536u;
@@ -5236,6 +6219,11 @@ static void step_cpu_avbd(UnifiedDeformableState &st,
         const int cz = int(std::floor(xi.z * inv_tc));
         for (const int ti : buckets[hash_cell(cx, cy, cz, tmask)]) {
           const ClothTriangle &t = st.cloth_tris[ti];
+          if (is_stitched_cpu(vi, t.v[0]) || is_stitched_cpu(vi, t.v[1]) ||
+              is_stitched_cpu(vi, t.v[2]))
+          {
+            continue;
+          }
           const float min_d = st.radius[vi] + t.thickness + settings.collision_margin;
           if (!st.is_grain_flag[vi] && st.body_id[vi] == t.body_index) {
             if (vi == t.v[0] || vi == t.v[1] || vi == t.v[2]) {
@@ -5337,16 +6325,15 @@ struct OrderedFanResult {
   bool has_multi_comp = false;
   int boundary_start = -1;
   int boundary_end = -1;
-  Vector<int> ord_tris;
-  Vector<int> spokes; /* Size k for closed ring, k+1 for open chain. */
-  Vector<int> comp_a; /* Used only when has_multi_comp is true. */
-  Vector<int> comp_b;
+  Vector<int, 12> ord_tris;
+  Vector<int, 12> spokes; /* Size k for closed ring, k+1 for open chain. */
+  Vector<int, 12> comp_a; /* Used only when has_multi_comp is true. */
+  Vector<int, 12> comp_b;
 };
 
 static OrderedFanResult analyze_vertex_fan(const int v,
                                            const UnifiedDeformableState &st,
-                                           const int tri_begin,
-                                           const int tri_end)
+                                           const Span<int> vert_tris)
 {
   OrderedFanResult res;
   struct FanTri {
@@ -5354,12 +6341,38 @@ static OrderedFanResult analyze_vertex_fan(const int v,
     int a;
     int b;
   };
-  Vector<FanTri> fan;
-  fan.reserve(tri_end - tri_begin);
-  Map<int, Vector<int>> spoke_to_fan;
+  struct SpokeEntry {
+    int spoke;
+    int f0;
+    int f1;
+    int deg;
+  };
+  Vector<FanTri, 12> fan;
+  Vector<SpokeEntry, 16> spoke_adj;
+  auto add_spoke = [&](const int spk, const int fi) -> bool {
+    for (SpokeEntry &se : spoke_adj) {
+      if (se.spoke == spk) {
+        if (se.deg >= 2) {
+          return false; /* Non-manifold fan spoke (>2 tris). */
+        }
+        se.f1 = fi;
+        se.deg = 2;
+        return true;
+      }
+    }
+    spoke_adj.append(SpokeEntry{spk, fi, -1, 1});
+    return true;
+  };
+  auto find_spoke = [&](const int spk) -> const SpokeEntry * {
+    for (const SpokeEntry &se : spoke_adj) {
+      if (se.spoke == spk) {
+        return &se;
+      }
+    }
+    return nullptr;
+  };
 
-  for (int e = tri_begin; e < tri_end; ++e) {
-    const int ti = st.vert_tri_indices[e];
+  for (const int ti : vert_tris) {
     const ClothTriangle &t = st.cloth_tris[ti];
     if (t.torn) {
       continue;
@@ -5376,8 +6389,9 @@ static OrderedFanResult analyze_vertex_fan(const int v,
     }
     const int fi = int(fan.size());
     fan.append(FanTri{ti, other[0], other[1]});
-    spoke_to_fan.lookup_or_add_default(other[0]).append(fi);
-    spoke_to_fan.lookup_or_add_default(other[1]).append(fi);
+    if (!add_spoke(other[0], fi) || !add_spoke(other[1], fi)) {
+      return res;
+    }
   }
 
   const int k = int(fan.size());
@@ -5385,22 +6399,18 @@ static OrderedFanResult analyze_vertex_fan(const int v,
     return res;
   }
 
-  Vector<int> boundary_spokes;
-  for (const auto item : spoke_to_fan.items()) {
-    const int deg = int(item.value.size());
-    if (deg > 2) {
-      return res; /* Non-manifold fan spoke: skip safely. */
-    }
-    if (deg == 1) {
-      boundary_spokes.append(item.key);
+  Vector<int, 12> boundary_spokes;
+  for (const SpokeEntry &se : spoke_adj) {
+    if (se.deg == 1) {
+      boundary_spokes.append(se.spoke);
     }
   }
 
   /* Connected components of fan triangles (handles pinch bridges where two cracks meet). */
-  Vector<uint8_t> visited(k, 0);
+  Vector<uint8_t, 12> visited(k, 0);
   auto trace_from = [&](const int start_spoke, const int start_fi) {
-    Vector<int> tri_seq;
-    Vector<int> spk_seq;
+    Vector<int, 12> tri_seq;
+    Vector<int, 12> spk_seq;
     int cur_fi = start_fi;
     int cur_spk = start_spoke;
     spk_seq.append(cur_spk);
@@ -5410,12 +6420,13 @@ static OrderedFanResult analyze_vertex_fan(const int v,
       const FanTri &ft = fan[cur_fi];
       const int next_spk = (ft.a == cur_spk) ? ft.b : ft.a;
       spk_seq.append(next_spk);
-      const Vector<int> &adj = spoke_to_fan.lookup(next_spk);
       int next_fi = -1;
-      for (const int nfi : adj) {
-        if (nfi != cur_fi && !visited[nfi]) {
-          next_fi = nfi;
-          break;
+      if (const SpokeEntry *se = find_spoke(next_spk)) {
+        if (se->f0 != cur_fi && !visited[se->f0]) {
+          next_fi = se->f0;
+        }
+        else if (se->deg == 2 && se->f1 != cur_fi && !visited[se->f1]) {
+          next_fi = se->f1;
         }
       }
       cur_fi = next_fi;
@@ -5443,11 +6454,9 @@ static OrderedFanResult analyze_vertex_fan(const int v,
     }
     res.valid = true;
     res.is_open = false;
-    res.ord_tris.reserve(k);
     for (const int fi : tri_seq) {
       res.ord_tris.append(fan[fi].ti);
     }
-    res.spokes.reserve(k);
     for (int i = 0; i < k; ++i) {
       res.spokes.append(spk_seq[i]);
     }
@@ -5456,7 +6465,11 @@ static OrderedFanResult analyze_vertex_fan(const int v,
 
   /* Open fan: check if it's a single chain or multiple components meeting at a pinch. */
   const int b0 = boundary_spokes[0];
-  const int start_fi = spoke_to_fan.lookup(b0)[0];
+  const SpokeEntry *b0_se = find_spoke(b0);
+  if (!b0_se) {
+    return res;
+  }
+  const int start_fi = b0_se->f0;
   auto [tri_seq, spk_seq] = trace_from(b0, start_fi);
   if (int(tri_seq.size()) != k) {
     res.valid = true;
@@ -5494,7 +6507,690 @@ static OrderedFanResult analyze_vertex_fan(const int v,
   return res;
 }
 
-static int apply_plasticity_and_tearing(UnifiedDeformableState &st)
+static bool patch_xpbd_constraints_after_tear(UnifiedDeformableState &st,
+                                              HostCudaPackCache &pc,
+                                              const int orig_n,
+                                              const Span<int> split_orig_verts,
+                                              const Map<int, int> &split_parent)
+{
+  const int new_n = int(st.pos.size());
+  if (new_n <= orig_n || st.xpbd_edge_color_offsets.size() < 2 ||
+      int(split_orig_verts.size()) > 1024)
+  {
+    return false;
+  }
+
+  /* Pre-cache per-body mesh quad-map metadata ONCE per body (avoids per-tri SharedCache calls). */
+  struct BodyQuadInfo {
+    bool valid = false;
+    Span<int> ctri_faces;
+    OffsetIndices<int> faces;
+  };
+  Array<BodyQuadInfo> body_quad_info(st.bodies.size());
+  Array<uint8_t> body_checked(st.bodies.size(), 0);
+  for (const int v : split_orig_verts) {
+    const int bi = st.body_id[v];
+    if (bi < 0 || bi >= int(st.bodies.size())) {
+      return false;
+    }
+    if (body_checked[bi]) {
+      continue;
+    }
+    body_checked[bi] = 1;
+    const BodySlice &bs = st.bodies[bi];
+    if (const Mesh *m = bs.template_geo.get_mesh()) {
+      if (m->faces_num > 0) {
+        if (bs.tri_count != int(m->corner_tris().size())) {
+          return false;
+        }
+        if (ELEM(bs.kind, DeformableBodyKind::Cloth, DeformableBodyKind::Balloon) &&
+            bs.vert_count > 0)
+        {
+          body_quad_info[bi].valid = true;
+          body_quad_info[bi].ctri_faces = m->corner_tri_faces();
+          body_quad_info[bi].faces = m->faces();
+        }
+      }
+    }
+  }
+
+  Array<uint8_t> affected_v(new_n, 0);
+  for (const int v : split_orig_verts) {
+    if (v >= 0 && v < new_n) {
+      affected_v[v] = 1;
+    }
+  }
+  for (int v = orig_n; v < new_n; ++v) {
+    affected_v[v] = 1;
+  }
+
+  auto pair_key = [](const int a, const int b) -> uint64_t {
+    const uint32_t lo = uint32_t(std::min(a, b));
+    const uint32_t hi = uint32_t(std::max(a, b));
+    return (uint64_t(lo) << 32) | uint64_t(hi);
+  };
+  auto root_orig = [&](int v) -> int {
+    int guard = 0;
+    while (v >= orig_n && guard < 16) {
+      const int *p = split_parent.lookup_ptr(v);
+      if (!p) {
+        break;
+      }
+      v = *p;
+      ++guard;
+    }
+    return v;
+  };
+
+  /* 1. Patch xpbd_bends in parallel (~0.04 ms): splitting a vertex into disjoint copies can
+   *    NEVER introduce a vertex conflict in any existing bend color batch! */
+  const int num_bends = int(st.xpbd_bends.size());
+  const int total_tris = int(st.cloth_tris.size());
+  if (num_bends > 0) {
+    threading::parallel_for(IndexRange(num_bends), 1024, [&](const IndexRange r) {
+      for (const int bi_idx : r) {
+        XpbdBendConstraint &b = st.xpbd_bends[bi_idx];
+        if (!b.active) {
+          continue;
+        }
+        if (!affected_v[b.v0] && !affected_v[b.v1] && !affected_v[b.v2] && !affected_v[b.v3]) {
+          continue;
+        }
+        if (b.tri0 < 0 || b.tri0 >= total_tris || b.tri1 < 0 || b.tri1 >= total_tris) {
+          b.active = 0;
+          continue;
+        }
+        const ClothTriangle &t0 = st.cloth_tris[b.tri0];
+        const ClothTriangle &t1 = st.cloth_tris[b.tri1];
+        if (t0.torn || t1.torn) {
+          b.active = 0;
+          continue;
+        }
+        int shared[3];
+        int sc = 0;
+        int w0 = -1;
+        for (int k = 0; k < 3; ++k) {
+          const int tv = t0.v[k];
+          if (tv == t1.v[0] || tv == t1.v[1] || tv == t1.v[2]) {
+            shared[sc++] = tv;
+          }
+          else {
+            w0 = tv;
+          }
+        }
+        int w1 = -1;
+        for (int k = 0; k < 3; ++k) {
+          const int tv = t1.v[k];
+          if (tv != t0.v[0] && tv != t0.v[1] && tv != t0.v[2]) {
+            w1 = tv;
+          }
+        }
+        if (sc != 2 || w0 < 0 || w1 < 0) {
+          b.active = 0;
+          continue;
+        }
+        if (b.quad_split_kind == 3) {
+          /* Quad axis-edge symmetric hinge touching a freshly split vertex: deactivate cleanly
+           * to guarantee zero cross-crack bend coupling during live tearing. */
+          b.active = 0;
+          continue;
+        }
+        if (b.quad_split_kind == 2) {
+          /* Cross-diagonal '\' hinge: shared[0..1] are the wings (v0, v1), w0/w1 are the edge (v2, v3). */
+          const float d0_v0 = math::distance_squared(st.rest_pos[shared[0]], st.rest_pos[b.v0]);
+          const float d1_v0 = math::distance_squared(st.rest_pos[shared[1]], st.rest_pos[b.v0]);
+          const int new_v0 = (d0_v0 <= d1_v0) ? shared[0] : shared[1];
+          const int new_v1 = (d0_v0 <= d1_v0) ? shared[1] : shared[0];
+          const float dw0_v2 = math::distance_squared(st.rest_pos[w0], st.rest_pos[b.v2]);
+          const float dw1_v2 = math::distance_squared(st.rest_pos[w1], st.rest_pos[b.v2]);
+          b.v0 = new_v0;
+          b.v1 = new_v1;
+          b.v2 = (dw0_v2 <= dw1_v2) ? w0 : w1;
+          b.v3 = (dw0_v2 <= dw1_v2) ? w1 : w0;
+          continue;
+        }
+        const float d0_v2 = math::distance_squared(st.rest_pos[shared[0]], st.rest_pos[b.v2]);
+        const float d1_v2 = math::distance_squared(st.rest_pos[shared[1]], st.rest_pos[b.v2]);
+        const int new_v2 = (d0_v2 <= d1_v2) ? shared[0] : shared[1];
+        const int new_v3 = (d0_v2 <= d1_v2) ? shared[1] : shared[0];
+        const float dw0_v0 = math::distance_squared(st.rest_pos[w0], st.rest_pos[b.v0]);
+        const float dw1_v0 = math::distance_squared(st.rest_pos[w1], st.rest_pos[b.v0]);
+        b.v0 = (dw0_v0 <= dw1_v0) ? w0 : w1;
+        b.v1 = (dw0_v0 <= dw1_v0) ? w1 : w0;
+        b.v2 = new_v2;
+        b.v3 = new_v3;
+      }
+    });
+  }
+
+  /* 2. Collect ONLY live triangle edges and quad cross-diagonals touching an affected vertex. */
+  Map<uint64_t, int> live_tri_edges;
+  Map<uint64_t, int> live_quad_diags;
+  Set<uint64_t> live_cloth_tri_diags;
+  Set<uint64_t> visited_quad_orig_pairs;
+  Array<uint8_t> visited_quad_orig_v(new_n, 0);
+  Set<int64_t> visited_quads;
+  Vector<int> affected_tris;
+  Set<int> affected_tri_set;
+  for (int v = 0; v < new_n; ++v) {
+    if (!affected_v[v]) {
+      continue;
+    }
+    const int tb = st.vert_tri_offsets[v];
+    const int te = st.vert_tri_offsets[v + 1];
+    for (int e = tb; e < te; ++e) {
+      const int ti = st.vert_tri_indices[e];
+      if (affected_tri_set.add(ti)) {
+        affected_tris.append(ti);
+      }
+    }
+  }
+  for (const int ti : affected_tris) {
+    const ClothTriangle &t = st.cloth_tris[ti];
+    if (t.torn || t.collision_only) {
+      continue;
+    }
+    const int pairs[3][2] = {{t.v[0], t.v[1]}, {t.v[1], t.v[2]}, {t.v[2], t.v[0]}};
+    for (int k = 0; k < 3; ++k) {
+      const int a = pairs[k][0];
+      const int b = pairs[k][1];
+      if (a != b && (affected_v[a] || affected_v[b])) {
+        const float rest_l = math::distance(st.rest_pos[a], st.rest_pos[b]);
+        if (rest_l >= 1e-6f) {
+          live_tri_edges.add(pair_key(a, b), t.body_index);
+        }
+      }
+    }
+    /* Check quad partner for live post-split opposite cross-diagonal (bit 4 = 16). */
+    const BodySlice &bs = st.bodies[t.body_index];
+    const BodyQuadInfo &bqi = body_quad_info[t.body_index];
+    if (bqi.valid) {
+      const int local_ti = ti - bs.tri_offset;
+      if (local_ti >= 0 && local_ti < bs.tri_count) {
+        const Span<int> ctri_faces = bqi.ctri_faces;
+        const int fi = ctri_faces[local_ti];
+        if (bqi.faces[fi].size() == 4) {
+          const int64_t qk = (int64_t(t.body_index) << 32) | uint32_t(fi);
+          if (visited_quads.add(qk)) {
+            int partner_local = -1;
+            if (local_ti + 1 < bs.tri_count && ctri_faces[local_ti + 1] == fi) {
+              partner_local = local_ti + 1;
+            }
+            else if (local_ti - 1 >= 0 && ctri_faces[local_ti - 1] == fi) {
+              partner_local = local_ti - 1;
+            }
+            if (partner_local >= 0) {
+              const ClothTriangle &t0 = st.cloth_tris[bs.tri_offset +
+                                                      std::min(local_ti, partner_local)];
+              const ClothTriangle &t1 = st.cloth_tris[bs.tri_offset +
+                                                      std::max(local_ti, partner_local)];
+              /* Record all pre-split vertex pairs of this quad so even an unsplit cross-
+               * diagonal bridging a split main diagonal is reliably invalidated! */
+              int qorig[6];
+              int qoc = 0;
+              auto push_qo = [&](const int gv) {
+                const int rv = root_orig(gv);
+                for (int qi = 0; qi < qoc; ++qi) {
+                  if (qorig[qi] == rv) {
+                    return;
+                  }
+                }
+                if (qoc < 6) {
+                  qorig[qoc++] = rv;
+                }
+              };
+              for (int k = 0; k < 3; ++k) {
+                push_qo(t0.v[k]);
+                push_qo(t1.v[k]);
+              }
+              for (int ia = 0; ia < qoc; ++ia) {
+                if (qorig[ia] >= 0 && qorig[ia] < new_n) {
+                  visited_quad_orig_v[qorig[ia]] = 1;
+                }
+                for (int ib = ia + 1; ib < qoc; ++ib) {
+                  visited_quad_orig_pairs.add(pair_key(qorig[ia], qorig[ib]));
+                }
+              }
+              if (!t0.torn && !t1.torn) {
+                int shared_cnt = 0;
+                int shared_v[2] = {-1, -1};
+                int u0 = -1, u1 = -1;
+                for (int k0 = 0; k0 < 3; ++k0) {
+                  const int v0 = t0.v[k0];
+                  if (v0 == t1.v[0] || v0 == t1.v[1] || v0 == t1.v[2]) {
+                    if (shared_cnt < 2) {
+                      shared_v[shared_cnt] = v0;
+                    }
+                    ++shared_cnt;
+                  }
+                  else {
+                    u0 = v0;
+                  }
+                }
+                for (int k1 = 0; k1 < 3; ++k1) {
+                  const int v1 = t1.v[k1];
+                  if (v1 != t0.v[0] && v1 != t0.v[1] && v1 != t0.v[2]) {
+                    u1 = v1;
+                  }
+                }
+                auto has_tri_edge = [&](const int a, const int b) -> bool {
+                  const int tb = st.vert_tri_offsets[a];
+                  const int te = st.vert_tri_offsets[a + 1];
+                  for (int e_i = tb; e_i < te; ++e_i) {
+                    const ClothTriangle &tr = st.cloth_tris[st.vert_tri_indices[e_i]];
+                    if (!tr.torn && !tr.collision_only &&
+                        (tr.v[0] == b || tr.v[1] == b || tr.v[2] == b))
+                    {
+                      return true;
+                    }
+                  }
+                  return false;
+                };
+                if (shared_cnt == 2 && u0 >= 0 && u1 >= 0 && u0 != u1 && !has_tri_edge(u0, u1)) {
+                  live_quad_diags.add(pair_key(u0, u1), t.body_index);
+                  if (bs.kind == DeformableBodyKind::Cloth && shared_v[0] >= 0 &&
+                      shared_v[1] >= 0 && shared_v[0] != shared_v[1])
+                  {
+                    live_cloth_tri_diags.add(pair_key(shared_v[0], shared_v[1]));
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  /* 3. Patch existing xpbd_edges touching affected_v in-place & capture pre-split templates. */
+  Map<uint64_t, XpbdEdgeConstraint> orig_tri_tpl;
+  Map<uint64_t, XpbdEdgeConstraint> orig_diag_tpl;
+  Map<uint64_t, Vector<uint64_t, 4>> orig_to_live_tri;
+  for (const auto &item : live_tri_edges.items()) {
+    const int a = int(item.key >> 32);
+    const int b = int(item.key & 0xffffffffULL);
+    orig_to_live_tri.lookup_or_add_default(pair_key(root_orig(a), root_orig(b))).append(item.key);
+  }
+
+  int dead_edges = 0;
+  for (XpbdEdgeConstraint &e : st.xpbd_edges) {
+    if ((e.flags & 1) != 0) {
+      ++dead_edges;
+      continue;
+    }
+    const bool is_diag = (e.flags & 16) != 0;
+    if (!affected_v[e.v0] && !affected_v[e.v1]) {
+      if (!is_diag || !visited_quad_orig_v[e.v0] || !visited_quad_orig_v[e.v1] ||
+          !visited_quad_orig_pairs.contains(pair_key(e.v0, e.v1)))
+      {
+        continue;
+      }
+    }
+    const uint64_t ek = pair_key(e.v0, e.v1);
+    if (!is_diag) {
+      orig_tri_tpl.add(ek, e);
+      auto sync_cloth_tri_diag = [&](const uint64_t live_k) {
+        if (e.body_index >= 0 && e.body_index < int(st.bodies.size()) &&
+            st.bodies[e.body_index].kind == DeformableBodyKind::Cloth)
+        {
+          if (live_cloth_tri_diags.contains(live_k)) {
+            e.compress_stiffness = 0.0f;
+            e.flags |= 32;
+          }
+          else if ((e.flags & 32) != 0) {
+            /* Quad tore down this triangulation diagonal: it is now a free boundary edge. */
+            e.compress_stiffness = st.bodies[e.body_index].compress_stiffness;
+            e.flags &= ~32;
+          }
+        }
+      };
+      if (live_tri_edges.remove(ek)) {
+        sync_cloth_tri_diag(ek);
+        continue;
+      }
+      /* Try moving edge in-place to one unclaimed live split copy (0 color conflicts!). */
+      bool moved = false;
+      if (auto *live_list = orig_to_live_tri.lookup_ptr(ek)) {
+        for (const uint64_t lk : *live_list) {
+          if (live_tri_edges.remove(lk)) {
+            e.v0 = int(lk >> 32);
+            e.v1 = int(lk & 0xffffffffULL);
+            sync_cloth_tri_diag(lk);
+            moved = true;
+            break;
+          }
+        }
+      }
+      if (!moved) {
+        e.flags |= 1;
+        ++dead_edges;
+      }
+    }
+    else {
+      orig_diag_tpl.add(ek, e);
+      if (live_quad_diags.remove(ek)) {
+        continue;
+      }
+      e.flags |= 1;
+      ++dead_edges;
+    }
+  }
+
+  /* 4. Construct remaining newly formed seam edges & moved quad cross-diagonals. */
+  Vector<XpbdEdgeConstraint> new_edges;
+  new_edges.reserve(live_tri_edges.size() + live_quad_diags.size());
+  auto append_new_edge = [&](const uint64_t key, const int body_idx, const bool is_diag) {
+    const int a = int(key >> 32);
+    const int b = int(key & 0xffffffffULL);
+    const uint64_t ok = pair_key(root_orig(a), root_orig(b));
+    const XpbdEdgeConstraint *tpl = is_diag ? orig_diag_tpl.lookup_ptr(ok) :
+                                              orig_tri_tpl.lookup_ptr(ok);
+    const BodySlice &bs = st.bodies[body_idx];
+    const bool is_cloth_diag = (bs.kind == DeformableBodyKind::Cloth) &&
+                               (is_diag || live_cloth_tri_diags.contains(key));
+    XpbdEdgeConstraint ne;
+    if (tpl != nullptr) {
+      ne = *tpl;
+      ne.v0 = a;
+      ne.v1 = b;
+      ne.flags = is_diag ? 16 : (is_cloth_diag ? 32 : 0);
+      if (is_cloth_diag) {
+        ne.compress_stiffness = 0.0f;
+      }
+      else if ((tpl->flags & 32) != 0) {
+        /* Quad tore down this diagonal: restore structural compression on the new seam edge. */
+        ne.compress_stiffness = bs.compress_stiffness;
+      }
+    }
+    else {
+      const float rls = std::clamp(bs.rest_length_scale, 0.1f, 3.0f);
+      const float base_l = math::distance(st.rest_pos[a], st.rest_pos[b]);
+      if (base_l * rls < 1e-6f) {
+        return;
+      }
+      ne.v0 = a;
+      ne.v1 = b;
+      ne.body_index = body_idx;
+      ne.base_rest_length = base_l;
+      ne.rest_length = base_l * rls;
+      ne.stiffness = bs.stretch_stiffness;
+      ne.compress_stiffness = is_cloth_diag ? 0.0f : bs.compress_stiffness;
+      ne.damping_ratio = bs.stretch_damping;
+      ne.break_threshold = bs.enable_tearing ? bs.tear_threshold : 0.0f;
+      ne.flags = is_diag ? 16 : (is_cloth_diag ? 32 : 0);
+    }
+    new_edges.append(ne);
+  };
+  for (const auto &item : live_tri_edges.items()) {
+    append_new_edge(item.key, item.value, false);
+  }
+  for (const auto &item : live_quad_diags.items()) {
+    append_new_edge(item.key, item.value, true);
+  }
+
+  /* 5. Assign conflict-free colors to new_edges in O(E) and compact/merge color batches. */
+  if (!new_edges.is_empty() || dead_edges > 0) {
+    std::sort(new_edges.begin(),
+              new_edges.end(),
+              [](const XpbdEdgeConstraint &a, const XpbdEdgeConstraint &b) {
+                if (a.v0 != b.v0) {
+                  return a.v0 < b.v0;
+                }
+                return a.v1 < b.v1;
+              });
+    int num_colors = std::max(0, int(st.xpbd_edge_color_offsets.size()) - 1);
+    Vector<int> new_edge_color(new_edges.size(), 0);
+    if (!new_edges.is_empty()) {
+      Array<uint8_t> need_mask(new_n, 0);
+      for (const XpbdEdgeConstraint &ne : new_edges) {
+        need_mask[ne.v0] = 1;
+        need_mask[ne.v1] = 1;
+      }
+      Map<int, uint64_t> used_lo;
+      Map<int, uint64_t> used_hi;
+      for (int c = 0; c < num_colors; ++c) {
+        const int bs = st.xpbd_edge_color_offsets[c];
+        const int be = st.xpbd_edge_color_offsets[c + 1];
+        const uint64_t bit = (c < 64) ? (1ULL << uint64_t(c)) :
+                                        ((c < 128) ? (1ULL << uint64_t(c - 64)) : 0ULL);
+        for (int idx = bs; idx < be; ++idx) {
+          const XpbdEdgeConstraint &e = st.xpbd_edges[idx];
+          if ((e.flags & 1) != 0) {
+            continue;
+          }
+          if (need_mask[e.v0] && st.inv_mass[e.v0] > 0.0f) {
+            if (c < 64) {
+              used_lo.lookup_or_add_default(e.v0) |= bit;
+            }
+            else if (c < 128) {
+              used_hi.lookup_or_add_default(e.v0) |= bit;
+            }
+          }
+          if (need_mask[e.v1] && st.inv_mass[e.v1] > 0.0f) {
+            if (c < 64) {
+              used_lo.lookup_or_add_default(e.v1) |= bit;
+            }
+            else if (c < 128) {
+              used_hi.lookup_or_add_default(e.v1) |= bit;
+            }
+          }
+        }
+      }
+      for (const int ni : IndexRange(new_edges.size())) {
+        const XpbdEdgeConstraint &ne = new_edges[ni];
+        uint64_t ulo = 0ULL, uhi = 0ULL;
+        if (st.inv_mass[ne.v0] > 0.0f) {
+          ulo |= used_lo.lookup_default(ne.v0, 0ULL);
+          uhi |= used_hi.lookup_default(ne.v0, 0ULL);
+        }
+        if (st.inv_mass[ne.v1] > 0.0f) {
+          ulo |= used_lo.lookup_default(ne.v1, 0ULL);
+          uhi |= used_hi.lookup_default(ne.v1, 0ULL);
+        }
+        int c = 127;
+        if (~ulo != 0ULL) {
+          c = ctz64_nonzero(~ulo);
+        }
+        else if (~uhi != 0ULL) {
+          c = 64 + ctz64_nonzero(~uhi);
+        }
+        new_edge_color[ni] = c;
+        num_colors = std::max(num_colors, c + 1);
+        const uint64_t bit = (c < 64) ? (1ULL << uint64_t(c)) :
+                                        ((c < 128) ? (1ULL << uint64_t(c - 64)) : 0ULL);
+        if (st.inv_mass[ne.v0] > 0.0f) {
+          if (c < 64) {
+            used_lo.lookup_or_add_default(ne.v0) |= bit;
+          }
+          else if (c < 128) {
+            used_hi.lookup_or_add_default(ne.v0) |= bit;
+          }
+        }
+        if (st.inv_mass[ne.v1] > 0.0f) {
+          if (c < 64) {
+            used_lo.lookup_or_add_default(ne.v1) |= bit;
+          }
+          else if (c < 128) {
+            used_hi.lookup_or_add_default(ne.v1) |= bit;
+          }
+        }
+      }
+    }
+
+    const int old_num_colors = std::max(0, int(st.xpbd_edge_color_offsets.size()) - 1);
+    Vector<Vector<int, 4>> new_by_color(num_colors);
+    for (const int ni : IndexRange(new_edges.size())) {
+      new_by_color[new_edge_color[ni]].append(ni);
+    }
+    Vector<XpbdEdgeConstraint> merged_edges;
+    merged_edges.reserve(st.xpbd_edges.size() + new_edges.size());
+    Vector<int> merged_offsets;
+    merged_offsets.reserve(num_colors + 1);
+    merged_offsets.append(0);
+    for (int c = 0; c < num_colors; ++c) {
+      if (c < old_num_colors) {
+        const int bs = st.xpbd_edge_color_offsets[c];
+        const int be = st.xpbd_edge_color_offsets[c + 1];
+        if (dead_edges == 0) {
+          merged_edges.extend(st.xpbd_edges.as_span().slice(bs, be - bs));
+        }
+        else {
+          for (int idx = bs; idx < be; ++idx) {
+            if ((st.xpbd_edges[idx].flags & 1) == 0) {
+              merged_edges.append(st.xpbd_edges[idx]);
+            }
+          }
+        }
+      }
+      for (const int ni : new_by_color[c]) {
+        merged_edges.append(new_edges[ni]);
+      }
+      if (int(merged_edges.size()) > merged_offsets.last()) {
+        merged_offsets.append(int(merged_edges.size()));
+      }
+    }
+    st.xpbd_edges = std::move(merged_edges);
+    st.xpbd_edge_color_offsets = std::move(merged_offsets);
+  }
+
+  /* 6. Rebuild vertex -> xpbd_edge CSR in O(E). */
+  st.vert_xpbd_edge_offsets.reinitialize(new_n + 1);
+  st.vert_xpbd_edge_offsets.fill(0);
+  for (const int ei : IndexRange(st.xpbd_edges.size())) {
+    const XpbdEdgeConstraint &e = st.xpbd_edges[ei];
+    if ((e.flags & 1) == 0) {
+      if (e.v0 >= 0 && e.v0 < new_n) {
+        st.vert_xpbd_edge_offsets[e.v0 + 1]++;
+      }
+      if (e.v1 >= 0 && e.v1 < new_n) {
+        st.vert_xpbd_edge_offsets[e.v1 + 1]++;
+      }
+    }
+  }
+  for (int v = 0; v < new_n; ++v) {
+    st.vert_xpbd_edge_offsets[v + 1] += st.vert_xpbd_edge_offsets[v];
+  }
+  st.vert_xpbd_edge_indices.reinitialize(st.vert_xpbd_edge_offsets.last());
+  Vector<int> ecur = st.vert_xpbd_edge_offsets;
+  for (const int ei : IndexRange(st.xpbd_edges.size())) {
+    const XpbdEdgeConstraint &e = st.xpbd_edges[ei];
+    if ((e.flags & 1) == 0) {
+      if (e.v0 >= 0 && e.v0 < new_n) {
+        st.vert_xpbd_edge_indices[ecur[e.v0]++] = ei;
+      }
+      if (e.v1 >= 0 && e.v1 < new_n) {
+        st.vert_xpbd_edge_indices[ecur[e.v1]++] = ei;
+      }
+    }
+  }
+
+  /* 7. Incrementally extend AVBD extended vertex coloring (zero 2.5 ms DSatur rebuild!). */
+  if (st.coloring.num_colors > 0 && st.coloring.num_colors < 128 &&
+      int(st.coloring.vertex_color.size()) == orig_n)
+  {
+    st.coloring.vertex_color.resize(new_n, -1);
+    for (int vn = orig_n; vn < new_n; ++vn) {
+      uint64_t ulo = 0ULL, uhi = 0ULL;
+      auto mark_nbr = [&](const int u) {
+        if (u >= 0 && u < new_n && u != vn) {
+          const int uc = st.coloring.vertex_color[u];
+          if (uc >= 0 && uc < 64) {
+            ulo |= (1ULL << uint64_t(uc));
+          }
+          else if (uc >= 64 && uc < 128) {
+            uhi |= (1ULL << uint64_t(uc - 64));
+          }
+        }
+      };
+      for (int e = st.vert_tri_offsets[vn]; e < st.vert_tri_offsets[vn + 1]; ++e) {
+        const ClothTriangle &t = st.cloth_tris[st.vert_tri_indices[e]];
+        if (!t.torn && !t.collision_only) {
+          mark_nbr(t.v[0]);
+          mark_nbr(t.v[1]);
+          mark_nbr(t.v[2]);
+        }
+      }
+      for (int e = st.vert_xpbd_edge_offsets[vn]; e < st.vert_xpbd_edge_offsets[vn + 1]; ++e) {
+        const XpbdEdgeConstraint &ed = st.xpbd_edges[st.vert_xpbd_edge_indices[e]];
+        if ((ed.flags & 1) == 0) {
+          mark_nbr(ed.v0);
+          mark_nbr(ed.v1);
+        }
+      }
+      if (pc.avbd_colored_with_hinges) {
+        for (int e = st.vert_hinge_offsets[vn]; e < st.vert_hinge_offsets[vn + 1]; ++e) {
+          const DihedralHinge &hg = st.hinges[st.vert_hinge_indices[e]];
+          if (hg.active) {
+            mark_nbr(hg.v[0]);
+            mark_nbr(hg.v[1]);
+            mark_nbr(hg.v[2]);
+            mark_nbr(hg.v[3]);
+          }
+        }
+      }
+      for (int e = st.vert_cons_offsets[vn]; e < st.vert_cons_offsets[vn + 1]; ++e) {
+        const BilateralConstraint &bc = st.constraints[st.vert_cons_indices[e]];
+        if (!bc.broken && !bc.user_disabled) {
+          mark_nbr(bc.v0);
+          mark_nbr(bc.v1);
+        }
+      }
+      const int parent_c = st.coloring.vertex_color[root_orig(vn)];
+      int c = -1;
+      if (parent_c >= 0 && parent_c < 64 && (ulo & (1ULL << uint64_t(parent_c))) == 0ULL) {
+        c = parent_c;
+      }
+      else if (parent_c >= 64 && parent_c < 128 &&
+               (uhi & (1ULL << uint64_t(parent_c - 64))) == 0ULL)
+      {
+        c = parent_c;
+      }
+      else if (~ulo != 0ULL) {
+        c = ctz64_nonzero(~ulo);
+      }
+      else if (~uhi != 0ULL) {
+        c = 64 + ctz64_nonzero(~uhi);
+      }
+      if (c < 0 || c >= 128) {
+        st.coloring = VertexColoring{};
+        break;
+      }
+      st.coloring.vertex_color[vn] = c;
+      st.coloring.num_colors = std::max(st.coloring.num_colors, c + 1);
+    }
+    if (st.coloring.num_colors > 0) {
+      const int nc = st.coloring.num_colors;
+      st.coloring.color_offsets.reinitialize(nc + 1);
+      st.coloring.color_offsets.fill(0);
+      for (int i = 0; i < new_n; ++i) {
+        const int c = st.coloring.vertex_color[i];
+        if (c >= 0 && c < nc) {
+          st.coloring.color_offsets[c + 1]++;
+        }
+      }
+      for (int c = 0; c < nc; ++c) {
+        st.coloring.color_offsets[c + 1] += st.coloring.color_offsets[c];
+      }
+      st.coloring.color_verts.reinitialize(st.coloring.color_offsets.last());
+      Vector<int> cur = st.coloring.color_offsets;
+      for (int i = 0; i < new_n; ++i) {
+        const int c = st.coloring.vertex_color[i];
+        if (c >= 0 && c < nc) {
+          st.coloring.color_verts[cur[c]++] = i;
+        }
+      }
+    }
+  }
+  else {
+    st.coloring = VertexColoring{};
+  }
+  return true;
+}
+
+static int apply_plasticity_and_tearing(UnifiedDeformableState &st,
+                                        HostCudaPackCache &pc,
+                                        const bool separate_cracks,
+                                        const bool write_point_strain_stress = false)
 {
   bool any_tear = false;
   bool any_plast = false;
@@ -5512,17 +7208,20 @@ static int apply_plasticity_and_tearing(UnifiedDeformableState &st)
   Vector<float> tri_s1(num_tris, 0.0f);
   Vector<float3> tri_u0(num_tris, float3(1.0f, 0.0f, 0.0f));
 
-  /* 1. Compute cloth principal stretch SVD in parallel + plasticity update. */
+  /* 1. Compute cloth principal stretch SVD in parallel + plasticity update (single pass also
+   *    feeds NeDO point-domain strain/stress, eliminating duplicate 60k-SVD CPU loops!). */
   std::atomic<bool> plast_dirty{false};
+  std::atomic<bool> any_tri_can_tear{false};
   threading::parallel_for(IndexRange(num_tris), 512, [&](const IndexRange r) {
     bool local_dirty = false;
+    bool local_can_tear = false;
     for (const int ti : r) {
       ClothTriangle &t = st.cloth_tris[ti];
       if (t.torn || t.collision_only) {
         continue;
       }
       const BodySlice &bs = st.bodies[t.body_index];
-      if (!bs.enable_tearing && !bs.enable_plasticity) {
+      if (!bs.enable_tearing && !bs.enable_plasticity && !write_point_strain_stress) {
         continue;
       }
       const float3 d1 = st.pos[t.v[1]] - st.pos[t.v[0]];
@@ -5535,6 +7234,12 @@ static int apply_plasticity_and_tearing(UnifiedDeformableState &st)
       tri_s0[ti] = s0;
       tri_s1[ti] = s1;
       tri_u0[ti] = u0;
+      if (bs.enable_tearing && bs.tear_threshold > 0.0f) {
+        const float trigger = bs.has_splits ? 1.005f : (bs.tear_threshold * 0.96f);
+        if (s0 > trigger) {
+          local_can_tear = true;
+        }
+      }
 
       if (bs.enable_plasticity && (s0 - 1.0f) > bs.plastic_yield) {
         /* Unconditionally stable isotropic stretch plasticity (preserves positive det(Dm^-1)!). */
@@ -5553,7 +7258,33 @@ static int apply_plasticity_and_tearing(UnifiedDeformableState &st)
     if (local_dirty) {
       plast_dirty.store(true, std::memory_order_relaxed);
     }
+    if (local_can_tear) {
+      any_tri_can_tear.store(true, std::memory_order_relaxed);
+    }
   });
+  if (write_point_strain_stress) {
+    threading::parallel_for(st.pos.index_range(), 1024, [&](const IndexRange r) {
+      for (const int i : r) {
+        float strain = 0.0f, stress = 0.0f;
+        int count = 0;
+        if (i + 1 < int(st.vert_tri_offsets.size())) {
+          for (int k = st.vert_tri_offsets[i]; k < st.vert_tri_offsets[i + 1]; ++k) {
+            const int ti = st.vert_tri_indices[k];
+            const ClothTriangle &t = st.cloth_tris[ti];
+            if (t.torn || t.collision_only) {
+              continue;
+            }
+            const float extension = std::max(tri_s0[ti] - 1.0f, 0.0f);
+            strain += extension;
+            stress += extension * (t.mu + t.lambda);
+            count++;
+          }
+        }
+        st.strain[i] = strain / float(std::max(count, 1));
+        st.stress[i] = stress / float(std::max(count, 1));
+      }
+    });
+  }
   if (plast_dirty.load(std::memory_order_relaxed)) {
     st.gpu_dirty_tris = true;
   }
@@ -5590,7 +7321,9 @@ static int apply_plasticity_and_tearing(UnifiedDeformableState &st)
         const float theta = std::atan2(math::dot(math::cross(n1, n2), e / elen),
                                        std::clamp(math::dot(n1, n2), -1.0f, 1.0f));
         const float dtheta = wrap_angle(theta - hg.rest_angle);
-        if (std::abs(dtheta) > bs.plastic_yield) {
+        /* UI Plastic Yield is in degrees (default 15 deg); convert to radians. */
+        const float yield_rad = std::max(bs.plastic_yield * (float(M_PI) / 180.0f), 1e-4f);
+        if (std::abs(dtheta) > yield_rad) {
           const float rate = std::clamp(bs.plastic_rate * 0.25f, 0.0f, 0.6f);
           hg.rest_angle = wrap_angle(hg.rest_angle + dtheta * rate);
           local_hd = true;
@@ -5637,8 +7370,8 @@ static int apply_plasticity_and_tearing(UnifiedDeformableState &st)
         const float s = (math::dot(math::cross(n1, n2), e) > 0.0f) ? 1.0f : -1.0f;
         const float phi = s * std::acos(std::clamp(math::dot(n1, n2), -1.0f, 1.0f));
         const float diff = wrap_angle(phi - b.rest_angle_rad);
-        /* plastic_yield is in radians (e.g. 0.08..0.20 rad = 4.5..11.5 deg), matching 1b. */
-        const float thresh_rad = std::max(bs.plastic_yield, 1e-3f);
+        /* UI Plastic Yield is in degrees (default 15 deg); convert to radians before comparing. */
+        const float thresh_rad = std::max(bs.plastic_yield * (float(M_PI) / 180.0f), 1e-4f);
         if (std::abs(diff) > thresh_rad) {
           const float excess = (diff > 0.0f) ? (diff - thresh_rad) : (diff + thresh_rad);
           const float u = std::exp(-bs.plastic_rate * (1.0f / 24.0f));
@@ -5669,7 +7402,7 @@ static int apply_plasticity_and_tearing(UnifiedDeformableState &st)
    *      per body so biaxial tension creates crisp continuous rips instead of a Voronoi web.
    *    - Mini-passes 1..2: controlled zipper propagation along active crack mouths. */
   bool topology_changed = false;
-  if (any_tear && !st.cloth_tris.is_empty()) {
+  if (any_tear && any_tri_can_tear.load(std::memory_order_relaxed) && !st.cloth_tris.is_empty()) {
     constexpr int MAX_MINI_PASSES = 6;
     constexpr int MAX_NUCLEATIONS_PER_BODY_FRAME = 1;
     constexpr int MAX_PROP_PER_PASS = 16;
@@ -5726,6 +7459,62 @@ static int apply_plasticity_and_tearing(UnifiedDeformableState &st)
       return (st.pos[t.v[0]] + st.pos[t.v[1]] + st.pos[t.v[2]]) * (1.0f / 3.0f);
     };
 
+    const int orig_n = int(st.pos.size());
+    Vector<int> split_orig_verts;
+    Map<int, int> split_parent;
+    /* Flat O(1)-indexed per-vertex tri/hinge overrides during mini-passes avoid up to 5 redundant
+     * full rebuild_tri_hinge_csr(st) passes AND eliminate 60k+ hash lookups per tear frame! */
+    Vector<int> ov_tri_slot(orig_n, -1);
+    Vector<int> ov_hinge_slot(orig_n, -1);
+    Vector<Vector<int, 12>> ov_tri_lists;
+    Vector<Vector<int, 16>> ov_hinge_lists;
+    auto set_vert_tris_ov = [&](const int vi, Vector<int, 12> &&lst) {
+      if (vi >= int(ov_tri_slot.size())) {
+        ov_tri_slot.resize(vi + 1, -1);
+      }
+      if (ov_tri_slot[vi] < 0) {
+        ov_tri_slot[vi] = int(ov_tri_lists.size());
+        ov_tri_lists.append(std::move(lst));
+      }
+      else {
+        ov_tri_lists[ov_tri_slot[vi]] = std::move(lst);
+      }
+    };
+    auto set_vert_hinges_ov = [&](const int vi, Vector<int, 16> &&lst) {
+      if (vi >= int(ov_hinge_slot.size())) {
+        ov_hinge_slot.resize(vi + 1, -1);
+      }
+      if (ov_hinge_slot[vi] < 0) {
+        ov_hinge_slot[vi] = int(ov_hinge_lists.size());
+        ov_hinge_lists.append(std::move(lst));
+      }
+      else {
+        ov_hinge_lists[ov_hinge_slot[vi]] = std::move(lst);
+      }
+    };
+    auto get_vert_tris = [&](const int vi) -> Span<int> {
+      if (vi >= 0 && vi < int(ov_tri_slot.size()) && ov_tri_slot[vi] >= 0) {
+        return ov_tri_lists[ov_tri_slot[vi]].as_span();
+      }
+      if (vi >= 0 && vi < orig_n && vi + 1 < int(st.vert_tri_offsets.size())) {
+        const int tb = st.vert_tri_offsets[vi];
+        const int te = st.vert_tri_offsets[vi + 1];
+        return st.vert_tri_indices.as_span().slice(tb, te - tb);
+      }
+      return {};
+    };
+    auto get_vert_hinges = [&](const int vi) -> Span<int> {
+      if (vi >= 0 && vi < int(ov_hinge_slot.size()) && ov_hinge_slot[vi] >= 0) {
+        return ov_hinge_lists[ov_hinge_slot[vi]].as_span();
+      }
+      if (vi >= 0 && vi < orig_n && vi + 1 < int(st.vert_hinge_offsets.size())) {
+        const int hb = st.vert_hinge_offsets[vi];
+        const int he = st.vert_hinge_offsets[vi + 1];
+        return st.vert_hinge_indices.as_span().slice(hb, he - hb);
+      }
+      return {};
+    };
+
     for (int pass = 0; pass < MAX_MINI_PASSES; ++pass) {
       const int cur_n = int(st.pos.size());
       struct SplitCandidate {
@@ -5754,9 +7543,8 @@ static int apply_plasticity_and_tearing(UnifiedDeformableState &st)
         if (!bs.enable_tearing || bs.tear_threshold <= 0.0f) {
           continue;
         }
-        const int tri_begin = st.vert_tri_offsets[vi];
-        const int tri_end = st.vert_tri_offsets[vi + 1];
-        if (tri_end - tri_begin < 2) {
+        const Span<int> v_tris = get_vert_tris(vi);
+        if (int(v_tris.size()) < 2) {
           continue;
         }
 
@@ -5764,17 +7552,39 @@ static int apply_plasticity_and_tearing(UnifiedDeformableState &st)
          * strain so tears unzip cleanly past the impactor diameter instead of cradling it! */
         const float base_prop_raw = std::max(1.0f + (bs.tear_threshold - 1.0f) * 0.28f, 1.025f);
         float peak_s0_check = 0.0f;
-        for (int e = tri_begin; e < tri_end; ++e) {
-          const int ti = st.vert_tri_indices[e];
-          if (!st.cloth_tris[ti].torn) {
+        const bool self_torn = (st.torn_flag[vi] != 0);
+        int torn_tri_hits = 0;
+        for (const int ti : v_tris) {
+          const ClothTriangle &t = st.cloth_tris[ti];
+          if (!t.torn) {
             peak_s0_check = std::max(peak_s0_check, tri_s0[ti]);
+            if (bs.has_splits &&
+                (st.torn_flag[t.v[0]] != 0 || st.torn_flag[t.v[1]] != 0 ||
+                 st.torn_flag[t.v[2]] != 0))
+            {
+              torn_tri_hits++;
+            }
           }
         }
-        if (peak_s0_check <= 1.005f) {
-          continue;
+        const bool near_torn = self_torn || (torn_tri_hits > 0);
+        /* Fast exact reject BEFORE analyze_vertex_fan():
+         * An intact vertex with zero torn 1-ring neighbors can NEVER be a crack mouth,
+         * bowtie pinch, or lip branch — it can only nucleate on pass 0 above tear_threshold! */
+        if (near_torn) {
+          if (peak_s0_check <= 1.005f) {
+            continue;
+          }
+          if (!self_torn && torn_tri_hits < 2 && peak_s0_check <= base_prop_raw * 0.96f) {
+            continue;
+          }
+        }
+        else {
+          if (pass > 0 || peak_s0_check <= bs.tear_threshold * 0.96f) {
+            continue;
+          }
         }
 
-        OrderedFanResult fan = analyze_vertex_fan(vi, st, tri_begin, tri_end);
+        OrderedFanResult fan = analyze_vertex_fan(vi, st, v_tris);
         if (!fan.valid) {
           continue;
         }
@@ -5829,8 +7639,7 @@ static int apply_plasticity_and_tearing(UnifiedDeformableState &st)
         float max_s1 = 0.0f;
         float3 pull_sum(0.0f);
         bool has_dir = false;
-        for (int e = tri_begin; e < tri_end; ++e) {
-          const int ti = st.vert_tri_indices[e];
+        for (const int ti : v_tris) {
           const ClothTriangle &t = st.cloth_tris[ti];
           if (t.torn) {
             continue;
@@ -5915,7 +7724,7 @@ static int apply_plasticity_and_tearing(UnifiedDeformableState &st)
         }
         const float3 pv = st.pos[v];
         const OrderedFanResult &fan = cand.fan;
-        Vector<int> side_a, side_b;
+        Vector<int, 12> side_a, side_b;
 
         if (fan.has_multi_comp) {
           side_a = fan.comp_a;
@@ -6036,8 +7845,10 @@ static int apply_plasticity_and_tearing(UnifiedDeformableState &st)
         st.vel.append(st.vel[v]);
         st.prev_vel.append(st.prev_vel[v]);
         st.vlast_vel.append(st.vlast_vel[v]);
-        st.fallback_flag.append(st.fallback_flag[v]);
+        st.fallback_flag[v] = 1;
+        st.fallback_flag.append(1);
         st.inv_mass.append(st.inv_mass[v]);
+        st.rest_inv_mass.append(st.rest_inv_mass[v]);
         st.radius.append(st.radius[v]);
         st.rest_edge_len.append(st.rest_edge_len[v]);
         st.damping.append(st.damping[v]);
@@ -6069,9 +7880,7 @@ static int apply_plasticity_and_tearing(UnifiedDeformableState &st)
           }
         }
         float mass_a = 0.0f, mass_b = 0.0f;
-        const float eff_cloth_thick = (st.radius[v] > 0.0f) ?
-                                          std::min(st.radius[v], 0.01f) :
-                                          0.0005f;
+        const float eff_cloth_thick = st.bodies[bi].eff_cloth_thick;
         const float dens = st.bodies[bi].density * eff_cloth_thick;
         for (const int ti : side_a) {
           mass_a += st.cloth_tris[ti].rest_area * dens / 3.0f;
@@ -6088,11 +7897,43 @@ static int apply_plasticity_and_tearing(UnifiedDeformableState &st)
             }
           }
         }
-        st.inv_mass[v] = 1.0f / std::max(mass_a, 1e-8f);
-        st.inv_mass[v_new] = 1.0f / std::max(mass_b, 1e-8f);
+        const float im_a = 1.0f / std::max(mass_a, 1e-8f);
+        const float im_b = 1.0f / std::max(mass_b, 1e-8f);
+        st.rest_inv_mass[v] = im_a;
+        st.rest_inv_mass[v_new] = im_b;
+        st.inv_mass[v] = im_a;
+        st.inv_mass[v_new] = im_b;
 
-        for (int e = st.vert_hinge_offsets[v]; e < st.vert_hinge_offsets[v + 1]; ++e) {
-          DihedralHinge &hg = st.hinges[st.vert_hinge_indices[e]];
+        if (separate_cracks && st.self_collide_flag[v] && mass_a + mass_b > 0.0f) {
+          /* Coincident children have no separating plane. Open the crack by the
+           * precision required for two DAT clearances on each side. Preserve the
+           * mass center and the incoming velocity of both sides. */
+          auto fan_center = [&](const Span<int> fan_tris) {
+            float3 offset(0.0f);
+            for (const int ti : fan_tris) {
+              offset += tri_centroid(ti) - pv;
+            }
+            return offset / float(fan_tris.size());
+          };
+          const float3 dir = safe_normalize(fan_center(side_a) - fan_center(side_b), cand.pull_dir);
+          const float eps = std::max(
+              1e-6f, 4.0f * std::numeric_limits<float>::epsilon() * math::length(pv));
+          const float3 opening = dir * (4.0f * eps);
+          const float3 da = opening * (mass_b / (mass_a + mass_b));
+          const float3 db = opening * (mass_a / (mass_a + mass_b));
+          st.pos[v] += da;
+          st.pos[v_new] -= db;
+          st.prev_pos[v] += da;
+          st.prev_pos[v_new] -= db;
+          st.plast_pos[v] += da;
+          st.plast_pos[v_new] -= db;
+        }
+
+        Vector<int, 16> old_vh(get_vert_hinges(v));
+        Vector<int, 16> kept_vh_a;
+        Vector<int, 16> kept_vh_b;
+        for (const int hi : old_vh) {
+          DihedralHinge &hg = st.hinges[hi];
           if (!hg.active) {
             continue;
           }
@@ -6107,9 +7948,23 @@ static int apply_plasticity_and_tearing(UnifiedDeformableState &st)
                 hg.v[k] = v_new;
               }
             }
+            kept_vh_b.append(hi);
+          }
+          else {
+            kept_vh_a.append(hi);
           }
         }
+        Vector<int, 12> new_va = side_a;
+        Vector<int, 12> new_vb = side_b;
+        std::sort(new_va.begin(), new_va.end());
+        std::sort(new_vb.begin(), new_vb.end());
+        set_vert_tris_ov(v, std::move(new_va));
+        set_vert_tris_ov(v_new, std::move(new_vb));
+        set_vert_hinges_ov(v, std::move(kept_vh_a));
+        set_vert_hinges_ov(v_new, std::move(kept_vh_b));
 
+        split_orig_verts.append(v);
+        split_parent.add_overwrite(v_new, v);
         st.bodies[bi].has_splits = true;
         st.bodies[bi].split_vert_globals.append(v_new);
         body_torn_rest[bi].append(st.rest_pos[v]);
@@ -6197,13 +8052,20 @@ static int apply_plasticity_and_tearing(UnifiedDeformableState &st)
       if (pass_splits == 0) {
         break;
       }
-      build_csr_adjacency(st);
     }
 
     if (topology_changed) {
-      rebuild_particle_lists(st);
-      build_xpbd_constraints_and_coloring(st);
-      st.coloring = VertexColoring{};
+      threading::parallel_invoke(
+          true,
+          [&]() { rebuild_tri_hinge_csr(st); },
+          [&]() { rebuild_other_csr(st); },
+          [&]() { rebuild_particle_lists(st, /*preserve_rest_edge_len=*/true); });
+      if (!patch_xpbd_constraints_after_tear(st, pc, orig_n, split_orig_verts, split_parent)) {
+        build_xpbd_constraints_and_coloring(st);
+        st.coloring = VertexColoring{};
+      }
+      pc.max_bend_stiffness_dirty = true;
+      pc.structural_cons_cache.valid = false;
       st.gpu_dirty_topology = true;
       st.output_cache_dirty = true;
       st.constraints_cache_dirty = true;
@@ -6534,40 +8396,53 @@ static bke::GeometrySet build_body_output_geometry(const UnifiedDeformableState 
 
 static void pack_cuda_topology(const UnifiedDeformableState &st, HostCudaPackCache &pc)
 {
-  pc.tris.reinitialize(st.cloth_tris.size());
-  for (const int i : IndexRange(st.cloth_tris.size())) {
-    const ClothTriangle &t = st.cloth_tris[i];
-    pc.tris[i] = {t.v[0],
-                  t.v[1],
-                  t.v[2],
-                  t.body_index,
-                  t.dm_inv00,
-                  t.dm_inv01,
-                  t.dm_inv10,
-                  t.dm_inv11,
-                  t.rest_area,
-                  t.mu,
-                  t.lambda,
-                  t.tear_threshold,
-                  t.thickness,
-                  t.friction_static,
-                  t.friction_dynamic,
-                  (t.torn ? 1 : 0) | (t.collision_only ? 2 : 0)};
+  const int n_tris = int(st.cloth_tris.size());
+  pc.tris.reinitialize(n_tris);
+  threading::parallel_for(IndexRange(n_tris), 2048, [&](const IndexRange r) {
+    for (const int i : r) {
+      const ClothTriangle &t = st.cloth_tris[i];
+      pc.tris[i] = {t.v[0],
+                    t.v[1],
+                    t.v[2],
+                    t.body_index,
+                    t.dm_inv00,
+                    t.dm_inv01,
+                    t.dm_inv10,
+                    t.dm_inv11,
+                    t.rest_area,
+                    t.mu,
+                    t.lambda,
+                    t.tear_threshold,
+                    t.thickness,
+                    t.friction_static,
+                    t.friction_dynamic,
+                    (t.torn ? 1 : 0) | (t.collision_only ? 2 : 0) | (int(t.quad_part) << 2)};
+    }
+  });
+  const int n_hinges = int(st.hinges.size());
+  pc.hinges.reinitialize(n_hinges);
+  float max_hk = 0.0f;
+  threading::parallel_for(IndexRange(n_hinges), 2048, [&](const IndexRange r) {
+    for (const int i : r) {
+      const DihedralHinge &hg = st.hinges[i];
+      pc.hinges[i] = {hg.v[0],
+                      hg.v[1],
+                      hg.v[2],
+                      hg.v[3],
+                      hg.rest_angle,
+                      hg.rest_edge_len,
+                      hg.rest_area,
+                      hg.stiffness,
+                      hg.damping,
+                      hg.active ? 1 : 0};
+    }
+  });
+  for (const DihedralHinge &hg : st.hinges) {
+    if (hg.active) {
+      max_hk = std::max(max_hk, hg.stiffness);
+    }
   }
-  pc.hinges.reinitialize(st.hinges.size());
-  for (const int i : IndexRange(st.hinges.size())) {
-    const DihedralHinge &hg = st.hinges[i];
-    pc.hinges[i] = {hg.v[0],
-                    hg.v[1],
-                    hg.v[2],
-                    hg.v[3],
-                    hg.rest_angle,
-                    hg.rest_edge_len,
-                    hg.rest_area,
-                    hg.stiffness,
-                    hg.damping,
-                    hg.active ? 1 : 0};
-  }
+  pc.max_hinge_stiffness = max_hk;
   pc.tets.reinitialize(st.tets.size());
   for (const int i : IndexRange(st.tets.size())) {
     const SoftbodyTet &tet = st.tets[i];
@@ -6609,32 +8484,46 @@ static void pack_cuda_topology(const UnifiedDeformableState &st, HostCudaPackCac
                            sm.rest_cm.z,
                            sm.total_mass};
   }
-  pc.xpbd_edges.reinitialize(st.xpbd_edges.size());
-  for (const int i : IndexRange(st.xpbd_edges.size())) {
-    const XpbdEdgeConstraint &e = st.xpbd_edges[i];
-    pc.xpbd_edges[i] = {e.v0,
-                        e.v1,
-                        e.rest_length,
-                        e.stiffness,
-                        e.compress_stiffness,
-                        e.damping_ratio,
-                        e.break_threshold,
-                        e.flags};
-  }
+  const int n_edges = int(st.xpbd_edges.size());
+  pc.xpbd_edges.reinitialize(n_edges);
+  threading::parallel_for(IndexRange(n_edges), 2048, [&](const IndexRange r) {
+    for (const int i : r) {
+      const XpbdEdgeConstraint &e = st.xpbd_edges[i];
+      pc.xpbd_edges[i] = {e.v0,
+                          e.v1,
+                          e.rest_length,
+                          e.stiffness,
+                          e.compress_stiffness,
+                          e.damping_ratio,
+                          e.break_threshold,
+                          e.flags};
+    }
+  });
   pc.xpbd_edge_color_offsets = st.xpbd_edge_color_offsets;
 
-  pc.xpbd_bends.reinitialize(st.xpbd_bends.size());
-  for (const int i : IndexRange(st.xpbd_bends.size())) {
-    const XpbdBendConstraint &b = st.xpbd_bends[i];
-    pc.xpbd_bends[i] = {b.v0,
-                        b.v1,
-                        b.v2,
-                        b.v3,
-                        b.rest_angle_rad,
-                        b.stiffness,
-                        b.damping_ratio,
-                        b.active};
+  const int n_bends = int(st.xpbd_bends.size());
+  pc.xpbd_bends.reinitialize(n_bends);
+  threading::parallel_for(IndexRange(n_bends), 2048, [&](const IndexRange r) {
+    for (const int i : r) {
+      const XpbdBendConstraint &b = st.xpbd_bends[i];
+      pc.xpbd_bends[i] = {b.v0,
+                          b.v1,
+                          b.v2,
+                          b.v3,
+                          b.rest_angle_rad,
+                          b.stiffness,
+                          b.damping_ratio,
+                          b.active};
+    }
+  });
+  float max_bk = 0.0f;
+  for (const XpbdBendConstraint &b : st.xpbd_bends) {
+    if (b.active) {
+      max_bk = std::max(max_bk, b.stiffness);
+    }
   }
+  pc.max_xpbd_bend_stiffness = max_bk;
+  pc.max_bend_stiffness_dirty = false;
   pc.xpbd_bend_color_offsets = st.xpbd_bend_color_offsets;
 
   pc.xpbd_tets.reinitialize(st.xpbd_tets.size());
@@ -6700,6 +8589,28 @@ static void pack_cuda_topology(const UnifiedDeformableState &st, HostCudaPackCac
       pc.color_offsets.append(int(pc.color_verts.size()));
     }
   }
+
+  /* Count distinct connected non-grain mesh/tet/rod islands in O(N) via Union-Find canonical
+   * roots (`island_id[i] == i`) so GPU solvers can detect multi-layer stacking in O(1). */
+  int32_t unique_islands = 0;
+  const int n_verts = int(st.island_id.size());
+  const bool has_tri_off = (int(st.vert_tri_offsets.size()) > n_verts);
+  const bool has_tet_off = (int(st.vert_tet_offsets.size()) > n_verts);
+  const bool has_rod_off = (int(st.vert_rod_offsets.size()) > n_verts);
+  for (int i = 0; i < n_verts; ++i) {
+    if (i < int(st.is_grain_flag.size()) && st.is_grain_flag[i] != 0) {
+      continue;
+    }
+    if (st.island_id[i] == i) {
+      const bool has_elem = (has_tri_off && st.vert_tri_offsets[i + 1] > st.vert_tri_offsets[i]) ||
+                            (has_tet_off && st.vert_tet_offsets[i + 1] > st.vert_tet_offsets[i]) ||
+                            (has_rod_off && st.vert_rod_offsets[i + 1] > st.vert_rod_offsets[i]);
+      if (has_elem) {
+        unique_islands++;
+      }
+    }
+  }
+  pc.num_islands = std::max(1, unique_islands);
 }
 
 static void pack_cuda_constraints(const UnifiedDeformableState &st, HostCudaPackCache &pc)
@@ -6787,14 +8698,41 @@ static void step_cpu_xpbd(UnifiedDeformableState &st,
         cf.falloff_radius = f.falloff_radius;
         cf.scale = f.turbulence_scale;
         cf.speed = f.turbulence_speed;
+        if (f.kind == DeformableForceKind::GravityWind) {
+          if (math::length_squared(f.gravity) > 0.0f) {
+            extra_forces.append(cf);
+          }
+          if (math::length_squared(f.wind_velocity) > 0.0f || f.air_drag > 0.0f ||
+              f.air_lift > 0.0f)
+          {
+            cf.kind = 6; /* Local wind and drag/lift. */
+            cf.vec = {f.wind_velocity.x, f.wind_velocity.y, f.wind_velocity.z};
+            cf.strength = f.air_drag;
+            cf.pull_strength = f.air_lift;
+            extra_forces.append(cf);
+          }
+          return;
+        }
         extra_forces.append(cf);
       };
       if (!has_tag) {
         emit_force(-1);
       }
       else {
+        Vector<int> matched;
         for (const int bi : IndexRange(st.bodies.size())) {
-          if (st.bodies[bi].tag == f.body_tag) {
+          if (match_tag_pattern(f.body_tag, st.bodies[bi].tag)) {
+            matched.append(bi);
+          }
+        }
+        if (f.kind == DeformableForceKind::GravityWind && !matched.is_empty() &&
+            int(matched.size()) == int(st.bodies.size()))
+        {
+          gravity += f.gravity;
+          wind_vel += f.wind_velocity;
+        }
+        else {
+          for (const int bi : matched) {
             emit_force(bi);
           }
         }
@@ -7006,6 +8944,13 @@ static void step_cpu_xpbd(UnifiedDeformableState &st,
           else if (ef.kind == 5) {
             acc += float3(ef.vec.x, ef.vec.y, ef.vec.z) * fall;
           }
+          else if (ef.kind == 6) {
+            const float dk = std::clamp(ef.strength * fall, 0.0f, 20.0f);
+            if (dk > 0.0f) {
+              const float3 wv(ef.vec.x, ef.vec.y, ef.vec.z);
+              acc += (wv - v_cur) * dk;
+            }
+          }
         }
         if (!host_coupling_forces.is_empty() && i < int(host_coupling_forces.size())) {
           const auto &cf = host_coupling_forces[i];
@@ -7026,7 +8971,6 @@ static void step_cpu_xpbd(UnifiedDeformableState &st,
           st.pos[i] = p_cur + v * h;
         }
         st.vel[i] = v;
-        st.fallback_flag[i] = 0;
       }
     });
 
@@ -7386,18 +9330,22 @@ static void step_cpu_xpbd(UnifiedDeformableState &st,
         }
         float3 v_out;
         if (settings.second_order_integration && sub_cnt > 0) {
+          const bool was_fb = (st.fallback_flag[i] != 0);
           v_out = (st.pos[i] * 3.0f - st.prev_pos[i] * 4.0f + st.plast_pos[i]) * (0.5f * inv_h);
           const float accel = math::length(v_out - st.prev_vel[i]) * inv_h;
-          const bool fb = (st.fallback_flag[i] != 0) || (in_contact[i] != 0) ||
-                          (accel > settings.max_acceleration);
-          st.fallback_flag[i] = fb ? 1 : 0;
+          const bool contact_or_spike = (in_contact[i] != 0) ||
+                                        (accel > settings.max_acceleration);
+          const bool fb = was_fb || contact_or_spike;
+          /* Only carry fallback into the NEXT substep if this substep hit contact or a spike
+           * (so exiting contact takes 1 clean BDF1 substep before re-entering BDF2). */
+          st.fallback_flag[i] = contact_or_spike ? 1 : 0;
           if (fb) {
             v_out = (st.pos[i] - st.prev_pos[i]) * inv_h;
           }
         }
         else {
           v_out = (st.pos[i] - st.prev_pos[i]) * inv_h;
-          st.fallback_flag[i] = 0;
+          st.fallback_flag[i] = 1;
         }
         const float spd = math::length(v_out);
         if (spd > settings.max_velocity && spd > 1e-6f) {
@@ -7513,6 +9461,8 @@ DeformableSimResult step_deformable_world(
   if (did_reset) {
     assemble_unified_state(*state, bodies, constraints);
     pc.colliders.rigid_refs.clear();
+    pc.structural_cons_cache.valid = false;
+    pc.max_bend_stiffness_dirty = true;
     state->topology_hash = topo_hash;
     state->collider_hash = 0;
     state->constraint_targets_hash = 0;
@@ -7578,6 +9528,8 @@ DeformableSimResult step_deformable_world(
                            .count();
 
   /* Live Continuous Body Emission (Houdini Vellum Source inside Simulation Zone Effectors!). */
+  int spawned_start_v = int(state->pos.size());
+  bool did_spawn = false;
   if (!spawn_bodies.is_empty()) {
     const int prev_n = int(state->pos.size());
     for (const DeformableBodyDesc &sb : spawn_bodies) {
@@ -7598,6 +9550,8 @@ DeformableSimResult step_deformable_world(
     }
     const int new_n = int(state->pos.size());
     if (new_n > prev_n) {
+      spawned_start_v = prev_n;
+      did_spawn = true;
       /* Initialize inside/outside collider side bitmask ONLY for newly spawned particles. */
       if (!pc.colliders.metas.is_empty()) {
         const int limit = std::min(int(pc.colliders.metas.size()), 32);
@@ -7659,16 +9613,25 @@ DeformableSimResult step_deformable_world(
       const VArraySpan<int> vid_span = vid_attr ? VArraySpan<int>(vid_attr.varray) :
                                                   VArraySpan<int>();
       const int total_v = int(state->pos.size());
-      auto resolve_global_v = [&](const int i) -> int {
-        if (!vid_span.is_empty()) {
+      /* Guard against duplicate vellum_vert_id (e.g. newly joined un-simulated geometry with
+       * default ID 0) overwriting existing simulated particle 0! */
+      Array<int> resolved_g(src_n, -1);
+      if (!vid_span.is_empty()) {
+        Array<uint8_t> seen_g(total_v, 0);
+        for (int i = 0; i < src_n; ++i) {
           const int g = vid_span[i];
-          return (g >= 0 && g < total_v) ? g : -1;
+          if (g >= 0 && g < total_v && !seen_g[g]) {
+            seen_g[g] = 1;
+            resolved_g[i] = g;
+          }
         }
-        if (src_n == total_v) {
-          return i;
+      }
+      else if (src_n == total_v) {
+        for (int i = 0; i < src_n; ++i) {
+          resolved_g[i] = i;
         }
-        return -1;
-      };
+      }
+      auto resolve_global_v = [&](const int i) -> int { return resolved_g[i]; };
       /* 0a. Live position write-back (Set Position / Transform / Wrangle v@P). */
       if (const auto pos_attr = src_attrs.lookup<float3>("position", bke::AttrDomain::Point)) {
         const VArraySpan<float3> p_in(pos_attr.varray);
@@ -7708,7 +9671,10 @@ DeformableSimResult step_deformable_world(
             solver_state_writeback_any = true;
           }
           else if (!want_pin && is_pin) {
-            state->inv_mass[g] = 1.0f;
+            state->inv_mass[g] = (g < int(state->rest_inv_mass.size()) &&
+                                  state->rest_inv_mass[g] > 0.0f) ?
+                                     state->rest_inv_mass[g] :
+                                     1.0f;
             solver_state_writeback_any = true;
           }
         }
@@ -7728,7 +9694,10 @@ DeformableSimResult step_deformable_world(
             solver_state_writeback_any = true;
           }
           else if (!want_pin && is_pin) {
-            state->inv_mass[g] = 1.0f;
+            state->inv_mass[g] = (g < int(state->rest_inv_mass.size()) &&
+                                  state->rest_inv_mass[g] > 0.0f) ?
+                                     state->rest_inv_mass[g] :
+                                     1.0f;
             solver_state_writeback_any = true;
           }
         }
@@ -7744,10 +9713,60 @@ DeformableSimResult step_deformable_world(
         {
           return;
         }
-        if (iter.data_type == bke::AttrType::Bool) {
-          const VArraySpan<bool> s(src_attrs.lookup<bool>(aname, bke::AttrDomain::Point).varray);
+        auto sync_typed_attr = [&](auto type_tag, auto differs_fn) {
+          using T = decltype(type_tag);
+          const VArraySpan<T> s(src_attrs.lookup<T>(aname, bke::AttrDomain::Point).varray);
           for (BodySlice &bs : state->bodies) {
             if (!match_tag_pattern(po.body_tag, bs.tag)) {
+              continue;
+            }
+            const Mesh *tm_ro = bs.template_geo.get_mesh();
+            if (!tm_ro) {
+              continue;
+            }
+            /* Read-only diff check avoids CoW mesh/attribute copies on unchanged frames. */
+            const bke::AttributeAccessor dst_ro = tm_ro->attributes();
+            const bool existed = dst_ro.contains(aname);
+            bool needs_write = !existed;
+            if (!needs_write) {
+              if (const auto existing_attr = dst_ro.lookup<T>(aname, bke::AttrDomain::Point)) {
+                const VArraySpan<T> dst_s(existing_attr.varray);
+                if (!vid_span.is_empty()) {
+                  for (int i = 0; i < src_n; ++i) {
+                    const int g = resolved_g[i];
+                    if (g >= bs.vert_offset && g < bs.vert_offset + bs.vert_count) {
+                      const int li = g - bs.vert_offset;
+                      if (li < int(dst_s.size()) && differs_fn(dst_s[li], s[i])) {
+                        needs_write = true;
+                        break;
+                      }
+                    }
+                  }
+                }
+                else if (src_n == bs.vert_count) {
+                  const int cnt = std::min(src_n, int(dst_s.size()));
+                  for (int li = 0; li < cnt; ++li) {
+                    if (differs_fn(dst_s[li], s[li])) {
+                      needs_write = true;
+                      break;
+                    }
+                  }
+                }
+                else if (src_n == total_v) {
+                  const int cnt = std::min(bs.vert_count, int(dst_s.size()));
+                  for (int li = 0; li < cnt; ++li) {
+                    if (differs_fn(dst_s[li], s[bs.vert_offset + li])) {
+                      needs_write = true;
+                      break;
+                    }
+                  }
+                }
+              }
+              else {
+                needs_write = true;
+              }
+            }
+            if (!needs_write) {
               continue;
             }
             Mesh *tm = bs.template_geo.get_mesh_for_write();
@@ -7755,19 +9774,17 @@ DeformableSimResult step_deformable_world(
               continue;
             }
             bke::MutableAttributeAccessor dst = tm->attributes_for_write();
-            auto w = dst.lookup_or_add_for_write_span<bool>(aname, bke::AttrDomain::Point);
+            auto w = dst.lookup_or_add_for_write_span<T>(aname, bke::AttrDomain::Point);
             if (!w) {
               continue;
             }
-            bool wrote = false;
             if (!vid_span.is_empty()) {
               for (int i = 0; i < src_n; ++i) {
-                const int g = vid_span[i];
+                const int g = resolved_g[i];
                 if (g >= bs.vert_offset && g < bs.vert_offset + bs.vert_count) {
                   const int li = g - bs.vert_offset;
-                  if (li < int(w.span.size())) {
+                  if (li < int(w.span.size()) && differs_fn(w.span[li], s[i])) {
                     w.span[li] = s[i];
-                    wrote = true;
                   }
                 }
               }
@@ -7775,160 +9792,82 @@ DeformableSimResult step_deformable_world(
             else if (src_n == bs.vert_count) {
               const int cnt = std::min(src_n, int(w.span.size()));
               for (int li = 0; li < cnt; ++li) {
-                w.span[li] = s[li];
+                if (differs_fn(w.span[li], s[li])) {
+                  w.span[li] = s[li];
+                }
               }
-              wrote = true;
             }
             else if (src_n == total_v) {
               const int cnt = std::min(bs.vert_count, int(w.span.size()));
               for (int li = 0; li < cnt; ++li) {
-                w.span[li] = s[bs.vert_offset + li];
+                if (differs_fn(w.span[li], s[bs.vert_offset + li])) {
+                  w.span[li] = s[bs.vert_offset + li];
+                }
               }
-              wrote = true;
+            }
+            /* Fast in-place mirror onto cached_cloth_geo when updating an already-present
+             * Point attribute on a non-split cloth/balloon body: avoids triggering full
+             * output_cache_dirty mesh rebuild + join_geometries every frame (e.g. S10 stitched). */
+            bool mirrored_to_cache = false;
+            if (existed && !state->output_cache_dirty && !bs.has_splits &&
+                ELEM(bs.kind, DeformableBodyKind::Cloth, DeformableBodyKind::Balloon) &&
+                !state->cached_cloth_geo.is_empty())
+            {
+              if (const Mesh *cm_ro = state->cached_cloth_geo.get_mesh()) {
+                const std::optional<bke::AttributeMetaData> cmeta =
+                    cm_ro->attributes().lookup_meta_data(aname);
+                if (cmeta && cmeta->domain == bke::AttrDomain::Point &&
+                    cmeta->data_type == iter.data_type &&
+                    int(state->cached_cloth_vmap.size()) == cm_ro->verts_num)
+                {
+                  if (Mesh *cm = state->cached_cloth_geo.get_mesh_for_write()) {
+                    bke::MutableAttributeAccessor cattrs = cm->attributes_for_write();
+                    auto cw = cattrs.lookup_for_write_span<T>(aname);
+                    if (cw && cw.domain == bke::AttrDomain::Point &&
+                        int(cw.span.size()) == int(state->cached_cloth_vmap.size()))
+                    {
+                      const Span<int> vmap = state->cached_cloth_vmap;
+                      const int cache_n = int(vmap.size());
+                      const int w_n = int(w.span.size());
+                      const int v_lo = bs.vert_offset;
+                      const int v_hi = bs.vert_offset + bs.vert_count;
+                      for (int ci = 0; ci < cache_n; ++ci) {
+                        const int g = vmap[ci];
+                        if (g >= v_lo && g < v_hi) {
+                          const int li = g - v_lo;
+                          if (li < w_n) {
+                            cw.span[ci] = w.span[li];
+                          }
+                        }
+                      }
+                      mirrored_to_cache = true;
+                    }
+                    cw.finish();
+                  }
+                }
+              }
             }
             w.finish();
-            if (wrote) {
+            if (!mirrored_to_cache) {
               attr_writeback_any = true;
             }
           }
+        };
+        if (iter.data_type == bke::AttrType::Bool) {
+          sync_typed_attr(bool{}, [](const bool a, const bool b) { return a != b; });
         }
         else if (iter.data_type == bke::AttrType::Float) {
-          const VArraySpan<float> s(src_attrs.lookup<float>(aname, bke::AttrDomain::Point).varray);
-          for (BodySlice &bs : state->bodies) {
-            if (!match_tag_pattern(po.body_tag, bs.tag)) {
-              continue;
-            }
-            Mesh *tm = bs.template_geo.get_mesh_for_write();
-            if (!tm) {
-              continue;
-            }
-            bke::MutableAttributeAccessor dst = tm->attributes_for_write();
-            auto w = dst.lookup_or_add_for_write_span<float>(aname, bke::AttrDomain::Point);
-            if (!w) {
-              continue;
-            }
-            bool wrote = false;
-            if (!vid_span.is_empty()) {
-              for (int i = 0; i < src_n; ++i) {
-                const int g = vid_span[i];
-                if (g >= bs.vert_offset && g < bs.vert_offset + bs.vert_count) {
-                  const int li = g - bs.vert_offset;
-                  if (li < int(w.span.size())) {
-                    w.span[li] = s[i];
-                    wrote = true;
-                  }
-                }
-              }
-            }
-            else if (src_n == bs.vert_count) {
-              const int cnt = std::min(src_n, int(w.span.size()));
-              for (int li = 0; li < cnt; ++li) {
-                w.span[li] = s[li];
-              }
-              wrote = true;
-            }
-            w.finish();
-            if (wrote) {
-              attr_writeback_any = true;
-            }
-          }
+          sync_typed_attr(float{}, [](const float a, const float b) {
+            return std::fabs(a - b) > 1e-7f;
+          });
         }
         else if (iter.data_type == bke::AttrType::Int32) {
-          const VArraySpan<int> s(src_attrs.lookup<int>(aname, bke::AttrDomain::Point).varray);
-          for (BodySlice &bs : state->bodies) {
-            if (!match_tag_pattern(po.body_tag, bs.tag)) {
-              continue;
-            }
-            Mesh *tm = bs.template_geo.get_mesh_for_write();
-            if (!tm) {
-              continue;
-            }
-            bke::MutableAttributeAccessor dst = tm->attributes_for_write();
-            auto w = dst.lookup_or_add_for_write_span<int>(aname, bke::AttrDomain::Point);
-            if (!w) {
-              continue;
-            }
-            bool wrote = false;
-            if (!vid_span.is_empty()) {
-              for (int i = 0; i < src_n; ++i) {
-                const int g = vid_span[i];
-                if (g >= bs.vert_offset && g < bs.vert_offset + bs.vert_count) {
-                  const int li = g - bs.vert_offset;
-                  if (li < int(w.span.size())) {
-                    w.span[li] = s[i];
-                    wrote = true;
-                  }
-                }
-              }
-            }
-            else if (src_n == bs.vert_count) {
-              const int cnt = std::min(src_n, int(w.span.size()));
-              for (int li = 0; li < cnt; ++li) {
-                w.span[li] = s[li];
-              }
-              wrote = true;
-            }
-            else if (src_n == total_v) {
-              const int cnt = std::min(bs.vert_count, int(w.span.size()));
-              for (int li = 0; li < cnt; ++li) {
-                w.span[li] = s[bs.vert_offset + li];
-              }
-              wrote = true;
-            }
-            w.finish();
-            if (wrote) {
-              attr_writeback_any = true;
-            }
-          }
+          sync_typed_attr(int{}, [](const int a, const int b) { return a != b; });
         }
         else if (iter.data_type == bke::AttrType::Float3) {
-          const VArraySpan<float3> s(
-              src_attrs.lookup<float3>(aname, bke::AttrDomain::Point).varray);
-          for (BodySlice &bs : state->bodies) {
-            if (!match_tag_pattern(po.body_tag, bs.tag)) {
-              continue;
-            }
-            Mesh *tm = bs.template_geo.get_mesh_for_write();
-            if (!tm) {
-              continue;
-            }
-            bke::MutableAttributeAccessor dst = tm->attributes_for_write();
-            auto w = dst.lookup_or_add_for_write_span<float3>(aname, bke::AttrDomain::Point);
-            if (!w) {
-              continue;
-            }
-            bool wrote = false;
-            if (!vid_span.is_empty()) {
-              for (int i = 0; i < src_n; ++i) {
-                const int g = vid_span[i];
-                if (g >= bs.vert_offset && g < bs.vert_offset + bs.vert_count) {
-                  const int li = g - bs.vert_offset;
-                  if (li < int(w.span.size())) {
-                    w.span[li] = s[i];
-                    wrote = true;
-                  }
-                }
-              }
-            }
-            else if (src_n == bs.vert_count) {
-              const int cnt = std::min(src_n, int(w.span.size()));
-              for (int li = 0; li < cnt; ++li) {
-                w.span[li] = s[li];
-              }
-              wrote = true;
-            }
-            else if (src_n == total_v) {
-              const int cnt = std::min(bs.vert_count, int(w.span.size()));
-              for (int li = 0; li < cnt; ++li) {
-                w.span[li] = s[bs.vert_offset + li];
-              }
-              wrote = true;
-            }
-            w.finish();
-            if (wrote) {
-              attr_writeback_any = true;
-            }
-          }
+          sync_typed_attr(float3{}, [](const float3 &a, const float3 &b) {
+            return math::distance_squared(a, b) > 1e-12f;
+          });
         }
       });
     };
@@ -7946,7 +9885,7 @@ DeformableSimResult step_deformable_world(
     state->output_cache_dirty = true;
   }
   if (solver_state_writeback_any) {
-    state->gpu_dirty_topology = true;
+    state->gpu_dirty_state = true;
   }
 
   /* Mid-Simulation Dynamic Constraint Creation: append any newly arrived Vellum Constraints
@@ -7989,6 +9928,31 @@ DeformableSimResult step_deformable_world(
             cd_has_live_mask[ci] ? cd_live_masks[ci].as_span() : Span<uint8_t>(),
             cd_has_live_mask[ci] ? cd_live_covered[ci].as_span() : Span<uint8_t>());
       }
+      else if (did_spawn) {
+        /* Scheme B: Zero-frame-delay incremental binding ONLY for newly spawned vertices
+         * [spawned_start_v, N) when an already-active Vellum Constraints descriptor is present. */
+        Set<uint64_t> existing_pairs;
+        existing_pairs.reserve(state->constraints.size());
+        for (const BilateralConstraint &bc : state->constraints) {
+          if (bc.broken) {
+            continue;
+          }
+          if (bc.v0 >= 0 && bc.v1 >= 0) {
+            const uint32_t lo = uint32_t(std::min(bc.v0, bc.v1));
+            const uint32_t hi = uint32_t(std::max(bc.v0, bc.v1));
+            existing_pairs.add((uint64_t(lo) << 32) | uint64_t(hi));
+          }
+        }
+        append_constraints_for_desc(
+            *state,
+            ci,
+            cd,
+            /*use_live_pos=*/true,
+            cd_has_live_mask[ci] ? cd_live_masks[ci].as_span() : Span<uint8_t>(),
+            cd_has_live_mask[ci] ? cd_live_covered[ci].as_span() : Span<uint8_t>(),
+            &existing_pairs,
+            spawned_start_v);
+      }
     }
     if (int(state->constraints.size()) > prev_cnum) {
       const int n = int(state->pos.size());
@@ -8006,9 +9970,10 @@ DeformableSimResult step_deformable_world(
             }
             return 1;
           });
-      build_csr_adjacency(*state);
+      rebuild_cons_csr(*state);
       state->coloring = VertexColoring{};
       state->gpu_dirty_constraints = true;
+      state->constraints_cache_dirty = true;
     }
 
     /* Dynamic per-frame Constraint Enable/Disable (note: Selection Attribute is an activation
@@ -8162,6 +10127,8 @@ DeformableSimResult step_deformable_world(
     if (!po.enable) {
       continue;
     }
+    const bool bilateral_only_override = (po.body_tag == "__bilateral_only__");
+    if (!bilateral_only_override) {
     for (const int bi : IndexRange(state->bodies.size())) {
       BodySlice &bs = state->bodies[bi];
       if (!po.body_tag.empty() && bs.tag != po.body_tag) {
@@ -8246,9 +10213,10 @@ DeformableSimResult step_deformable_world(
       if (po.set_compress_stiffness) {
         const float kc = std::max(po.compress_stiffness, 0.0f);
         bs.compress_stiffness = kc;
+        const bool is_cloth = (bs.kind == DeformableBodyKind::Cloth);
         for (XpbdEdgeConstraint &e : state->xpbd_edges) {
           if (e.body_index == bi) {
-            e.compress_stiffness = kc;
+            e.compress_stiffness = (is_cloth && (e.flags & (16 | 32)) != 0) ? 0.0f : kc;
           }
         }
         prop_edges_dirty = true;
@@ -8395,6 +10363,7 @@ DeformableSimResult step_deformable_world(
         }
       }
     }
+    }
       /* Vellum Pack Constraints Edge-Geometry Sync:
        *   - Deleted edges (missing vellum_cid) immediately release those constraints!
        *   - Modified Edge attrs (stiffness/damping/restlength/breakthreshold) update live on GPU!
@@ -8404,9 +10373,9 @@ DeformableSimResult step_deformable_world(
         const int orig_cnum = int(state->constraints.size());
         const int orig_snum = int(state->xpbd_edges.size());
         const int orig_bnum = int(state->xpbd_bends.size());
-        Set<int> kept_cids;
-        Set<int> kept_sids;
-        Set<int> kept_bids;
+        Array<uint8_t> kept_cids(orig_cnum, 0);
+        Array<uint8_t> kept_sids(bilateral_only_override ? 0 : orig_snum, 0);
+        Array<uint8_t> kept_bids(bilateral_only_override ? 0 : orig_bnum, 0);
         bool added_new_edges = false;
         if (const Mesh *cm = po.constraints_geometry.get_mesh()) {
           const Span<float3> cpos = cm->vert_positions();
@@ -8444,18 +10413,87 @@ DeformableSimResult step_deformable_world(
           const VArraySpan<int> vids = vid_attr ? VArraySpan<int>(vid_attr.varray) :
                                                   VArraySpan<int>();
 
-          /* Track currently active vertex pairs so newly joined edges deduplicate cleanly. */
+          /* Lazily populate active vertex pairs ONLY when a newly joined edge arrives. */
           Set<uint64_t> active_pairs;
-          for (const int ci : IndexRange(orig_cnum)) {
-            const BilateralConstraint &bc = state->constraints[ci];
-            if (!bc.user_disabled && !bc.broken && bc.v0 >= 0 && bc.v1 >= 0) {
-              const uint32_t lo = uint32_t(std::min(bc.v0, bc.v1));
-              const uint32_t hi = uint32_t(std::max(bc.v0, bc.v1));
-              active_pairs.add((uint64_t(lo) << 32) | uint64_t(hi));
+          bool active_pairs_built = false;
+          auto ensure_active_pairs = [&]() {
+            if (active_pairs_built) {
+              return;
             }
-          }
+            active_pairs_built = true;
+            active_pairs.reserve(orig_cnum);
+            for (const int ci : IndexRange(orig_cnum)) {
+              const BilateralConstraint &bc = state->constraints[ci];
+              if (!bc.user_disabled && !bc.broken && bc.v0 >= 0 && bc.v1 >= 0) {
+                const uint32_t lo = uint32_t(std::min(bc.v0, bc.v1));
+                const uint32_t hi = uint32_t(std::max(bc.v0, bc.v1));
+                active_pairs.add((uint64_t(lo) << 32) | uint64_t(hi));
+              }
+            }
+          };
+
+          /* Lazy exact 3D spatial hash for O(1) nearest-particle lookup on new custom edges. */
+          struct CellKey3 {
+            int32_t x, y, z;
+            bool operator==(const CellKey3 &o) const = default;
+            uint64_t hash() const
+            {
+              return (uint64_t(uint32_t(x)) * 73856093ULL) ^
+                     (uint64_t(uint32_t(y)) * 19349663ULL) ^
+                     (uint64_t(uint32_t(z)) * 83492791ULL);
+            }
+          };
+          Map<CellKey3, Vector<int, 8>> pos_hash;
+          bool pos_hash_built = false;
+          const float hash_cell = std::max(state->avg_tri_edge_len * 2.0f, 0.04f);
+          const float inv_hash_cell = 1.0f / hash_cell;
+          const float hash_cell2 = hash_cell * hash_cell;
+          auto ensure_pos_hash = [&]() {
+            if (pos_hash_built) {
+              return;
+            }
+            pos_hash_built = true;
+            pos_hash.reserve(state->pos.size());
+            for (const int vi : IndexRange(state->pos.size())) {
+              const float3 &p = state->pos[vi];
+              const CellKey3 ck{int32_t(std::floor(p.x * inv_hash_cell)),
+                                int32_t(std::floor(p.y * inv_hash_cell)),
+                                int32_t(std::floor(p.z * inv_hash_cell))};
+              pos_hash.lookup_or_add_default(ck).append(vi);
+            }
+          };
 
           auto find_nearest_particle = [&](const float3 &p, const int excl) -> int {
+            if (int(state->pos.size()) >= 128) {
+              ensure_pos_hash();
+              const int32_t cx = int32_t(std::floor(p.x * inv_hash_cell));
+              const int32_t cy = int32_t(std::floor(p.y * inv_hash_cell));
+              const int32_t cz = int32_t(std::floor(p.z * inv_hash_cell));
+              int best = -1;
+              float best_d2 = 1e30f;
+              for (int32_t dz = -1; dz <= 1; ++dz) {
+                for (int32_t dy = -1; dy <= 1; ++dy) {
+                  for (int32_t dx = -1; dx <= 1; ++dx) {
+                    if (const auto *bucket = pos_hash.lookup_ptr(CellKey3{cx + dx, cy + dy, cz + dz}))
+                    {
+                      for (const int vi : *bucket) {
+                        if (vi == excl) {
+                          continue;
+                        }
+                        const float d2 = math::distance_squared(p, state->pos[vi]);
+                        if (d2 < best_d2 || (d2 == best_d2 && (best < 0 || vi < best))) {
+                          best_d2 = d2;
+                          best = vi;
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+              if (best >= 0 && best_d2 <= hash_cell2) {
+                return best;
+              }
+            }
             int best = -1;
             float best_d2 = 1e30f;
             for (const int vi : IndexRange(state->pos.size())) {
@@ -8488,64 +10526,18 @@ DeformableSimResult step_deformable_world(
           Vector<BilateralConstraint> pending_new_cons;
           constexpr int kCidDomainShift = 28;
           constexpr int kCidIndexMask = (1 << kCidDomainShift) - 1;
-          for (const int ei : IndexRange(cedges.size())) {
-            /* vellum_cid encodes (domain << 28) | (index + 1):
-             *   0        = newly created edge (from Wrangle / GN / Join Geometry)
-             *   domain 0 = Bilateral state->constraints[idx]
-             *   domain 1 = Structural Stretch state->xpbd_edges[idx]
-             *   domain 2 = Structural Bend state->xpbd_bends[idx] */
+          const int num_cedges = int(cedges.size());
+
+          auto process_bilateral_or_new_edge = [&](const int ei) {
             const int cid_raw = (ei < int(cids.size())) ? cids[ei] : 0;
             const int cid_domain = (cid_raw > 0) ? (cid_raw >> kCidDomainShift) : -1;
             const int cid = (cid_raw > 0) ? ((cid_raw & kCidIndexMask) - 1) : -1;
-            const StringRef ctype_str = (ei < int(ctypes.size()) && ctypes[ei].s_len > 0) ?
-                                            StringRef(ctypes[ei].s, size_t(ctypes[ei].s_len)) :
-                                            StringRef();
-            if (cid_domain == 1 && cid >= 0 && cid < orig_snum) {
-              kept_sids.add(cid);
-              XpbdEdgeConstraint &se = state->xpbd_edges[cid];
-              if (ei < int(stiffs.size()) && std::abs(se.stiffness - stiffs[ei]) > 1e-6f) {
-                se.stiffness = std::max(stiffs[ei], 0.0f);
-                prop_edges_dirty = true;
-                state->constraints_cache_dirty = true;
-              }
-              if (ei < int(damps.size()) && std::abs(se.damping_ratio - damps[ei]) > 1e-6f) {
-                se.damping_ratio = std::max(damps[ei], 0.0f);
-                prop_edges_dirty = true;
-                state->constraints_cache_dirty = true;
-              }
-              if (ei < int(restls.size()) && std::abs(se.rest_length - restls[ei]) > 1e-6f) {
-                se.rest_length = std::max(restls[ei], 1e-6f);
-                prop_edges_dirty = true;
-                state->constraints_cache_dirty = true;
-              }
-              if (ei < int(brks.size()) && std::abs(se.break_threshold - brks[ei]) > 1e-6f) {
-                se.break_threshold = std::max(brks[ei], 0.0f);
-                prop_edges_dirty = true;
-                state->constraints_cache_dirty = true;
-              }
-            }
-            else if (cid_domain == 2 && cid >= 0 && cid < orig_bnum) {
-              kept_bids.add(cid);
-              XpbdBendConstraint &sb = state->xpbd_bends[cid];
-              if (ei < int(stiffs.size()) && std::abs(sb.stiffness - stiffs[ei]) > 1e-6f) {
-                sb.stiffness = std::max(stiffs[ei], 0.0f);
-                prop_bends_dirty = true;
-                state->constraints_cache_dirty = true;
-              }
-              if (ei < int(damps.size()) && std::abs(sb.damping_ratio - damps[ei]) > 1e-6f) {
-                sb.damping_ratio = std::max(damps[ei], 0.0f);
-                prop_bends_dirty = true;
-                state->constraints_cache_dirty = true;
-              }
-              if (ei < int(restls.size()) && std::abs(sb.rest_angle_rad - restls[ei]) > 1e-6f) {
-                sb.rest_angle_rad = restls[ei];
-                prop_bends_dirty = true;
-                state->constraints_cache_dirty = true;
-              }
-            }
-            else if (cid_domain == 0 && cid >= 0 && cid < orig_cnum) {
-              kept_cids.add(cid);
+            if (cid_domain == 0 && cid >= 0 && cid < orig_cnum) {
+              kept_cids[cid] = 1;
               BilateralConstraint &bc = state->constraints[cid];
+              const StringRef ctype_str = (ei < int(ctypes.size()) && ctypes[ei].s_len > 0) ?
+                                              StringRef(ctypes[ei].s, size_t(ctypes[ei].s_len)) :
+                                              StringRef();
               if (!ctype_str.is_empty()) {
                 if (const auto parsed = parse_vellum_constraint_type(ctype_str)) {
                   if (bc.kind != *parsed) {
@@ -8578,8 +10570,9 @@ DeformableSimResult step_deformable_world(
                 state->constraints_cache_dirty = true;
               }
             }
-            else if (!state->pos.is_empty()) {
+            else if (cid_domain != 1 && cid_domain != 2 && !state->pos.is_empty()) {
               /* Newly joined custom edge: bind by vellum_vert_id if present, else nearest live particle! */
+              ensure_active_pairs();
               const int2 e = cedges[ei];
               const int v0 = resolve_endpoint(e[0], -1);
               const int v1 = resolve_endpoint(e[1], v0);
@@ -8588,7 +10581,7 @@ DeformableSimResult step_deformable_world(
                 const uint32_t hi = uint32_t(std::max(v0, v1));
                 const uint64_t pk = (uint64_t(lo) << 32) | uint64_t(hi);
                 if (active_pairs.contains(pk)) {
-                  continue;
+                  return;
                 }
                 active_pairs.add(pk);
                 BilateralConstraint bc;
@@ -8621,6 +10614,153 @@ DeformableSimResult step_deformable_world(
                 added_new_edges = true;
               }
             }
+          };
+
+          if (bilateral_only_override) {
+            for (const int ei : IndexRange(num_cedges)) {
+              process_bilateral_or_new_edge(ei);
+            }
+          }
+          else if (num_cedges >= 1024) {
+            /* Parallel structural stretch/bend scan; mark non-structural edges for ordered pass. */
+            Array<uint8_t> non_struct_edge(num_cedges, 0);
+            std::atomic<bool> par_edges_dirty{false};
+            std::atomic<bool> par_bends_dirty{false};
+            std::atomic<bool> any_non_struct{false};
+            threading::parallel_for(IndexRange(num_cedges), 1024, [&](const IndexRange r) {
+              bool l_ed = false, l_bd = false, l_ns = false;
+              for (const int ei : r) {
+                const int cid_raw = (ei < int(cids.size())) ? cids[ei] : 0;
+                const int cid_domain = (cid_raw > 0) ? (cid_raw >> kCidDomainShift) : -1;
+                const int cid = (cid_raw > 0) ? ((cid_raw & kCidIndexMask) - 1) : -1;
+                if (cid_domain == 1 && cid >= 0 && cid < orig_snum) {
+                  kept_sids[cid] = 1;
+                  XpbdEdgeConstraint &se = state->xpbd_edges[cid];
+                  if (ei < int(stiffs.size()) && std::abs(se.stiffness - stiffs[ei]) > 1e-6f) {
+                    se.stiffness = std::max(stiffs[ei], 0.0f);
+                    l_ed = true;
+                  }
+                  if (ei < int(damps.size()) && std::abs(se.damping_ratio - damps[ei]) > 1e-6f) {
+                    se.damping_ratio = std::max(damps[ei], 0.0f);
+                    l_ed = true;
+                  }
+                  if (ei < int(restls.size()) && std::abs(se.rest_length - restls[ei]) > 1e-6f) {
+                    se.rest_length = std::max(restls[ei], 1e-6f);
+                    l_ed = true;
+                  }
+                  if (ei < int(brks.size()) && std::abs(se.break_threshold - brks[ei]) > 1e-6f) {
+                    se.break_threshold = std::max(brks[ei], 0.0f);
+                    l_ed = true;
+                  }
+                }
+                else if (cid_domain == 2 && cid >= 0 && cid < orig_bnum) {
+                  kept_bids[cid] = 1;
+                  XpbdBendConstraint &sb = state->xpbd_bends[cid];
+                  if (ei < int(stiffs.size()) && std::abs(sb.stiffness - stiffs[ei]) > 1e-6f) {
+                    sb.stiffness = std::max(stiffs[ei], 0.0f);
+                    l_bd = true;
+                  }
+                  if (ei < int(damps.size()) && std::abs(sb.damping_ratio - damps[ei]) > 1e-6f) {
+                    sb.damping_ratio = std::max(damps[ei], 0.0f);
+                    l_bd = true;
+                  }
+                  if (ei < int(restls.size()) && std::abs(sb.rest_angle_rad - restls[ei]) > 1e-6f) {
+                    sb.rest_angle_rad = restls[ei];
+                    l_bd = true;
+                  }
+                }
+                else {
+                  non_struct_edge[ei] = 1;
+                  l_ns = true;
+                }
+              }
+              if (l_ed) {
+                par_edges_dirty.store(true, std::memory_order_relaxed);
+              }
+              if (l_bd) {
+                par_bends_dirty.store(true, std::memory_order_relaxed);
+              }
+              if (l_ns) {
+                any_non_struct.store(true, std::memory_order_relaxed);
+              }
+            });
+            if (par_edges_dirty.load(std::memory_order_relaxed)) {
+              prop_edges_dirty = true;
+              state->constraints_cache_dirty = true;
+              pc.structural_cons_cache.valid = false;
+            }
+            if (par_bends_dirty.load(std::memory_order_relaxed)) {
+              prop_bends_dirty = true;
+              state->constraints_cache_dirty = true;
+              pc.structural_cons_cache.valid = false;
+            }
+            if (any_non_struct.load(std::memory_order_relaxed)) {
+              for (const int ei : IndexRange(num_cedges)) {
+                if (non_struct_edge[ei]) {
+                  process_bilateral_or_new_edge(ei);
+                }
+              }
+            }
+          }
+          else {
+            for (const int ei : IndexRange(num_cedges)) {
+              const int cid_raw = (ei < int(cids.size())) ? cids[ei] : 0;
+              const int cid_domain = (cid_raw > 0) ? (cid_raw >> kCidDomainShift) : -1;
+              const int cid = (cid_raw > 0) ? ((cid_raw & kCidIndexMask) - 1) : -1;
+              if (cid_domain == 1 && cid >= 0 && cid < orig_snum) {
+                kept_sids[cid] = 1;
+                XpbdEdgeConstraint &se = state->xpbd_edges[cid];
+                if (ei < int(stiffs.size()) && std::abs(se.stiffness - stiffs[ei]) > 1e-6f) {
+                  se.stiffness = std::max(stiffs[ei], 0.0f);
+                  prop_edges_dirty = true;
+                  state->constraints_cache_dirty = true;
+                  pc.structural_cons_cache.valid = false;
+                }
+                if (ei < int(damps.size()) && std::abs(se.damping_ratio - damps[ei]) > 1e-6f) {
+                  se.damping_ratio = std::max(damps[ei], 0.0f);
+                  prop_edges_dirty = true;
+                  state->constraints_cache_dirty = true;
+                  pc.structural_cons_cache.valid = false;
+                }
+                if (ei < int(restls.size()) && std::abs(se.rest_length - restls[ei]) > 1e-6f) {
+                  se.rest_length = std::max(restls[ei], 1e-6f);
+                  prop_edges_dirty = true;
+                  state->constraints_cache_dirty = true;
+                  pc.structural_cons_cache.valid = false;
+                }
+                if (ei < int(brks.size()) && std::abs(se.break_threshold - brks[ei]) > 1e-6f) {
+                  se.break_threshold = std::max(brks[ei], 0.0f);
+                  prop_edges_dirty = true;
+                  state->constraints_cache_dirty = true;
+                  pc.structural_cons_cache.valid = false;
+                }
+              }
+              else if (cid_domain == 2 && cid >= 0 && cid < orig_bnum) {
+                kept_bids[cid] = 1;
+                XpbdBendConstraint &sb = state->xpbd_bends[cid];
+                if (ei < int(stiffs.size()) && std::abs(sb.stiffness - stiffs[ei]) > 1e-6f) {
+                  sb.stiffness = std::max(stiffs[ei], 0.0f);
+                  prop_bends_dirty = true;
+                  state->constraints_cache_dirty = true;
+                  pc.structural_cons_cache.valid = false;
+                }
+                if (ei < int(damps.size()) && std::abs(sb.damping_ratio - damps[ei]) > 1e-6f) {
+                  sb.damping_ratio = std::max(damps[ei], 0.0f);
+                  prop_bends_dirty = true;
+                  state->constraints_cache_dirty = true;
+                  pc.structural_cons_cache.valid = false;
+                }
+                if (ei < int(restls.size()) && std::abs(sb.rest_angle_rad - restls[ei]) > 1e-6f) {
+                  sb.rest_angle_rad = restls[ei];
+                  prop_bends_dirty = true;
+                  state->constraints_cache_dirty = true;
+                  pc.structural_cons_cache.valid = false;
+                }
+              }
+              else {
+                process_bilateral_or_new_edge(ei);
+              }
+            }
           }
           if (!pending_new_cons.is_empty()) {
             std::sort(pending_new_cons.begin(),
@@ -8646,26 +10786,50 @@ DeformableSimResult step_deformable_world(
         if (!did_reset) {
           for (int ci = 0; ci < orig_cnum; ++ci) {
             BilateralConstraint &bc = state->constraints[ci];
-            if (!bc.user_disabled && !bc.broken && !kept_cids.contains(ci)) {
+            if (!bc.user_disabled && !bc.broken && kept_cids[ci] == 0) {
               bc.user_disabled = true;
               state->gpu_dirty_constraints = true;
               state->constraints_cache_dirty = true;
             }
           }
-          for (int si = 0; si < orig_snum; ++si) {
-            XpbdEdgeConstraint &se = state->xpbd_edges[si];
-            if ((se.flags & 1) == 0 && !kept_sids.contains(si)) {
-              se.flags |= 1;
+          if (!bilateral_only_override) {
+            std::atomic<bool> del_edges{false};
+            threading::parallel_for(IndexRange(orig_snum), 2048, [&](const IndexRange r) {
+              bool local_d = false;
+              for (const int si : r) {
+                XpbdEdgeConstraint &se = state->xpbd_edges[si];
+                if ((se.flags & 1) == 0 && kept_sids[si] == 0) {
+                  se.flags |= 1;
+                  local_d = true;
+                }
+              }
+              if (local_d) {
+                del_edges.store(true, std::memory_order_relaxed);
+              }
+            });
+            if (del_edges.load(std::memory_order_relaxed)) {
               prop_edges_dirty = true;
               state->constraints_cache_dirty = true;
+              pc.structural_cons_cache.valid = false;
             }
-          }
-          for (int bi = 0; bi < orig_bnum; ++bi) {
-            XpbdBendConstraint &sb = state->xpbd_bends[bi];
-            if (sb.active != 0 && !kept_bids.contains(bi)) {
-              sb.active = 0;
+            std::atomic<bool> del_bends{false};
+            threading::parallel_for(IndexRange(orig_bnum), 2048, [&](const IndexRange r) {
+              bool local_d = false;
+              for (const int bi : r) {
+                XpbdBendConstraint &sb = state->xpbd_bends[bi];
+                if (sb.active != 0 && kept_bids[bi] == 0) {
+                  sb.active = 0;
+                  local_d = true;
+                }
+              }
+              if (local_d) {
+                del_bends.store(true, std::memory_order_relaxed);
+              }
+            });
+            if (del_bends.load(std::memory_order_relaxed)) {
               prop_bends_dirty = true;
               state->constraints_cache_dirty = true;
+              pc.structural_cons_cache.valid = false;
             }
           }
         }
@@ -8686,7 +10850,7 @@ DeformableSimResult step_deformable_world(
                 }
                 return 1;
               });
-          build_csr_adjacency(*state);
+          rebuild_cons_csr(*state);
           state->gpu_dirty_constraints = true;
         }
       }
@@ -8702,6 +10866,7 @@ DeformableSimResult step_deformable_world(
   float last_cuda_kern_ms = 0.0f;
   float last_cuda_d2h_ms = 0.0f;
   float tear_ms = 0.0f;
+  bool nedo_step_succeeded = false;
   if (delta_time > 1e-6f && !state->pos.is_empty()) {
     if (settings.engine == DeformableEngineMode::IPC_EXACT) {
       Vector<ColliderTriangle> ipc_cols;
@@ -8716,7 +10881,18 @@ DeformableSimResult step_deformable_world(
       cp.substeps = settings.substeps;
       cp.iterations = settings.nedo_iterations;
       cp.nedo_iterations = settings.nedo_iterations;
+      cp.second_order_integration = (settings.second_order_integration &&
+                                     state->balloons.is_empty() &&
+                                     state->grain_indices.is_empty()) ?
+                                        1 :
+                                        0;
+      cp.substep_counter_start = state->xpbd_substep_counter;
+      cp.max_acceleration = settings.max_acceleration;
+      cp.smoothing_iterations = settings.smoothing_iterations;
+      cp.collision_passes = settings.collision_passes;
+      cp.post_collision_passes = settings.post_collision_passes;
       cp.nedo_enable_dat = settings.nedo_enable_dat ? 1 : 0;
+      cp.nedo_enforce_min_rate = 0;
       cp.nedo_query_radius = settings.nedo_query_radius;
       cp.nedo_dat_gamma = 0.85f;
       cp.air_resistance = settings.air_resistance;
@@ -8725,6 +10901,7 @@ DeformableSimResult step_deformable_world(
       cp.global_damping = settings.global_damping;
       cp.max_velocity = settings.max_velocity;
       cp.enable_self_collision = settings.enable_self_collision ? 1 : 0;
+      cp.layer_shock = settings.layer_shock;
       cp.contact_stiffness = settings.contact_stiffness;
       cp.collision_margin = settings.collision_margin;
       cp.ground_plane = settings.ground_plane ? 1 : 0;
@@ -8739,34 +10916,96 @@ DeformableSimResult step_deformable_world(
       cp.turbulence_scale = 2.0f;
       cp.turbulence_speed = 1.0f;
       cp.custom_force = {0.0f, 0.0f, 0.0f};
+      cp.cloth_density = 500.0f;
+      for (const BodySlice &bd : state->bodies) {
+        if (bd.kind == DeformableBodyKind::Cloth || bd.kind == DeformableBodyKind::Balloon) {
+          cp.cloth_density = std::max(bd.density, 1e-3f);
+          break;
+        }
+      }
+      Vector<cuda::DeformableCudaForce> fields;
       for (const DeformableForceDesc &f : forces) {
-        if (!f.enable || !f.body_tag.empty()) {
+        if (!f.enable) {
           continue;
         }
-        if (f.kind == DeformableForceKind::GravityWind) {
-          cp.gravity.x += f.gravity.x;
-          cp.gravity.y += f.gravity.y;
-          cp.gravity.z += f.gravity.z;
-          cp.wind_velocity.x += f.wind_velocity.x;
-          cp.wind_velocity.y += f.wind_velocity.y;
-          cp.wind_velocity.z += f.wind_velocity.z;
+        const bool global = f.body_tag.empty();
+        if (global && f.kind == DeformableForceKind::GravityWind) {
+          cp.gravity = to_cvec3(
+              float3(cp.gravity.x, cp.gravity.y, cp.gravity.z) + f.gravity);
+          cp.wind_velocity =
+              to_cvec3(float3(cp.wind_velocity.x, cp.wind_velocity.y,
+                              cp.wind_velocity.z) +
+                       f.wind_velocity);
           cp.air_drag += f.air_drag;
           cp.air_lift += f.air_lift;
-          if (f.turbulence_strength > 0.0f) {
-            cp.turbulence_strength += f.turbulence_strength;
-            cp.turbulence_scale = f.turbulence_scale;
-            cp.turbulence_speed = f.turbulence_speed;
-          }
+          continue;
         }
-        else if (f.kind == DeformableForceKind::Turbulence) {
+        if (global && f.kind == DeformableForceKind::Turbulence) {
           cp.turbulence_strength += f.turbulence_strength;
           cp.turbulence_scale = f.turbulence_scale;
           cp.turbulence_speed = f.turbulence_speed;
+          continue;
         }
-        else if (f.kind == DeformableForceKind::CustomField) {
-          cp.custom_force.x += f.custom_force.x;
-          cp.custom_force.y += f.custom_force.y;
-          cp.custom_force.z += f.custom_force.z;
+        if (global && f.kind == DeformableForceKind::CustomField) {
+          cp.custom_force = to_cvec3(
+              float3(cp.custom_force.x, cp.custom_force.y, cp.custom_force.z) + f.custom_force);
+          continue;
+        }
+        auto add_field = [&](int body) {
+          cuda::DeformableCudaForce field;
+          field.kind = int(f.kind);
+          field.body_id_filter = body;
+          field.vec = to_cvec3(f.custom_force);
+          field.center = to_cvec3(f.center);
+          field.axis = to_cvec3(f.axis);
+          field.strength = f.strength;
+          field.pull_strength = f.pull_strength;
+          field.falloff_radius = f.falloff_radius;
+          field.scale = f.turbulence_scale;
+          field.speed = f.turbulence_speed;
+          if (f.kind == DeformableForceKind::Turbulence) {
+            field.strength = f.turbulence_strength;
+          }
+          if (f.kind == DeformableForceKind::GravityWind) {
+            if (math::length_squared(f.gravity) > 0.0f) {
+              field.vec = to_cvec3(f.gravity);
+              fields.append(field);
+            }
+            if (math::length_squared(f.wind_velocity) == 0.0f &&
+                f.air_drag == 0.0f && f.air_lift == 0.0f)
+              return;
+            field.kind = 6; /* Local wind and drag/lift. */
+            field.strength = f.air_drag;
+            field.pull_strength = f.air_lift;
+            field.vec = to_cvec3(f.wind_velocity);
+          }
+          fields.append(field);
+        };
+        if (global)
+          add_field(-1);
+        else {
+          Vector<int> matched;
+          for (const int i : state->bodies.index_range()) {
+            if (match_tag_pattern(f.body_tag, state->bodies[i].tag))
+              matched.append(i);
+          }
+          if (f.kind == DeformableForceKind::GravityWind && !matched.is_empty() &&
+              int(matched.size()) == int(state->bodies.size()))
+          {
+            cp.gravity = to_cvec3(
+                float3(cp.gravity.x, cp.gravity.y, cp.gravity.z) + f.gravity);
+            cp.wind_velocity =
+                to_cvec3(float3(cp.wind_velocity.x, cp.wind_velocity.y,
+                                cp.wind_velocity.z) +
+                         f.wind_velocity);
+            cp.air_drag += f.air_drag;
+            cp.air_lift += f.air_lift;
+          }
+          else {
+            for (const int i : matched) {
+              add_field(i);
+            }
+          }
         }
       }
 
@@ -8793,10 +11032,25 @@ DeformableSimResult step_deformable_world(
                           t.thickness,
                           t.friction_static,
                           t.friction_dynamic,
-                          (t.torn ? 1 : 0) | (t.collision_only ? 2 : 0)};
+                          (t.torn ? 1 : 0) | (t.collision_only ? 2 : 0) | (int(t.quad_part) << 2)};
+          }
+        }
+        if (state->gpu_dirty_tris || prop_edges_dirty) {
+          pc.xpbd_edges.reinitialize(state->xpbd_edges.size());
+          for (const int i : IndexRange(state->xpbd_edges.size())) {
+            const XpbdEdgeConstraint &e = state->xpbd_edges[i];
+            pc.xpbd_edges[i] = {e.v0,
+                                e.v1,
+                                e.rest_length,
+                                e.stiffness,
+                                e.compress_stiffness,
+                                e.damping_ratio,
+                                e.break_threshold,
+                                e.flags};
           }
         }
         if (state->gpu_dirty_hinges || prop_bends_dirty) {
+          float max_hk = 0.0f;
           pc.hinges.reinitialize(state->hinges.size());
           for (const int i : IndexRange(state->hinges.size())) {
             const DihedralHinge &hg = state->hinges[i];
@@ -8810,7 +11064,29 @@ DeformableSimResult step_deformable_world(
                             hg.stiffness,
                             hg.damping,
                             hg.active ? 1 : 0};
+            if (hg.active) {
+              max_hk = std::max(max_hk, hg.stiffness);
+            }
           }
+          float max_bk = 0.0f;
+          pc.xpbd_bends.reinitialize(state->xpbd_bends.size());
+          for (const int i : IndexRange(state->xpbd_bends.size())) {
+            const XpbdBendConstraint &b = state->xpbd_bends[i];
+            pc.xpbd_bends[i] = {b.v0,
+                                b.v1,
+                                b.v2,
+                                b.v3,
+                                b.rest_angle_rad,
+                                b.stiffness,
+                                b.damping_ratio,
+                                b.active};
+            if (b.active) {
+              max_bk = std::max(max_bk, b.stiffness);
+            }
+          }
+          pc.max_hinge_stiffness = max_hk;
+          pc.max_xpbd_bend_stiffness = max_bk;
+          pc.max_bend_stiffness_dirty = false;
         }
         if (prop_balloons_dirty) {
           pc.balloons.reinitialize(state->balloons.size());
@@ -8827,11 +11103,24 @@ DeformableSimResult step_deformable_world(
           }
         }
       }
-      if (state->gpu_dirty_topology || state->gpu_dirty_constraints || constraint_targets_dirty) {
+      if (state->gpu_dirty_topology || state->gpu_dirty_constraints) {
         pack_cuda_constraints(*state, pc);
+      }
+      else if (constraint_targets_dirty) {
+        pc.cons_targets_prev.reinitialize(state->constraints.size());
+        pc.cons_targets_curr.reinitialize(state->constraints.size());
+        pc.cons_targets_normal.reinitialize(state->constraints.size());
+        for (const int i : IndexRange(state->constraints.size())) {
+          pc.cons_targets_prev[i] = to_cvec3(state->constraints[i].prev_target_pos);
+          pc.cons_targets_curr[i] = to_cvec3(state->constraints[i].target_pos);
+          pc.cons_targets_normal[i] = to_cvec3(state->constraints[i].target_normal);
+        }
       }
 
       cuda::DeformableCudaHostView view;
+      view.extra_forces = fields.data();
+      view.num_extra_forces = int(fields.size());
+      view.body_id = state->body_id.data();
       view.num_verts = int32_t(state->pos.size());
       view.pos = reinterpret_cast<cuda::DeformableCudaVec3 *>(state->pos.data());
       view.prev_pos = reinterpret_cast<cuda::DeformableCudaVec3 *>(state->prev_pos.data());
@@ -8840,25 +11129,86 @@ DeformableSimResult step_deformable_world(
       view.prev_vel = reinterpret_cast<cuda::DeformableCudaVec3 *>(state->prev_vel.data());
       view.inv_mass = state->inv_mass.data();
       view.radius = state->radius.data();
+      view.rest_edge_len = state->rest_edge_len.data();
       view.damping = state->damping.data();
       view.damping_dirty = prop_damping_dirty;
+      view.state_dirty = state->gpu_dirty_state;
       view.friction_static = state->friction_static.data();
       view.friction_dynamic = state->friction_dynamic.data();
       view.cohesion = state->cohesion.data();
+      view.grain_kr = state->grain_kr.data();
+      view.grain_wr = state->grain_wr.data();
+      view.grain_ka = state->grain_ka.data();
+      view.grain_shock_scale = state->grain_shock_scale.data();
       view.self_collide_flag = state->self_collide_flag.data();
       view.is_grain_flag = state->is_grain_flag.data();
+      view.island_id = state->island_id.data();
+      view.num_islands = pc.num_islands;
+      view.collision_group = state->collision_group.data();
+      view.collider_inside_mask = state->collider_inside_mask.data();
+      bool any_plast_or_tear = false;
+      for (const BodySlice &bs : state->bodies) {
+        any_plast_or_tear |= (bs.enable_plasticity || bs.enable_tearing);
+      }
+      view.stress = state->stress.data();
+      view.strain = state->strain.data();
+      view.need_strain_stress = any_plast_or_tear;
 
       view.num_grains = int32_t(state->grain_indices.size());
       view.grain_indices = state->grain_indices.data();
+      view.num_surface_verts = int32_t(state->surface_indices.size());
+      view.surface_indices = state->surface_indices.data();
       view.max_grain_radius = state->max_grain_radius;
+      view.max_surface_radius = state->max_surface_radius;
       view.grain_cell_size = std::max(
           (state->has_grain_cohesion ? 1.35f : 1.05f) *
               (2.0f * state->max_grain_radius + settings.collision_margin),
           0.01f);
+      const float contact_d = 2.0f * state->max_surface_radius + settings.collision_margin;
+      view.tri_cell_size = std::clamp(
+          std::max(state->avg_tri_edge_len * 1.15f, contact_d * 1.35f),
+          0.004f,
+          0.16f);
 
       view.num_tris = int32_t(pc.tris.size());
       view.tris = pc.tris.data();
       view.tris_dirty = state->gpu_dirty_tris;
+      view.num_xpbd_edges = int32_t(pc.xpbd_edges.size());
+      view.xpbd_edges = pc.xpbd_edges.data();
+      view.xpbd_edges_dirty = state->gpu_dirty_tris || prop_edges_dirty;
+      view.num_xpbd_edge_colors = std::max(0, int32_t(pc.xpbd_edge_color_offsets.size()) - 1);
+      view.xpbd_edge_color_offsets = pc.xpbd_edge_color_offsets.data();
+
+      view.num_xpbd_bends = int32_t(pc.xpbd_bends.size());
+      view.xpbd_bends = pc.xpbd_bends.data();
+      view.xpbd_bends_dirty = state->gpu_dirty_hinges || prop_bends_dirty;
+      view.num_xpbd_bend_colors = std::max(0, int32_t(pc.xpbd_bend_color_offsets.size()) - 1);
+      view.xpbd_bend_color_offsets = pc.xpbd_bend_color_offsets.data();
+      if (pc.max_bend_stiffness_dirty) {
+        float max_bk = 0.0f;
+        for (const auto &bd_k : pc.xpbd_bends) {
+          if (bd_k.active) {
+            max_bk = std::max(max_bk, bd_k.stiffness);
+          }
+        }
+        pc.max_xpbd_bend_stiffness = max_bk;
+        pc.max_bend_stiffness_dirty = false;
+      }
+      view.max_xpbd_bend_stiffness = pc.max_xpbd_bend_stiffness;
+
+      view.num_xpbd_tets = int32_t(pc.xpbd_tets.size());
+      view.xpbd_tets = pc.xpbd_tets.data();
+      view.num_xpbd_tet_colors = std::max(0, int32_t(pc.xpbd_tet_color_offsets.size()) - 1);
+      view.xpbd_tet_color_offsets = pc.xpbd_tet_color_offsets.data();
+
+      view.num_xpbd_cons_colors = std::max(0, int32_t(pc.xpbd_cons_color_offsets.size()) - 1);
+      view.xpbd_cons_color_offsets = pc.xpbd_cons_color_offsets.data();
+      view.xpbd_cons_color_indices = pc.xpbd_cons_color_indices.data();
+      view.xpbd_cons_color_indices_count = int32_t(pc.xpbd_cons_color_indices.size());
+      view.vert_cons_offsets = state->vert_cons_offsets.data();
+      view.vert_cons_indices = state->vert_cons_indices.data();
+      view.vert_cons_indices_count = int32_t(state->vert_cons_indices.size());
+
       view.num_hinges = int32_t(pc.hinges.size());
       view.hinges = pc.hinges.data();
       view.hinges_dirty = state->gpu_dirty_hinges || prop_bends_dirty;
@@ -8867,18 +11217,26 @@ DeformableSimResult step_deformable_world(
       view.num_balloons = int32_t(pc.balloons.size());
       view.balloons = pc.balloons.data();
       view.balloons_dirty = prop_balloons_dirty;
+      view.num_shape_matches = int32_t(pc.shape_matches.size());
+      view.shape_matches = pc.shape_matches.data();
       view.num_rods = int32_t(pc.rods.size());
       view.rods = pc.rods.data();
       view.num_constraints = int32_t(pc.cons.size());
       view.constraints = pc.cons.data();
       view.constraints_dirty = state->gpu_dirty_constraints;
       view.constraint_targets_dirty = constraint_targets_dirty;
+      view.constraint_targets_prev = pc.cons_targets_prev.data();
+      view.constraint_targets_curr = pc.cons_targets_curr.data();
+      view.constraint_targets_normal = pc.cons_targets_normal.data();
 
       view.colliders_dirty = colliders_dirty;
+      view.init_collider_sides = state->gpu_init_collider_sides;
       view.num_collider_metas = int32_t(pc.colliders.metas.size());
       view.collider_metas = pc.colliders.metas.data();
       view.num_collider_tris = int32_t(pc.colliders.tris.size());
       view.collider_tris = pc.colliders.tris.data();
+      view.num_collider_pts = int32_t(pc.colliders.pts.size());
+      view.collider_pts = pc.colliders.pts.data();
       view.num_bvh_nodes = int32_t(pc.colliders.bvh_nodes.size());
       view.bvh_nodes = pc.colliders.bvh_nodes.data();
 
@@ -8892,11 +11250,23 @@ DeformableSimResult step_deformable_world(
           view,
           used_cuda);
       if (nres.success) {
+        /* Persist GPU-broken Stitch/Tether/Glue flags across live topology rebuilds! */
+        const int nc_nedo = std::min(int(state->constraints.size()), int(pc.cons.size()));
+        for (int ci = 0; ci < nc_nedo; ++ci) {
+          if (!state->constraints[ci].user_disabled && (pc.cons[ci].flags & 1) != 0) {
+            state->constraints[ci].broken = true;
+          }
+        }
+        nedo_step_succeeded = true;
         state->gpu_dirty_topology = false;
+        state->gpu_dirty_state = false;
         state->gpu_dirty_tris = false;
         state->gpu_dirty_hinges = false;
         state->gpu_dirty_constraints = false;
         state->gpu_init_collider_sides = false;
+        state->xpbd_substep_counter += settings.substeps;
+        /* Point-domain strain & stress are computed in apply_plasticity_and_tearing() from its
+         * single triangle SVD pass (eliminates 60k redundant triangle SVDs every frame!). */
         result.stats.used_cuda = used_cuda;
         result.stats.active_contacts = nres.active_contacts;
         result.stats.solver_iterations_done = settings.substeps * settings.nedo_iterations;
@@ -8956,7 +11326,7 @@ DeformableSimResult step_deformable_world(
         cp.cloth_density = 500.0f;
         for (const BodySlice &bd : state->bodies) {
           if (bd.kind == DeformableBodyKind::Cloth || bd.kind == DeformableBodyKind::Balloon) {
-            cp.cloth_density = std::max(bd.density, 100.0f);
+            cp.cloth_density = std::max(bd.density, 1e-3f);
             break;
           }
         }
@@ -9003,14 +11373,47 @@ DeformableSimResult step_deformable_world(
               cf.falloff_radius = f.falloff_radius;
               cf.scale = f.turbulence_scale;
               cf.speed = f.turbulence_speed;
+              if (f.kind == DeformableForceKind::GravityWind) {
+                if (math::length_squared(f.gravity) > 0.0f) {
+                  gpu_extra_forces.append(cf);
+                }
+                if (math::length_squared(f.wind_velocity) > 0.0f || f.air_drag > 0.0f ||
+                    f.air_lift > 0.0f)
+                {
+                  cf.kind = 6; /* Local wind and drag/lift. */
+                  cf.vec = {f.wind_velocity.x, f.wind_velocity.y, f.wind_velocity.z};
+                  cf.strength = f.air_drag;
+                  cf.pull_strength = f.air_lift;
+                  gpu_extra_forces.append(cf);
+                }
+                return;
+              }
               gpu_extra_forces.append(cf);
             };
             if (!has_tag) {
               push_cf(-1);
             }
             else {
+              Vector<int> matched;
               for (const int bi : IndexRange(state->bodies.size())) {
-                if (state->bodies[bi].tag == f.body_tag) {
+                if (match_tag_pattern(f.body_tag, state->bodies[bi].tag)) {
+                  matched.append(bi);
+                }
+              }
+              if (f.kind == DeformableForceKind::GravityWind && !matched.is_empty() &&
+                  int(matched.size()) == int(state->bodies.size()))
+              {
+                cp.gravity.x += f.gravity.x;
+                cp.gravity.y += f.gravity.y;
+                cp.gravity.z += f.gravity.z;
+                cp.wind_velocity.x += f.wind_velocity.x;
+                cp.wind_velocity.y += f.wind_velocity.y;
+                cp.wind_velocity.z += f.wind_velocity.z;
+                cp.air_drag += f.air_drag;
+                cp.air_lift += f.air_lift;
+              }
+              else {
+                for (const int bi : matched) {
                   push_cf(bi);
                 }
               }
@@ -9023,17 +11426,27 @@ DeformableSimResult step_deformable_world(
          * xpbd_edges (including quad cross-diagonals & hair 2-hop bends); re-colors automatically
          * if Vellum Property live-raises bend_stiffness > 0.01f. */
         if (settings.engine == DeformableEngineMode::VBD_XPBD && !state->pos.is_empty()) {
-          float max_avbd_bend_k = 0.0f;
-          for (const XpbdBendConstraint &bd : state->xpbd_bends) {
-            if (bd.active) {
-              max_avbd_bend_k = std::max(max_avbd_bend_k, bd.stiffness);
+          if (pc.max_bend_stiffness_dirty || state->gpu_dirty_topology ||
+              state->gpu_dirty_hinges || prop_bends_dirty)
+          {
+            float max_bk = 0.0f;
+            for (const XpbdBendConstraint &bd : state->xpbd_bends) {
+              if (bd.active) {
+                max_bk = std::max(max_bk, bd.stiffness);
+              }
             }
-          }
-          for (const DihedralHinge &hg : state->hinges) {
-            if (hg.active) {
-              max_avbd_bend_k = std::max(max_avbd_bend_k, hg.stiffness);
+            float max_hk = 0.0f;
+            for (const DihedralHinge &hg : state->hinges) {
+              if (hg.active) {
+                max_hk = std::max(max_hk, hg.stiffness);
+              }
             }
+            pc.max_xpbd_bend_stiffness = max_bk;
+            pc.max_hinge_stiffness = max_hk;
+            pc.max_bend_stiffness_dirty = false;
           }
+          const float max_avbd_bend_k = std::max(pc.max_xpbd_bend_stiffness,
+                                                 pc.max_hinge_stiffness);
           const bool need_hinge_colors = (max_avbd_bend_k > 0.01f);
           if (state->coloring.num_colors == 0 || !pc.avbd_colored_for_gpu ||
               (need_hinge_colors && !pc.avbd_colored_with_hinges))
@@ -9076,7 +11489,7 @@ DeformableSimResult step_deformable_world(
                             t.thickness,
                             t.friction_static,
                             t.friction_dynamic,
-                            (t.torn ? 1 : 0) | (t.collision_only ? 2 : 0)};
+                            (t.torn ? 1 : 0) | (t.collision_only ? 2 : 0) | (int(t.quad_part) << 2)};
             }
           }
           if (state->gpu_dirty_tris || prop_edges_dirty) {
@@ -9094,6 +11507,7 @@ DeformableSimResult step_deformable_world(
             }
           }
           if (state->gpu_dirty_hinges || prop_bends_dirty) {
+            float max_hk = 0.0f;
             pc.hinges.reinitialize(state->hinges.size());
             for (const int i : IndexRange(state->hinges.size())) {
               const DihedralHinge &hg = state->hinges[i];
@@ -9107,7 +11521,11 @@ DeformableSimResult step_deformable_world(
                               hg.stiffness,
                               hg.damping,
                               hg.active ? 1 : 0};
+              if (hg.active) {
+                max_hk = std::max(max_hk, hg.stiffness);
+              }
             }
+            float max_bk = 0.0f;
             pc.xpbd_bends.reinitialize(state->xpbd_bends.size());
             for (const int i : IndexRange(state->xpbd_bends.size())) {
               const XpbdBendConstraint &b = state->xpbd_bends[i];
@@ -9119,7 +11537,13 @@ DeformableSimResult step_deformable_world(
                                   b.stiffness,
                                   b.damping_ratio,
                                   b.active};
+              if (b.active) {
+                max_bk = std::max(max_bk, b.stiffness);
+              }
             }
+            pc.max_hinge_stiffness = max_hk;
+            pc.max_xpbd_bend_stiffness = max_bk;
+            pc.max_bend_stiffness_dirty = false;
           }
           if (prop_balloons_dirty) {
             pc.balloons.reinitialize(state->balloons.size());
@@ -9162,6 +11586,7 @@ DeformableSimResult step_deformable_world(
         view.rest_edge_len = state->rest_edge_len.data();
         view.damping = state->damping.data();
         view.damping_dirty = prop_damping_dirty;
+        view.state_dirty = state->gpu_dirty_state;
         view.friction_static = state->friction_static.data();
         view.friction_dynamic = state->friction_dynamic.data();
         view.cohesion = state->cohesion.data();
@@ -9171,6 +11596,7 @@ DeformableSimResult step_deformable_world(
         view.grain_shock_scale = state->grain_shock_scale.data();
         view.body_id = state->body_id.data();
         view.island_id = state->island_id.data();
+        view.num_islands = pc.num_islands;
         view.collision_group = state->collision_group.data();
         view.self_collide_flag = state->self_collide_flag.data();
         view.is_grain_flag = state->is_grain_flag.data();
@@ -9267,13 +11693,17 @@ DeformableSimResult step_deformable_world(
         view.num_xpbd_bend_colors = std::max(0, int32_t(pc.xpbd_bend_color_offsets.size()) - 1);
         view.xpbd_bend_color_offsets = pc.xpbd_bend_color_offsets.data();
         view.xpbd_bends_dirty = state->gpu_dirty_hinges || prop_bends_dirty;
-        float max_bend_k = 0.0f;
-        for (const auto &bd_k : pc.xpbd_bends) {
-          if (bd_k.active) {
-            max_bend_k = std::max(max_bend_k, bd_k.stiffness);
+        if (pc.max_bend_stiffness_dirty) {
+          float max_bk = 0.0f;
+          for (const auto &bd_k : pc.xpbd_bends) {
+            if (bd_k.active) {
+              max_bk = std::max(max_bk, bd_k.stiffness);
+            }
           }
+          pc.max_xpbd_bend_stiffness = max_bk;
+          pc.max_bend_stiffness_dirty = false;
         }
-        view.max_xpbd_bend_stiffness = max_bend_k;
+        view.max_xpbd_bend_stiffness = pc.max_xpbd_bend_stiffness;
 
         view.vert_xpbd_edge_offsets = state->vert_xpbd_edge_offsets.data();
         view.vert_xpbd_edge_indices = state->vert_xpbd_edge_indices.data();
@@ -9396,15 +11826,17 @@ DeformableSimResult step_deformable_world(
                 }
               }
             });
-            /* Persist GPU-broken Stitch/Tether/Glue flags across live topology rebuilds! */
-            const int nc = std::min(int(state->constraints.size()), int(pc.cons.size()));
-            for (int ci = 0; ci < nc; ++ci) {
-              if (!state->constraints[ci].user_disabled && (pc.cons[ci].flags & 1) != 0) {
-                state->constraints[ci].broken = true;
-              }
+          }
+          /* Persist GPU-broken Stitch/Tether/Glue flags across live topology rebuilds even when
+           * plasticity/tearing strain download is inactive. */
+          const int nc = std::min(int(state->constraints.size()), int(pc.cons.size()));
+          for (int ci = 0; ci < nc; ++ci) {
+            if (!state->constraints[ci].user_disabled && (pc.cons[ci].flags & 1) != 0) {
+              state->constraints[ci].broken = true;
             }
           }
           state->gpu_dirty_topology = false;
+          state->gpu_dirty_state = false;
           state->gpu_dirty_tris = false;
           state->gpu_dirty_hinges = false;
           state->gpu_dirty_constraints = false;
@@ -9490,7 +11922,13 @@ DeformableSimResult step_deformable_world(
     }
 
     const auto t_tear0 = std::chrono::steady_clock::now();
-    result.stats.torn_elements = apply_plasticity_and_tearing(*state);
+    result.stats.torn_elements = apply_plasticity_and_tearing(
+        *state,
+        pc,
+        settings.engine == DeformableEngineMode::NEDO && settings.nedo_enable_dat &&
+            settings.enable_self_collision,
+        /*write_point_strain_stress=*/(settings.engine == DeformableEngineMode::NEDO &&
+                                       nedo_step_succeeded));
     tear_ms = std::chrono::duration<float, std::milli>(
                   std::chrono::steady_clock::now() - t_tear0)
                   .count();
@@ -9575,28 +12013,80 @@ DeformableSimResult step_deformable_world(
       }
     }
     state->cached_cloth_geo = join_if_nonempty(cloth_geos);
+    /* The separating planes protect the original triangle diagonals, even if
+     * the deformed quad would have been tessellated differently by Blender.
+     * Retain the solved diagonals without changing polygon or vertex IDs. */
+    if (settings.engine == DeformableEngineMode::NEDO) {
+      if (Mesh *mesh = state->cached_cloth_geo.get_mesh_for_write()) {
+        /* Custom effectors can invalidate the output cache every step. Reuse the
+         * original corner indices instead of tessellating the deformed surface. */
+        Vector<int3> solved;
+        int offset = 0;
+        for (const BodySlice &bs : state->bodies) {
+          if (bs.vert_count <= 0 ||
+              (bs.kind != DeformableBodyKind::Cloth && bs.kind != DeformableBodyKind::Balloon))
+          {
+            continue;
+          }
+          if (bs.has_splits) {
+            /* The rebuilt tear mesh already consists of triangles. */
+            for (int i = bs.tri_offset; i < bs.tri_offset + bs.tri_count; ++i) {
+              if (!state->cloth_tris[i].torn) {
+                solved.append(int3(offset, offset + 1, offset + 2));
+                offset += 3;
+              }
+            }
+          }
+          else if (const Mesh *original = bs.template_geo.get_mesh()) {
+            for (const int3 &tri : original->corner_tris()) {
+              solved.append(tri + int3(offset));
+            }
+            offset += original->corners_num;
+          }
+        }
+        if (offset == mesh->corners_num && solved.size() == offset - 2 * mesh->faces_num) {
+          auto &cache = mesh->runtime->corner_tris_cache;
+          cache.frozen.emplace().ensure([&](Array<int3> &tris) {
+            tris = Array<int3>(solved.as_span());
+          });
+        }
+      }
+    }
     state->cached_soft_geo = join_if_nonempty(soft_geos);
     state->cached_hair_geo = join_if_nonempty(hair_geos);
     state->output_cache_dirty = false;
   }
 
-  /* Fast parallel position update on pre-joined category caches (copy-on-write positions only!). */
+  /* Fast parallel position & velocity update on pre-joined category caches (copy-on-write only!).
+   * Keeping "velocity" synchronized prevents stale Frame-1 velocities from tripping
+   * solver_state_writeback_any / gpu_dirty_state in Post-Solve Custom Effectors (e.g. S10). */
   if (!state->cached_cloth_geo.is_empty()) {
     result.cloth_geometry = state->cached_cloth_geo;
     if (Mesh *mesh = result.cloth_geometry.get_mesh_for_write()) {
       MutableSpan<float3> mpos = mesh->vert_positions_for_write();
       const int count = std::min(int(mpos.size()), int(state->cached_cloth_vmap.size()));
       const Span<int> vmap = state->cached_cloth_vmap;
+      bke::MutableAttributeAccessor attrs = mesh->attributes_for_write();
+      auto vel_attr = attrs.lookup_for_write_span<float3>("velocity");
+      const bool has_vel = vel_attr && vel_attr.domain == bke::AttrDomain::Point &&
+                           int(vel_attr.span.size()) >= count;
       if (state->cached_cloth_has_strain) {
-        bke::MutableAttributeAccessor attrs = mesh->attributes_for_write();
         auto strain_attr = attrs.lookup_or_add_for_write_span<float>("strain", bke::AttrDomain::Point);
+        auto stress_attr = attrs.lookup_or_add_for_write_span<float>(
+            "stress", bke::AttrDomain::Point);
         auto torn_attr = attrs.lookup_or_add_for_write_span<bool>("torn", bke::AttrDomain::Point);
         threading::parallel_for(IndexRange(count), 1024, [&](const IndexRange r) {
           for (const int i : r) {
             const int g = vmap[i];
             mpos[i] = state->pos[g];
+            if (has_vel) {
+              vel_attr.span[i] = state->vel[g];
+            }
             if (strain_attr) {
               strain_attr.span[i] = state->strain[g];
+            }
+            if (stress_attr) {
+              stress_attr.span[i] = state->stress[g];
             }
             if (torn_attr) {
               torn_attr.span[i] = (state->torn_flag[g] != 0);
@@ -9604,15 +12094,21 @@ DeformableSimResult step_deformable_world(
           }
         });
         strain_attr.finish();
+        stress_attr.finish();
         torn_attr.finish();
       }
       else {
         threading::parallel_for(IndexRange(count), 1024, [&](const IndexRange r) {
           for (const int i : r) {
-            mpos[i] = state->pos[vmap[i]];
+            const int g = vmap[i];
+            mpos[i] = state->pos[g];
+            if (has_vel) {
+              vel_attr.span[i] = state->vel[g];
+            }
           }
         });
       }
+      vel_attr.finish();
       mesh->tag_positions_changed();
     }
   }
@@ -9625,6 +12121,10 @@ DeformableSimResult step_deformable_world(
       const Span<int> vmap = state->cached_soft_vmap;
       const Span<int> tidx = state->cached_soft_tet_idx;
       const Span<float4> tbary = state->cached_soft_tet_bary;
+      bke::MutableAttributeAccessor attrs = mesh->attributes_for_write();
+      auto vel_attr = attrs.lookup_for_write_span<float3>("velocity");
+      const bool has_vel = vel_attr && vel_attr.domain == bke::AttrDomain::Point &&
+                           int(vel_attr.span.size()) >= count;
       threading::parallel_for(IndexRange(count), 1024, [&](const IndexRange r) {
         for (const int i : r) {
           const int ti = tidx[i];
@@ -9633,12 +12133,21 @@ DeformableSimResult step_deformable_world(
             const float4 &b = tbary[i];
             mpos[i] = state->pos[t.v[0]] * b.x + state->pos[t.v[1]] * b.y +
                       state->pos[t.v[2]] * b.z + state->pos[t.v[3]] * b.w;
+            if (has_vel) {
+              vel_attr.span[i] = state->vel[t.v[0]] * b.x + state->vel[t.v[1]] * b.y +
+                                 state->vel[t.v[2]] * b.z + state->vel[t.v[3]] * b.w;
+            }
           }
           else {
-            mpos[i] = state->pos[vmap[i]];
+            const int g = vmap[i];
+            mpos[i] = state->pos[g];
+            if (has_vel) {
+              vel_attr.span[i] = state->vel[g];
+            }
           }
         }
       });
+      vel_attr.finish();
       mesh->tag_positions_changed();
     }
   }
@@ -9701,6 +12210,11 @@ DeformableSimResult step_deformable_world(
       prop_edges_dirty || prop_bends_dirty || result.stats.torn_elements > 0)
   {
     state->constraints_cache_dirty = true;
+    if (state->output_cache_dirty || state->gpu_dirty_topology || prop_edges_dirty ||
+        prop_bends_dirty || result.stats.torn_elements > 0)
+    {
+      pc.structural_cons_cache.valid = false;
+    }
   }
   const float out_ms = std::chrono::duration<float, std::milli>(
                            std::chrono::steady_clock::now() - t_out0)
@@ -9748,6 +12262,7 @@ bke::GeometrySet build_deformable_constraints_geometry_for_world(const std::stri
     }
     state = it->second;
   }
+  const bool bilateral_only = (expected_step == -2);
   if (expected_step >= 0 && state->step_index != expected_step) {
     return bke::GeometrySet();
   }
@@ -9756,6 +12271,111 @@ bke::GeometrySet build_deformable_constraints_geometry_for_world(const std::stri
   if (n_pos <= 0) {
     return bke::GeometrySet();
   }
+
+  /* Fast Bilateral-Only Mode (`expected_step == -2`):
+   * Used when static closure analysis proves a Custom Effector only inspects/mutates bilateral
+   * constraints (e.g. S10 Dynamic Zipper). Emits ONLY active bilateral edges (~48 edges = ~40 KB
+   * instead of 17.5k structural edges = 14 MB), eliminating 100% of structural MStringProperty
+   * churn inside both the builder and downstream DeleteGeometry + JoinGeometry! */
+  if (bilateral_only) {
+    Vector<int> active_cids;
+    Vector<int> anchor_cids;
+    active_cids.reserve(state->constraints.size());
+    for (const int ci : IndexRange(state->constraints.size())) {
+      const BilateralConstraint &bc = state->constraints[ci];
+      if (!bc.user_disabled && !bc.broken && bc.v0 >= 0 && bc.v0 < n_pos) {
+        active_cids.append(ci);
+        if (bc.v1 < 0 || bc.v1 >= n_pos) {
+          anchor_cids.append(ci);
+        }
+      }
+    }
+    const int n_bilat = int(active_cids.size());
+    const int nv = n_pos + int(anchor_cids.size());
+    Mesh *cm = BKE_mesh_new_nomain(nv, n_bilat, 0, 0);
+    MutableSpan<float3> cpos = cm->vert_positions_for_write();
+    cpos.slice(0, n_pos).copy_from(state->pos);
+    for (const int ak : IndexRange(anchor_cids.size())) {
+      cpos[n_pos + ak] = state->constraints[anchor_cids[ak]].target_pos;
+    }
+    if (n_bilat > 0) {
+      MutableSpan<int2> cedges = cm->edges_for_write();
+      bke::MutableAttributeAccessor cattrs = cm->attributes_for_write();
+      auto cid_w = cattrs.lookup_or_add_for_write_span<int>("vellum_cid", bke::AttrDomain::Edge);
+      auto pt0_w = cattrs.lookup_or_add_for_write_span<int>("pt0", bke::AttrDomain::Edge);
+      auto pt1_w = cattrs.lookup_or_add_for_write_span<int>("pt1", bke::AttrDomain::Edge);
+      auto stiff_w = cattrs.lookup_or_add_for_write_span<float>("stiffness",
+                                                                bke::AttrDomain::Edge);
+      auto damp_w = cattrs.lookup_or_add_for_write_span<float>("damping", bke::AttrDomain::Edge);
+      auto restl_w = cattrs.lookup_or_add_for_write_span<float>("restlength",
+                                                                bke::AttrDomain::Edge);
+      auto brk_w = cattrs.lookup_or_add_for_write_span<float>("breakthreshold",
+                                                              bke::AttrDomain::Edge);
+      auto cname_w = cattrs.lookup_or_add_for_write_span<MStringProperty>("constraint_name",
+                                                                          bke::AttrDomain::Edge);
+      auto ctype_w = cattrs.lookup_or_add_for_write_span<MStringProperty>("constraint_type",
+                                                                          bke::AttrDomain::Edge);
+      auto ctag_w = cattrs.lookup_or_add_for_write_span<MStringProperty>("body_tag",
+                                                                         bke::AttrDomain::Edge);
+      int anchor_cursor = 0;
+      for (const int i : IndexRange(n_bilat)) {
+        const int ci = active_cids[i];
+        const BilateralConstraint &bc = state->constraints[ci];
+        const int v1_idx = (bc.v1 >= 0 && bc.v1 < n_pos) ? bc.v1 : (n_pos + anchor_cursor++);
+        cedges[i] = int2(bc.v0, v1_idx);
+        if (cid_w) {
+          cid_w.span[i] = ci + 1;
+        }
+        if (pt0_w) {
+          pt0_w.span[i] = bc.v0;
+        }
+        if (pt1_w) {
+          pt1_w.span[i] = bc.v1;
+        }
+        if (stiff_w) {
+          stiff_w.span[i] = bc.stiffness;
+        }
+        if (damp_w) {
+          damp_w.span[i] = bc.damping;
+        }
+        if (restl_w) {
+          restl_w.span[i] = bc.rest_length;
+        }
+        if (brk_w) {
+          brk_w.span[i] = bc.breakable ? bc.break_threshold : 0.0f;
+        }
+        if (cname_w) {
+          cname_w.span[i] = make_vellum_mstring(bc.constraint_name);
+        }
+        if (ctype_w) {
+          ctype_w.span[i] = make_vellum_mstring(vellum_constraint_kind_name(bc.kind));
+        }
+        if (ctag_w) {
+          const int b0 = (bc.v0 >= 0 && bc.v0 < int(state->body_id.size())) ?
+                             state->body_id[bc.v0] :
+                             -1;
+          ctag_w.span[i] = make_vellum_mstring(
+              (b0 >= 0 && b0 < int(state->bodies.size())) ? state->bodies[b0].tag : "");
+        }
+      }
+      cid_w.finish();
+      pt0_w.finish();
+      pt1_w.finish();
+      stiff_w.finish();
+      damp_w.finish();
+      restl_w.finish();
+      brk_w.finish();
+      cname_w.finish();
+      ctype_w.finish();
+      ctag_w.finish();
+    }
+    return bke::GeometrySet::from_mesh(cm);
+  }
+
+  if (!state->cuda_pack_cache) {
+    state->cuda_pack_cache = std::make_shared<HostCudaPackCache>();
+  }
+  auto &pc = *static_cast<HostCudaPackCache *>(state->cuda_pack_cache.get());
 
   if (state->constraints_cache_dirty ||
       (state->cached_constraints_geo.is_empty() &&
@@ -9766,12 +12386,7 @@ bke::GeometrySet build_deformable_constraints_geometry_for_world(const std::stri
     state->cached_constraints_anchor_cids.clear();
 
     Vector<int> active_cids;
-    Vector<int> active_sids;
-    Vector<int> active_bids;
     active_cids.reserve(state->constraints.size());
-    active_sids.reserve(state->xpbd_edges.size());
-    active_bids.reserve(state->xpbd_bends.size());
-
     for (const int ci : IndexRange(state->constraints.size())) {
       const BilateralConstraint &bc = state->constraints[ci];
       if (!bc.user_disabled && !bc.broken && bc.v0 >= 0 && bc.v0 < n_pos) {
@@ -9781,23 +12396,97 @@ bke::GeometrySet build_deformable_constraints_geometry_for_world(const std::stri
         }
       }
     }
-    for (const int si : IndexRange(state->xpbd_edges.size())) {
-      const XpbdEdgeConstraint &se = state->xpbd_edges[si];
-      if ((se.flags & 1) == 0 && se.v0 >= 0 && se.v0 < n_pos && se.v1 >= 0 && se.v1 < n_pos) {
-        active_sids.append(si);
+
+    /* Rebuild immutable structural stretch+bend cache ONLY when structural topology/props changed. */
+    CachedStructuralConstraints &sc = pc.structural_cons_cache;
+    if (!sc.valid) {
+      Vector<int> active_sids;
+      Vector<int> active_bids;
+      active_sids.reserve(state->xpbd_edges.size());
+      active_bids.reserve(state->xpbd_bends.size());
+      for (const int si : IndexRange(state->xpbd_edges.size())) {
+        const XpbdEdgeConstraint &se = state->xpbd_edges[si];
+        if ((se.flags & 1) == 0 && se.v0 >= 0 && se.v0 < n_pos && se.v1 >= 0 && se.v1 < n_pos) {
+          active_sids.append(si);
+        }
       }
-    }
-    for (const int bi : IndexRange(state->xpbd_bends.size())) {
-      const XpbdBendConstraint &sb = state->xpbd_bends[bi];
-      if (sb.active != 0 && sb.v0 >= 0 && sb.v0 < n_pos && sb.v1 >= 0 && sb.v1 < n_pos) {
-        active_bids.append(bi);
+      for (const int bi : IndexRange(state->xpbd_bends.size())) {
+        const XpbdBendConstraint &sb = state->xpbd_bends[bi];
+        if (sb.active != 0 && sb.v0 >= 0 && sb.v0 < n_pos && sb.v1 >= 0 && sb.v1 < n_pos) {
+          active_bids.append(bi);
+        }
       }
+      sc.n_stretch = int(active_sids.size());
+      sc.n_bend = int(active_bids.size());
+      const size_t n_struct = size_t(sc.n_stretch + sc.n_bend);
+      sc.edges.resize(n_struct);
+      sc.cids.resize(n_struct);
+      sc.pt0.resize(n_struct);
+      sc.pt1.resize(n_struct);
+      sc.stiff.resize(n_struct);
+      sc.damp.resize(n_struct);
+      sc.restl.resize(n_struct);
+      sc.brk.resize(n_struct);
+      sc.cname.resize(n_struct);
+      sc.ctype.resize(n_struct);
+      sc.ctag.resize(n_struct);
+
+      const MStringProperty stretch_ms = make_vellum_mstring("stretch");
+      const MStringProperty bend_ms = make_vellum_mstring("bend");
+      const MStringProperty empty_ms = make_vellum_mstring("");
+      Array<MStringProperty> body_tag_ms(state->bodies.size());
+      for (const int bi : IndexRange(state->bodies.size())) {
+        body_tag_ms[bi] = make_vellum_mstring(state->bodies[bi].tag);
+      }
+
+      constexpr int kStretchCidBit = (1 << 28);
+      threading::parallel_for(IndexRange(sc.n_stretch), 1024, [&](const IndexRange r) {
+        for (const int i : r) {
+          const int si = active_sids[i];
+          const XpbdEdgeConstraint &se = state->xpbd_edges[si];
+          sc.edges[i] = int2(se.v0, se.v1);
+          sc.cids[i] = kStretchCidBit | (si + 1);
+          sc.pt0[i] = se.v0;
+          sc.pt1[i] = se.v1;
+          sc.stiff[i] = se.stiffness;
+          sc.damp[i] = se.damping_ratio;
+          sc.restl[i] = se.rest_length;
+          sc.brk[i] = se.break_threshold;
+          sc.cname[i] = stretch_ms;
+          sc.ctype[i] = stretch_ms;
+          sc.ctag[i] = (se.body_index >= 0 && se.body_index < int(body_tag_ms.size())) ?
+                           body_tag_ms[se.body_index] :
+                           empty_ms;
+        }
+      });
+
+      constexpr int kBendCidBit = (2 << 28);
+      threading::parallel_for(IndexRange(sc.n_bend), 1024, [&](const IndexRange r) {
+        for (const int i : r) {
+          const int dst_i = sc.n_stretch + i;
+          const int bi = active_bids[i];
+          const XpbdBendConstraint &sb = state->xpbd_bends[bi];
+          sc.edges[dst_i] = int2(sb.v0, sb.v1);
+          sc.cids[dst_i] = kBendCidBit | (bi + 1);
+          sc.pt0[dst_i] = sb.v0;
+          sc.pt1[dst_i] = sb.v1;
+          sc.stiff[dst_i] = sb.stiffness;
+          sc.damp[dst_i] = sb.damping_ratio;
+          sc.restl[dst_i] = sb.rest_angle_rad;
+          sc.brk[dst_i] = 0.0f;
+          sc.cname[dst_i] = bend_ms;
+          sc.ctype[dst_i] = bend_ms;
+          sc.ctag[dst_i] = (sb.body_index >= 0 && sb.body_index < int(body_tag_ms.size())) ?
+                               body_tag_ms[sb.body_index] :
+                               empty_ms;
+        }
+      });
+      sc.valid = true;
     }
 
     const int n_bilat = int(active_cids.size());
-    const int n_stretch = int(active_sids.size());
-    const int n_bend = int(active_bids.size());
-    const int ne = n_bilat + n_stretch + n_bend;
+    const int n_struct = sc.n_stretch + sc.n_bend;
+    const int ne = n_bilat + n_struct;
     if (ne > 0) {
       const int nv = n_pos + int(state->cached_constraints_anchor_cids.size());
       Mesh *cm = BKE_mesh_new_nomain(nv, ne, 0, 0);
@@ -9825,8 +12514,6 @@ bke::GeometrySet build_deformable_constraints_geometry_for_world(const std::stri
                                                                           bke::AttrDomain::Edge);
       auto ctag_w = cattrs.lookup_or_add_for_write_span<MStringProperty>("body_tag",
                                                                          bke::AttrDomain::Edge);
-      const MStringProperty stretch_ms = make_vellum_mstring("stretch");
-      const MStringProperty bend_ms = make_vellum_mstring("bend");
 
       int anchor_cursor = 0;
       for (const int i : IndexRange(n_bilat)) {
@@ -9870,91 +12557,47 @@ bke::GeometrySet build_deformable_constraints_geometry_for_world(const std::stri
         }
       }
 
-      constexpr int kStretchCidBit = (1 << 28);
-      threading::parallel_for(IndexRange(n_stretch), 1024, [&](const IndexRange r) {
-        for (const int i : r) {
-          const int ei = n_bilat + i;
-          const int si = active_sids[i];
-          const XpbdEdgeConstraint &se = state->xpbd_edges[si];
-          cedges[ei] = int2(se.v0, se.v1);
+      if (n_struct > 0) {
+        threading::parallel_for(IndexRange(n_struct), 2048, [&](const IndexRange r) {
+          const int dst_off = n_bilat + int(r.first());
+          const int src_off = int(r.first());
+          const int cnt = int(r.size());
+          cedges.slice(dst_off, cnt).copy_from(Span<int2>(sc.edges.data() + src_off, cnt));
           if (cid_w) {
-            cid_w.span[ei] = kStretchCidBit | (si + 1);
+            cid_w.span.slice(dst_off, cnt).copy_from(Span<int>(sc.cids.data() + src_off, cnt));
           }
           if (pt0_w) {
-            pt0_w.span[ei] = se.v0;
+            pt0_w.span.slice(dst_off, cnt).copy_from(Span<int>(sc.pt0.data() + src_off, cnt));
           }
           if (pt1_w) {
-            pt1_w.span[ei] = se.v1;
+            pt1_w.span.slice(dst_off, cnt).copy_from(Span<int>(sc.pt1.data() + src_off, cnt));
           }
           if (stiff_w) {
-            stiff_w.span[ei] = se.stiffness;
+            stiff_w.span.slice(dst_off, cnt).copy_from(Span<float>(sc.stiff.data() + src_off, cnt));
           }
           if (damp_w) {
-            damp_w.span[ei] = se.damping_ratio;
+            damp_w.span.slice(dst_off, cnt).copy_from(Span<float>(sc.damp.data() + src_off, cnt));
           }
           if (restl_w) {
-            restl_w.span[ei] = se.rest_length;
+            restl_w.span.slice(dst_off, cnt).copy_from(Span<float>(sc.restl.data() + src_off, cnt));
           }
           if (brk_w) {
-            brk_w.span[ei] = se.break_threshold;
+            brk_w.span.slice(dst_off, cnt).copy_from(Span<float>(sc.brk.data() + src_off, cnt));
           }
           if (cname_w) {
-            cname_w.span[ei] = stretch_ms;
+            cname_w.span.slice(dst_off, cnt)
+                .copy_from(Span<MStringProperty>(sc.cname.data() + src_off, cnt));
           }
           if (ctype_w) {
-            ctype_w.span[ei] = stretch_ms;
+            ctype_w.span.slice(dst_off, cnt)
+                .copy_from(Span<MStringProperty>(sc.ctype.data() + src_off, cnt));
           }
           if (ctag_w) {
-            ctag_w.span[ei] = make_vellum_mstring(
-                (se.body_index >= 0 && se.body_index < int(state->bodies.size())) ?
-                    state->bodies[se.body_index].tag :
-                    "");
+            ctag_w.span.slice(dst_off, cnt)
+                .copy_from(Span<MStringProperty>(sc.ctag.data() + src_off, cnt));
           }
-        }
-      });
-
-      constexpr int kBendCidBit = (2 << 28);
-      threading::parallel_for(IndexRange(n_bend), 1024, [&](const IndexRange r) {
-        for (const int i : r) {
-          const int ei = n_bilat + n_stretch + i;
-          const int bi = active_bids[i];
-          const XpbdBendConstraint &sb = state->xpbd_bends[bi];
-          cedges[ei] = int2(sb.v0, sb.v1);
-          if (cid_w) {
-            cid_w.span[ei] = kBendCidBit | (bi + 1);
-          }
-          if (pt0_w) {
-            pt0_w.span[ei] = sb.v0;
-          }
-          if (pt1_w) {
-            pt1_w.span[ei] = sb.v1;
-          }
-          if (stiff_w) {
-            stiff_w.span[ei] = sb.stiffness;
-          }
-          if (damp_w) {
-            damp_w.span[ei] = sb.damping_ratio;
-          }
-          if (restl_w) {
-            restl_w.span[ei] = sb.rest_angle_rad;
-          }
-          if (brk_w) {
-            brk_w.span[ei] = 0.0f;
-          }
-          if (cname_w) {
-            cname_w.span[ei] = bend_ms;
-          }
-          if (ctype_w) {
-            ctype_w.span[ei] = bend_ms;
-          }
-          if (ctag_w) {
-            ctag_w.span[ei] = make_vellum_mstring(
-                (sb.body_index >= 0 && sb.body_index < int(state->bodies.size())) ?
-                    state->bodies[sb.body_index].tag :
-                    "");
-          }
-        }
-      });
+        });
+      }
 
       cid_w.finish();
       pt0_w.finish();

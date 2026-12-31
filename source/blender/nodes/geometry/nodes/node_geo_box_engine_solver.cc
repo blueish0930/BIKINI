@@ -19,7 +19,7 @@
  * rigid bodies on Geometry are the obstacles (no separate Colliders socket).
  * Changing static count does not reset stacked dynamics. Moving obstacles: Kinematic.
  * Box2D is locked to the XY plane: 2D (x,y) = world (x,y); rotation about Z.
- * Gravity uses (gx, gy); if gy≈0, gz is used so the default (0,0,-9.81) still falls.
+ * Gravity strictly uses (gx, gy) on XY (Z is out-of-plane and ignored).
  */
 
 #include "BKE_attribute.hh"
@@ -80,6 +80,12 @@ enum class ShapeType {
   BoundingBox = 4,
   TriangleMesh = 5,
   Compound = 6,
+  TaperedCapsule = 7,
+  Cylinder = 8,
+  TaperedCylinder = 9,
+  Plane = 10,
+  HeightField = 11,
+  Empty = 12,
 };
 enum class JointType { Distance = 0, Revolute = 1, Weld = 2, Prismatic = 3 };
 
@@ -104,11 +110,20 @@ constexpr StringRefNull prev_position = "prev_position";
 constexpr StringRefNull prev_rotation = "prev_rotation";
 constexpr StringRefNull has_prev = "has_prev";
 constexpr StringRefNull radius = "radius";
+constexpr StringRefNull radius_top = "radius_top";
 constexpr StringRefNull body_a = "body_a";
 constexpr StringRefNull body_b = "body_b";
 constexpr StringRefNull body_name = "body_name";
+constexpr StringRefNull motor_state = "motor_state";
+constexpr StringRefNull motor_target = "motor_target";
+constexpr StringRefNull motor_force = "motor_force";
 constexpr StringRefNull joint_type = "joint_type";
 constexpr StringRefNull axis = "axis";
+constexpr StringRefNull anchor2 = "anchor2";
+constexpr StringRefNull min_limit = "min_limit";
+constexpr StringRefNull max_limit = "max_limit";
+constexpr StringRefNull frequency = "frequency";
+constexpr StringRefNull damping = "damping";
 constexpr StringRefNull length = "length";
 }  // namespace attr
 
@@ -144,7 +159,7 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_input<decl::Vector>("Gravity"_ustr)
       .default_value(float3(0.0f, 0.0f, -9.81f))
       .subtype(PROP_ACCELERATION)
-      .description("World gravity. Box2D uses (X, Y); if Y≈0, Z is used so (0,0,-9.81) still falls");
+      .description("World gravity vector. Box2D (2D XY) uses (X, Y) and ignores Z");
 
   b.add_input<decl::Float>("Delta Time"_ustr)
       .default_value(1.0f / 24.0f)
@@ -218,12 +233,14 @@ struct BodyRead {
   float restitution = 0.0f;
   float linear_damping = 0.02f;
   float angular_damping = 0.05f;
+  float radius_top = 0.0f;
   bool ccd = false;
   float angle = 0.0f;
   math::Quaternion rotation = math::Quaternion::identity();
   float3 prev_position = float3(0.0f);
   math::Quaternion prev_rotation = math::Quaternion::identity();
   bool has_prev = false;
+  bool has_compound_rest = false;
   float3 angular_velocity = float3(0.0f);
   int body_type = 2;
   int shape_type = int(ShapeType::BoundingBox);
@@ -236,8 +253,10 @@ struct BodyRead {
   /** Compound (and optional multi-instance) write-back: body_tf * local = instance_tf. */
   Vector<int> slave_instances;
   Vector<float4x4> slave_local_tf;
+  Vector<float4x4> slave_compound_rest;
   /** Regular 1:1 body → instance (Compound uses slaves instead). */
   int source_instance = -1;
+  float3 instance_scale = float3(1.0f);
   /** Instance/point body_name used by Set Constraint. */
   std::string name;
   /** Write solver pose back onto Geometry (false for Colliders / leftover mesh). */
@@ -246,15 +265,55 @@ struct BodyRead {
   bool graph_driven = false;
 };
 
+struct JointDrive {
+  int mode = 0;
+  float target = 0.0f;
+  float force = 0.0f;
+
+  bool operator==(const JointDrive &other) const
+  {
+    return mode == other.mode && target == other.target && force == other.force;
+  }
+};
+
 struct JointRead {
+  JointDrive drive;
   int body_a = 0;
   int body_b = -1;
   std::string name_a;
   std::string name_b;
   int joint_type = int(JointType::Revolute);
   float3 anchor = float3(0.0f);
-  float3 axis = float3(1.0f, 0.0f, 0.0f);
+  float3 anchor2 = float3(0.0f);
+  float3 axis = float3(0.0f, 0.0f, 1.0f);
+  float min_limit = 0.0f;
+  float max_limit = 0.0f;
+  float frequency = 0.0f;
+  float damping = 0.0f;
   float length = 0.0f;
+
+  float motor_speed(const float position, const float dt) const
+  {
+    float speed = drive.target;
+    if (drive.mode == 2) {
+      /* Native Box motors limit force on a velocity row. Use implicit feedback
+       * at the 2 Hz default of the RBD position motor. */
+      constexpr float rate = 2.0f * 6.28318530718f;
+      float error = drive.target - position;
+      if (joint_type == int(JointType::Revolute) && max_limit <= min_limit) {
+        error = std::remainder(error, 6.28318530718f);
+      }
+      speed = error * rate / (1.0f + rate * dt);
+    }
+    /* Avoid opposing motor and stop impulses. External forces and momentum
+     * still go through the joint solver, including the actual limit rows. */
+    if (max_limit > min_limit && dt > 0.0f) {
+      speed = std::clamp(speed,
+                         std::min(0.0f, min_limit - position) / dt,
+                         std::max(0.0f, max_limit - position) / dt);
+    }
+    return speed;
+  }
 };
 
 static VArray<float> get_float(const bke::AttributeAccessor &attributes,
@@ -397,6 +456,7 @@ static void read_bodies_instances(const GeometrySet &geometry_set,
   const VArray<float> restitutions = get_float(attributes, attr::restitution, domain, 0.0f);
   const VArray<float> lin_damp = get_float(attributes, attr::linear_damping, domain, 0.02f);
   const VArray<float> ang_damp = get_float(attributes, attr::angular_damping, domain, 0.05f);
+  const VArray<float> radius_top = get_float(attributes, attr::radius_top, domain, 0.0f);
   const VArray<bool> ccds = *attributes.lookup_or_default<bool>(attr::ccd, domain, false);
   const VArray<float3> prev_positions = get_float3(
       attributes, attr::prev_position, domain, float3(0.0f));
@@ -409,6 +469,11 @@ static void read_bodies_instances(const GeometrySet &geometry_set,
       attributes, attr::angular_velocity, domain, float3(0.0f));
   const VArray<MStringProperty> body_names = get_mstring(attributes, attr::body_name, domain);
 
+  const VArray<float3> previous_scales = get_float3(
+      attributes, box_engine::attr_instance_scale, domain, float3(0.0f));
+  const bool has_compound_rest_attr = attributes.contains(box_engine::attr_compound_local_rest);
+  const VArray<float4x4> compound_rests = *attributes.lookup_or_default<float4x4>(
+      box_engine::attr_compound_local_rest, domain, float4x4::identity());
   const Span<int> handles = instances.reference_handles();
   const Span<bke::InstanceReference> refs = instances.references();
 
@@ -426,60 +491,75 @@ static void read_bodies_instances(const GeometrySet &geometry_set,
     }
   }
 
+  Vector<int> all_compound_slaves;
+  all_compound_slaves.extend(compound_indices);
+  all_compound_slaves.extend(hull_indices);
+  const int primary_compound_i = all_compound_slaves.is_empty() ? -1 : all_compound_slaves[0];
+  const bool use_persisted_compound = (primary_compound_i >= 0) && has_compound_rest_attr &&
+                                      has_prev_flags[primary_compound_i];
+
   Vector<Vector<float3>> baked_islands;
   float3 compound_center(0.0f);
   float3 compound_half(0.25f);
-  if (!hull_indices.is_empty()) {
-    /* Each hull instance is already one convex piece — do not merge their verts. */
-    for (const int hi : hull_indices) {
-      const int handle = handles[hi];
-      if (handle < 0 || handle >= refs.size()) {
-        continue;
-      }
-      const GeometrySet extracted = box_engine::collision_geometry_from_reference(refs[handle]);
-      const Mesh *mesh = extracted.get_mesh();
-      if (!mesh || mesh->verts_num < 3) {
-        continue;
-      }
-      Vector<float3> verts;
-      verts.reserve(mesh->verts_num);
-      for (const float3 &p : mesh->vert_positions()) {
-        verts.append(math::transform_point(transforms[hi], p));
-      }
-      baked_islands.append(std::move(verts));
-    }
-  }
-  else if (!compound_indices.is_empty()) {
-    box_engine::resolve_compound_islands(geometry_set, compound_indices, baked_islands);
-  }
-  if (!baked_islands.is_empty()) {
+  auto center_and_bounds_of_islands = [&](Vector<Vector<float3>> &islands) {
     Vector<float3> all;
-    for (const Vector<float3> &island : baked_islands) {
+    for (const Vector<float3> &island : islands) {
       all.extend(island);
     }
     if (const std::optional<Bounds<float3>> bounds = bounds::min_max(all.as_span())) {
       compound_center = bounds->center();
       compound_half = math::max(bounds->size() * 0.5f, float3(1e-5f));
-      for (Vector<float3> &island : baked_islands) {
+      for (Vector<float3> &island : islands) {
         for (float3 &p : island) {
           p -= compound_center;
         }
       }
     }
-  }
+  };
 
-  const bool use_baked_compound = !baked_islands.is_empty() &&
-                                  (!compound_indices.is_empty() || !hull_indices.is_empty());
+  if (primary_compound_i >= 0) {
+    if (use_persisted_compound) {
+      box_engine::resolve_baked_compound_islands_only(geometry_set, baked_islands);
+      if (!baked_islands.is_empty()) {
+        center_and_bounds_of_islands(baked_islands);
+      }
+    }
+    else {
+      if (!hull_indices.is_empty()) {
+        /* Each hull instance is already one convex piece — do not merge their verts. */
+        for (const int hi : hull_indices) {
+          const int handle = handles[hi];
+          if (handle < 0 || handle >= refs.size()) {
+            continue;
+          }
+          const GeometrySet extracted = box_engine::collision_geometry_from_reference(
+              refs[handle]);
+          const Mesh *mesh = extracted.get_mesh();
+          if (!mesh || mesh->verts_num < 3) {
+            continue;
+          }
+          Vector<float3> verts;
+          verts.reserve(mesh->verts_num);
+          for (const float3 &p : mesh->vert_positions()) {
+            verts.append(math::transform_point(transforms[hi], p));
+          }
+          baked_islands.append(std::move(verts));
+        }
+      }
+      else if (!compound_indices.is_empty()) {
+        box_engine::resolve_compound_islands(geometry_set, compound_indices, baked_islands);
+      }
+      if (!baked_islands.is_empty()) {
+        center_and_bounds_of_islands(baked_islands);
+      }
+    }
+  }
 
   bool emitted_compound = false;
   for (const int i : IndexRange(n)) {
-    if (use_baked_compound &&
-        (is_hull_inst[i] || shape_types[i] == int(ShapeType::Compound)))
+    if (primary_compound_i >= 0 && i == primary_compound_i &&
+        (!baked_islands.is_empty() || use_persisted_compound))
     {
-      if (emitted_compound) {
-        continue;
-      }
-      emitted_compound = true;
       BodyRead cb;
       const int attr_i = compound_indices.is_empty() ? i : compound_indices[0];
       fill_body_common(cb,
@@ -497,40 +577,113 @@ static void read_bodies_instances(const GeometrySet &geometry_set,
       cb.shape_type = int(ShapeType::Compound);
       cb.linear_damping = lin_damp[attr_i];
       cb.angular_damping = ang_damp[attr_i];
+      cb.radius_top = radius_top[attr_i];
       cb.ccd = ccds[attr_i];
-      cb.position = compound_center;
-      cb.rotation = math::Quaternion::identity();
-      cb.angle = 0.0f;
-      cb.shape_size = compound_half;
-      cb.island_verts = std::move(baked_islands);
+      cb.prev_position = prev_positions[attr_i];
+      cb.prev_rotation = prev_rots[attr_i];
+      cb.has_prev = has_prev_flags[attr_i];
+      cb.has_compound_rest = true;
 
-      float3 vsum(0.0f);
-      float3 asum(0.0f);
-      int slave_n = 0;
-      const float4x4 body_rest = math::from_location<float4x4>(compound_center);
-      bool inv_ok = false;
-      const float4x4 inv_rest = math::invert(body_rest, inv_ok);
-      auto add_slaves = [&](const Span<int> indices) {
-        for (const int ii : indices) {
+      if (use_persisted_compound) {
+        const float4x4 primary_local_rest = compound_rests[primary_compound_i];
+        const float4x4 body_tf = transforms[primary_compound_i] * primary_local_rest;
+        cb.position = body_tf.location();
+        cb.rotation = math::normalize(math::to_quaternion(math::normalize(body_tf)));
+        {
+          const math::EulerXYZ e = math::to_euler(cb.rotation);
+          cb.angle = float(e.z());
+        }
+        bool inv_body_ok = false;
+        const float4x4 inv_body = math::invert(body_tf, inv_body_ok);
+        for (const int ii : all_compound_slaves) {
+          const float4x4 local_rest_ii = compound_rests[ii];
+          bool rest_ok = false;
+          float4x4 slave_local = math::invert(local_rest_ii, rest_ok);
+          if (!rest_ok) {
+            slave_local = inv_body_ok ? (inv_body * transforms[ii]) : transforms[ii];
+          }
           cb.slave_instances.append(ii);
-          cb.slave_local_tf.append(inv_ok ? inv_rest * transforms[ii] : transforms[ii]);
+          cb.slave_local_tf.append(slave_local);
+          cb.slave_compound_rest.append(local_rest_ii);
+        }
+        if (baked_islands.is_empty()) {
+          Vector<float3> all_pts;
+          for (const int k : cb.slave_instances.index_range()) {
+            const int ii = cb.slave_instances[k];
+            const int handle = handles[ii];
+            if (handle < 0 || handle >= refs.size()) {
+              continue;
+            }
+            const GeometrySet extracted = box_engine::collision_geometry_from_reference(
+                refs[handle]);
+            if (const Mesh *mesh = extracted.get_mesh()) {
+              if (is_hull_inst[ii]) {
+                if (mesh->verts_num >= 3) {
+                  Vector<float3> verts;
+                  verts.reserve(mesh->verts_num);
+                  for (const float3 &p : mesh->vert_positions()) {
+                    const float3 lp = math::transform_point(cb.slave_local_tf[k], p);
+                    verts.append(lp);
+                    all_pts.append(lp);
+                  }
+                  baked_islands.append(std::move(verts));
+                }
+              }
+              else {
+                const int before = baked_islands.size();
+                box_engine::append_transformed_islands(*mesh, cb.slave_local_tf[k], baked_islands);
+                for (int isl = before; isl < baked_islands.size(); isl++) {
+                  all_pts.extend(baked_islands[isl]);
+                }
+              }
+            }
+          }
+          if (const std::optional<Bounds<float3>> bnds = bounds::min_max(all_pts.as_span())) {
+            compound_half = math::max(bnds->size() * 0.5f, float3(1.0e-5f));
+          }
+        }
+      }
+      else {
+        const float4x4 rest_tf = math::from_location<float4x4>(compound_center);
+        const float4x4 inv_rest = math::from_location<float4x4>(-compound_center);
+        cb.position = compound_center;
+        cb.rotation = math::Quaternion::identity();
+        cb.angle = 0.0f;
+        for (const int ii : all_compound_slaves) {
+          const float4x4 slave_local = inv_rest * transforms[ii];
+          bool inv_t_ok = false;
+          const float4x4 inv_t = math::invert(transforms[ii], inv_t_ok);
+          const float4x4 local_rest_ii = inv_t_ok ? (inv_t * rest_tf) : rest_tf;
+          cb.slave_instances.append(ii);
+          cb.slave_local_tf.append(slave_local);
+          cb.slave_compound_rest.append(local_rest_ii);
+        }
+      }
+
+      if (!baked_islands.is_empty()) {
+        cb.shape_size = compound_half;
+        cb.island_verts = std::move(baked_islands);
+        float3 vsum(0.0f);
+        float3 asum(0.0f);
+        for (const int ii : cb.slave_instances) {
           vsum += velocities[ii];
           asum += ang_vel[ii];
-          slave_n++;
         }
-      };
-      add_slaves(compound_indices);
-      add_slaves(hull_indices);
-      if (slave_n > 0) {
-        const float inv_n = 1.0f / float(slave_n);
-        cb.velocity = vsum * inv_n;
-        cb.angular_velocity = asum * inv_n;
+        if (!cb.slave_instances.is_empty()) {
+          const float inv_n = 1.0f / float(cb.slave_instances.size());
+          cb.velocity = vsum * inv_n;
+          cb.angular_velocity = asum * inv_n;
+        }
+        cb.name = mstring_to_std(body_names[attr_i]);
+        r_bodies.append(std::move(cb));
+        emitted_compound = true;
+        continue;
       }
-      cb.name = mstring_to_std(body_names[attr_i]);
-      r_bodies.append(std::move(cb));
-      continue;
     }
     if (is_hull_inst[i]) {
+      continue;
+    }
+    if (emitted_compound && shape_types[i] == int(ShapeType::Compound)) {
       continue;
     }
 
@@ -545,6 +698,7 @@ static void read_bodies_instances(const GeometrySet &geometry_set,
     b.angular_velocity = ang_vel[i];
     b.linear_damping = lin_damp[i];
     b.angular_damping = ang_damp[i];
+    b.radius_top = radius_top[i];
     b.ccd = ccds[i];
     b.prev_position = prev_positions[i];
     b.prev_rotation = prev_rots[i];
@@ -577,7 +731,8 @@ static void read_bodies_instances(const GeometrySet &geometry_set,
       }
     }
 
-    const float3 scale = math::max(math::abs(math::to_scale(tf)), float3(1e-5f));
+    b.instance_scale = box_engine::instance_scale(tf, previous_scales[i]);
+    const float3 scale = math::max(math::abs(b.instance_scale), float3(1e-5f));
     if (ELEM(b.shape_type,
              int(ShapeType::Box),
              int(ShapeType::BoundingBox),
@@ -598,9 +753,17 @@ static void read_bodies_instances(const GeometrySet &geometry_set,
     else if (b.shape_type == int(ShapeType::Sphere)) {
       b.shape_size.x *= (scale.x + scale.y + scale.z) / 3.0f;
     }
-    else if (b.shape_type == int(ShapeType::Capsule)) {
-      b.shape_size.x *= (scale.x + scale.z) * 0.5f;
-      b.shape_size.y *= scale.y;
+    else if (ELEM(b.shape_type,
+                 int(ShapeType::Capsule),
+                 int(ShapeType::TaperedCapsule),
+                 int(ShapeType::Cylinder),
+                 int(ShapeType::TaperedCylinder)))
+    {
+      /* RBD Set Rigid Body capsules and cylinders are Z-up (x = radius, y = half-height). */
+      const float r_scale = (scale.x + scale.y) * 0.5f;
+      b.shape_size.x *= r_scale;
+      b.radius_top *= r_scale;
+      b.shape_size.y *= scale.z;
     }
     /* 1:1 write-back via source_instance (do not use slave scale multiply — it shears). */
     b.source_instance = i;
@@ -631,6 +794,7 @@ static void read_bodies_points(const PointCloud &points,
   const VArray<float> restitutions = get_float(attributes, attr::restitution, domain, 0.0f);
   const VArray<float> lin_damp = get_float(attributes, attr::linear_damping, domain, 0.02f);
   const VArray<float> ang_damp = get_float(attributes, attr::angular_damping, domain, 0.05f);
+  const VArray<float> radius_top = get_float(attributes, attr::radius_top, domain, 0.0f);
   const VArray<bool> ccds = *attributes.lookup_or_default<bool>(attr::ccd, domain, false);
   const VArray<float3> prev_positions = get_float3(
       attributes, attr::prev_position, domain, float3(0.0f));
@@ -648,7 +812,11 @@ static void read_bodies_points(const PointCloud &points,
     b.angular_velocity = float3(0.0f, 0.0f, ang_z[i]);
     b.linear_damping = lin_damp[i];
     b.angular_damping = ang_damp[i];
+    b.radius_top = radius_top[i];
     b.ccd = ccds[i];
+    b.prev_position = prev_positions[i];
+    b.prev_rotation = prev_rots[i];
+    b.has_prev = has_prev_flags[i];
     b.name = mstring_to_std(body_names[i]);
     fill_body_common(b,
                      i,
@@ -791,9 +959,17 @@ static void read_joints(const PointCloud &points, Vector<JointRead> &r_joints)
   const VArray<int> b = get_int(attributes, attr::body_b, domain, -1);
   const VArray<MStringProperty> a_names = get_mstring(attributes, attr::body_a, domain);
   const VArray<MStringProperty> b_names = get_mstring(attributes, attr::body_b, domain);
+  const VArray<int> motor = get_int(attributes, attr::motor_state, domain, 0);
+  const VArray<float> target = get_float(attributes, attr::motor_target, domain, 0.0f);
+  const VArray<float> force = get_float(attributes, attr::motor_force, domain, 0.0f);
   const VArray<int> t = get_int(attributes, attr::joint_type, domain, 1);
   const VArray<float> len = get_float(attributes, attr::length, domain, 0.0f);
-  const VArray<float3> axes = get_float3(attributes, attr::axis, domain, float3(1.0f, 0.0f, 0.0f));
+  const VArray<float3> axes = get_float3(attributes, attr::axis, domain, float3(0.0f, 0.0f, 1.0f));
+  const VArray<float3> anchor2 = get_float3(attributes, attr::anchor2, domain, float3(0.0f));
+  const VArray<float> min_l = get_float(attributes, attr::min_limit, domain, 0.0f);
+  const VArray<float> max_l = get_float(attributes, attr::max_limit, domain, 0.0f);
+  const VArray<float> freq = get_float(attributes, attr::frequency, domain, 0.0f);
+  const VArray<float> damp = get_float(attributes, attr::damping, domain, 0.0f);
   for (const int i : IndexRange(n)) {
     JointRead &j = r_joints[i];
     j.body_a = a[i];
@@ -804,6 +980,10 @@ static void read_joints(const PointCloud &points, Vector<JointRead> &r_joints)
      * Fixed(0)->Weld, Distance(1)/Pulley(11)->Distance, Point(2)/Hinge(3)/Cone(4)/SwingTwist(6)->Revolute,
      * Slider(5)/SixDOF(7)->Prismatic. */
     const int raw_t = t[i];
+    /* Motor animation must not invalidate the joint layout or its rest frames. */
+    if ((raw_t == 3 || raw_t == 5) && (motor[i] == 1 || motor[i] == 2)) {
+      j.drive = {motor[i], target[i], force[i] > 0.0f ? force[i] : 1.0e6f};
+    }
     if (raw_t == 0) {
       j.joint_type = int(JointType::Weld);
     }
@@ -817,7 +997,12 @@ static void read_joints(const PointCloud &points, Vector<JointRead> &r_joints)
       j.joint_type = int(JointType::Revolute);
     }
     j.anchor = positions[i];
+    j.anchor2 = anchor2[i];
     j.axis = axes[i];
+    j.min_limit = min_l[i];
+    j.max_limit = max_l[i];
+    j.frequency = freq[i];
+    j.damping = damp[i];
     j.length = len[i];
   }
 }
@@ -833,13 +1018,11 @@ static Map<std::string, int> build_body_name_map(const Span<BodyRead> bodies)
   return map;
 }
 
-/** Resolve constraint names onto body indices. Revolute always pins Body A to the world. */
+/** Resolve constraint names onto body indices. Empty Body B pins Body A to the world (-1). */
 static void resolve_joint_names(const Span<BodyRead> bodies, MutableSpan<JointRead> joints)
 {
   const Map<std::string, int> names = build_body_name_map(bodies);
-  if (names.is_empty()) {
-    return;
-  }
+  const bool has_string_names = !names.is_empty();
   for (JointRead &j : joints) {
     if (!j.name_a.empty()) {
       if (const int *idx = names.lookup_ptr(j.name_a)) {
@@ -849,10 +1032,6 @@ static void resolve_joint_names(const Span<BodyRead> bodies, MutableSpan<JointRe
         j.body_a = -1;
       }
     }
-    if (j.joint_type == int(JointType::Revolute)) {
-      j.body_b = -1;
-      continue;
-    }
     if (!j.name_b.empty()) {
       if (const int *idx = names.lookup_ptr(j.name_b)) {
         j.body_b = *idx;
@@ -861,15 +1040,31 @@ static void resolve_joint_names(const Span<BodyRead> bodies, MutableSpan<JointRe
         j.body_b = -1;
       }
     }
+    else if (has_string_names && !j.name_a.empty()) {
+      /* String-addressed constraint with Body B == "" attaches Body A to the static world. */
+      j.body_b = -1;
+    }
   }
 }
 
+static bool body_pose_from_graph(const BodyRead &b)
+{
+  return !b.write_back || b.graph_driven || b.body_type != 2;
+}
+
 static void write_point_results(PointCloud &points,
+                                const Span<BodyRead> bodies,
                                 const Span<float3> positions,
                                 const Span<float3> velocities,
                                 const Span<float> ang_z)
 {
-  points.positions_for_write().copy_from(positions);
+  MutableSpan<float3> dst_pos = points.positions_for_write();
+  const int n = std::min(int(dst_pos.size()), int(positions.size()));
+  for (int i = 0; i < n; i++) {
+    if (!body_pose_from_graph(bodies[i])) {
+      dst_pos[i] = positions[i];
+    }
+  }
   bke::MutableAttributeAccessor attributes = points.attributes_for_write();
   bke::SpanAttributeWriter<float3> vel = attributes.lookup_or_add_for_write_only_span<float3>(
       attr::velocity, bke::AttrDomain::Point);
@@ -885,6 +1080,22 @@ static void write_point_results(PointCloud &points,
   }
 }
 
+static void mark_instance_keep(const BodyRead &b, const int n_tf, MutableSpan<char> keep)
+{
+  if (!b.slave_instances.is_empty()) {
+    for (const int ii : b.slave_instances) {
+      if (ii >= 0 && ii < n_tf) {
+        keep[ii] = 1;
+      }
+    }
+    return;
+  }
+  const int ii = (b.source_instance >= 0) ? b.source_instance : -1;
+  if (ii >= 0 && ii < n_tf) {
+    keep[ii] = 1;
+  }
+}
+
 static void write_instance_results(bke::Instances &instances,
                                    const Span<BodyRead> bodies,
                                    const Span<float3> positions,
@@ -892,38 +1103,104 @@ static void write_instance_results(bke::Instances &instances,
                                    const Span<float3> velocities,
                                    const Span<float3> ang_vel)
 {
+  bke::SpanAttributeWriter<float3> scales =
+      instances.attributes_for_write().lookup_or_add_for_write_only_span<float3>(
+          box_engine::attr_instance_scale, bke::AttrDomain::Instance);
+  if (scales) {
+    scales.span.fill(float3(0.0f));
+  }
   MutableSpan<float4x4> transforms = instances.transforms_for_write();
-  Array<float3> inst_vel(transforms.size(), float3(0.0f));
-  Array<float3> inst_ang(transforms.size(), float3(0.0f));
+  const int n_tf = transforms.size();
+  Array<char> keep(n_tf, 0);
+  for (const int bi : bodies.index_range()) {
+    const BodyRead &b = bodies[bi];
+    if (body_pose_from_graph(b)) {
+      mark_instance_keep(b, n_tf, keep);
+    }
+  }
+  Array<float4x4> keep_tf(n_tf);
+  for (int i = 0; i < n_tf; i++) {
+    if (keep[i]) {
+      keep_tf[i] = transforms[i];
+    }
+  }
+
+  Array<float3> inst_vel(n_tf, float3(0.0f));
+  Array<float3> inst_ang(n_tf, float3(0.0f));
+  Array<float3> inst_prev_pos(n_tf, float3(0.0f));
+  Array<math::Quaternion> inst_prev_rot(n_tf, math::Quaternion::identity());
+  Array<bool> inst_has_prev(n_tf, false);
+  bool any_compound_rest = false;
+  Array<float4x4> inst_compound_rest(n_tf, float4x4::identity());
+  for (const BodyRead &b : bodies) {
+    if (b.has_compound_rest) {
+      any_compound_rest = true;
+      for (const int k : b.slave_instances.index_range()) {
+        const int ii = b.slave_instances[k];
+        if (ii >= 0 && ii < n_tf && k < b.slave_compound_rest.size()) {
+          inst_compound_rest[ii] = b.slave_compound_rest[k];
+        }
+      }
+    }
+  }
+
+  auto stamp_state = [&](const int ii, const int bi, const BodyRead &b) {
+    if (ii < 0 || ii >= n_tf) {
+      return;
+    }
+    inst_vel[ii] = velocities[bi];
+    inst_ang[ii] = ang_vel[bi];
+    inst_prev_pos[ii] = b.position;
+    inst_prev_rot[ii] = b.rotation;
+    inst_has_prev[ii] = true;
+  };
 
   for (const int bi : bodies.index_range()) {
     const BodyRead &b = bodies[bi];
-    if (!b.write_back) {
+    if (body_pose_from_graph(b)) {
+      const int ii = (b.source_instance >= 0) ? b.source_instance : bi;
+      stamp_state(ii, bi, b);
+      for (const int k : b.slave_instances.index_range()) {
+        stamp_state(b.slave_instances[k], bi, b);
+      }
       continue;
     }
     if (!b.slave_instances.is_empty()) {
       const float4x4 body_tf = math::from_loc_rot<float4x4>(positions[bi], rotations[bi]);
       for (const int k : b.slave_instances.index_range()) {
         const int ii = b.slave_instances[k];
-        if (ii < 0 || ii >= transforms.size()) {
+        if (ii < 0 || ii >= n_tf) {
           continue;
         }
-        transforms[ii] = body_tf * b.slave_local_tf[k];
-        inst_vel[ii] = velocities[bi];
-        inst_ang[ii] = ang_vel[bi];
+        if (!keep[ii]) {
+          transforms[ii] = body_tf * b.slave_local_tf[k];
+        }
+        stamp_state(ii, bi, b);
       }
       continue;
     }
     const int ii = (b.source_instance >= 0) ? b.source_instance : bi;
-    if (ii < 0 || ii >= transforms.size()) {
+    if (ii < 0 || ii >= n_tf) {
       continue;
     }
-    const float3 scale = math::to_scale(transforms[ii]);
-    transforms[ii] = math::from_loc_rot_scale<float4x4>(positions[bi], rotations[bi], scale);
-    inst_vel[ii] = velocities[bi];
-    inst_ang[ii] = ang_vel[bi];
+    if (scales) {
+      scales.span[ii] = b.instance_scale;
+    }
+    if (!keep[ii]) {
+      transforms[ii] = math::from_loc_rot_scale<float4x4>(
+          positions[bi], rotations[bi], b.instance_scale);
+    }
+    stamp_state(ii, bi, b);
+  }
+  for (int i = 0; i < n_tf; i++) {
+    if (keep[i]) {
+      transforms[i] = keep_tf[i];
+    }
   }
 
+  if (scales) {
+    scales.finish();
+  }
   bke::MutableAttributeAccessor attributes = instances.attributes_for_write();
   bke::SpanAttributeWriter<float3> vel = attributes.lookup_or_add_for_write_only_span<float3>(
       attr::velocity, bke::AttrDomain::Instance);
@@ -937,20 +1214,43 @@ static void write_instance_results(bke::Instances &instances,
     ang.span.copy_from(inst_ang.as_span());
     ang.finish();
   }
+  if (any_compound_rest) {
+    bke::SpanAttributeWriter<float4x4> comp_rest_w =
+        attributes.lookup_or_add_for_write_only_span<float4x4>(
+            box_engine::attr_compound_local_rest, bke::AttrDomain::Instance);
+    if (comp_rest_w) {
+      comp_rest_w.span.copy_from(inst_compound_rest.as_span());
+      comp_rest_w.finish();
+    }
+  }
+  bke::SpanAttributeWriter<float3> prev_pos_w = attributes.lookup_or_add_for_write_only_span<float3>(
+      attr::prev_position, bke::AttrDomain::Instance);
+  bke::SpanAttributeWriter<math::Quaternion> prev_rot_w =
+      attributes.lookup_or_add_for_write_only_span<math::Quaternion>(attr::prev_rotation,
+                                                                    bke::AttrDomain::Instance);
+  bke::SpanAttributeWriter<bool> has_prev_w = attributes.lookup_or_add_for_write_only_span<bool>(
+      attr::has_prev, bke::AttrDomain::Instance);
+  if (prev_pos_w) {
+    prev_pos_w.span.copy_from(inst_prev_pos.as_span());
+    prev_pos_w.finish();
+  }
+  if (prev_rot_w) {
+    prev_rot_w.span.copy_from(inst_prev_rot.as_span());
+    prev_rot_w.finish();
+  }
+  if (has_prev_w) {
+    has_prev_w.span.copy_from(inst_has_prev.as_span());
+    has_prev_w.finish();
+  }
 }
 
-/** Identity of a body subset (not poses). Dynamics and static/kinematic hashed separately. */
+/** Discrete topology identity of a body subset. Continuous dimensions use tolerance checks. */
 static uint64_t hash_body_indices(const Span<BodyRead> bodies, const Span<int> idx)
 {
   uint64_t h = 14695981039346656037ull;
   auto mix_u = [&](uint64_t v) {
     h ^= v;
     h *= 1099511628211ull;
-  };
-  auto mix_f = [&](float v) {
-    uint32_t u = 0;
-    std::memcpy(&u, &v, sizeof(u));
-    mix_u(u);
   };
   mix_u(uint64_t(idx.size()));
   for (const int i : idx) {
@@ -961,12 +1261,6 @@ static uint64_t hash_body_indices(const Span<BodyRead> bodies, const Span<int> i
     const BodyRead &b = bodies[i];
     mix_u(uint64_t(uint8_t(b.body_type)) | (uint64_t(uint8_t(b.shape_type)) << 8) |
           (uint64_t(b.write_back) << 16));
-    mix_f(b.shape_size.x);
-    mix_f(b.shape_size.y);
-    mix_f(b.shape_size.z);
-    mix_f(b.density);
-    mix_f(b.friction);
-    mix_f(b.restitution);
     mix_u(uint64_t(b.local_mesh_verts.size()));
     mix_u(uint64_t(b.mesh_tri_indices.size()));
     mix_u(uint64_t(b.island_verts.size()));
@@ -976,6 +1270,78 @@ static uint64_t hash_body_indices(const Span<BodyRead> bodies, const Span<int> i
     }
   }
   return h;
+}
+
+struct CachedShapeDims {
+  float3 shape_size = float3(0.0f);
+  float radius_top = 0.0f;
+  float density = 0.0f;
+  float friction = -1.0f;
+  float restitution = -1.0f;
+  float linear_damping = -1.0f;
+  float angular_damping = -1.0f;
+};
+
+static CachedShapeDims dims_of(const BodyRead &b)
+{
+  CachedShapeDims d;
+  d.shape_size = b.shape_size;
+  d.radius_top = b.radius_top;
+  d.density = b.density;
+  d.friction = b.friction;
+  d.restitution = b.restitution;
+  d.linear_damping = b.linear_damping;
+  d.angular_damping = b.angular_damping;
+  return d;
+}
+
+static bool shape_dims_match(const Span<BodyRead> bodies,
+                             const Span<int> idx,
+                             const Span<CachedShapeDims> cached)
+{
+  if (idx.size() != cached.size()) {
+    return false;
+  }
+  auto diff_f = [](const float a, const float b) {
+    return std::fabs(a - b) > 1.0e-4f * std::max(1.0f, std::fabs(b));
+  };
+  for (const int k : idx.index_range()) {
+    const BodyRead &b = bodies[idx[k]];
+    const CachedShapeDims &c = cached[k];
+    if (diff_f(b.shape_size.x, c.shape_size.x) || diff_f(b.shape_size.y, c.shape_size.y) ||
+        diff_f(b.shape_size.z, c.shape_size.z) ||
+        std::fabs(b.radius_top - c.radius_top) > 1.0e-4f ||
+        (b.body_type == 2 && diff_f(b.density, c.density)))
+    {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool joints_match(const Span<JointRead> a, const Span<JointRead> b)
+{
+  if (a.size() != b.size()) {
+    return false;
+  }
+  auto diff_f = [](const float x, const float y) {
+    return std::fabs(x - y) > 1.0e-4f * std::max(1.0f, std::fabs(y));
+  };
+  auto diff_v = [&](const float3 &x, const float3 &y) {
+    return diff_f(x.x, y.x) || diff_f(x.y, y.y) || diff_f(x.z, y.z);
+  };
+  for (const int i : a.index_range()) {
+    if (a[i].joint_type != b[i].joint_type || a[i].body_a != b[i].body_a ||
+        a[i].body_b != b[i].body_b || diff_v(a[i].anchor, b[i].anchor) ||
+        diff_v(a[i].anchor2, b[i].anchor2) || diff_v(a[i].axis, b[i].axis) ||
+        diff_f(a[i].min_limit, b[i].min_limit) || diff_f(a[i].max_limit, b[i].max_limit) ||
+        diff_f(a[i].frequency, b[i].frequency) || diff_f(a[i].damping, b[i].damping) ||
+        diff_f(a[i].length, b[i].length))
+    {
+      return false;
+    }
+  }
+  return true;
 }
 
 static uint64_t joints_layout_hash(const Span<JointRead> joints)
@@ -1165,14 +1531,20 @@ static void attach_shape_2d(const b2BodyId body, const BodyRead &src, const Plan
     const b2Polygon box = b2MakeOffsetBox(hx, hy, local_center, b2Rot_identity);
     b2CreatePolygonShape(body, &shape_def, &box);
   }
-  else if (src.shape_type == int(ShapeType::Capsule)) {
+  else if (ELEM(src.shape_type, int(ShapeType::Capsule), int(ShapeType::TaperedCapsule))) {
     b2Capsule cap{};
     const float r = math::max(src.shape_size.x, 1e-5f);
-    const float h = math::max(src.shape_size.y, 0.0f);
-    cap.center1 = {0.0f, -h};
-    cap.center2 = {0.0f, h};
+    const float half_cyl = math::max(src.shape_size.y - r, 0.0f);
+    cap.center1 = {0.0f, -half_cyl};
+    cap.center2 = {0.0f, half_cyl};
     cap.radius = r;
     b2CreateCapsuleShape(body, &shape_def, &cap);
+  }
+  else if (ELEM(src.shape_type, int(ShapeType::Cylinder), int(ShapeType::TaperedCylinder))) {
+    const float hx = math::max(src.shape_size.x, 1e-5f);
+    const float hy = math::max(src.shape_size.y, 1e-5f);
+    const b2Polygon box = b2MakeOffsetBox(hx, hy, {0.0f, 0.0f}, b2Rot_identity);
+    b2CreatePolygonShape(body, &shape_def, &box);
   }
   else {
     b2Circle circle{};
@@ -1215,7 +1587,8 @@ static b2BodyId create_one_body_2d(const b2WorldId world,
   /* Bullets must be opt-in: setting isBullet on every dynamic body destroys warm-starting
    * and causes resting stacks to jitter and drift. */
   def.isBullet = (def.type == b2_dynamicBody) && (src.ccd || sp.global_ccd);
-  def.enableSleep = sp.allow_sleeping && (def.type == b2_dynamicBody);
+  /* A parked kinematic must not keep the entire contact island awake. */
+  def.enableSleep = sp.allow_sleeping && (def.type != b2_staticBody);
   def.sleepThreshold = math::max(sp.sleep_threshold, 1e-4f);
   def.linearDamping = math::max(src.linear_damping, 0.0f);
   def.angularDamping = math::max(src.angular_damping, 0.0f);
@@ -1275,6 +1648,10 @@ static void drive_or_snap_2d(b2BodyId &id,
       b2Body_SetLinearVelocity(id, b2Vec2{0.0f, 0.0f});
       b2Body_SetAngularVelocity(id, 0.0f);
       return;
+    }
+    /* SetTargetTransform alone ignores slow targets on a sleeping body. */
+    if (!b2Body_IsAwake(id)) {
+      b2Body_SetAwake(id, true);
     }
     b2Body_SetTargetTransform(id, target, h, true);
     return;
@@ -1339,8 +1716,15 @@ struct Persist2D {
   Vector<math::Quaternion> dyn_out_rot;
   Vector<float3> dyn_out_vel;
   Vector<float3> dyn_out_ang;
+  Vector<float3> dyn_last_force;
+  Vector<float3> dyn_last_torque;
+  bool has_last_force = false;
   Vector<b2BodyId> dyn_ids;
   Vector<b2BodyId> obs_ids;
+  Vector<CachedShapeDims> dyn_dims;
+  Vector<CachedShapeDims> obs_dims;
+  Vector<JointRead> cached_joints;
+  Vector<b2JointId> drive_ids;
   uint64_t dyn_hash = 0;
   uint64_t obs_hash = 0;
   int last_step_index = -1;
@@ -1362,11 +1746,57 @@ static void persist_2d_reset(Persist2D &p)
   p.dyn_out_rot.clear();
   p.dyn_out_vel.clear();
   p.dyn_out_ang.clear();
+  p.dyn_last_force.clear();
+  p.dyn_last_torque.clear();
+  p.has_last_force = false;
   p.dyn_ids.clear();
   p.obs_ids.clear();
+  p.dyn_dims.clear();
+  p.obs_dims.clear();
+  p.cached_joints.clear();
+  p.drive_ids.clear();
   p.dyn_hash = 0;
   p.obs_hash = 0;
   p.last_step_index = -1;
+}
+
+static void refresh_body_props_2d(const b2BodyId id,
+                                  const BodyRead &src,
+                                  CachedShapeDims &cache)
+{
+  if (!b2Body_IsValid(id)) {
+    return;
+  }
+  const float fric = math::max(src.friction, 0.0f);
+  const float rest = math::max(src.restitution, 0.0f);
+  if (std::fabs(fric - cache.friction) > 1.0e-5f || std::fabs(rest - cache.restitution) > 1.0e-5f)
+  {
+    const int n_shapes = b2Body_GetShapeCount(id);
+    if (n_shapes > 0) {
+      Array<b2ShapeId> shapes(n_shapes);
+      const int got = b2Body_GetShapes(id, shapes.data(), n_shapes);
+      for (int s = 0; s < got; s++) {
+        if (b2Shape_IsValid(shapes[s])) {
+          b2Shape_SetFriction(shapes[s], fric);
+          b2Shape_SetRestitution(shapes[s], rest);
+        }
+      }
+    }
+    cache.friction = fric;
+    cache.restitution = rest;
+  }
+  if (src.body_type != 0) {
+    const float ld = math::max(src.linear_damping, 0.0f);
+    const float ad = math::max(src.angular_damping, 0.0f);
+    if (std::fabs(ld - cache.linear_damping) > 1.0e-5f) {
+      b2Body_SetLinearDamping(id, ld);
+      cache.linear_damping = ld;
+    }
+    if (std::fabs(ad - cache.angular_damping) > 1.0e-5f) {
+      b2Body_SetAngularDamping(id, ad);
+      cache.angular_damping = ad;
+    }
+  }
 }
 
 static void assemble_body_ids_2d(const Span<BodyRead> bodies,
@@ -1435,12 +1865,10 @@ static bool step_box2d(const Span<BodyRead> bodies,
 
   b2Vec2 g2;
   if (plane == PlaneAxis::XY) {
-    const float g_y = (math::abs(gravity.y) > 1e-8f) ? gravity.y : gravity.z;
-    g2 = b2Vec2{gravity.x, g_y};
+    g2 = b2Vec2{gravity.x, gravity.y};
   }
   else {
-    const float g_down = (math::abs(gravity.z) > 1e-8f) ? gravity.z : gravity.y;
-    g2 = b2Vec2{gravity.x, g_down};
+    g2 = b2Vec2{gravity.x, gravity.z};
   }
 
   const std::string ns(cache_ns);
@@ -1457,7 +1885,9 @@ static bool step_box2d(const Span<BodyRead> bodies,
        sp.step_index != persist.last_step_index + 1);
 
   bool reuse_dyn = !bundle_reset && b2World_IsValid(persist.world) &&
-                   persist.dyn_hash == dyn_hash && persist.dyn_ids.size() == dyn_idx.size();
+                   persist.dyn_hash == dyn_hash && persist.dyn_ids.size() == dyn_idx.size() &&
+                   shape_dims_match(bodies, dyn_idx, persist.dyn_dims) &&
+                   joints_match(joints, persist.cached_joints);
   if (reuse_dyn) {
     int jumped_dyn = 0;
     for (const int k : dyn_idx.index_range()) {
@@ -1504,23 +1934,39 @@ static bool step_box2d(const Span<BodyRead> bodies,
     persist.world = world;
     persist.dyn_ids.reserve(dyn_idx.size());
     persist.obs_ids.reserve(obs_idx.size());
+    persist.dyn_dims.reserve(dyn_idx.size());
+    persist.obs_dims.reserve(obs_idx.size());
     for (const int i : bodies.index_range()) {
       const b2BodyId id = create_one_body_2d(world, bodies[i], plane, sp);
       if (bodies[i].body_type == 2) {
         persist.dyn_ids.append(id);
+        persist.dyn_dims.append(dims_of(bodies[i]));
       }
       else {
         persist.obs_ids.append(id);
+        persist.obs_dims.append(dims_of(bodies[i]));
       }
     }
+    persist.cached_joints = Vector<JointRead>(joints);
+    persist.drive_ids.resize(joints.size(), b2_nullJointId);
     persist.dyn_hash = dyn_hash;
     persist.obs_hash = obs_hash;
     reuse_obs = true;
   }
   else {
     world = persist.world;
+    /* Updating world gravity alone does not wake bodies resting against a joint limit. */
+    const b2Vec2 previous_gravity = b2World_GetGravity(world);
+    const bool gravity_changed = previous_gravity.x != g2.x || previous_gravity.y != g2.y;
     b2World_SetGravity(world, g2);
-    reuse_obs = persist.obs_hash == obs_hash && persist.obs_ids.size() == obs_idx.size();
+    for (const int k : dyn_idx.index_range()) {
+      if (gravity_changed && !b2Body_IsAwake(persist.dyn_ids[k])) {
+        b2Body_SetAwake(persist.dyn_ids[k], true);
+      }
+      refresh_body_props_2d(persist.dyn_ids[k], bodies[dyn_idx[k]], persist.dyn_dims[k]);
+    }
+    reuse_obs = persist.obs_hash == obs_hash && persist.obs_ids.size() == obs_idx.size() &&
+                shape_dims_match(bodies, obs_idx, persist.obs_dims);
     if (reuse_obs) {
       for (const b2BodyId id : persist.obs_ids) {
         if (!b2Body_IsValid(id)) {
@@ -1532,17 +1978,21 @@ static bool step_box2d(const Span<BodyRead> bodies,
     if (reuse_obs) {
       for (const int k : obs_idx.index_range()) {
         drive_or_snap_2d(persist.obs_ids[k], world, bodies[obs_idx[k]], plane, sp, h);
+        refresh_body_props_2d(persist.obs_ids[k], bodies[obs_idx[k]], persist.obs_dims[k]);
       }
     }
     else {
       destroy_ids_2d(persist.obs_ids);
       persist.obs_ids.reserve(obs_idx.size());
+      persist.obs_dims.clear();
+      persist.obs_dims.reserve(obs_idx.size());
       for (const int i : obs_idx) {
         b2BodyId id = create_one_body_2d(world, bodies[i], plane, sp);
         if (bodies[i].body_type == 1 && bodies[i].has_prev) {
           drive_or_snap_2d(id, world, bodies[i], plane, sp, h);
         }
         persist.obs_ids.append(id);
+        persist.obs_dims.append(dims_of(bodies[i]));
       }
       persist.obs_hash = obs_hash;
     }
@@ -1577,23 +2027,24 @@ static bool step_box2d(const Span<BodyRead> bodies,
     return b2Normalize(a);
   };
 
-  for (const JointRead &j : joints) {
+  for (const int i : joints.index_range()) {
+    const JointRead &j = joints[i];
     if (j.body_a < 0 || j.body_a >= bodies.size()) {
       continue;
     }
-    const bool is_revolute = (j.joint_type == int(JointType::Revolute));
-    if (!is_revolute && (j.body_b < 0 || j.body_b >= bodies.size() || j.body_b == j.body_a)) {
+    if (j.body_b >= bodies.size() || j.body_b == j.body_a) {
       continue;
     }
+    const bool use_world_b = (j.body_b < 0);
     if (create_obs_joints) {
       const bool a_obs = bodies[j.body_a].body_type != 2;
-      const bool b_obs = !is_revolute && bodies[j.body_b].body_type != 2;
+      const bool b_obs = !use_world_b && bodies[j.body_b].body_type != 2;
       if (!a_obs && !b_obs) {
         continue;
       }
     }
     b2BodyId bodyA = body_ids[j.body_a];
-    b2BodyId bodyB = is_revolute ? ensure_world_body() : body_ids[j.body_b];
+    b2BodyId bodyB = use_world_b ? ensure_world_body() : body_ids[j.body_b];
     if (!b2Body_IsValid(bodyA) || !b2Body_IsValid(bodyB)) {
       continue;
     }
@@ -1610,19 +2061,53 @@ static bool step_box2d(const Span<BodyRead> bodies,
 
     if (j.joint_type == int(JointType::Distance)) {
       b2DistanceJointDef def = b2DefaultDistanceJointDef();
-      const b2Pos pa = b2Body_GetPosition(bodyA);
-      const b2Pos pb = b2Body_GetPosition(bodyB);
+      const bool has_anchor2 = math::length_squared(j.anchor2) > 1.0e-12f;
+      const b2Pos pa = has_anchor2 ? to_b2_pos(j.anchor) : b2Body_GetPosition(bodyA);
+      const b2Pos pb = has_anchor2 ?
+                           to_b2_pos(j.anchor2) :
+                           ((use_world_b || math::length_squared(j.anchor) > 1.0e-12f) ?
+                                to_b2_pos(j.anchor) :
+                                b2Body_GetPosition(bodyB));
       const float dx = float(pb.x - pa.x);
       const float dy = float(pb.y - pa.y);
-      def.length = math::max(math::sqrt(dx * dx + dy * dy), 1e-4f);
-      fill_base(def.base, {0.0f, 0.0f}, {0.0f, 0.0f}, b2Rot_identity, b2Rot_identity);
+      const float cur_dist = math::max(math::sqrt(dx * dx + dy * dy), 1e-4f);
+      if (j.length > 0.0f) {
+        def.length = j.length;
+      }
+      else if (j.max_limit > 0.0f) {
+        if (j.min_limit > 0.0f && std::fabs(j.max_limit - j.min_limit) < 1.0e-5f) {
+          def.length = j.max_limit;
+        }
+        else {
+          def.length = std::clamp(cur_dist, std::max(j.min_limit, 1.0e-4f), j.max_limit);
+          def.enableLimit = true;
+          def.minLength = std::max(j.min_limit, 1.0e-4f);
+          def.maxLength = j.max_limit;
+        }
+      }
+      else if (j.min_limit > 0.0f) {
+        def.length = j.min_limit;
+      }
+      else {
+        def.length = cur_dist;
+      }
+      if (j.frequency > 0.0f) {
+        def.enableSpring = true;
+        def.hertz = j.frequency;
+        def.dampingRatio = std::max(j.damping, 0.0f);
+      }
+      fill_base(def.base,
+                b2Body_GetLocalPoint(bodyA, pa),
+                b2Body_GetLocalPoint(bodyB, pb),
+                b2Rot_identity,
+                b2Rot_identity);
       b2CreateDistanceJoint(world, &def);
     }
     else if (j.joint_type == int(JointType::Weld)) {
       b2WeldJointDef def = b2DefaultWeldJointDef();
       const b2Pos pa = b2Body_GetPosition(bodyA);
-      const b2Pos pb = b2Body_GetPosition(bodyB);
-      const b2Pos mid = {0.5f * (pa.x + pb.x), 0.5f * (pa.y + pb.y)};
+      const b2Pos pb = use_world_b ? to_b2_pos(j.anchor) : b2Body_GetPosition(bodyB);
+      const b2Pos mid = use_world_b ? pb : b2Pos{0.5f * (pa.x + pb.x), 0.5f * (pa.y + pb.y)};
       fill_base(def.base,
                 b2Body_GetLocalPoint(bodyA, mid),
                 b2Body_GetLocalPoint(bodyB, mid),
@@ -1643,7 +2128,13 @@ static bool step_box2d(const Span<BodyRead> bodies,
                            b2Rot_identity;
       const b2Pos pa = b2Body_GetPosition(bodyA);
       fill_base(def.base, {0.0f, 0.0f}, b2Body_GetLocalPoint(bodyB, pa), qA, qB);
-      b2CreatePrismaticJoint(world, &def);
+      if (j.max_limit > j.min_limit) {
+        def.enableLimit = true;
+        def.lowerTranslation = j.min_limit;
+        def.upperTranslation = j.max_limit;
+      }
+      persist.drive_ids[i] = b2CreatePrismaticJoint(world, &def);
+      persist.cached_joints[i].drive = {};
     }
     else {
       b2RevoluteJointDef def = b2DefaultRevoluteJointDef();
@@ -1651,9 +2142,15 @@ static bool step_box2d(const Span<BodyRead> bodies,
       fill_base(def.base,
                 b2Body_GetLocalPoint(bodyA, anchor),
                 b2Body_GetLocalPoint(bodyB, anchor),
-                b2Rot_identity,
-                b2Rot_identity);
-      b2CreateRevoluteJoint(world, &def);
+                b2InvertRot(b2Body_GetRotation(bodyA)),
+                b2InvertRot(b2Body_GetRotation(bodyB)));
+      if (j.max_limit > j.min_limit) {
+        def.enableLimit = true;
+        def.lowerAngle = j.min_limit;
+        def.upperAngle = j.max_limit;
+      }
+      persist.drive_ids[i] = b2CreateRevoluteJoint(world, &def);
+      persist.cached_joints[i].drive = {};
     }
   }
   } /* create joints */
@@ -1685,26 +2182,72 @@ static bool step_box2d(const Span<BodyRead> bodies,
     }
   }
 
+  Array<bool> force_changed_2d(dyn_idx.size(), false);
+  if (persist.has_last_force && persist.dyn_last_force.size() == dyn_idx.size()) {
+    for (const int k : dyn_idx.index_range()) {
+      const BodyRead &src = bodies[dyn_idx[k]];
+      force_changed_2d[k] = state_vec_differs(src.force, persist.dyn_last_force[k]) ||
+                            state_vec_differs(src.torque, persist.dyn_last_torque[k]);
+    }
+  }
+
   const float step_h = h / float(outer_steps);
   for (int s = 0; s < outer_steps; s++) {
+    for (const int i : joints.index_range()) {
+      const JointDrive &drive = joints[i].drive;
+      JointDrive &previous = persist.cached_joints[i].drive;
+      const bool changed = !(drive == previous);
+      if (!changed && drive.mode == 0) {
+        continue;
+      }
+      const b2JointId id = persist.drive_ids[i];
+      if (!b2Joint_IsValid(id)) {
+        continue;
+      }
+      if (joints[i].joint_type == int(JointType::Revolute)) {
+        b2RevoluteJoint_EnableMotor(id, drive.mode != 0);
+        b2RevoluteJoint_SetMaxMotorTorque(id, drive.force);
+        const float angle = b2RevoluteJoint_GetAngle(id);
+        b2RevoluteJoint_SetMotorSpeed(id, joints[i].motor_speed(angle, step_h));
+      }
+      else {
+        b2PrismaticJoint_EnableMotor(id, drive.mode != 0);
+        b2PrismaticJoint_SetMaxMotorForce(id, drive.force);
+        const float offset = b2PrismaticJoint_GetTranslation(id);
+        b2PrismaticJoint_SetMotorSpeed(id, joints[i].motor_speed(offset, step_h));
+      }
+      if (changed) {
+        b2Joint_WakeBodies(id);
+        previous = drive;
+      }
+    }
     for (const int k : dyn_idx.index_range()) {
       const b2BodyId id = persist.dyn_ids[k];
       if (!b2Body_IsValid(id)) {
         continue;
       }
       const BodyRead &src = bodies[dyn_idx[k]];
+      const bool wake = (s == 0 && force_changed_2d[k]);
       if (math::length_squared(src.force) > 1e-12f) {
         const b2Vec2 f2 = (plane == PlaneAxis::XY) ? b2Vec2{src.force.x, src.force.y} :
                                                      b2Vec2{src.force.x, src.force.z};
-        b2Body_ApplyForceToCenter(id, f2, true);
+        b2Body_ApplyForceToCenter(id, f2, wake);
       }
       const float tz = (plane == PlaneAxis::XY) ? src.torque.z : src.torque.y;
       if (std::fabs(tz) > 1e-12f) {
-        b2Body_ApplyTorque(id, tz, true);
+        b2Body_ApplyTorque(id, tz, wake);
       }
     }
     b2World_Step(world, step_h, tgs_substeps);
   }
+  persist.dyn_last_force.resize(dyn_idx.size());
+  persist.dyn_last_torque.resize(dyn_idx.size());
+  for (const int k : dyn_idx.index_range()) {
+    persist.dyn_last_force[k] = bodies[dyn_idx[k]].force;
+    persist.dyn_last_torque[k] = bodies[dyn_idx[k]].torque;
+  }
+  persist.has_last_force = true;
+
   persist.last_step_index = sp.step_index;
   r_stats.substeps_run = outer_steps * tgs_substeps;
   for (const b2BodyId id : persist.dyn_ids) {
@@ -1734,8 +2277,8 @@ static bool step_box2d(const Span<BodyRead> bodies,
     const float angle = b2Rot_GetAngle(b2Body_GetRotation(body));
     const BodyRead &src = bodies[i];
     r_masses[i] = (src.body_type == 2) ? b2Body_GetMass(body) : 0.0f;
+    /* Publish the final integrated pose even on the transition to sleep. */
     if (src.graph_driven || src.body_type != 2) {
-      /* Graph owns the pose (turntable/hands). Keep the visual in sync; keep sweep velocity. */
       r_positions[i] = src.position;
       r_rotations[i] = src.rotation;
       if (plane == PlaneAxis::XY) {
@@ -1968,7 +2511,16 @@ static void attach_shape_3d(const b3BodyId body,
   }
 
   if (src.shape_type == int(ShapeType::Compound)) {
-    /* Never collapse Compound to one overall hull. */
+    /* Fallback to single local mesh hull or box if a Compound body has no disconnected islands,
+     * so it never becomes a zero-collider ghost body. */
+    if (!src.local_mesh_verts.is_empty()) {
+      attach_hull_3d(body, shape_def, src.local_mesh_verts, src.shape_size);
+    }
+    else {
+      const float3 half = math::max(src.shape_size, float3(0.002f));
+      b3BoxHull box = b3MakeBoxHull(half.x, half.y, half.z);
+      b3CreateHullShape(body, &shape_def, &box.base);
+    }
     return;
   }
 
@@ -2006,16 +2558,79 @@ static void attach_shape_3d(const b3BodyId body,
         half.x, half.y, half.z, {center.x, center.y, center.z});
     b3CreateHullShape(body, &shape_def, &box.base);
   }
-  else if (src.shape_type == int(ShapeType::Capsule)) {
+  else if (src.shape_type == int(ShapeType::Plane)) {
+    b3BoxHull box = b3MakeOffsetBoxHull(500.0f, 500.0f, 0.5f, {0.0f, 0.0f, -0.5f});
+    b3CreateHullShape(body, &shape_def, &box.base);
+  }
+  else if (ELEM(src.shape_type, int(ShapeType::Capsule), int(ShapeType::TaperedCapsule))) {
+    shape_def.baseMaterial.rollingResistance = 0.03f;
+    const float r_bot = math::max(src.shape_size.x, 1e-4f);
+    const float r_top = (src.shape_type == int(ShapeType::TaperedCapsule) &&
+                         src.radius_top > 1e-4f) ?
+                            src.radius_top :
+                            r_bot;
+    if (std::fabs(r_top - r_bot) > 1e-4f) {
+      const float half_total = math::max(src.shape_size.y, math::max(r_bot, r_top));
+      const float half_cyl = math::max(half_total - 0.5f * (r_bot + r_top), 1e-4f);
+      constexpr int k_sides = 16;
+      constexpr float k_two_pi = 6.28318530717958647692f;
+      b3Vec3 pts[k_sides * 2 + 2];
+      for (int k = 0; k < k_sides; k++) {
+        const float ang = (k_two_pi * float(k)) / float(k_sides);
+        const float c = std::cos(ang);
+        const float s = std::sin(ang);
+        pts[k] = {r_bot * c, r_bot * s, -half_cyl};
+        pts[k_sides + k] = {r_top * c, r_top * s, half_cyl};
+      }
+      pts[k_sides * 2] = {0.0f, 0.0f, -(half_cyl + r_bot)};
+      pts[k_sides * 2 + 1] = {0.0f, 0.0f, half_cyl + r_top};
+      b3HullData *hull = b3CreateHull(pts, k_sides * 2 + 2, k_sides * 2 + 2);
+      if (hull) {
+        b3CreateHullShape(body, &shape_def, hull);
+        b3DestroyHull(hull);
+        return;
+      }
+    }
     b3Capsule cap{};
-    const float r = math::max(src.shape_size.x, 1e-5f);
-    const float h = math::max(src.shape_size.y, 0.0f);
-    cap.center1 = {0.0f, -h, 0.0f};
-    cap.center2 = {0.0f, h, 0.0f};
-    cap.radius = r;
+    const float half_total = math::max(src.shape_size.y, r_bot);
+    const float half_cyl = math::max(half_total - r_bot, 0.0f);
+    /* Z-up capsule matching Jolt & RBD Set Rigid Body conventions. */
+    cap.center1 = {0.0f, 0.0f, -half_cyl};
+    cap.center2 = {0.0f, 0.0f, half_cyl};
+    cap.radius = r_bot;
     b3CreateCapsuleShape(body, &shape_def, &cap);
   }
+  else if (ELEM(src.shape_type, int(ShapeType::Cylinder), int(ShapeType::TaperedCylinder))) {
+    shape_def.baseMaterial.rollingResistance = 0.03f;
+    const float r_bot = math::max(src.shape_size.x, 1e-4f);
+    const float r_top = (src.shape_type == int(ShapeType::TaperedCylinder) &&
+                         src.radius_top > 1e-4f) ?
+                            src.radius_top :
+                            r_bot;
+    const float hh = math::max(src.shape_size.y, 1e-4f);
+    constexpr int k_sides = 16;
+    constexpr float k_two_pi = 6.28318530717958647692f;
+    b3Vec3 pts[k_sides * 2];
+    for (int k = 0; k < k_sides; k++) {
+      const float ang = (k_two_pi * float(k)) / float(k_sides);
+      const float c = std::cos(ang);
+      const float s = std::sin(ang);
+      pts[k] = {r_bot * c, r_bot * s, -hh};
+      pts[k_sides + k] = {r_top * c, r_top * s, hh};
+    }
+    b3HullData *hull = b3CreateHull(pts, k_sides * 2, k_sides * 2);
+    if (hull) {
+      b3CreateHullShape(body, &shape_def, hull);
+      b3DestroyHull(hull);
+    }
+    else {
+      const float r_max = math::max(r_bot, r_top);
+      b3BoxHull box = b3MakeBoxHull(r_max, r_max, hh);
+      b3CreateHullShape(body, &shape_def, &box.base);
+    }
+  }
   else {
+    shape_def.baseMaterial.rollingResistance = 0.03f;
     b3Sphere sphere{};
     sphere.center = {0.0f, 0.0f, 0.0f};
     sphere.radius = math::max(src.shape_size.x, 1e-5f);
@@ -2042,7 +2657,8 @@ static b3BodyId create_one_body_3d(const b3WorldId world,
                                     b3_dynamicBody;
   /* Bullets must be opt-in: always-bullet breaks warm-starting and causes resting drift. */
   def.isBullet = (def.type == b3_dynamicBody) && (src.ccd || sp.global_ccd);
-  def.enableSleep = sp.allow_sleeping && (def.type == b3_dynamicBody);
+  /* A parked kinematic must not keep the entire contact island awake. */
+  def.enableSleep = sp.allow_sleeping && (def.type != b3_staticBody);
   def.sleepThreshold = math::max(sp.sleep_threshold, 1e-4f);
   def.linearDamping = math::max(src.linear_damping, 0.0f);
   def.angularDamping = math::max(src.angular_damping, 0.0f);
@@ -2110,6 +2726,10 @@ static void drive_or_snap_3d(b3BodyId &id,
       b3Body_SetAngularVelocity(id, b3Vec3{0.0f, 0.0f, 0.0f});
       return;
     }
+    /* SetTargetTransform alone ignores slow targets on a sleeping body. */
+    if (!b3Body_IsAwake(id)) {
+      b3Body_SetAwake(id, true);
+    }
     b3Body_SetTargetTransform(id, target, h, true);
     return;
   }
@@ -2146,8 +2766,15 @@ struct Persist3D {
   Vector<math::Quaternion> dyn_out_rot;
   Vector<float3> dyn_out_vel;
   Vector<float3> dyn_out_ang;
+  Vector<float3> dyn_last_force;
+  Vector<float3> dyn_last_torque;
+  bool has_last_force = false;
   Vector<b3BodyId> dyn_ids;
   Vector<b3BodyId> obs_ids;
+  Vector<CachedShapeDims> dyn_dims;
+  Vector<CachedShapeDims> obs_dims;
+  Vector<JointRead> cached_joints;
+  Vector<b3JointId> drive_ids;
   Vector<b3MeshData *> dyn_meshes;
   Vector<b3MeshData *> obs_meshes;
   uint64_t dyn_hash = 0;
@@ -2171,13 +2798,59 @@ static void persist_3d_reset(Persist3D &p)
   p.dyn_out_rot.clear();
   p.dyn_out_vel.clear();
   p.dyn_out_ang.clear();
+  p.dyn_last_force.clear();
+  p.dyn_last_torque.clear();
+  p.has_last_force = false;
   p.dyn_ids.clear();
   p.obs_ids.clear();
+  p.dyn_dims.clear();
+  p.obs_dims.clear();
+  p.cached_joints.clear();
+  p.drive_ids.clear();
   destroy_meshes_3d(p.dyn_meshes);
   destroy_meshes_3d(p.obs_meshes);
   p.dyn_hash = 0;
   p.obs_hash = 0;
   p.last_step_index = -1;
+}
+
+static void refresh_body_props_3d(const b3BodyId id,
+                                  const BodyRead &src,
+                                  CachedShapeDims &cache)
+{
+  if (!b3Body_IsValid(id)) {
+    return;
+  }
+  const float fric = math::max(src.friction, 0.0f);
+  const float rest = math::max(src.restitution, 0.0f);
+  if (std::fabs(fric - cache.friction) > 1.0e-5f || std::fabs(rest - cache.restitution) > 1.0e-5f)
+  {
+    const int n_shapes = b3Body_GetShapeCount(id);
+    if (n_shapes > 0) {
+      Array<b3ShapeId> shapes(n_shapes);
+      const int got = b3Body_GetShapes(id, shapes.data(), n_shapes);
+      for (int s = 0; s < got; s++) {
+        if (b3Shape_IsValid(shapes[s])) {
+          b3Shape_SetFriction(shapes[s], fric);
+          b3Shape_SetRestitution(shapes[s], rest);
+        }
+      }
+    }
+    cache.friction = fric;
+    cache.restitution = rest;
+  }
+  if (src.body_type != 0) {
+    const float ld = math::max(src.linear_damping, 0.0f);
+    const float ad = math::max(src.angular_damping, 0.0f);
+    if (std::fabs(ld - cache.linear_damping) > 1.0e-5f) {
+      b3Body_SetLinearDamping(id, ld);
+      cache.linear_damping = ld;
+    }
+    if (std::fabs(ad - cache.angular_damping) > 1.0e-5f) {
+      b3Body_SetAngularDamping(id, ad);
+      cache.angular_damping = ad;
+    }
+  }
 }
 
 static void assemble_body_ids_3d(const Span<BodyRead> bodies,
@@ -2258,7 +2931,9 @@ static bool step_box3d(const Span<BodyRead> bodies,
        sp.step_index != persist.last_step_index + 1);
 
   bool reuse_dyn = !bundle_reset && b3World_IsValid(persist.world) &&
-                   persist.dyn_hash == dyn_hash && persist.dyn_ids.size() == dyn_idx.size();
+                   persist.dyn_hash == dyn_hash && persist.dyn_ids.size() == dyn_idx.size() &&
+                   shape_dims_match(bodies, dyn_idx, persist.dyn_dims) &&
+                   joints_match(joints, persist.cached_joints);
   if (reuse_dyn) {
     int jumped_dyn = 0;
     for (const int k : dyn_idx.index_range()) {
@@ -2303,25 +2978,42 @@ static bool step_box3d(const Span<BodyRead> bodies,
     persist.world = world;
     persist.dyn_ids.reserve(dyn_idx.size());
     persist.obs_ids.reserve(obs_idx.size());
+    persist.dyn_dims.reserve(dyn_idx.size());
+    persist.obs_dims.reserve(obs_idx.size());
     for (const int i : bodies.index_range()) {
       Vector<b3MeshData *> &meshes = (bodies[i].body_type == 2) ? persist.dyn_meshes :
                                                                  persist.obs_meshes;
       const b3BodyId id = create_one_body_3d(world, bodies[i], sp, meshes);
       if (bodies[i].body_type == 2) {
         persist.dyn_ids.append(id);
+        persist.dyn_dims.append(dims_of(bodies[i]));
       }
       else {
         persist.obs_ids.append(id);
+        persist.obs_dims.append(dims_of(bodies[i]));
       }
     }
+    persist.cached_joints = Vector<JointRead>(joints);
+    persist.drive_ids.resize(joints.size(), b3_nullJointId);
     persist.dyn_hash = dyn_hash;
     persist.obs_hash = obs_hash;
     reuse_obs = true;
   }
   else {
     world = persist.world;
+    /* Updating world gravity alone does not wake bodies resting against a joint limit. */
+    const b3Vec3 previous_gravity = b3World_GetGravity(world);
+    const bool gravity_changed = previous_gravity.x != g3.x || previous_gravity.y != g3.y ||
+                                 previous_gravity.z != g3.z;
     b3World_SetGravity(world, g3);
-    reuse_obs = persist.obs_hash == obs_hash && persist.obs_ids.size() == obs_idx.size();
+    for (const int k : dyn_idx.index_range()) {
+      if (gravity_changed && !b3Body_IsAwake(persist.dyn_ids[k])) {
+        b3Body_SetAwake(persist.dyn_ids[k], true);
+      }
+      refresh_body_props_3d(persist.dyn_ids[k], bodies[dyn_idx[k]], persist.dyn_dims[k]);
+    }
+    reuse_obs = persist.obs_hash == obs_hash && persist.obs_ids.size() == obs_idx.size() &&
+                shape_dims_match(bodies, obs_idx, persist.obs_dims);
     if (reuse_obs) {
       for (const b3BodyId id : persist.obs_ids) {
         if (!b3Body_IsValid(id)) {
@@ -2333,18 +3025,22 @@ static bool step_box3d(const Span<BodyRead> bodies,
     if (reuse_obs) {
       for (const int k : obs_idx.index_range()) {
         drive_or_snap_3d(persist.obs_ids[k], world, bodies[obs_idx[k]], sp, persist.obs_meshes, h);
+        refresh_body_props_3d(persist.obs_ids[k], bodies[obs_idx[k]], persist.obs_dims[k]);
       }
     }
     else {
       destroy_ids_3d(persist.obs_ids);
       destroy_meshes_3d(persist.obs_meshes);
       persist.obs_ids.reserve(obs_idx.size());
+      persist.obs_dims.clear();
+      persist.obs_dims.reserve(obs_idx.size());
       for (const int i : obs_idx) {
         b3BodyId id = create_one_body_3d(world, bodies[i], sp, persist.obs_meshes);
         if (bodies[i].body_type == 1 && bodies[i].has_prev) {
           drive_or_snap_3d(id, world, bodies[i], sp, persist.obs_meshes, h);
         }
         persist.obs_ids.append(id);
+        persist.obs_dims.append(dims_of(bodies[i]));
       }
       persist.obs_hash = obs_hash;
     }
@@ -2374,23 +3070,32 @@ static bool step_box3d(const Span<BodyRead> bodies,
     return b3ComputeQuatBetweenUnitVectors(x, b3Normalize(unit_axis));
   };
 
-  for (const JointRead &j : joints) {
+  auto quat_z_to = [](const b3Vec3 &unit_axis) -> b3Quat {
+    const b3Vec3 z = {0.0f, 0.0f, 1.0f};
+    if (b3LengthSquared(unit_axis) < 1e-12f) {
+      return b3Quat_identity;
+    }
+    return b3ComputeQuatBetweenUnitVectors(z, b3Normalize(unit_axis));
+  };
+
+  for (const int i : joints.index_range()) {
+    const JointRead &j = joints[i];
     if (j.body_a < 0 || j.body_a >= bodies.size()) {
       continue;
     }
-    const bool is_revolute = (j.joint_type == int(JointType::Revolute));
-    if (!is_revolute && (j.body_b < 0 || j.body_b >= bodies.size() || j.body_b == j.body_a)) {
+    if (j.body_b >= bodies.size() || j.body_b == j.body_a) {
       continue;
     }
+    const bool use_world_b = (j.body_b < 0);
     if (create_obs_joints) {
       const bool a_obs = bodies[j.body_a].body_type != 2;
-      const bool b_obs = !is_revolute && bodies[j.body_b].body_type != 2;
+      const bool b_obs = !use_world_b && bodies[j.body_b].body_type != 2;
       if (!a_obs && !b_obs) {
         continue;
       }
     }
     b3BodyId bodyA = body_ids[j.body_a];
-    b3BodyId bodyB = is_revolute ? ensure_world_body() : body_ids[j.body_b];
+    b3BodyId bodyB = use_world_b ? ensure_world_body() : body_ids[j.body_b];
     if (!b3Body_IsValid(bodyA) || !b3Body_IsValid(bodyB)) {
       continue;
     }
@@ -2411,19 +3116,57 @@ static bool step_box3d(const Span<BodyRead> bodies,
 
     if (j.joint_type == int(JointType::Distance)) {
       b3DistanceJointDef def = b3DefaultDistanceJointDef();
-      const b3Pos pa = b3Body_GetPosition(bodyA);
-      const b3Pos pb = b3Body_GetPosition(bodyB);
-      const float3 d(float(pb.x - pa.x), float(pb.y - pa.y), float(pb.z - pa.z));
-      def.length = math::max(math::length(d), 1e-4f);
-      fill_base(def.base, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, b3Quat_identity, b3Quat_identity);
+      const bool has_anchor2 = math::length_squared(j.anchor2) > 1.0e-12f;
+      const b3Pos worldA = has_anchor2 ? b3Pos{j.anchor.x, j.anchor.y, j.anchor.z} :
+                                         b3Body_GetPosition(bodyA);
+      const b3Pos worldB = has_anchor2 ?
+                               b3Pos{j.anchor2.x, j.anchor2.y, j.anchor2.z} :
+                               ((use_world_b || math::length_squared(j.anchor) > 1.0e-12f) ?
+                                    b3Pos{j.anchor.x, j.anchor.y, j.anchor.z} :
+                                    b3Body_GetPosition(bodyB));
+      const float3 d(
+          float(worldB.x - worldA.x), float(worldB.y - worldA.y), float(worldB.z - worldA.z));
+      const float cur_dist = math::max(math::length(d), 1e-4f);
+      if (j.length > 0.0f) {
+        def.length = j.length;
+      }
+      else if (j.max_limit > 0.0f) {
+        if (j.min_limit > 0.0f && std::fabs(j.max_limit - j.min_limit) < 1.0e-5f) {
+          def.length = j.max_limit;
+        }
+        else {
+          def.length = std::clamp(cur_dist, std::max(j.min_limit, 1.0e-4f), j.max_limit);
+          def.enableLimit = true;
+          def.minLength = std::max(j.min_limit, 1.0e-4f);
+          def.maxLength = j.max_limit;
+        }
+      }
+      else if (j.min_limit > 0.0f) {
+        def.length = j.min_limit;
+      }
+      else {
+        def.length = cur_dist;
+      }
+      if (j.frequency > 0.0f) {
+        def.enableSpring = true;
+        def.hertz = j.frequency;
+        def.dampingRatio = std::max(j.damping, 0.0f);
+      }
+      fill_base(def.base,
+                b3Body_GetLocalPoint(bodyA, worldA),
+                b3Body_GetLocalPoint(bodyB, worldB),
+                b3Quat_identity,
+                b3Quat_identity);
       b3CreateDistanceJoint(world, &def);
     }
     else if (j.joint_type == int(JointType::Weld)) {
       b3WeldJointDef def = b3DefaultWeldJointDef();
       const b3Pos pa = b3Body_GetPosition(bodyA);
-      const b3Pos pb = b3Body_GetPosition(bodyB);
-      const b3Pos mid = {
-          0.5f * (pa.x + pb.x), 0.5f * (pa.y + pb.y), 0.5f * (pa.z + pb.z)};
+      const b3Pos pb = use_world_b ? b3Pos{j.anchor.x, j.anchor.y, j.anchor.z} :
+                                     b3Body_GetPosition(bodyB);
+      const b3Pos mid = use_world_b ?
+                            pb :
+                            b3Pos{0.5f * (pa.x + pb.x), 0.5f * (pa.y + pb.y), 0.5f * (pa.z + pb.z)};
       fill_base(def.base,
                 b3Body_GetLocalPoint(bodyA, mid),
                 b3Body_GetLocalPoint(bodyB, mid),
@@ -2438,26 +3181,44 @@ static bool step_box3d(const Span<BodyRead> bodies,
         axis = {1.0f, 0.0f, 0.0f};
       }
       axis = b3Normalize(axis);
-      const b3Vec3 axis_a = b3Body_GetLocalVector(bodyA, axis);
-      const b3Vec3 axis_b = b3Body_GetLocalVector(bodyB, axis);
+      /* Both anchors need the same initial world frame, including twist. */
+      const b3Quat frame = quat_x_to(axis);
       const b3Pos pa = b3Body_GetPosition(bodyA);
       fill_base(def.base,
                 {0.0f, 0.0f, 0.0f},
                 b3Body_GetLocalPoint(bodyB, pa),
-                quat_x_to(axis_a),
-                quat_x_to(axis_b));
-      b3CreatePrismaticJoint(world, &def);
+                b3InvMulQuat(b3Body_GetRotation(bodyA), frame),
+                b3InvMulQuat(b3Body_GetRotation(bodyB), frame));
+      if (j.max_limit > j.min_limit) {
+        def.enableLimit = true;
+        def.lowerTranslation = j.min_limit;
+        def.upperTranslation = j.max_limit;
+      }
+      persist.drive_ids[i] = b3CreatePrismaticJoint(world, &def);
+      persist.cached_joints[i].drive = {};
     }
     else {
       b3RevoluteJointDef def = b3DefaultRevoluteJointDef();
       const b3Pos anchor = {j.anchor.x, j.anchor.y, j.anchor.z};
-      /* Hinge about world Z so the body swings in XY (matches Box2D). */
+      b3Vec3 axis = {j.axis.x, j.axis.y, j.axis.z};
+      if (b3LengthSquared(axis) < 1e-12f) {
+        axis = {0.0f, 0.0f, 1.0f};
+      }
+      axis = b3Normalize(axis);
+      /* Both anchors need the same initial world frame, including twist. */
+      const b3Quat frame = quat_z_to(axis);
       fill_base(def.base,
                 b3Body_GetLocalPoint(bodyA, anchor),
                 b3Body_GetLocalPoint(bodyB, anchor),
-                b3Conjugate(b3Body_GetRotation(bodyA)),
-                b3Conjugate(b3Body_GetRotation(bodyB)));
-      b3CreateRevoluteJoint(world, &def);
+                b3InvMulQuat(b3Body_GetRotation(bodyA), frame),
+                b3InvMulQuat(b3Body_GetRotation(bodyB), frame));
+      if (j.max_limit > j.min_limit) {
+        def.enableLimit = true;
+        def.lowerAngle = j.min_limit;
+        def.upperAngle = j.max_limit;
+      }
+      persist.drive_ids[i] = b3CreateRevoluteJoint(world, &def);
+      persist.cached_joints[i].drive = {};
     }
   }
   } /* create joints */
@@ -2489,23 +3250,69 @@ static bool step_box3d(const Span<BodyRead> bodies,
     }
   }
 
+  Array<bool> force_changed_3d(dyn_idx.size(), false);
+  if (persist.has_last_force && persist.dyn_last_force.size() == dyn_idx.size()) {
+    for (const int k : dyn_idx.index_range()) {
+      const BodyRead &src = bodies[dyn_idx[k]];
+      force_changed_3d[k] = state_vec_differs(src.force, persist.dyn_last_force[k]) ||
+                            state_vec_differs(src.torque, persist.dyn_last_torque[k]);
+    }
+  }
+
   const float step_h = h / float(outer_steps);
   for (int s = 0; s < outer_steps; s++) {
+    for (const int i : joints.index_range()) {
+      const JointDrive &drive = joints[i].drive;
+      JointDrive &previous = persist.cached_joints[i].drive;
+      const bool changed = !(drive == previous);
+      if (!changed && drive.mode == 0) {
+        continue;
+      }
+      const b3JointId id = persist.drive_ids[i];
+      if (!b3Joint_IsValid(id)) {
+        continue;
+      }
+      if (joints[i].joint_type == int(JointType::Revolute)) {
+        b3RevoluteJoint_EnableMotor(id, drive.mode != 0);
+        b3RevoluteJoint_SetMaxMotorTorque(id, drive.force);
+        const float angle = b3RevoluteJoint_GetAngle(id);
+        b3RevoluteJoint_SetMotorSpeed(id, joints[i].motor_speed(angle, step_h));
+      }
+      else {
+        b3PrismaticJoint_EnableMotor(id, drive.mode != 0);
+        b3PrismaticJoint_SetMaxMotorForce(id, drive.force);
+        const float offset = b3PrismaticJoint_GetTranslation(id);
+        b3PrismaticJoint_SetMotorSpeed(id, joints[i].motor_speed(offset, step_h));
+      }
+      if (changed) {
+        b3Joint_WakeBodies(id);
+        previous = drive;
+      }
+    }
     for (const int k : dyn_idx.index_range()) {
       const b3BodyId id = persist.dyn_ids[k];
       if (!b3Body_IsValid(id)) {
         continue;
       }
       const BodyRead &src = bodies[dyn_idx[k]];
+      const bool wake = (s == 0 && force_changed_3d[k]);
       if (math::length_squared(src.force) > 1e-12f) {
-        b3Body_ApplyForceToCenter(id, b3Vec3{src.force.x, src.force.y, src.force.z}, true);
+        b3Body_ApplyForceToCenter(id, b3Vec3{src.force.x, src.force.y, src.force.z}, wake);
       }
       if (math::length_squared(src.torque) > 1e-12f) {
-        b3Body_ApplyTorque(id, b3Vec3{src.torque.x, src.torque.y, src.torque.z}, true);
+        b3Body_ApplyTorque(id, b3Vec3{src.torque.x, src.torque.y, src.torque.z}, wake);
       }
     }
     b3World_Step(world, step_h, tgs_substeps);
   }
+  persist.dyn_last_force.resize(dyn_idx.size());
+  persist.dyn_last_torque.resize(dyn_idx.size());
+  for (const int k : dyn_idx.index_range()) {
+    persist.dyn_last_force[k] = bodies[dyn_idx[k]].force;
+    persist.dyn_last_torque[k] = bodies[dyn_idx[k]].torque;
+  }
+  persist.has_last_force = true;
+
   persist.last_step_index = sp.step_index;
   r_stats.substeps_run = outer_steps * tgs_substeps;
   for (const b3BodyId id : persist.dyn_ids) {
@@ -2535,6 +3342,7 @@ static bool step_box3d(const Span<BodyRead> bodies,
     const b3Quat rot = b3Body_GetRotation(body);
     const BodyRead &src = bodies[i];
     r_masses[i] = (src.body_type == 2) ? b3Body_GetMass(body) : 0.0f;
+    /* Publish the final integrated pose even on the transition to sleep. */
     if (src.graph_driven || src.body_type != 2) {
       r_positions[i] = src.position;
       r_rotations[i] = src.rotation;
@@ -2577,18 +3385,32 @@ static rbd_world::RbdDomainStepResult step_box_engine_impl(
     BoxStepParams sp,
     const bool extract_collider_proxies,
     const Span<geometry::coupling::CouplingBodyWrench> external_wrenches,
-    const Span<SharedColliderProxy> extra_colliders = {})
+    const Span<SharedColliderProxy> extra_colliders = {},
+    const Span<BundlePtr> effector_bundles = {})
 {
   const auto t_start = std::chrono::steady_clock::now();
   constexpr PlaneAxis plane = PlaneAxis::XY;
 
   rbd_world::RbdDomainStepResult result;
-  const rbd_world::RbdWorldForceOverrides force_ov = rbd_world::extract_world_force_overrides(
+  rbd_world::RbdWorldForceOverrides force_ov = rbd_world::extract_world_force_overrides(
       world_in.get(), gravity);
-  const float3 eff_gravity = force_ov.gravity;
+  float3 eff_gravity = force_ov.gravity;
+  for (const BundlePtr &eb : effector_bundles) {
+    const rbd_world::RbdWorldForceOverrides eff_fov = rbd_world::extract_world_force_overrides(
+        eb.get(), eff_gravity);
+    if (eff_fov.has_gravity_override) {
+      eff_gravity = eff_fov.gravity;
+    }
+    force_ov.extra_force += eff_fov.extra_force;
+    force_ov.extra_torque += eff_fov.extra_torque;
+  }
   rbd_world::RbdWorldExtracted world_ext = rbd_world::extract_rbd_world(world_in.get());
   GeometrySet geometry_set = rbd_world::resolve_world_bodies(world_ext, GeometrySet());
   GeometrySet constraints_set = rbd_world::resolve_world_constraints(world_ext, GeometrySet());
+  if (!effector_bundles.is_empty()) {
+    rbd_world::merge_effector_rbd_updates_and_spawns(
+        geometry_set, constraints_set, effector_bundles);
+  }
 
   const bool has_world_in = (world_in != nullptr);
   rbd_world::RbdWorldState rbd_state = world_ext.state;
@@ -2633,7 +3455,7 @@ static rbd_world::RbdDomainStepResult step_box_engine_impl(
     }
   }
   if (const PointCloud *points = geometry_set.get_pointcloud()) {
-    if (points->totpoint > 0) {
+    if (points->totpoint > 0 && !box_engine::pointcloud_is_compound_proxy_only(*points)) {
       const int start = bodies.size();
       read_bodies_points(*points, default_radius, default_density, bodies);
       point_bodies = IndexRange(start, bodies.size() - start);
@@ -2899,12 +3721,15 @@ static rbd_world::RbdDomainStepResult step_box_engine_impl(
   if (!point_bodies.is_empty()) {
     if (PointCloud *points = geometry_set.get_pointcloud_for_write()) {
       write_point_results(*points,
+                          bodies.as_span().slice(point_bodies),
                           new_positions.as_span().slice(point_bodies),
                           new_velocities.as_span().slice(point_bodies),
                           new_ang_z.as_span().slice(point_bodies));
     }
   }
-  if (bare_mesh_body >= 0 && bare_mesh_body < bodies.size()) {
+  if (bare_mesh_body >= 0 && bare_mesh_body < bodies.size() &&
+      !body_pose_from_graph(bodies[bare_mesh_body]))
+  {
     /* Mesh-as-single-body: only write velocity attrs if present; transform via points not mesh. */
     if (Mesh *mesh = geometry_set.get_mesh_for_write()) {
       const float3 delta = new_positions[bare_mesh_body] - bodies[bare_mesh_body].position;
@@ -3056,7 +3881,8 @@ RbdDomainStepResult step_box_engine_domain(
     BundlePtr world_in,
     const RbdDomainStepOptions &opts,
     const Span<geometry::coupling::CouplingBodyWrench> external_wrenches,
-    const Span<SharedColliderProxy> extra_colliders)
+    const Span<SharedColliderProxy> extra_colliders,
+    const Span<BundlePtr> effector_bundles)
 {
   using namespace node_geo_box_engine_solver_cc;
   BoxStepParams sp;
@@ -3077,7 +3903,8 @@ RbdDomainStepResult step_box_engine_domain(
                               sp,
                               opts.extract_collider_proxies,
                               external_wrenches,
-                              extra_colliders);
+                              extra_colliders,
+                              effector_bundles);
 }
 
 void execute_box_engine_from_rbd_solver(GeoNodeExecParams &params,

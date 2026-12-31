@@ -332,20 +332,20 @@ class LazyFunctionForGeometryNode : public LazyFunction {
 
     /* Select Elements must always fully evaluate when scheduled (including as a side-effect with
      * all outputs Unused) so its Geometry input is cached for Enter-to-edit. Same for any other
-     * geometry node explicitly listed in side_effect_nodes for this compute context. */
+     * geometry node explicitly listed in side_effect_nodes for this compute context (including
+     * physics solvers that contain an active Viewer inside a Physics Custom Effector closure). */
+    bool is_listed_side_effect = false;
+    if (self_node != nullptr && user_data->call_data->side_effect_nodes != nullptr) {
+      const Span<const lf::FunctionNode *> side_effect_nodes =
+          user_data->call_data->side_effect_nodes->nodes_by_context.lookup(
+              user_data->compute_context->hash());
+      is_listed_side_effect = side_effect_nodes.contains(self_node);
+    }
     if (!used_non_attribute_output_exists) {
       if (node_.is_type("GeometryNodeSelectElements"_ustr) ||
-          node_.is_type("GeometryNodeEditElements"_ustr))
+          node_.is_type("GeometryNodeEditElements"_ustr) || is_listed_side_effect)
       {
         used_non_attribute_output_exists = true;
-      }
-      else if (self_node != nullptr && user_data->call_data->side_effect_nodes != nullptr) {
-        const Span<const lf::FunctionNode *> side_effect_nodes =
-            user_data->call_data->side_effect_nodes->nodes_by_context.lookup(
-                user_data->compute_context->hash());
-        if (side_effect_nodes.contains(self_node)) {
-          used_non_attribute_output_exists = true;
-        }
       }
     }
 
@@ -355,8 +355,10 @@ class LazyFunctionForGeometryNode : public LazyFunction {
       return;
     }
 
-    /* These nodes read or write state outside their socket inputs. */
-    const bool skip_output_cache = node_.is_type("GeometryNodeSelectElements"_ustr) ||
+    /* These nodes read or write state outside their socket inputs, or host an active inner
+     * side-effect (such as a Viewer inside a Physics Custom Effector closure). */
+    const bool skip_output_cache = is_listed_side_effect ||
+                                   node_.is_type("GeometryNodeSelectElements"_ustr) ||
                                    node_.is_type("GeometryNodeEditElements"_ustr) ||
                                    node_.is_type("GeometryNodeBoneDeform"_ustr);
     const OutputCacheSite cache_site{&node_.owner_tree(), &node_};
@@ -4879,10 +4881,17 @@ struct GeometryNodesLazyFunctionBuilder {
     auto &lazy_function = scope_.construct<LazyFunctionForGeometryNode>(bnode, *lf_graph_info_);
     lf::FunctionNode &lf_node = graph_params.lf_graph.add_function(lazy_function);
 
-    /* Interactive editing and baking must run even when the node is not linked to Group Output. */
+    /* Interactive editing, baking, and physics solvers evaluating Physics Custom Effector
+     * closures must be addressable as side-effect nodes so inner Viewers execute. */
     if (bnode.is_type("GeometryNodeSelectElements"_ustr) ||
         bnode.is_type("GeometryNodeEditElements"_ustr) ||
-        bnode.is_type("GeometryNodeBoneDeform"_ustr))
+        bnode.is_type("GeometryNodeBoneDeform"_ustr) ||
+        bnode.is_type("GeometryNodeVellumSolver"_ustr) ||
+        bnode.is_type("GeometryNodeFlipSolver"_ustr) ||
+        bnode.is_type("GeometryNodePyroSolver"_ustr) ||
+        bnode.is_type("GeometryNodeJoltSolver"_ustr) ||
+        bnode.is_type("GeometryNodeMpmSolver"_ustr) ||
+        bnode.is_type("GeometryNodeMultiPhysicsSolver"_ustr))
     {
       lazy_function.self_node = &lf_node;
       mapping_->possible_side_effect_node_map.add(bnode.identifier, &lf_node);

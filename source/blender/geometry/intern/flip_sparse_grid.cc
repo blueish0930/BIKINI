@@ -227,10 +227,22 @@ void FlipSparseMacGrid::configure_transform(const float voxel_size,
   this->origin = this->domain_min;
   this->domain_min_cell = int3(0, 0, 0);
   const float3 extent = this->domain_max - this->domain_min;
-  this->domain_max_cell = int3(
-      std::max(1, int(std::ceil(extent.x * this->inv_dx - 1.0e-5f))),
-      std::max(1, int(std::ceil(extent.y * this->inv_dx - 1.0e-5f))),
-      std::max(1, int(std::ceil(extent.z * this->inv_dx - 1.0e-5f))));
+  if (implicit_box) {
+    /* Snap implicit box domain_max_cell and domain_max to exact integer cell multiples inside
+     * the requested bounds so non-integer extent/dx never creates a partial-cell p=0 vacuum
+     * behind closed +X/+Y/+Z walls where particles get sucked in and clumped. */
+    this->domain_max_cell = int3(
+        std::max(1, int(std::floor(extent.x * this->inv_dx + 1.0e-4f))),
+        std::max(1, int(std::floor(extent.y * this->inv_dx + 1.0e-4f))),
+        std::max(1, int(std::floor(extent.z * this->inv_dx + 1.0e-4f))));
+    this->domain_max = this->domain_min + float3(this->domain_max_cell) * this->dx;
+  }
+  else {
+    this->domain_max_cell = int3(
+        std::max(1, int(std::ceil(extent.x * this->inv_dx - 1.0e-5f))),
+        std::max(1, int(std::ceil(extent.y * this->inv_dx - 1.0e-5f))),
+        std::max(1, int(std::ceil(extent.z * this->inv_dx - 1.0e-5f))));
+  }
   this->closed_bounds_mask = closed_mask;
   this->implicit_box_domain = implicit_box;
 }

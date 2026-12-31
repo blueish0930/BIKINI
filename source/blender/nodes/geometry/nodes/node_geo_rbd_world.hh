@@ -69,7 +69,8 @@ RbdDomainStepResult step_box_engine_domain(
     BundlePtr world_in,
     const RbdDomainStepOptions &opts,
     Span<geometry::coupling::CouplingBodyWrench> external_wrenches = {},
-    Span<SharedColliderProxy> extra_colliders = {});
+    Span<SharedColliderProxy> extra_colliders = {},
+    Span<BundlePtr> effector_bundles = {});
 
 /** Shared Box2D / Box3D backend invoked by unified RBD Solver when Engine is Box3D or Box2D. */
 void execute_box_engine_from_rbd_solver(GeoNodeExecParams &params,
@@ -510,6 +511,286 @@ inline void deduplicate_body_names(bke::GeometrySet &geo,
 }
 
 /**
+ * Merge per-frame `RbdBodies` and `RbdConstraints` passed via `Effectors` into the active
+ * simulation `geometry_set` and `constraints_set`.
+ *
+ * - Matching-name `RbdBodies` instances update their transform & kinematic/animated state
+ *   in-place (so animated Kinematic bodies driven by `Scene Time -> Transform Geometry` outside
+ *   the Simulation Zone update cleanly every frame without spawning duplicates).
+ * - Non-matching `RbdBodies` are appended as newly spawned rigid bodies.
+ * - Matching `(body_a, body_b, joint_type)` constraints update their live parameters (such as
+ *   `motor_target`, `motor_force`, `motor_state`, limits, anchor/axis) in-place; non-matching
+ *   constraints are appended.
+ */
+inline void merge_effector_rbd_updates_and_spawns(
+    bke::GeometrySet &geometry_set,
+    bke::GeometrySet &constraints_set,
+    const Span<BundlePtr> effector_bundles,
+    const Span<BundlePtr> passthrough_bundles = {})
+{
+  Vector<bke::GeometrySet> eff_body_geos;
+  Vector<bke::GeometrySet> eff_con_geos;
+  auto collect_rbd_eff = [&](const Bundle *b) {
+    if (b == nullptr) {
+      return;
+    }
+    const RbdWorldExtracted eff_ext = extract_rbd_world(b);
+    for (const RbdBodiesEntry &be : eff_ext.body_entries) {
+      if (!be.geometry.is_empty()) {
+        eff_body_geos.append(be.geometry);
+      }
+    }
+    for (const RbdConstraintsEntry &ce : eff_ext.constraint_entries) {
+      if (!ce.constraints.is_empty()) {
+        eff_con_geos.append(ce.constraints);
+      }
+    }
+  };
+  for (const BundlePtr &eb : effector_bundles) {
+    collect_rbd_eff(eb.get());
+  }
+  for (const BundlePtr &pt : passthrough_bundles) {
+    collect_rbd_eff(pt.get());
+  }
+
+  /* 1. RbdBodies: update existing matching-name instances in-place; append only truly new ones. */
+  if (!eff_body_geos.is_empty()) {
+    Map<std::string, int> existing_inst_by_name;
+    if (const bke::Instances *dst_inst_ro = geometry_set.get_instances()) {
+      const bke::AttributeAccessor dst_attrs = dst_inst_ro->attributes();
+      if (dst_attrs.contains(box_engine::attr_body_name)) {
+        const VArray<MStringProperty> names = *dst_attrs.lookup<MStringProperty>(
+            box_engine::attr_body_name, bke::AttrDomain::Instance);
+        for (const int i : IndexRange(dst_inst_ro->instances_num())) {
+          std::string nm = box_engine::mstring_to_std(names[i]);
+          if (!nm.empty()) {
+            existing_inst_by_name.add(std::move(nm), i);
+          }
+        }
+      }
+    }
+
+    Vector<bke::GeometrySet> spawn_body_geos;
+    for (const bke::GeometrySet &sg : eff_body_geos) {
+      const bke::Instances *src_inst = sg.get_instances();
+      if (src_inst == nullptr || src_inst->instances_num() == 0 ||
+          existing_inst_by_name.is_empty())
+      {
+        spawn_body_geos.append(sg);
+        continue;
+      }
+      const bke::AttributeAccessor src_attrs = src_inst->attributes();
+      if (!src_attrs.contains(box_engine::attr_body_name)) {
+        spawn_body_geos.append(sg);
+        continue;
+      }
+      const VArray<MStringProperty> src_names = *src_attrs.lookup<MStringProperty>(
+          box_engine::attr_body_name, bke::AttrDomain::Instance);
+      const VArray<bool> src_anim = *src_attrs.lookup_or_default<bool>(
+          "animated", bke::AttrDomain::Instance, false);
+      const VArray<int> src_btype = *src_attrs.lookup_or_default<int>(
+          "body_type", bke::AttrDomain::Instance, 2);
+      const Span<float4x4> src_xforms = src_inst->transforms();
+
+      int matched_count = 0;
+      const int src_n = src_inst->instances_num();
+      bke::Instances *dst_inst = nullptr;
+      bke::SpanAttributeWriter<bool> dst_anim;
+      bke::SpanAttributeWriter<int> dst_btype;
+
+      for (const int si : IndexRange(src_n)) {
+        const std::string nm = box_engine::mstring_to_std(src_names[si]);
+        const int *dst_idx_ptr = nm.empty() ? nullptr : existing_inst_by_name.lookup_ptr(nm);
+        if (dst_idx_ptr == nullptr) {
+          continue;
+        }
+        matched_count++;
+        if (dst_inst == nullptr) {
+          dst_inst = geometry_set.get_instances_for_write();
+          if (dst_inst == nullptr) {
+            break;
+          }
+          dst_anim = dst_inst->attributes_for_write().lookup_or_add_for_write_span<bool>(
+              "animated", bke::AttrDomain::Instance);
+          dst_btype = dst_inst->attributes_for_write().lookup_or_add_for_write_span<int>(
+              "body_type", bke::AttrDomain::Instance);
+        }
+        const int di = *dst_idx_ptr;
+        const bool is_kin_or_anim = src_anim[si] || (src_btype[si] == 1);
+        if (is_kin_or_anim || src_btype[si] == 0) {
+          dst_inst->transforms_for_write()[di] = src_xforms[si];
+        }
+        if (dst_anim) {
+          dst_anim.span[di] = is_kin_or_anim;
+        }
+        if (dst_btype && is_kin_or_anim) {
+          dst_btype.span[di] = 1;
+        }
+      }
+      if (dst_anim) {
+        dst_anim.finish();
+      }
+      if (dst_btype) {
+        dst_btype.finish();
+      }
+      if (matched_count == 0) {
+        spawn_body_geos.append(sg);
+      }
+    }
+
+    if (!spawn_body_geos.is_empty()) {
+      const int existing_inst = geometry_set.has_instances() ?
+                                    geometry_set.get_instances()->instances_num() :
+                                    0;
+      const int existing_pts = geometry_set.has_pointcloud() ?
+                                   geometry_set.get_pointcloud()->totpoint :
+                                   0;
+      Vector<bke::GeometrySet> parts;
+      if (!geometry_set.is_empty()) {
+        parts.append(geometry_set);
+      }
+      for (const bke::GeometrySet &sg : spawn_body_geos) {
+        parts.append(sg);
+      }
+      geometry_set = (parts.size() == 1) ? parts[0] : geometry::join_geometries(parts, {});
+      deduplicate_body_names(geometry_set, existing_inst, existing_pts);
+    }
+  }
+
+  /* 2. RbdConstraints: update matching (body_a, body_b, joint_type) in-place; append new ones. */
+  if (!eff_con_geos.is_empty()) {
+    Map<std::string, int> existing_con_by_key;
+    if (const PointCloud *dst_pc_ro = constraints_set.get_pointcloud()) {
+      const bke::AttributeAccessor dst_attrs = dst_pc_ro->attributes();
+      if (dst_attrs.contains("body_a") && dst_attrs.contains("joint_type")) {
+        const VArray<MStringProperty> ba = *dst_attrs.lookup<MStringProperty>(
+            "body_a", bke::AttrDomain::Point);
+        const VArray<MStringProperty> bb = *dst_attrs.lookup_or_default<MStringProperty>(
+            "body_b", bke::AttrDomain::Point, MStringProperty{});
+        const VArray<int> jt = *dst_attrs.lookup<int>("joint_type", bke::AttrDomain::Point);
+        for (const int i : IndexRange(dst_pc_ro->totpoint)) {
+          std::string key = fmt::format("{}\x1f{}\x1f{}",
+                                        box_engine::mstring_to_std(ba[i]),
+                                        box_engine::mstring_to_std(bb[i]),
+                                        jt[i]);
+          existing_con_by_key.add(std::move(key), i);
+        }
+      }
+    }
+
+    Vector<bke::GeometrySet> spawn_con_geos;
+    for (const bke::GeometrySet &cg : eff_con_geos) {
+      const PointCloud *src_pc = cg.get_pointcloud();
+      if (src_pc == nullptr || src_pc->totpoint == 0 || existing_con_by_key.is_empty()) {
+        spawn_con_geos.append(cg);
+        continue;
+      }
+      const bke::AttributeAccessor src_attrs = src_pc->attributes();
+      if (!src_attrs.contains("body_a") || !src_attrs.contains("joint_type")) {
+        spawn_con_geos.append(cg);
+        continue;
+      }
+      const VArray<MStringProperty> s_ba = *src_attrs.lookup<MStringProperty>(
+          "body_a", bke::AttrDomain::Point);
+      const VArray<MStringProperty> s_bb = *src_attrs.lookup_or_default<MStringProperty>(
+          "body_b", bke::AttrDomain::Point, MStringProperty{});
+      const VArray<int> s_jt = *src_attrs.lookup<int>("joint_type", bke::AttrDomain::Point);
+      const Span<float3> s_pos = src_pc->positions();
+
+      int matched_count = 0;
+      PointCloud *dst_pc = nullptr;
+
+      auto copy_f = [&](const StringRef name, const int si, const int di) {
+        if (!src_attrs.contains(name)) {
+          return;
+        }
+        const VArray<float> sv = *src_attrs.lookup<float>(name, bke::AttrDomain::Point);
+        auto dw = dst_pc->attributes_for_write().lookup_or_add_for_write_span<float>(
+            name, bke::AttrDomain::Point);
+        if (dw) {
+          dw.span[di] = sv[si];
+          dw.finish();
+        }
+      };
+      auto copy_i = [&](const StringRef name, const int si, const int di) {
+        if (!src_attrs.contains(name)) {
+          return;
+        }
+        const VArray<int> sv = *src_attrs.lookup<int>(name, bke::AttrDomain::Point);
+        auto dw = dst_pc->attributes_for_write().lookup_or_add_for_write_span<int>(
+            name, bke::AttrDomain::Point);
+        if (dw) {
+          dw.span[di] = sv[si];
+          dw.finish();
+        }
+      };
+      auto copy_v = [&](const StringRef name, const int si, const int di) {
+        if (!src_attrs.contains(name)) {
+          return;
+        }
+        const VArray<float3> sv = *src_attrs.lookup<float3>(name, bke::AttrDomain::Point);
+        auto dw = dst_pc->attributes_for_write().lookup_or_add_for_write_span<float3>(
+            name, bke::AttrDomain::Point);
+        if (dw) {
+          dw.span[di] = sv[si];
+          dw.finish();
+        }
+      };
+
+      for (const int si : IndexRange(src_pc->totpoint)) {
+        const std::string key = fmt::format("{}\x1f{}\x1f{}",
+                                            box_engine::mstring_to_std(s_ba[si]),
+                                            box_engine::mstring_to_std(s_bb[si]),
+                                            s_jt[si]);
+        const int *dst_idx_ptr = existing_con_by_key.lookup_ptr(key);
+        if (dst_idx_ptr == nullptr) {
+          continue;
+        }
+        matched_count++;
+        if (dst_pc == nullptr) {
+          dst_pc = constraints_set.get_pointcloud_for_write();
+          if (dst_pc == nullptr) {
+            break;
+          }
+        }
+        const int di = *dst_idx_ptr;
+        dst_pc->positions_for_write()[di] = s_pos[si];
+        copy_i("motor_state", si, di);
+        copy_f("motor_target", si, di);
+        copy_f("motor_force", si, di);
+        copy_f("min_limit", si, di);
+        copy_f("max_limit", si, di);
+        copy_f("min_limit2", si, di);
+        copy_f("max_limit2", si, di);
+        copy_f("ratio", si, di);
+        copy_f("frequency", si, di);
+        copy_f("damping", si, di);
+        copy_v("axis", si, di);
+        copy_v("axis2", si, di);
+        copy_v("anchor2", si, di);
+        copy_v("pulley1", si, di);
+        copy_v("pulley2", si, di);
+        copy_i("has_pulley_points", si, di);
+      }
+      if (matched_count == 0) {
+        spawn_con_geos.append(cg);
+      }
+    }
+
+    if (!spawn_con_geos.is_empty()) {
+      Vector<bke::GeometrySet> cparts;
+      if (!constraints_set.is_empty()) {
+        cparts.append(constraints_set);
+      }
+      for (const bke::GeometrySet &cg : spawn_con_geos) {
+        cparts.append(cg);
+      }
+      constraints_set = (cparts.size() == 1) ? cparts[0] : geometry::join_geometries(cparts, {});
+    }
+  }
+}
+
+/**
  * Resolve the active bodies GeometrySet from World bundle + optional direct Geometry input.
  *
  * Rules:
@@ -669,7 +950,7 @@ inline BundlePtr build_output_world_bundle(const Bundle *world_in,
 }
 
 struct RbdWorldForceOverrides {
-  float3 gravity = float3(0.0f, 0.0f, -9.81f);
+  float3 gravity = float3(0.0f);
   bool has_gravity_override = false;
   float3 extra_force = float3(0.0f);
   float3 extra_torque = float3(0.0f);
@@ -680,8 +961,10 @@ struct RbdWorldForceOverrides {
  * keys/bundles so RBD Solver uses physical default gravity `(0, 0, -9.81)` unless overridden via
  * the World bundle.
  */
-inline RbdWorldForceOverrides extract_world_force_overrides(const Bundle *world,
-                                                            const float3 &base_gravity)
+inline RbdWorldForceOverrides extract_world_force_overrides(
+    const Bundle *world,
+    const float3 &base_gravity,
+    const bool skip_multi_physics_force = false)
 {
   RbdWorldForceOverrides out;
   out.gravity = base_gravity;
@@ -730,10 +1013,13 @@ inline RbdWorldForceOverrides extract_world_force_overrides(const Bundle *world,
     {
       return;
     }
-    if (!bundle_get_val<bool>(b, "Enable", true)) {
+    if (!bundle_get_val<bool>(b, "enable", true) || !bundle_get_val<bool>(b, "Enable", true)) {
       return;
     }
     if (tag == "MultiPhysicsForce") {
+      if (skip_multi_physics_force) {
+        return;
+      }
       const int mode = bundle_get_val<int>(b, "mode", 0);
       const float strength = bundle_get_val<float>(b, "strength", 1.0f);
       const float3 vec = sanitize_f3(

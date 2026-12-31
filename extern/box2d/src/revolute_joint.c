@@ -379,71 +379,6 @@ void b2SolveRevoluteJoint( b2JointSim* base, b2StepContext* context, bool useBia
 		wB += iB * impulse;
 	}
 
-	if ( joint->enableLimit && fixedRotation == false )
-	{
-		float jointAngle = b2Rot_GetAngle( relQ );
-
-		// Lower limit
-		{
-			float C = jointAngle - joint->lowerAngle;
-			float bias = 0.0f;
-			float massScale = 1.0f;
-			float impulseScale = 0.0f;
-			if ( C > 0.0f )
-			{
-				// speculation
-				bias = C * context->inv_h;
-			}
-			else if ( useBias )
-			{
-				bias = base->constraintSoftness.biasRate * C;
-				massScale = base->constraintSoftness.massScale;
-				impulseScale = base->constraintSoftness.impulseScale;
-			}
-
-			float Cdot = wB - wA;
-			float oldImpulse = joint->lowerImpulse;
-			float impulse = -massScale * joint->axialMass * ( Cdot + bias ) - impulseScale * oldImpulse;
-			joint->lowerImpulse = b2MaxFloat( oldImpulse + impulse, 0.0f );
-			impulse = joint->lowerImpulse - oldImpulse;
-
-			wA -= iA * impulse;
-			wB += iB * impulse;
-		}
-
-		// Upper limit
-		// Note: signs are flipped to keep C positive when the constraint is satisfied.
-		// This also keeps the impulse positive when the limit is active.
-		{
-			float C = joint->upperAngle - jointAngle;
-			float bias = 0.0f;
-			float massScale = 1.0f;
-			float impulseScale = 0.0f;
-			if ( C > 0.0f )
-			{
-				// speculation
-				bias = C * context->inv_h;
-			}
-			else if ( useBias )
-			{
-				bias = base->constraintSoftness.biasRate * C;
-				massScale = base->constraintSoftness.massScale;
-				impulseScale = base->constraintSoftness.impulseScale;
-			}
-
-			// sign flipped on Cdot
-			float Cdot = wA - wB;
-			float oldImpulse = joint->upperImpulse;
-			float impulse = -massScale * joint->axialMass * ( Cdot + bias ) - impulseScale * oldImpulse;
-			joint->upperImpulse = b2MaxFloat( oldImpulse + impulse, 0.0f );
-			impulse = joint->upperImpulse - oldImpulse;
-
-			// sign flipped on applied impulse
-			wA += iA * impulse;
-			wB -= iB * impulse;
-		}
-	}
-
 	// Solve point-to-point constraint
 	{
 		// J = [-I -r1_skew I r2_skew]
@@ -481,6 +416,42 @@ void b2SolveRevoluteJoint( b2JointSim* base, b2StepContext* context, bool useBia
 		b2Vec2 impulse;
 		impulse.x = -massScale * b.x - impulseScale * joint->linearImpulse.x;
 		impulse.y = -massScale * b.y - impulseScale * joint->linearImpulse.y;
+
+		// Solve the stop and pivot together. A point impulse changes the angular velocity
+		// at an eccentric pivot. Eliminate the point rows before applying joint softness.
+		if ( joint->enableLimit && fixedRotation == false )
+		{
+			float jointAngle = b2Rot_GetAngle( relQ );
+			b2Vec2 coupling = b2Add( b2CrossSV( iA, rA ), b2CrossSV( iB, rB ) );
+			b2Vec2 response = b2Solve22( K, coupling );
+			float axial = iA + iB;
+			float reduced = axial - b2Dot( coupling, response );
+			float speed = wB - wA - b2Dot( coupling, b );
+			float limitMass = reduced > 1.0e-6f * axial ? 1.0f / reduced : joint->axialMass;
+			float previous = joint->lowerImpulse - joint->upperImpulse;
+
+			// Speculate across a positive gap. For an engaged stop, use the joint's
+			// bias and softness. Only the closing side can accumulate impulse.
+			float lowerGap = jointAngle - joint->lowerAngle;
+			float upperGap = joint->upperAngle - jointAngle;
+			float rate = useBias ? base->constraintSoftness.biasRate : 0.0f;
+			float lowerBias = ( lowerGap > 0.0f ? context->inv_h : rate ) * lowerGap;
+			float upperBias = ( upperGap > 0.0f ? context->inv_h : rate ) * upperGap;
+			float lowerScale = lowerGap > 0.0f ? 1.0f : massScale;
+			float upperScale = upperGap > 0.0f ? 1.0f : massScale;
+			float lower = previous - limitMass * ( speed + lowerBias );
+			float upper = -previous - limitMass * ( upperBias - speed );
+			joint->lowerImpulse = lowerScale * b2MaxFloat( lower, 0.0f );
+			joint->upperImpulse = upperScale * b2MaxFloat( upper, 0.0f );
+
+			// The point rows already damped their accumulated impulse. Apply the
+			// same correction to the contribution of the warm-started stop.
+			float delta = ( joint->lowerImpulse - joint->upperImpulse ) - previous;
+			impulse = b2MulSub( impulse, delta + impulseScale * previous, response );
+			wA -= iA * delta;
+			wB += iB * delta;
+		}
+
 		joint->linearImpulse.x += impulse.x;
 		joint->linearImpulse.y += impulse.y;
 

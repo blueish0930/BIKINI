@@ -54,7 +54,7 @@ namespace rbd_world {
 
 struct RbdDomainStepOptions {
   int engine = 0; /* 0 = Jolt (3D), 1 = Box3D (3D), 2 = Box2D (2D XY) */
-  float3 gravity = float3(0.0f, 0.0f, -9.81f);
+  float3 gravity = float3(0.0f);
   fn::Field<float3> force_field = fn::Field<float3>(float3(0.0f));
   fn::Field<float3> torque_field = fn::Field<float3>(float3(0.0f));
   float dt = 1.0f / 24.0f;

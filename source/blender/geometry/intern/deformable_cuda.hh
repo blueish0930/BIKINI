@@ -327,6 +327,7 @@ struct DeformableCudaParams {
   /* Neural Deformable Optimizer (NeDO) settings. */
   int32_t nedo_iterations = 10;
   int32_t nedo_enable_dat = 1;
+  int32_t nedo_enforce_min_rate = 0;
   float nedo_query_radius = 0.02f;
   float nedo_dat_gamma = 0.85f;
 };
@@ -343,6 +344,7 @@ struct DeformableCudaHostView {
   const float *rest_edge_len = nullptr;
   const float *damping = nullptr;
   bool damping_dirty = false;
+  bool state_dirty = false;
   const float *friction_static = nullptr;
   const float *friction_dynamic = nullptr;
   const float *cohesion = nullptr;
@@ -352,6 +354,7 @@ struct DeformableCudaHostView {
   const float *grain_shock_scale = nullptr;
   const int32_t *body_id = nullptr;
   const int32_t *island_id = nullptr;
+  int32_t num_islands = 1;
   const int32_t *collision_group = nullptr;
   const uint8_t *self_collide_flag = nullptr;
   const uint8_t *is_grain_flag = nullptr;

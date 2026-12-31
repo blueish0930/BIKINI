@@ -51,6 +51,23 @@ constexpr StringRefNull attr_compound_island = "box_compound_island";
 /** Instance-domain flag: this instance is a convex hull piece, not a rigid body. */
 constexpr StringRefNull attr_compound_hull = "box_compound_hull";
 
+/* Matrix column lengths change by a few ulps when a solver quaternion is written back.
+ * Reusing those lengths as the next scale accumulates error and changes the Box world hash.
+ * Keep the scale that produced the matrix, but accept scale edits on each axis independently. */
+constexpr StringRefNull attr_instance_scale = "_rbd_instance_scale";
+constexpr StringRefNull attr_compound_local_rest = "_compound_local_rest";
+
+inline float3 instance_scale(const float4x4 &transform, const float3 &previous)
+{
+  float3 scale = math::to_scale(transform);
+  for (int axis = 0; axis < 3; axis++) {
+    if (math::abs(scale[axis] - previous[axis]) <= 2.0e-6f * math::abs(previous[axis])) {
+      scale[axis] = previous[axis];
+    }
+  }
+  return scale;
+}
+
 inline void mark_mesh_compound_proxy(Mesh &mesh)
 {
   bke::SpanAttributeWriter<bool> writer =
@@ -65,6 +82,21 @@ inline void mark_mesh_compound_proxy(Mesh &mesh)
 inline bool mesh_is_compound_proxy(const Mesh &mesh)
 {
   return mesh.attributes().contains(attr_compound_proxy);
+}
+
+inline bool pointcloud_is_compound_proxy_only(const PointCloud &points)
+{
+  if (points.totpoint <= 0 || !points.attributes().contains(attr_compound_proxy)) {
+    return false;
+  }
+  const VArray<bool> mark = *points.attributes().lookup_or_default<bool>(
+      attr_compound_proxy, bke::AttrDomain::Point, false);
+  for (const int i : IndexRange(points.totpoint)) {
+    if (!mark[i]) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -369,6 +401,7 @@ inline void ensure_unique_body_names(bke::MutableAttributeAccessor attributes,
     return;
   }
   Set<std::string> used;
+  used.reserve(size);
   for (const int i : IndexRange(size)) {
     const std::string existing = mstring_to_std(names.span[i]);
     if (!existing.empty()) {
@@ -376,15 +409,21 @@ inline void ensure_unique_body_names(bke::MutableAttributeAccessor attributes,
     }
   }
   const std::string base = prefix.is_empty() ? std::string("Body") : std::string(prefix);
+  bool base_checked = false;
+  int next_serial = 1;
   auto next_from_prefix = [&]() -> std::string {
-    if (!used.contains(base)) {
-      used.add(base);
-      return base;
+    if (!base_checked) {
+      base_checked = true;
+      if (!used.contains(base)) {
+        used.add(base);
+        return base;
+      }
     }
-    for (int serial = 1; serial < 1000000; serial++) {
-      const std::string candidate = fmt::format("{}.{:03d}", base, serial);
+    for (; next_serial < 10000000; next_serial++) {
+      const std::string candidate = fmt::format("{}.{:03d}", base, next_serial);
       if (!used.contains(candidate)) {
         used.add(candidate);
+        next_serial++;
         return candidate;
       }
     }
@@ -426,12 +465,11 @@ inline void collect_islands_from_instance_indices(const bke::Instances &instance
 }
 
 /**
- * Baked proxy first. Never fall back to "every instance in the GeometrySet" —
- * Join Geometry with falling boxes would turn those boxes into extra hulls and explode.
+ * Read compound islands strictly from a baked rest-space proxy Mesh or PointCloud (if present),
+ * without falling back to live mutated instance world transforms.
  */
-inline void resolve_compound_islands(const GeometrySet &geo,
-                                     const Span<int> compound_instance_indices,
-                                     Vector<Vector<float3>> &r_islands)
+inline void resolve_baked_compound_islands_only(const GeometrySet &geo,
+                                                Vector<Vector<float3>> &r_islands)
 {
   r_islands.clear();
   if (const Mesh *mesh = geo.get_mesh()) {
@@ -463,6 +501,17 @@ inline void resolve_compound_islands(const GeometrySet &geo,
       }
     }
   }
+}
+
+/**
+ * Baked proxy first. Never fall back to "every instance in the GeometrySet" —
+ * Join Geometry with falling boxes would turn those boxes into extra hulls and explode.
+ */
+inline void resolve_compound_islands(const GeometrySet &geo,
+                                     const Span<int> compound_instance_indices,
+                                     Vector<Vector<float3>> &r_islands)
+{
+  resolve_baked_compound_islands_only(geo, r_islands);
   if (r_islands.size() < 2 && geo.get_instances() && !compound_instance_indices.is_empty()) {
     collect_islands_from_instance_indices(
         *geo.get_instances(), compound_instance_indices, r_islands);

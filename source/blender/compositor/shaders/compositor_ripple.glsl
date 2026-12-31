@@ -51,23 +51,45 @@ float sample_masked_scalar_rip(sampler2D val_tx, sampler2D msk_tx, float2 uv, fl
   return (sum_w > 1e-5f) ? (sum_v / sum_w) : fallback_v;
 }
 
-float tap_adj_height(int2 p, int2 size, float hC)
+/* Only axial samples can be remapped across a seam. Diagonal corrections require
+ * all four texels of the square to be local, unobstructed water. */
+bool local_water(int2 p, int2 size)
 {
-  if (p.x < 0 || p.x >= size.x || p.y < 0 || p.y >= size.y) {
-    return hC;
+  if (any(lessThan(p, int2(0))) || any(greaterThanEqual(p, size))) {
+    return false;
   }
-  float2 n_uv = (float2(p) + 0.5f) / float2(max(size, int2(1)));
-  if (fetch_uv_nearest_rip(mask_tx, n_uv).x > 0.5f) {
-    return (texture_load(obstacle_tx, p).x > 0.5f) ? hC : texture_load(height_tx, p).x;
-  }
-  if (fetch_uv_nearest_rip(seam_mask_tx, n_uv).x > 0.75f) {
-    float2 partner_uv = clamp(fetch_uv_nearest_rip(adjacency_tx, n_uv).xy, float2(0.0f), float2(1.0f));
-    if (sample_masked_scalar_rip(obstacle_tx, mask_tx, partner_uv, 0.0f) > 0.5f) {
-      return hC;
+  if (use_adjacency != 0) {
+    float2 uv = (float2(p) + 0.5f) / float2(size);
+    if (fetch_uv_nearest_rip(mask_tx, uv).x <= 0.5f) {
+      return false;
     }
-    return sample_masked_scalar_rip(height_tx, mask_tx, partner_uv, hC);
   }
-  return hC;
+  return texture_load(obstacle_tx, p).x <= 0.5f;
+}
+
+float edge_delta(int2 p, int2 size, float center, bool &is_local)
+{
+  is_local = local_water(p, size);
+  if (is_local) {
+    return texture_load(height_tx, p).x - center;
+  }
+  if (use_adjacency != 0 && all(greaterThanEqual(p, int2(0))) && all(lessThan(p, size))) {
+    float2 uv = (float2(p) + 0.5f) / float2(size);
+    if (fetch_uv_nearest_rip(mask_tx, uv).x <= 0.5f &&
+        fetch_uv_nearest_rip(seam_mask_tx, uv).x > 0.75f)
+    {
+      float2 partner = clamp(fetch_uv_nearest_rip(adjacency_tx, uv).xy, float2(0.0f), float2(1.0f));
+      if (sample_masked_scalar_rip(obstacle_tx, mask_tx, partner, 0.0f) <= 0.5f) {
+        return sample_masked_scalar_rip(height_tx, mask_tx, partner, center) - center;
+      }
+    }
+  }
+  return 0.0f;
+}
+
+float corner_delta(int2 p, int2 size, float center, float edges)
+{
+  return local_water(p, size) ? (texture_load(height_tx, p).x - center) - edges : 0.0f;
 }
 
 void main()
@@ -113,30 +135,29 @@ void main()
     return;
   }
 
-  float hL, hR, hB, hT;
-  if (use_adjacency != 0) {
-    hL = tap_adj_height(texel + int2(-1, 0), size, hC);
-    hR = tap_adj_height(texel + int2(1, 0), size, hC);
-    hB = tap_adj_height(texel + int2(0, -1), size, hC);
-    hT = tap_adj_height(texel + int2(0, 1), size, hC);
+  /* Isotropic nine-point Laplacian. Keep in sync with ripple_laplacian() on CPU. */
+  bool left, right, bottom, top;
+  float l = edge_delta(texel + int2(-1, 0), size, hC, left);
+  float r = edge_delta(texel + int2(1, 0), size, hC, right);
+  float b = edge_delta(texel + int2(0, -1), size, hC, bottom);
+  float t = edge_delta(texel + int2(0, 1), size, hC, top);
+  float correction = 0.0f;
+  if (left && bottom) {
+    correction += corner_delta(texel + int2(-1, -1), size, hC, l + b);
   }
-  else {
-    int2 tL = int2(max(texel.x - 1, 0), texel.y);
-    int2 tR = int2(min(texel.x + 1, size.x - 1), texel.y);
-    int2 tB = int2(texel.x, max(texel.y - 1, 0));
-    int2 tT = int2(texel.x, min(texel.y + 1, size.y - 1));
-
-    /* Reflective Neumann boundary at obstacles. */
-    hL = (texture_load(obstacle_tx, tL).x > 0.5f) ? hC : texture_load(height_tx, tL).x;
-    hR = (texture_load(obstacle_tx, tR).x > 0.5f) ? hC : texture_load(height_tx, tR).x;
-    hB = (texture_load(obstacle_tx, tB).x > 0.5f) ? hC : texture_load(height_tx, tB).x;
-    hT = (texture_load(obstacle_tx, tT).x > 0.5f) ? hC : texture_load(height_tx, tT).x;
+  if (right && bottom) {
+    correction += corner_delta(texel + int2(1, -1), size, hC, r + b);
   }
-
-  float lap = (hL + hR + hB + hT) - 4.0f * hC;
+  if (left && top) {
+    correction += corner_delta(texel + int2(-1, 1), size, hC, l + t);
+  }
+  if (right && top) {
+    correction += corner_delta(texel + int2(1, 1), size, hC, r + t);
+  }
+  float lap = (l + r) + (b + t) + correction * (1.0f / 6.0f);
   float src = texture_load(source_tx, texel).x * source_weight;
 
-  /* Clamp CFL factor c^2 * dt^2 <= 0.45 for unconditional stability. */
+  /* Clamp CFL factor c^2 * dt^2 <= 0.45 to keep the explicit update stable. */
   float c2 = wave_speed * wave_speed;
   float max_c2 = (timestep > 1e-5f) ? (0.45f / (timestep * timestep)) : c2;
   c2 = min(c2, max_c2);

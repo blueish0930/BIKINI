@@ -34,6 +34,10 @@ class TOPBAR_HT_upper_bar(Header):
             import custom_donate
             custom_donate.draw_topbar_button(context, layout)
 
+        if hasattr(bpy.types, "WM_OT_branch_update_prompt"):
+            import custom_updater
+            custom_updater.draw_topbar_button(context, layout)
+
         layout.separator(type='LINE')
 
         if not screen.show_fullscreen:
@@ -739,6 +743,10 @@ class TOPBAR_MT_help(Menu):
 
         layout.operator("wm.url_open_preset", text="Report a Bug", icon='URL').type = 'BUG'
         layout.operator("wm.sysinfo")
+
+        if hasattr(bpy.types, "WM_OT_branch_check_update"):
+            import custom_updater
+            custom_updater.draw_help_menu_items(context, layout)
 
 
 class TOPBAR_MT_file_context_menu(Menu):

@@ -255,7 +255,9 @@ struct VellumWorldExtracted {
   Map<std::string, bke::GeometrySet> prev_colliders;
 };
 
-inline void parse_vellum_bundle_recursive(const Bundle &b, VellumWorldExtracted &ext)
+inline void parse_vellum_bundle_recursive(const Bundle &b,
+                                          VellumWorldExtracted &ext,
+                                          const bool include_unified_effectors = true)
 {
   const std::optional<StringRef> btype_opt = b.type();
   if (btype_opt.has_value()) {
@@ -384,6 +386,9 @@ inline void parse_vellum_bundle_recursive(const Bundle &b, VellumWorldExtracted 
       return;
     }
     if (t == "MultiPhysicsForce") {
+      if (!include_unified_effectors) {
+        return;
+      }
       const int mode = bundle_get_val<int>(b, "mode", 0);
       const float strength = bundle_get_val<float>(b, "strength", 1.0f);
       const float3 vec = bundle_get_val<float3>(b, "vector", float3(0.0f, 0.0f, -9.81f));
@@ -484,6 +489,9 @@ inline void parse_vellum_bundle_recursive(const Bundle &b, VellumWorldExtracted 
     }
     /* Official Blender Dynamics Effector compatibility (Collider / Damping bundles). */
     if (t == "Blender.Collider.Mesh") {
+      if (!include_unified_effectors) {
+        return;
+      }
       geometry::DeformableColliderDesc col;
       col.collider_key = fmt::format("blender_col_{}", ext.colliders.size());
       col.enable = true;
@@ -561,13 +569,14 @@ inline void parse_vellum_bundle_recursive(const Bundle &b, VellumWorldExtracted 
     }
     else if (const std::optional<BundlePtr> nested = item.value.as<BundlePtr>()) {
       if (*nested) {
-        parse_vellum_bundle_recursive(**nested, ext);
+        parse_vellum_bundle_recursive(**nested, ext, include_unified_effectors);
       }
     }
   }
 }
 
-inline VellumWorldExtracted extract_vellum_world(const Bundle *world)
+inline VellumWorldExtracted extract_vellum_world(const Bundle *world,
+                                                 const bool include_unified_effectors = true)
 {
   VellumWorldExtracted ext;
   if (!world) {
@@ -586,7 +595,7 @@ inline VellumWorldExtracted extract_vellum_world(const Bundle *world)
     live_top_keys.add(item.key.ustr());
   }
 
-  parse_vellum_bundle_recursive(*world, ext);
+  parse_vellum_bundle_recursive(*world, ext, include_unified_effectors);
 
   /* Once the simulation state exists (Frame 2+), any VellumBody joined at the top level of World
    * inside the Simulation Zone is a live mid-simulation spawn, while initial rest bodies live in
@@ -608,10 +617,10 @@ inline VellumWorldExtracted extract_vellum_world(const Bundle *world)
           }
           const bool is_body = ((*nested)->type() == std::optional<StringRef>("VellumBody"));
           if (is_body && ext.state.present) {
-            parse_vellum_bundle_recursive(**nested, ext);
+            parse_vellum_bundle_recursive(**nested, ext, include_unified_effectors);
           }
           else if (!live_top_keys.contains(item.key.ustr())) {
-            parse_vellum_bundle_recursive(**nested, ext);
+            parse_vellum_bundle_recursive(**nested, ext, include_unified_effectors);
           }
         }
       }

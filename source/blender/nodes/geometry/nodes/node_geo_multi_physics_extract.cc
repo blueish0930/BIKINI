@@ -31,6 +31,7 @@
 
 #include "NOD_geometry_nodes_bundle.hh"
 
+#include "box_engine_shared.hh"
 #include "node_geo_flip_world.hh"
 #include "node_geo_mpm_world.hh"
 #include "node_geo_multi_physics_world.hh"
@@ -101,6 +102,11 @@ static bool downstream_needs_cpu_pointcloud(const GeoNodeExecParams &params)
     return true;
   }
   if (has_active_modifier_bake(params)) {
+    return true;
+  }
+  if (std::getenv("BLENDER_FLIP_USE_GPU_PROXY") == nullptr &&
+      std::getenv("BLENDER_MPM_USE_GPU_PROXY") == nullptr)
+  {
     return true;
   }
   if ((std::getenv("BLENDER_FLIP_FORCE_CPU_OUTPUT") != nullptr) ||
@@ -316,14 +322,26 @@ static void node_geo_exec(GeoNodeExecParams params)
 
   Vector<bke::GeometrySet> parts;
 
-  /* 1. RBD: resolve bodies and ALWAYS keep clean Instances + Mesh (strip internal PointCloud). */
+  /* 1. RBD: resolve bodies and keep Instances + Mesh + PointCloud (PointCloud RBD spheres),
+   * while stripping internal Compound collision proxy PointClouds/Meshes from render output. */
   if (include_rbd && world.has_rbd()) {
     const rbd_world::RbdWorldExtracted rbd_ext = rbd_world::extract_rbd_world(
         world.rbd_world.get());
     bke::GeometrySet rbd_geo = rbd_world::resolve_world_bodies(rbd_ext, {});
     if (!rbd_geo.is_empty()) {
-      rbd_geo.keep_only(
-          {bke::GeometryComponent::Type::Mesh, bke::GeometryComponent::Type::Instance});
+      rbd_geo.keep_only({bke::GeometryComponent::Type::Mesh,
+                         bke::GeometryComponent::Type::Instance,
+                         bke::GeometryComponent::Type::PointCloud});
+      if (const PointCloud *pc = rbd_geo.get_pointcloud();
+          pc != nullptr && box_engine::pointcloud_is_compound_proxy_only(*pc))
+      {
+        rbd_geo.remove(bke::GeometryComponent::Type::PointCloud);
+      }
+      if (const Mesh *mesh = rbd_geo.get_mesh();
+          mesh != nullptr && box_engine::mesh_is_compound_proxy(*mesh))
+      {
+        rbd_geo.remove(bke::GeometryComponent::Type::Mesh);
+      }
       if (!rbd_geo.is_empty()) {
         parts.append(std::move(rbd_geo));
       }

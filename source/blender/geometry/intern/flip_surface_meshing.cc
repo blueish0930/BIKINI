@@ -1783,10 +1783,7 @@ bool flip_reconstruct_particle_surface(const FlipSurfaceMeshParams &params,
       }
     }
     else if (use_res_pt) {
-      const float base_rp =
-          (res_info->max_particle_radius > 1.0e-6f && !res_info->has_custom_radius) ?
-              res_info->max_particle_radius :
-              default_rp;
+      const float base_rp = (default_rp > 1.0e-6f) ? default_rp : res_info->max_particle_radius;
       uniform_rp = std::max(base_rp, min_r_vox);
       if (res_info->has_droplet) {
         Vector<float> drop_vals;
@@ -1899,12 +1896,9 @@ bool flip_reconstruct_particle_surface(const FlipSurfaceMeshParams &params,
     }
 
     const float bg = half_band * dx_m;
-    const float R = std::max(1.0f, params.influence_radius) * dp;
+    const float R = std::max(std::max(1.0f, params.influence_radius) * dx_m, 2.5f * uniform_rp);
     const float surf_dist = std::clamp(params.surface_distance, 0.25f, 4.0f);
-    const float zb_scale = std::max(
-        1.0f,
-        (35.0f / 128.0f) * std::max(1.0f, params.influence_radius) /
-            std::max(0.5f * params.radius_scale, 0.1f));
+    const float zb_scale = 1.0f;
 
     cuda::FlipSurfaceCudaParams scfg{};
     scfg.dx = dx_m;
@@ -2588,14 +2582,9 @@ bool flip_reconstruct_particle_surface(const FlipSurfaceMeshParams &params,
     });
 
     const float bg = half_band * dx_m;
-    const float R = std::max(1.0f, params.influence_radius) * dp;
+    const float R = std::max(std::max(1.0f, params.influence_radius) * dx_m, 2.5f * default_rp);
     const float surf_dist = std::clamp(params.surface_distance, 0.25f, 4.0f);
-    /* Calibrate Zhu-Bridson kernel centroid offset at a flat liquid boundary:
-     * |x - x_bar(0)| = (35/128) * R for W(r) = (1 - (r/R)^2)^3. */
-    const float zb_scale = std::max(
-        1.0f,
-        (35.0f / 128.0f) * std::max(1.0f, params.influence_radius) /
-            std::max(0.5f * params.radius_scale, 0.1f));
+    const float zb_scale = 1.0f;
 
     bool gpu_sdf_built = false;
 #ifdef WITH_FLIP_CUDA

@@ -191,6 +191,18 @@ static Vector<SocketInContext> find_target_sockets_through_contexts(
         }
         continue;
       }
+      if (node->is_type("NodeJoinBundle"_ustr)) {
+        add_if_new(node.output_socket(0), bundle_path);
+        continue;
+      }
+      if ((node->is_type("GeometryNodeSwitch"_ustr) ||
+           node->is_type("GeometryNodeIndexSwitch"_ustr) ||
+           node->is_type("GeometryNodeMenuSwitch"_ustr)) &&
+          socket->index() >= 1)
+      {
+        add_if_new(node.output_socket(0), bundle_path);
+        continue;
+      }
       if (node->is_type("NodeCombineBundle"_ustr)) {
         const auto &storage = *static_cast<const NodeCombineBundle *>(node->storage);
         BundlePath new_bundle_path = bundle_path;
@@ -378,13 +390,40 @@ static Vector<SocketInContext> find_target_sockets_through_contexts(
   }
   const SocketInContext target_socket = target_sockets[0];
   const NodeInContext target_node = target_socket.owner_node();
-  if (!target_node->is_type("NodeEvaluateClosure"_ustr)) {
-    return nullptr;
+  if (target_node->is_type("NodeEvaluateClosure"_ustr)) {
+    return &compute_context_cache.for_evaluate_closure(target_socket.context,
+                                                       target_node->identifier,
+                                                       &target_socket->owner_tree(),
+                                                       source_location);
   }
-  return &compute_context_cache.for_evaluate_closure(target_socket.context,
-                                                     target_node->identifier,
-                                                     &target_socket->owner_tree(),
-                                                     source_location);
+  if (target_node->is_type("GeometryNodePhysicsCustomEffector"_ustr)) {
+    const Vector<SocketInContext> solver_sockets = find_target_sockets_through_contexts(
+        target_node.output_socket(0),
+        compute_context_cache,
+        [](const SocketInContext &socket) {
+          if (!socket->is_input()) {
+            return false;
+          }
+          const bNode &node = *socket.owner_node();
+          return node.is_type("GeometryNodeVellumSolver"_ustr) ||
+                 node.is_type("GeometryNodeFlipSolver"_ustr) ||
+                 node.is_type("GeometryNodePyroSolver"_ustr) ||
+                 node.is_type("GeometryNodeJoltSolver"_ustr) ||
+                 node.is_type("GeometryNodeMpmSolver"_ustr) ||
+                 node.is_type("GeometryNodeMultiPhysicsSolver"_ustr);
+        },
+        false);
+    if (solver_sockets.is_empty()) {
+      return nullptr;
+    }
+    const SocketInContext solver_socket = solver_sockets[0];
+    const NodeInContext solver_node = solver_socket.owner_node();
+    return &compute_context_cache.for_evaluate_closure(solver_socket.context,
+                                                       solver_node->identifier,
+                                                       &solver_socket->owner_tree(),
+                                                       source_location);
+  }
+  return nullptr;
 }
 
 static Vector<SocketInContext> find_origin_sockets_through_contexts(

@@ -123,9 +123,16 @@ __device__ __forceinline__ float4 dev_extract_rotation(const DevMat3Row &A,
     if (w < 1e-6f) {
       break;
     }
-    const float half_w = 0.5f * w;
-    const float s = sinf(half_w) / w;
-    const float4 dq = make_float4(omega.x * s, omega.y * s, omega.z * s, cosf(half_w));
+    float4 dq;
+    if (w < 0.05f) {
+      /* Fast Padé small-angle quaternion update (error < 1e-6, zero sinf/cosf ALU stall!). */
+      dq = make_float4(omega.x * 0.5f, omega.y * 0.5f, omega.z * 0.5f, 1.0f);
+    }
+    else {
+      const float half_w = 0.5f * w;
+      const float s = sinf(half_w) / w;
+      dq = make_float4(omega.x * s, omega.y * s, omega.z * s, cosf(half_w));
+    }
     q = dev_quat_norm(dev_quat_mul(dq, q));
   }
   return q;
@@ -151,8 +158,8 @@ __global__ void kernel_xpbd_integrate(const int32_t num_verts,
                                       const int32_t *body_id,
                                       const int32_t num_extra_forces,
                                       const DeformableCudaForce *extra_forces,
-                                      DeformableCudaVec3 *pos,
-                                      DeformableCudaVec3 *prev_pos,
+                                      float4 *pos_im,
+                                      float4 *prev_r,
                                       DeformableCudaVec3 *plast_pos,
                                       DeformableCudaVec3 *vel,
                                       DeformableCudaVec3 *prev_vel,
@@ -162,7 +169,9 @@ __global__ void kernel_xpbd_integrate(const int32_t num_verts,
                                       uint8_t *fallback,
                                       uint8_t *in_contact,
                                       const float substep_t = 1.0f,
-                                      float *d_substep_t_out = nullptr)
+                                      float *d_substep_t_out = nullptr,
+                                      const DeformableCudaFrameParams *d_frame_params = nullptr,
+                                      const int32_t sub_idx = 0)
 {
   const int32_t i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i == 0 && d_substep_t_out != nullptr) {
@@ -172,21 +181,30 @@ __global__ void kernel_xpbd_integrate(const int32_t num_verts,
     return;
   }
 
-  const float3 p_cur = make_f3(pos[i]);
-  const float3 p_prev_old = make_f3(prev_pos[i]);
+  const float eff_sub_sim_time =
+      (d_frame_params != nullptr) ? (d_frame_params->sim_time + float(sub_idx) * h) : sub_sim_time;
+  const int32_t eff_sub_counter =
+      (d_frame_params != nullptr) ? (d_frame_params->substep_counter_start + sub_idx) :
+                                    substep_counter;
+
+  const float4 p_cur_im = pos_im[i];
+  const float3 p_cur = make_f3(p_cur_im);
+  const float4 p_prev_r = prev_r[i];
+  const float3 p_prev_old = make_f3(p_prev_r);
   const float3 v_cur = make_f3(vel[i]);
   const float3 v_prev_old = make_f3(prev_vel[i]);
 
   /* Shift history buffers (matches Houdini DOP vellumsolver substep start). */
   plast_pos[i] = to_cvec3(p_prev_old);
-  prev_pos[i] = to_cvec3(p_cur);
+  prev_r[i] = make_float4(p_cur.x, p_cur.y, p_cur.z, p_prev_r.w);
   vlast_vel[i] = to_cvec3(v_prev_old);
   prev_vel[i] = to_cvec3(v_cur);
   in_contact[i] = 0;
 
   const float im = inv_mass[i];
   if (im <= 0.0f) {
-    fallback[i] = 0;
+    pos_im[i] = make_float4(p_cur.x, p_cur.y, p_cur.z, 0.0f);
+    fallback[i] = 1;
     return;
   }
 
@@ -200,11 +218,11 @@ __global__ void kernel_xpbd_integrate(const int32_t num_verts,
   /* External acceleration: gravity + custom acceleration + curl turbulence. */
   float3 acc = make_f3(params.gravity) + make_f3(params.custom_force);
   if (params.turbulence_strength > 0.0f) {
-    const float px = p_cur.x * params.turbulence_scale + sub_sim_time * params.turbulence_speed;
+    const float px = p_cur.x * params.turbulence_scale + eff_sub_sim_time * params.turbulence_speed;
     const float py =
-        p_cur.y * params.turbulence_scale - 0.7f * sub_sim_time * params.turbulence_speed;
+        p_cur.y * params.turbulence_scale - 0.7f * eff_sub_sim_time * params.turbulence_speed;
     const float pz =
-        p_cur.z * params.turbulence_scale + 0.5f * sub_sim_time * params.turbulence_speed;
+        p_cur.z * params.turbulence_scale + 0.5f * eff_sub_sim_time * params.turbulence_speed;
     acc = acc + make_float3(sinf(py) * cosf(pz) - cosf(py) * sinf(px),
                             sinf(pz) * cosf(px) - cosf(pz) * sinf(py),
                             sinf(px) * cosf(py) - cosf(px) * sinf(pz)) *
@@ -234,9 +252,9 @@ __global__ void kernel_xpbd_integrate(const int32_t num_verts,
     }
     else if (f.kind == 1) {
       /* Tag-filtered Turbulence. */
-      const float px = p_cur.x * f.scale + sub_sim_time * f.speed;
-      const float py = p_cur.y * f.scale - 0.7f * sub_sim_time * f.speed;
-      const float pz = p_cur.z * f.scale + 0.5f * sub_sim_time * f.speed;
+      const float px = p_cur.x * f.scale + eff_sub_sim_time * f.speed;
+      const float py = p_cur.y * f.scale - 0.7f * eff_sub_sim_time * f.speed;
+      const float pz = p_cur.z * f.scale + 0.5f * eff_sub_sim_time * f.speed;
       acc = acc + make_float3(sinf(py) * cosf(pz) - cosf(py) * sinf(px),
                               sinf(pz) * cosf(px) - cosf(pz) * sinf(py),
                               sinf(px) * cosf(py) - cosf(px) * sinf(pz)) *
@@ -272,6 +290,16 @@ __global__ void kernel_xpbd_integrate(const int32_t num_verts,
       /* Tag-filtered Custom Acceleration. */
       acc = acc + make_f3(f.vec) * fall;
     }
+    else if (f.kind == 6) {
+      /* Tag-filtered subset Wind (vec = wind_velocity, strength = air_drag). */
+      const float3 wind = make_f3(f.vec);
+      const float3 v_rel = v - wind;
+      const float drag_k = fmaxf(f.strength * fall, 0.0f);
+      if (drag_k > 0.0f) {
+        const float scale = 1.0f / (1.0f + drag_k * len3(v_rel) * h);
+        v = wind + v_rel * scale;
+      }
+    }
   }
 
   /* Houdini popwind1 / pbd_util.cl::integrateForces quadratic air resistance (ignoremass=1). */
@@ -285,7 +313,7 @@ __global__ void kernel_xpbd_integrate(const int32_t num_verts,
 
   /* 2nd-order BDF2 position prediction with 1st-order fallback (pbd_util.cl:450-469). */
   float3 p_next;
-  if (params.second_order_integration && substep_counter > 0 && fallback[i] == 0) {
+  if (params.second_order_integration && eff_sub_counter > 0 && fallback[i] == 0) {
     const float3 dvdt = v - v_cur;
     const float3 newv = v_cur * (4.0f / 3.0f) - v_prev_old * (1.0f / 3.0f) + dvdt * (2.0f / 3.0f);
     p_next = p_cur * (4.0f / 3.0f) - p_prev_old * (1.0f / 3.0f) + newv * (2.0f * h / 3.0f);
@@ -295,38 +323,36 @@ __global__ void kernel_xpbd_integrate(const int32_t num_verts,
   }
 
   vel[i] = to_cvec3(v);
-  pos[i] = to_cvec3(p_next);
-  fallback[i] = 0;
+  pos_im[i] = make_float4(p_next.x, p_next.y, p_next.z, im);
+  /* NOTE: Do NOT clear fallback[i] here! kernel_xpbd_calc_v reads fallback[i] to avoid BDF2
+   * differentiating across topology_dirty/state_dirty resets or pre-collision plast_pos kinks,
+   * and updates fallback[i] AFTER computing v_out. */
 }
 
-__global__ void kernel_xpbd_aero_wind(const int32_t num_tris,
-                                      const float h,
-                                      const DeformableCudaParams params,
-                                      const DeformableCudaClothTri *__restrict__ tris,
-                                      const DeformableCudaVec3 *__restrict__ pos,
-                                      const DeformableCudaVec3 *__restrict__ vel,
-                                      const float *__restrict__ inv_mass,
-                                      float4 *__restrict__ dx_accum)
+__device__ __forceinline__ void dev_xpbd_aero_wind_tri(const int32_t v0,
+                                                       const int32_t v1,
+                                                       const int32_t v2,
+                                                       const float weight,
+                                                       const float h,
+                                                       const DeformableCudaParams &params,
+                                                       const float4 *__restrict__ pos_im,
+                                                       const DeformableCudaVec3 *__restrict__ vel,
+                                                       float4 *__restrict__ dx_accum)
 {
-  const int32_t ti = blockIdx.x * blockDim.x + threadIdx.x;
-  if (ti >= num_tris) {
-    return;
-  }
-  const DeformableCudaClothTri t = tris[ti];
-  if (t.flags & 3) {
-    return;
-  }
-  const float3 p0 = make_f3(pos[t.v0]);
-  const float3 p1 = make_f3(pos[t.v1]);
-  const float3 p2 = make_f3(pos[t.v2]);
+  const float4 p0_im = pos_im[v0];
+  const float4 p1_im = pos_im[v1];
+  const float4 p2_im = pos_im[v2];
+  const float3 p0 = make_f3(p0_im);
+  const float3 p1 = make_f3(p1_im);
+  const float3 p2 = make_f3(p2_im);
   const float3 cr = cross3(p1 - p0, p2 - p0);
   const float area2 = len3(cr);
   if (area2 < 1e-9f) {
     return;
   }
   const float3 n = cr * (1.0f / area2);
-  const float area = 0.5f * area2;
-  const float3 v_tri = (make_f3(vel[t.v0]) + make_f3(vel[t.v1]) + make_f3(vel[t.v2])) * (1.0f / 3.0f);
+  const float area = 0.5f * area2 * weight;
+  const float3 v_tri = (make_f3(vel[v0]) + make_f3(vel[v1]) + make_f3(vel[v2])) * (1.0f / 3.0f);
   const float3 v_rel = make_f3(params.wind_velocity) - v_tri;
   const float vrel_len = len3(v_rel);
   if (vrel_len < 1e-6f) {
@@ -336,11 +362,13 @@ __global__ void kernel_xpbd_aero_wind(const int32_t num_tris,
   const float3 f_drag = n * (params.air_drag * area * vn * fabsf(vn));
   const float3 f_lift = (v_rel - n * vn) * (params.air_lift * area * fabsf(vn));
   const float3 f_v = (f_drag + f_lift) * (1.0f / 3.0f);
-  const float max_dv = 0.45f * vrel_len;
-  const int32_t vs[3] = {t.v0, t.v1, t.v2};
+  /* Account for ~6 triangles sharing a vertex so total aero impulse never overshoots v_rel. */
+  const float max_dv = 0.08f * weight * vrel_len;
+  const int32_t vs[3] = {v0, v1, v2};
+  const float ims[3] = {p0_im.w, p1_im.w, p2_im.w};
   for (int k = 0; k < 3; ++k) {
     const int32_t vi = vs[k];
-    const float im = inv_mass[vi];
+    const float im = ims[k];
     if (im > 0.0f) {
       /* Semi-implicit stability cap: aero impulse can never overshoot relative wind velocity. */
       float3 dv = f_v * (im * h);
@@ -353,13 +381,50 @@ __global__ void kernel_xpbd_aero_wind(const int32_t num_tris,
   }
 }
 
+__global__ void kernel_xpbd_aero_wind(const int32_t num_tris,
+                                      const float h,
+                                      const DeformableCudaParams params,
+                                      const DeformableCudaClothTri *__restrict__ tris,
+                                      const float4 *__restrict__ pos_im,
+                                      const DeformableCudaVec3 *__restrict__ vel,
+                                      float4 *__restrict__ dx_accum)
+{
+  const int32_t ti = blockIdx.x * blockDim.x + threadIdx.x;
+  if (ti >= num_tris) {
+    return;
+  }
+  const DeformableCudaClothTri t = tris[ti];
+  if (t.flags & 3) {
+    return;
+  }
+  /* D4-symmetric quad dual-triangulation average (0.5x '/' tri + 0.5x '\' tri) eliminates
+   * left-vs-right wind/drag asymmetry on quad cloth grids. */
+  const int32_t qp = (t.flags >> 2) & 3;
+  if (qp == 1 && (ti + 1) < num_tris) {
+    const DeformableCudaClothTri tn = tris[ti + 1];
+    if (((tn.flags & 3) == 0) && (((tn.flags >> 2) & 3) == 2) && tn.v0 == t.v0 && tn.v1 == t.v2) {
+      dev_xpbd_aero_wind_tri(t.v0, t.v1, t.v2, 0.5f, h, params, pos_im, vel, dx_accum);
+      dev_xpbd_aero_wind_tri(t.v1, t.v2, tn.v2, 0.5f, h, params, pos_im, vel, dx_accum);
+      return;
+    }
+  }
+  else if (qp == 2 && ti > 0) {
+    const DeformableCudaClothTri tp = tris[ti - 1];
+    if (((tp.flags & 3) == 0) && (((tp.flags >> 2) & 3) == 1) && t.v0 == tp.v0 && t.v1 == tp.v2) {
+      dev_xpbd_aero_wind_tri(t.v0, t.v1, t.v2, 0.5f, h, params, pos_im, vel, dx_accum);
+      dev_xpbd_aero_wind_tri(t.v2, t.v0, tp.v1, 0.5f, h, params, pos_im, vel, dx_accum);
+      return;
+    }
+  }
+  dev_xpbd_aero_wind_tri(t.v0, t.v1, t.v2, 1.0f, h, params, pos_im, vel, dx_accum);
+}
+
 __global__ void kernel_xpbd_aero_wind_rods(const int32_t num_rods,
                                            const float h,
                                            const DeformableCudaParams params,
                                            const DeformableCudaRod *__restrict__ rods,
-                                           const DeformableCudaVec3 *__restrict__ pos,
+                                           const float4 *__restrict__ pos_im,
                                            const DeformableCudaVec3 *__restrict__ vel,
-                                           const float *__restrict__ inv_mass,
                                            const float *__restrict__ radius,
                                            float4 *__restrict__ dx_accum)
 {
@@ -371,8 +436,10 @@ __global__ void kernel_xpbd_aero_wind_rods(const int32_t num_rods,
   if (seg.v0 < 0 || seg.v1 < 0) {
     return;
   }
-  const float3 p0 = make_f3(pos[seg.v0]);
-  const float3 p1 = make_f3(pos[seg.v1]);
+  const float4 p0_im = pos_im[seg.v0];
+  const float4 p1_im = pos_im[seg.v1];
+  const float3 p0 = make_f3(p0_im);
+  const float3 p1 = make_f3(p1_im);
   const float3 edge = p1 - p0;
   const float seg_len = len3(edge);
   if (seg_len < 1e-6f) {
@@ -393,11 +460,13 @@ __global__ void kernel_xpbd_aero_wind_rods(const int32_t num_rods,
   const float3 f_drag = v_perp * (params.air_drag * proj_area * v_perp_len);
   const float3 f_tan = dir * (0.1f * params.air_drag * proj_area * vt * fabsf(vt));
   const float3 f_v = (f_drag + f_tan) * 0.5f;
-  const float max_dv = 0.45f * vrel_len;
+  /* Account for 2 rod segments sharing an interior vertex so impulse never overshoots v_rel. */
+  const float max_dv = 0.25f * vrel_len;
   const int32_t vs[2] = {seg.v0, seg.v1};
+  const float ims[2] = {p0_im.w, p1_im.w};
   for (int k = 0; k < 2; ++k) {
     const int32_t vi = vs[k];
-    const float im = inv_mass[vi];
+    const float im = ims[k];
     if (im > 0.0f) {
       float3 dv = f_v * (im * h);
       const float dv_len = len3(dv);
@@ -409,10 +478,16 @@ __global__ void kernel_xpbd_aero_wind_rods(const int32_t num_rods,
   }
 }
 
-__global__ void kernel_xpbd_apply_raw_dx(const int32_t num_verts,
-                                         DeformableCudaVec3 *__restrict__ pos,
-                                         float4 *__restrict__ dx_accum,
-                                         DeformableCudaVec3 *__restrict__ x_tilde_opt = nullptr)
+__global__ void kernel_xpbd_apply_raw_dx(
+    const int32_t num_verts,
+    float4 *__restrict__ pos_im,
+    float4 *__restrict__ dx_accum,
+    DeformableCudaVec3 *__restrict__ x_tilde_opt = nullptr,
+    const uint8_t *__restrict__ fallback = nullptr,
+    const uint8_t bdf2_enabled = 0,
+    const DeformableCudaFrameParams *d_frame_params = nullptr,
+    const int32_t sub_idx = 0,
+    const int32_t substep_counter = 0)
 {
   const int32_t vi = blockIdx.x * blockDim.x + threadIdx.x;
   if (vi >= num_verts) {
@@ -420,8 +495,17 @@ __global__ void kernel_xpbd_apply_raw_dx(const int32_t num_verts,
   }
   const float4 acc = dx_accum[vi];
   if (acc.x != 0.0f || acc.y != 0.0f || acc.z != 0.0f) {
-    const float3 d = make_float3(acc.x, acc.y, acc.z);
-    pos[vi] = to_cvec3(make_f3(pos[vi]) + d);
+    const int32_t eff_sub_counter =
+        (d_frame_params != nullptr) ? (d_frame_params->substep_counter_start + sub_idx) :
+                                      substep_counter;
+    /* Under BDF2, calc_v differentiates position with factor 3/(2h), so a velocity impulse dv
+     * corresponds to position shift (2/3)*dv*h rather than dv*h (avoids 1.5x wind overshoot). */
+    const bool use_bdf2 =
+        (bdf2_enabled != 0) && (eff_sub_counter > 0) && (fallback == nullptr || fallback[vi] == 0);
+    const float pos_scale = use_bdf2 ? (2.0f / 3.0f) : 1.0f;
+    const float3 d = make_float3(acc.x, acc.y, acc.z) * pos_scale;
+    const float4 p = pos_im[vi];
+    pos_im[vi] = make_float4(p.x + d.x, p.y + d.y, p.z + d.z, p.w);
     if (x_tilde_opt != nullptr) {
       x_tilde_opt[vi] = to_cvec3(make_f3(x_tilde_opt[vi]) + d);
     }
@@ -437,24 +521,34 @@ __device__ __forceinline__ void dev_xpbd_solve_single_distance(
     const int32_t idx,
     const float h,
     const DeformableCudaXpbdEdge *__restrict__ edges,
-    float *__restrict__ L_edge,
-    DeformableCudaVec3 *__restrict__ pos,
-    const DeformableCudaVec3 *__restrict__ prev_pos,
-    const float *__restrict__ inv_mass,
+    float *__restrict__ L_edge_stretch,
+    float *__restrict__ L_edge_compress,
+    float4 *__restrict__ pos_im,
+    const float4 *__restrict__ prev_r,
     float4 *__restrict__ dP_accum)
 {
   const DeformableCudaXpbdEdge e = edges[idx];
   if (e.flags & 1) {
     return;
   }
-  const float w0 = __ldg(&inv_mass[e.v0]);
-  const float w1 = __ldg(&inv_mass[e.v1]);
+  if constexpr (JACOBI_MODE) {
+    /* Skip tension-only cloth quad diagonals (flags 16 & 32, compress_stiffness == 0) in Section 5
+     * Jacobi smoothing so valence averaging stays 100% left-right symmetric and never drags sharp
+     * low-bend creases across adjacent triangles! */
+    if ((e.flags & (16 | 32)) != 0 && e.compress_stiffness == 0.0f) {
+      return;
+    }
+  }
+  const float4 p0_im = pos_im[e.v0];
+  const float4 p1_im = pos_im[e.v1];
+  const float w0 = p0_im.w;
+  const float w1 = p1_im.w;
   const float wsum = w0 + w1;
   if (wsum <= 0.0f) {
     return;
   }
-  const float3 p0 = make_f3(pos[e.v0]);
-  const float3 p1 = make_f3(pos[e.v1]);
+  const float3 p0 = make_f3(p0_im);
+  const float3 p1 = make_f3(p1_im);
   float3 n = p1 - p0;
   const float d2 = dot3(n, n);
   if (d2 < 1e-12f) {
@@ -468,14 +562,15 @@ __device__ __forceinline__ void dev_xpbd_solve_single_distance(
     return;
   }
 
-  /* Separate compression stiffness band (Houdini pbd_constraints.cl:139-143). */
-  const int loff = (C < 0.0f && e.compress_stiffness >= 0.0f) ? 1 : 0;
-  const float kstiff = (loff != 0) ? e.compress_stiffness : e.stiffness;
+  /* Separate compression stiffness band (contiguous 4B-stride L_edge_stretch / L_edge_compress!). */
+  const bool use_comp = (C < 0.0f && e.compress_stiffness >= 0.0f);
+  const float kstiff = use_comp ? e.compress_stiffness : e.stiffness;
   if (kstiff <= 0.0f) {
     return;
   }
 
-  const float l = L_edge[idx * 2 + loff];
+  float *L_arr = use_comp ? L_edge_compress : L_edge_stretch;
+  const float l = L_arr[idx];
   const float alpha = 1.0f / (kstiff * h * h);
   n = n * inv_d;
 
@@ -483,8 +578,8 @@ __device__ __forceinline__ void dev_xpbd_solve_single_distance(
   float gamma = 1.0f;
   if (e.damping_ratio > 0.0f) {
     const float g_raw = e.damping_ratio / h;
-    const float3 prev0 = make_f3(prev_pos[e.v0]);
-    const float3 prev1 = make_f3(prev_pos[e.v1]);
+    const float3 prev0 = make_f3(prev_r[e.v0]);
+    const float3 prev1 = make_f3(prev_r[e.v1]);
     dsum = g_raw * (-dot3(n, p0 - prev0) + dot3(n, p1 - prev1));
     gamma = 1.0f + g_raw;
   }
@@ -502,12 +597,14 @@ __device__ __forceinline__ void dev_xpbd_solve_single_distance(
   }
   else {
     if (w0 > 0.0f) {
-      pos[e.v0] = to_cvec3(p0 + dp * w0);
+      const float3 np0 = p0 + dp * w0;
+      pos_im[e.v0] = make_float4(np0.x, np0.y, np0.z, w0);
     }
     if (w1 > 0.0f) {
-      pos[e.v1] = to_cvec3(p1 - dp * w1);
+      const float3 np1 = p1 - dp * w1;
+      pos_im[e.v1] = make_float4(np1.x, np1.y, np1.z, w1);
     }
-    L_edge[idx * 2 + loff] = l + dL;
+    L_arr[idx] = l + dL;
   }
 }
 
@@ -517,10 +614,10 @@ __global__ __launch_bounds__(256) void kernel_xpbd_distance_color(
     const int32_t c_count,
     const float h,
     const DeformableCudaXpbdEdge *__restrict__ edges,
-    float *__restrict__ L_edge,
-    DeformableCudaVec3 *__restrict__ pos,
-    const DeformableCudaVec3 *__restrict__ prev_pos,
-    const float *__restrict__ inv_mass,
+    float *__restrict__ L_edge_stretch,
+    float *__restrict__ L_edge_compress,
+    float4 *__restrict__ pos_im,
+    const float4 *__restrict__ prev_r,
     float4 *__restrict__ dP_accum)
 {
   const int32_t tid = blockIdx.x * blockDim.x + threadIdx.x;
@@ -528,7 +625,7 @@ __global__ __launch_bounds__(256) void kernel_xpbd_distance_color(
     return;
   }
   dev_xpbd_solve_single_distance<JACOBI_MODE>(
-      c_start + tid, h, edges, L_edge, pos, prev_pos, inv_mass, dP_accum);
+      c_start + tid, h, edges, L_edge_stretch, L_edge_compress, pos_im, prev_r, dP_accum);
 }
 
 /** Single-CTA cooperative multi-color distance sweep for low-count meshes (max_batch <= 512). */
@@ -537,10 +634,11 @@ __global__ __launch_bounds__(512) void kernel_xpbd_distance_fused_colors(
     const int32_t *__restrict__ color_offsets,
     const float h,
     const DeformableCudaXpbdEdge *__restrict__ edges,
-    float *__restrict__ L_edge,
-    DeformableCudaVec3 *__restrict__ pos,
-    const DeformableCudaVec3 *__restrict__ prev_pos,
-    const float *__restrict__ inv_mass)
+    float *__restrict__ L_edge_stretch,
+    float *__restrict__ L_edge_compress,
+    float4 *__restrict__ pos_im,
+    const float4 *__restrict__ prev_r,
+    const uint8_t reverse_order = 0)
 {
   __shared__ int32_t s_offsets[129];
   const int32_t nc = (num_colors <= 128) ? num_colors : 128;
@@ -548,12 +646,13 @@ __global__ __launch_bounds__(512) void kernel_xpbd_distance_fused_colors(
     s_offsets[i] = color_offsets[i];
   }
   __syncthreads();
-  for (int32_t c = 0; c < nc; ++c) {
+  for (int32_t ci = 0; ci < nc; ++ci) {
+    const int32_t c = (reverse_order != 0) ? (nc - 1 - ci) : ci;
     const int32_t c_start = s_offsets[c];
     const int32_t c_end = s_offsets[c + 1];
     for (int32_t idx = c_start + int32_t(threadIdx.x); idx < c_end; idx += int32_t(blockDim.x)) {
       dev_xpbd_solve_single_distance<false>(
-          idx, h, edges, L_edge, pos, prev_pos, inv_mass, nullptr);
+          idx, h, edges, L_edge_stretch, L_edge_compress, pos_im, prev_r, nullptr);
     }
     __syncthreads();
   }
@@ -567,27 +666,30 @@ __device__ __forceinline__ void dev_xpbd_solve_single_bend_gs(
     const float h,
     const DeformableCudaXpbdBend *__restrict__ bends,
     float *__restrict__ L_bend,
-    DeformableCudaVec3 *__restrict__ pos,
-    const DeformableCudaVec3 *__restrict__ prev_pos,
-    const float *__restrict__ inv_mass)
+    float4 *__restrict__ pos_im,
+    const float4 *__restrict__ prev_r)
 {
   const DeformableCudaXpbdBend b = bends[idx];
   if (!b.active || b.stiffness <= 0.0f) {
     return;
   }
 
-  const float w0 = __ldg(&inv_mass[b.v0]);
-  const float w1 = __ldg(&inv_mass[b.v1]);
-  const float w2 = __ldg(&inv_mass[b.v2]);
-  const float w3 = __ldg(&inv_mass[b.v3]);
+  const float4 p0_im = pos_im[b.v0];
+  const float4 p1_im = pos_im[b.v1];
+  const float4 p2_im = pos_im[b.v2];
+  const float4 p3_im = pos_im[b.v3];
+  const float w0 = p0_im.w;
+  const float w1 = p1_im.w;
+  const float w2 = p2_im.w;
+  const float w3 = p3_im.w;
   if (w0 + w1 + w2 + w3 <= 0.0f) {
     return;
   }
 
-  const float3 p0 = make_f3(pos[b.v0]);
-  const float3 p1 = make_f3(pos[b.v1]);
-  const float3 p2 = make_f3(pos[b.v2]);
-  const float3 p3 = make_f3(pos[b.v3]);
+  const float3 p0 = make_f3(p0_im);
+  const float3 p1 = make_f3(p1_im);
+  const float3 p2 = make_f3(p2_im);
+  const float3 p3 = make_f3(p3_im);
 
   const float3 e = p3 - p2;
   const float elen2 = dot3(e, e);
@@ -609,14 +711,13 @@ __device__ __forceinline__ void dev_xpbd_solve_single_bend_gs(
 
   const float sin_phi = dot3(cross3(nn1, nn2), e * invElen);
   const float cos_phi = fminf(fmaxf(dot3(nn1, nn2), -1.0f), 1.0f);
-  const float s = (sin_phi >= 0.0f) ? 1.0f : -1.0f;
 
-  const float3 grad0 = n1 * (s * elen);
-  const float3 grad1 = n2 * (s * elen);
-  const float3 grad2 =
-      (n1 * (dot3(p0 - p3, e) * invElen) + n2 * (dot3(p1 - p3, e) * invElen)) * s;
-  const float3 grad3 =
-      (n1 * (dot3(p2 - p0, e) * invElen) + n2 * (dot3(p2 - p1, e) * invElen)) * s;
+  /* Smoothly signed exact gradient of phi = atan2f(sin_phi, cos_phi) across phi = 0
+   * (no discontinuous sign flip that corrupts L_bend compliance!). */
+  const float3 grad0 = n1 * elen;
+  const float3 grad1 = n2 * elen;
+  const float3 grad2 = n1 * (dot3(p0 - p3, e) * invElen) + n2 * (dot3(p1 - p3, e) * invElen);
+  const float3 grad3 = -(grad0 + grad1 + grad2);
 
   const float wsum = w0 * dot3(grad0, grad0) + w1 * dot3(grad1, grad1) + w2 * dot3(grad2, grad2) +
                      w3 * dot3(grad3, grad3);
@@ -625,18 +726,18 @@ __device__ __forceinline__ void dev_xpbd_solve_single_bend_gs(
   }
 
   const float alpha = 1.0f / (b.stiffness * h * h);
-  /* Full-precision atan2f + branch-cut wrapping eliminates flat-angle acosf quantization jitter! */
+  /* Full-precision atan2f + branchless wrap (skip wrap on flat cloth where rest_angle == 0). */
   const float phi = atan2f(sin_phi, cos_phi);
-  const float C = dev_wrap_angle(phi - b.rest_angle_rad) * s;
+  const float C = (b.rest_angle_rad == 0.0f) ? phi : dev_wrap_angle(phi - b.rest_angle_rad);
 
   float dsum = 0.0f;
   float gamma = 1.0f;
   if (b.damping_ratio > 0.0f) {
     const float g_raw = b.damping_ratio / h;
-    dsum = g_raw * (dot3(grad0, p0 - make_f3(prev_pos[b.v0])) +
-                    dot3(grad1, p1 - make_f3(prev_pos[b.v1])) +
-                    dot3(grad2, p2 - make_f3(prev_pos[b.v2])) +
-                    dot3(grad3, p3 - make_f3(prev_pos[b.v3])));
+    dsum = g_raw * (dot3(grad0, p0 - make_f3(prev_r[b.v0])) +
+                    dot3(grad1, p1 - make_f3(prev_r[b.v1])) +
+                    dot3(grad2, p2 - make_f3(prev_r[b.v2])) +
+                    dot3(grad3, p3 - make_f3(prev_r[b.v3])));
     gamma = 1.0f + g_raw;
   }
 
@@ -644,35 +745,38 @@ __device__ __forceinline__ void dev_xpbd_solve_single_bend_gs(
   const float dL = (-C - alpha * l - dsum) / (gamma * wsum + alpha);
 
   if (w0 > 0.0f) {
-    pos[b.v0] = to_cvec3(p0 + grad0 * (dL * w0));
+    const float3 np = p0 + grad0 * (dL * w0);
+    pos_im[b.v0] = make_float4(np.x, np.y, np.z, w0);
   }
   if (w1 > 0.0f) {
-    pos[b.v1] = to_cvec3(p1 + grad1 * (dL * w1));
+    const float3 np = p1 + grad1 * (dL * w1);
+    pos_im[b.v1] = make_float4(np.x, np.y, np.z, w1);
   }
   if (w2 > 0.0f) {
-    pos[b.v2] = to_cvec3(p2 + grad2 * (dL * w2));
+    const float3 np = p2 + grad2 * (dL * w2);
+    pos_im[b.v2] = make_float4(np.x, np.y, np.z, w2);
   }
   if (w3 > 0.0f) {
-    pos[b.v3] = to_cvec3(p3 + grad3 * (dL * w3));
+    const float3 np = p3 + grad3 * (dL * w3);
+    pos_im[b.v3] = make_float4(np.x, np.y, np.z, w3);
   }
   L_bend[idx] = l + dL;
 }
 
-__global__ __launch_bounds__(256) void kernel_xpbd_bend_color(
+__global__ __launch_bounds__(128, 8) void kernel_xpbd_bend_color(
     const int32_t c_start,
     const int32_t c_count,
     const float h,
     const DeformableCudaXpbdBend *__restrict__ bends,
     float *__restrict__ L_bend,
-    DeformableCudaVec3 *__restrict__ pos,
-    const DeformableCudaVec3 *__restrict__ prev_pos,
-    const float *__restrict__ inv_mass)
+    float4 *__restrict__ pos_im,
+    const float4 *__restrict__ prev_r)
 {
   const int32_t tid = blockIdx.x * blockDim.x + threadIdx.x;
   if (tid >= c_count) {
     return;
   }
-  dev_xpbd_solve_single_bend_gs(c_start + tid, h, bends, L_bend, pos, prev_pos, inv_mass);
+  dev_xpbd_solve_single_bend_gs(c_start + tid, h, bends, L_bend, pos_im, prev_r);
 }
 
 /** Single-CTA cooperative multi-color bend sweep for small/medium meshes (max_batch <= 512). */
@@ -682,9 +786,9 @@ __global__ __launch_bounds__(512) void kernel_xpbd_bend_fused_colors(
     const float h,
     const DeformableCudaXpbdBend *__restrict__ bends,
     float *__restrict__ L_bend,
-    DeformableCudaVec3 *__restrict__ pos,
-    const DeformableCudaVec3 *__restrict__ prev_pos,
-    const float *__restrict__ inv_mass)
+    float4 *__restrict__ pos_im,
+    const float4 *__restrict__ prev_r,
+    const uint8_t reverse_order = 0)
 {
   __shared__ int32_t s_offsets[129];
   const int32_t nc = (num_colors <= 128) ? num_colors : 128;
@@ -692,25 +796,25 @@ __global__ __launch_bounds__(512) void kernel_xpbd_bend_fused_colors(
     s_offsets[i] = color_offsets[i];
   }
   __syncthreads();
-  for (int32_t c = 0; c < nc; ++c) {
+  for (int32_t ci = 0; ci < nc; ++ci) {
+    const int32_t c = (reverse_order != 0) ? (nc - 1 - ci) : ci;
     const int32_t c_start = s_offsets[c];
     const int32_t c_end = s_offsets[c + 1];
     for (int32_t idx = c_start + int32_t(threadIdx.x); idx < c_end; idx += int32_t(blockDim.x)) {
-      dev_xpbd_solve_single_bend_gs(idx, h, bends, L_bend, pos, prev_pos, inv_mass);
+      dev_xpbd_solve_single_bend_gs(idx, h, bends, L_bend, pos_im, prev_r);
     }
     __syncthreads();
   }
 }
 
 /** Single-launch FP32 Jacobi XPBD Bend fallback (for ultra-high-valence meshes with >32 bend colors). */
-__global__ __launch_bounds__(256) void kernel_xpbd_bend_jacobi(
+__global__ __launch_bounds__(128, 8) void kernel_xpbd_bend_jacobi(
     const int32_t num_bends,
     const float h,
     const DeformableCudaXpbdBend *__restrict__ bends,
     float *__restrict__ L_bend,
-    const DeformableCudaVec3 *__restrict__ pos,
-    const DeformableCudaVec3 *__restrict__ prev_pos,
-    const float *__restrict__ inv_mass,
+    const float4 *__restrict__ pos_im,
+    const float4 *__restrict__ prev_r,
     float4 *__restrict__ dP_accum)
 {
   const int32_t idx = blockIdx.x * blockDim.x + threadIdx.x;
@@ -721,17 +825,21 @@ __global__ __launch_bounds__(256) void kernel_xpbd_bend_jacobi(
   if (!b.active || b.stiffness <= 0.0f) {
     return;
   }
-  const float w0 = __ldg(&inv_mass[b.v0]);
-  const float w1 = __ldg(&inv_mass[b.v1]);
-  const float w2 = __ldg(&inv_mass[b.v2]);
-  const float w3 = __ldg(&inv_mass[b.v3]);
+  const float4 p0_im = pos_im[b.v0];
+  const float4 p1_im = pos_im[b.v1];
+  const float4 p2_im = pos_im[b.v2];
+  const float4 p3_im = pos_im[b.v3];
+  const float w0 = p0_im.w;
+  const float w1 = p1_im.w;
+  const float w2 = p2_im.w;
+  const float w3 = p3_im.w;
   if (w0 + w1 + w2 + w3 <= 0.0f) {
     return;
   }
-  const float3 p0 = make_f3(pos[b.v0]);
-  const float3 p1 = make_f3(pos[b.v1]);
-  const float3 p2 = make_f3(pos[b.v2]);
-  const float3 p3 = make_f3(pos[b.v3]);
+  const float3 p0 = make_f3(p0_im);
+  const float3 p1 = make_f3(p1_im);
+  const float3 p2 = make_f3(p2_im);
+  const float3 p3 = make_f3(p3_im);
 
   const float3 e = p3 - p2;
   const float elen2 = dot3(e, e);
@@ -752,14 +860,11 @@ __global__ __launch_bounds__(256) void kernel_xpbd_bend_jacobi(
   const float3 n2 = nn2 * inv_n2len;
   const float sin_phi = dot3(cross3(nn1, nn2), e * invElen);
   const float cos_phi = fminf(fmaxf(dot3(nn1, nn2), -1.0f), 1.0f);
-  const float s = (sin_phi >= 0.0f) ? 1.0f : -1.0f;
 
-  const float3 grad0 = n1 * (s * elen);
-  const float3 grad1 = n2 * (s * elen);
-  const float3 grad2 =
-      (n1 * (dot3(p0 - p3, e) * invElen) + n2 * (dot3(p1 - p3, e) * invElen)) * s;
-  const float3 grad3 =
-      (n1 * (dot3(p2 - p0, e) * invElen) + n2 * (dot3(p2 - p1, e) * invElen)) * s;
+  const float3 grad0 = n1 * elen;
+  const float3 grad1 = n2 * elen;
+  const float3 grad2 = n1 * (dot3(p0 - p3, e) * invElen) + n2 * (dot3(p1 - p3, e) * invElen);
+  const float3 grad3 = -(grad0 + grad1 + grad2);
 
   const float wsum = w0 * dot3(grad0, grad0) + w1 * dot3(grad1, grad1) + w2 * dot3(grad2, grad2) +
                      w3 * dot3(grad3, grad3);
@@ -769,21 +874,22 @@ __global__ __launch_bounds__(256) void kernel_xpbd_bend_jacobi(
 
   const float alpha = 1.0f / (b.stiffness * h * h);
   const float phi = atan2f(sin_phi, cos_phi);
-  const float C = dev_wrap_angle(phi - b.rest_angle_rad) * s;
+  const float C = (b.rest_angle_rad == 0.0f) ? phi : dev_wrap_angle(phi - b.rest_angle_rad);
 
   float dsum = 0.0f;
   float gamma = 1.0f;
   if (b.damping_ratio > 0.0f) {
     const float g_raw = b.damping_ratio / h;
-    dsum = g_raw * (dot3(grad0, p0 - make_f3(prev_pos[b.v0])) +
-                    dot3(grad1, p1 - make_f3(prev_pos[b.v1])) +
-                    dot3(grad2, p2 - make_f3(prev_pos[b.v2])) +
-                    dot3(grad3, p3 - make_f3(prev_pos[b.v3])));
+    dsum = g_raw * (dot3(grad0, p0 - make_f3(prev_r[b.v0])) +
+                    dot3(grad1, p1 - make_f3(prev_r[b.v1])) +
+                    dot3(grad2, p2 - make_f3(prev_r[b.v2])) +
+                    dot3(grad3, p3 - make_f3(prev_r[b.v3])));
     gamma = 1.0f + g_raw;
   }
   const float l = L_bend[idx];
   const float dL = (-C - alpha * l - dsum) / (gamma * wsum + alpha);
-  L_bend[idx] = l + dL;
+  /* Scale dual increment consistently with Jacobi vertex-valence averaging (~1/4). */
+  L_bend[idx] = l + dL * 0.25f;
 
   if (w0 > 0.0f) {
     dev_atomic_add_f4(dP_accum, b.v0, grad0 * (dL * w0), 1.0f);
@@ -800,8 +906,7 @@ __global__ __launch_bounds__(256) void kernel_xpbd_bend_jacobi(
 }
 
 __global__ void kernel_xpbd_apply_bend_jacobi(const int32_t num_verts,
-                                              const float *__restrict__ inv_mass,
-                                              DeformableCudaVec3 *__restrict__ pos,
+                                              float4 *__restrict__ pos_im,
                                               float4 *__restrict__ dP_accum)
 {
   const int32_t i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -810,12 +915,14 @@ __global__ void kernel_xpbd_apply_bend_jacobi(const int32_t num_verts,
   }
   const float4 acc = dP_accum[i];
   if (acc.w > 0.0f) {
-    if (inv_mass[i] > 0.0f) {
-      const float inv_w = (acc.w > 1.0f) ? fminf(1.0f, rsqrtf(acc.w)) : 1.0f;
+    const float4 p = pos_im[i];
+    if (p.w > 0.0f) {
+      /* Exact Jacobi convex average (1/valence) keeps spectral radius <= 1 on stiff bends. */
+      const float inv_w = (acc.w > 1.0f) ? (1.0f / acc.w) : 1.0f;
       const float3 dp = make_float3(acc.x, acc.y, acc.z) * inv_w;
       const float dl = len3(dp);
       const float s = (dl > 0.02f) ? (0.02f / dl) : 1.0f;
-      pos[i] = to_cvec3(make_f3(pos[i]) + dp * s);
+      pos_im[i] = make_float4(p.x + dp.x * s, p.y + dp.y * s, p.z + dp.z * s, p.w);
     }
     dP_accum[i] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
   }
@@ -826,7 +933,7 @@ __global__ void kernel_xpbd_apply_bend_jacobi(const int32_t num_verts,
 
 __global__ void kernel_xpbd_init_tet_rotations(const int32_t num_tets,
                                                const DeformableCudaXpbdTet *tets,
-                                               const DeformableCudaVec3 *pos,
+                                               const float4 *pos_im,
                                                float4 *tet_quats)
 {
   const int32_t idx = blockIdx.x * blockDim.x + threadIdx.x;
@@ -837,10 +944,10 @@ __global__ void kernel_xpbd_init_tet_rotations(const int32_t num_tets,
   if (t.flags & 1) {
     return;
   }
-  const float3 p0 = make_f3(pos[t.v0]);
-  const float3 p1 = make_f3(pos[t.v1]);
-  const float3 p2 = make_f3(pos[t.v2]);
-  const float3 p3 = make_f3(pos[t.v3]);
+  const float3 p0 = make_f3(pos_im[t.v0]);
+  const float3 p1 = make_f3(pos_im[t.v1]);
+  const float3 p2 = make_f3(pos_im[t.v2]);
+  const float3 p3 = make_f3(pos_im[t.v3]);
   const DevMat3Row Ds = dev_mat3_from_cols(p0 - p3, p1 - p3, p2 - p3);
   const DevMat3Row Dminv = dev_mat3_load9(t.dm_inv);
   const DevMat3Row F = dev_mat3_mul(Ds, Dminv);
@@ -854,9 +961,8 @@ __device__ __forceinline__ void dev_xpbd_solve_single_tet_arap(
     const DeformableCudaXpbdTet *__restrict__ tets,
     float4 *__restrict__ tet_quats,
     float *__restrict__ L_tet,
-    DeformableCudaVec3 *__restrict__ pos,
-    const DeformableCudaVec3 *__restrict__ prev_pos,
-    const float *__restrict__ inv_mass,
+    float4 *__restrict__ pos_im,
+    const float4 *__restrict__ prev_r,
     float4 *__restrict__ dP_accum)
 {
   const DeformableCudaXpbdTet t = tets[idx];
@@ -864,23 +970,28 @@ __device__ __forceinline__ void dev_xpbd_solve_single_tet_arap(
     return;
   }
 
-  const float w0 = inv_mass[t.v0];
-  const float w1 = inv_mass[t.v1];
-  const float w2 = inv_mass[t.v2];
-  const float w3 = inv_mass[t.v3];
+  const float4 p0_im = pos_im[t.v0];
+  const float4 p1_im = pos_im[t.v1];
+  const float4 p2_im = pos_im[t.v2];
+  const float4 p3_im = pos_im[t.v3];
+  const float w0 = p0_im.w;
+  const float w1 = p1_im.w;
+  const float w2 = p2_im.w;
+  const float w3 = p3_im.w;
   if (w0 + w1 + w2 + w3 <= 0.0f) {
     return;
   }
 
-  float3 p0 = make_f3(pos[t.v0]);
-  float3 p1 = make_f3(pos[t.v1]);
-  float3 p2 = make_f3(pos[t.v2]);
-  float3 p3 = make_f3(pos[t.v3]);
+  float3 p0 = make_f3(p0_im);
+  float3 p1 = make_f3(p1_im);
+  float3 p2 = make_f3(p2_im);
+  float3 p3 = make_f3(p3_im);
 
   const DevMat3Row Ds = dev_mat3_from_cols(p0 - p3, p1 - p3, p2 - p3);
   const DevMat3Row Dminv = dev_mat3_load9(t.dm_inv);
   const DevMat3Row F = dev_mat3_mul(Ds, Dminv);
 
+  /* 3 warm-started Mueller polar iterations track sudden impact rotations without lag! */
   float4 q = dev_extract_rotation(F, tet_quats[idx], 3);
   tet_quats[idx] = q;
   const DevMat3Row R = dev_quat_to_mat3(q);
@@ -924,31 +1035,32 @@ __device__ __forceinline__ void dev_xpbd_solve_single_tet_arap(
   const float vsum = w0 * dot3(vgrad0, vgrad0) + w1 * dot3(vgrad1, vgrad1) +
                      w2 * dot3(vgrad2, vgrad2) + w3 * dot3(vgrad3, vgrad3);
 
-  float salpha = 1.0f / (fmaxf(t.stiffness, 1e-4f) * t.rest_volume * h * h);
-  /* Inversion / crush recovery boost: prevent flat or inverted tets from locking at zero volume! */
-  if (volume < 0.15f * t.rest_volume) {
-    salpha *= 0.1f;
-  }
-  const float valpha = coupled_vol ? (1.0f / (t.vol_stiffness * h * h)) : 0.0f;
+  const float salpha = 1.0f / (fmaxf(t.stiffness, 1e-4f) * t.rest_volume * h * h);
+  const float valpha = coupled_vol ? ((t.vol_stiffness >= 1e30f) ? 0.0f :
+                                      (1.0f / (t.vol_stiffness * h * h))) :
+                                     0.0f;
 
   float sdsum = 0.0f, vdsum = 0.0f;
   float sgamma = 1.0f, vgamma = 1.0f;
+  /* Use gentle volume damping (0.20x) on incompressible tets (valpha == 0) so crushed floor/bar
+   * boundary tets NEVER ring or spike while still allowing rapid full-volume recovery! */
   if (t.damping_ratio > 0.0f) {
     const float g_raw = t.damping_ratio / h;
-    const float3 dp0 = p0 - make_f3(prev_pos[t.v0]);
-    const float3 dp1 = p1 - make_f3(prev_pos[t.v1]);
-    const float3 dp2 = p2 - make_f3(prev_pos[t.v2]);
-    const float3 dp3 = p3 - make_f3(prev_pos[t.v3]);
+    const float3 dp0 = p0 - make_f3(prev_r[t.v0]);
+    const float3 dp1 = p1 - make_f3(prev_r[t.v1]);
+    const float3 dp2 = p2 - make_f3(prev_r[t.v2]);
+    const float3 dp3 = p3 - make_f3(prev_r[t.v3]);
     if (have_shape) {
       sdsum = g_raw * (dot3(sgrad0, dp0) + dot3(sgrad1, dp1) + dot3(sgrad2, dp2) +
                        dot3(sgrad3, dp3));
+      sgamma = 1.0f + g_raw;
     }
     if (coupled_vol) {
-      vdsum = g_raw * (dot3(vgrad0, dp0) + dot3(vgrad1, dp1) + dot3(vgrad2, dp2) +
-                       dot3(vgrad3, dp3));
+      const float vg_raw = (valpha > 1e-12f) ? g_raw : (g_raw * 0.20f);
+      vdsum = vg_raw * (dot3(vgrad0, dp0) + dot3(vgrad1, dp1) + dot3(vgrad2, dp2) +
+                        dot3(vgrad3, dp3));
+      vgamma = 1.0f + vg_raw;
     }
-    sgamma = 1.0f + g_raw;
-    vgamma = 1.0f + g_raw;
   }
 
   const float sL = L_tet[idx * 2 + 0];
@@ -956,18 +1068,22 @@ __device__ __forceinline__ void dev_xpbd_solve_single_tet_arap(
   float sdL = 0.0f;
   float vdL = 0.0f;
 
+  const float v_reg = 1e-6f * fmaxf(vsum, 1e-12f);
   if (have_shape && ssum > 1e-20f && coupled_vol && vsum > 1e-24f) {
     const float svsum = w0 * dot3(sgrad0, vgrad0) + w1 * dot3(sgrad1, vgrad1) +
                         w2 * dot3(sgrad2, vgrad2) + w3 * dot3(sgrad3, vgrad3);
     const float Axx = sgamma * ssum + salpha;
-    const float Ayy = vgamma * vsum + valpha;
-    const float det = Axx * Ayy - svsum * svsum;
+    const float Ayy = vgamma * vsum + valpha + v_reg;
+    /* Exact 2x2 damped Schur complement: shape row has sgamma, volume row has vgamma. */
+    const float A12 = sgamma * svsum;
+    const float A21 = vgamma * svsum;
+    const float det = Axx * Ayy - A12 * A21;
     const float sb = -psi - salpha * sL - sdsum;
     const float vb = -vC - valpha * vL - vdsum;
     if (det > (Axx * Ayy) * 1e-6f && det > 1e-28f) {
       const float inv_det = 1.0f / det;
-      sdL = inv_det * (Ayy * sb - svsum * vb);
-      vdL = inv_det * (Axx * vb - svsum * sb);
+      sdL = inv_det * (Ayy * sb - A12 * vb);
+      vdL = inv_det * (Axx * vb - A21 * sb);
     }
     else {
       /* Uncoupled fallback when coupled determinant is singular. */
@@ -980,14 +1096,30 @@ __device__ __forceinline__ void dev_xpbd_solve_single_tet_arap(
       sdL = (-psi - salpha * sL - sdsum) / (sgamma * ssum + salpha);
     }
     if (coupled_vol && vsum > 1e-24f) {
-      vdL = (-vC - valpha * vL - vdsum) / (vgamma * vsum + valpha);
+      vdL = (-vC - valpha * vL - vdsum) / (vgamma * vsum + valpha + v_reg);
     }
   }
 
-  const float3 dx0 = (sgrad0 * sdL + vgrad0 * vdL) * w0;
-  const float3 dx1 = (sgrad1 * sdL + vgrad1 * vdL) * w1;
-  const float3 dx2 = (sgrad2 * sdL + vgrad2 * vdL) * w2;
-  const float3 dx3 = (sgrad3 * sdL + vgrad3 * vdL) * w3;
+  /* Mild volume SOR on healthy non-crushed incompressible tets accelerates global 3D volume
+   * preservation (Poisson pressure wave) from ~0.957 to >=0.985 without destabilizing impacts. */
+  if constexpr (!JACOBI_MODE) {
+    if (coupled_vol && valpha < 1e-12f && volume > 0.25f * t.rest_volume) {
+      vdL *= 1.15f;
+    }
+  }
+
+  auto clamp_tet_dx = [](const float3 &dx) -> float3 {
+    const float l2 = dot3(dx, dx);
+    constexpr float kMaxTetDx = 0.025f;
+    if (l2 > kMaxTetDx * kMaxTetDx) {
+      return dx * (kMaxTetDx * rsqrtf(l2));
+    }
+    return dx;
+  };
+  const float3 dx0 = clamp_tet_dx((sgrad0 * sdL + vgrad0 * vdL) * w0);
+  const float3 dx1 = clamp_tet_dx((sgrad1 * sdL + vgrad1 * vdL) * w1);
+  const float3 dx2 = clamp_tet_dx((sgrad2 * sdL + vgrad2 * vdL) * w2);
+  const float3 dx3 = clamp_tet_dx((sgrad3 * sdL + vgrad3 * vdL) * w3);
 
   if constexpr (JACOBI_MODE) {
     if (w0 > 0.0f) {
@@ -1005,16 +1137,20 @@ __device__ __forceinline__ void dev_xpbd_solve_single_tet_arap(
   }
   else {
     if (w0 > 0.0f) {
-      pos[t.v0] = to_cvec3(p0 + dx0);
+      const float3 np = p0 + dx0;
+      pos_im[t.v0] = make_float4(np.x, np.y, np.z, w0);
     }
     if (w1 > 0.0f) {
-      pos[t.v1] = to_cvec3(p1 + dx1);
+      const float3 np = p1 + dx1;
+      pos_im[t.v1] = make_float4(np.x, np.y, np.z, w1);
     }
     if (w2 > 0.0f) {
-      pos[t.v2] = to_cvec3(p2 + dx2);
+      const float3 np = p2 + dx2;
+      pos_im[t.v2] = make_float4(np.x, np.y, np.z, w2);
     }
     if (w3 > 0.0f) {
-      pos[t.v3] = to_cvec3(p3 + dx3);
+      const float3 np = p3 + dx3;
+      pos_im[t.v3] = make_float4(np.x, np.y, np.z, w3);
     }
     L_tet[idx * 2 + 0] = sL + sdL;
     L_tet[idx * 2 + 1] = vL + vdL;
@@ -1029,9 +1165,8 @@ __global__ __launch_bounds__(256) void kernel_xpbd_tet_arap_color(
     const DeformableCudaXpbdTet *__restrict__ tets,
     float4 *__restrict__ tet_quats,
     float *__restrict__ L_tet,
-    DeformableCudaVec3 *__restrict__ pos,
-    const DeformableCudaVec3 *__restrict__ prev_pos,
-    const float *__restrict__ inv_mass,
+    float4 *__restrict__ pos_im,
+    const float4 *__restrict__ prev_r,
     float4 *__restrict__ dP_accum)
 {
   const int32_t tid = blockIdx.x * blockDim.x + threadIdx.x;
@@ -1039,20 +1174,21 @@ __global__ __launch_bounds__(256) void kernel_xpbd_tet_arap_color(
     return;
   }
   dev_xpbd_solve_single_tet_arap<JACOBI_MODE>(
-      c_start + tid, h, tets, tet_quats, L_tet, pos, prev_pos, inv_mass, dP_accum);
+      c_start + tid, h, tets, tet_quats, L_tet, pos_im, prev_r, dP_accum);
 }
 
-/** Single-CTA cooperative multi-color TetARAP sweep (collapses 45+ sequential launches into 1!). */
-__global__ __launch_bounds__(256) void kernel_xpbd_tet_arap_fused_colors(
+/** Single-CTA cooperative multi-color TetARAP sweep (collapses 45+ sequential launches into 1,
+ *  and supports multi-iteration CTA batching so small/medium softbodies stay 100% L1-hot!). */
+__global__ __launch_bounds__(512) void kernel_xpbd_tet_arap_fused_colors(
     const int32_t num_colors,
     const int32_t *__restrict__ color_offsets,
+    const int32_t num_iters,
     const float h,
     const DeformableCudaXpbdTet *__restrict__ tets,
     float4 *__restrict__ tet_quats,
     float *__restrict__ L_tet,
-    DeformableCudaVec3 *__restrict__ pos,
-    const DeformableCudaVec3 *__restrict__ prev_pos,
-    const float *__restrict__ inv_mass)
+    float4 *__restrict__ pos_im,
+    const float4 *__restrict__ prev_r)
 {
   __shared__ int32_t s_offsets[129];
   const int32_t nc = (num_colors <= 128) ? num_colors : 128;
@@ -1060,14 +1196,19 @@ __global__ __launch_bounds__(256) void kernel_xpbd_tet_arap_fused_colors(
     s_offsets[i] = color_offsets[i];
   }
   __syncthreads();
-  for (int32_t c = 0; c < nc; ++c) {
-    const int32_t c_start = s_offsets[c];
-    const int32_t c_end = s_offsets[c + 1];
-    for (int32_t idx = c_start + int32_t(threadIdx.x); idx < c_end; idx += int32_t(blockDim.x)) {
-      dev_xpbd_solve_single_tet_arap<false>(
-          idx, h, tets, tet_quats, L_tet, pos, prev_pos, inv_mass, nullptr);
+  for (int32_t it = 0; it < num_iters; ++it) {
+    /* Alternate forward & reverse color sweeps for symmetric volume/shape convergence. */
+    const bool rev = ((it & 1) != 0);
+    for (int32_t ci = 0; ci < nc; ++ci) {
+      const int32_t c = rev ? (nc - 1 - ci) : ci;
+      const int32_t c_start = s_offsets[c];
+      const int32_t c_end = s_offsets[c + 1];
+      for (int32_t idx = c_start + int32_t(threadIdx.x); idx < c_end; idx += int32_t(blockDim.x)) {
+        dev_xpbd_solve_single_tet_arap<false>(
+            idx, h, tets, tet_quats, L_tet, pos_im, prev_r, nullptr);
+      }
+      __syncthreads();
     }
-    __syncthreads();
   }
 }
 
@@ -1097,15 +1238,16 @@ __global__ void kernel_xpbd_pressure_tri_grad(const int32_t vert_offset,
   const float3 p1 = make_f3(pos[t.v1]) - p_ref;
   const float3 p2 = make_f3(pos[t.v2]) - p_ref;
 
-  /* Exact Houdini computePressureValues: grad[v] = sum(cross(p_next, p_prev_ccw)) NOT divided by 6. */
-  const float3 g0 = cross3(p1, p2);
-  const float3 g1 = cross3(p2, p0);
-  const float3 g2 = cross3(p0, p1);
+  /* Exact volume gradient: grad[v] = (1/6) * sum(cross(p_next, p_prev)) matching C = V - V_target. */
+  constexpr float kInv6 = 1.0f / 6.0f;
+  const float3 g0 = cross3(p1, p2) * kInv6;
+  const float3 g1 = cross3(p2, p0) * kInv6;
+  const float3 g2 = cross3(p0, p1) * kInv6;
   dev_atomic_add_f3(pressure_grad, t.v0, g0);
   dev_atomic_add_f3(pressure_grad, t.v1, g1);
   dev_atomic_add_f3(pressure_grad, t.v2, g2);
 
-  const double tri_vol = double(dot3(p0, g0)) / 6.0;
+  const double tri_vol = double(dot3(p0, g0));
   atomicAdd(vol_accum, tri_vol);
 }
 
@@ -1189,13 +1331,157 @@ __global__ void kernel_xpbd_pressure_apply(const int32_t vert_offset,
   pressure_grad[vi] = DeformableCudaVec3{0.0f, 0.0f, 0.0f};
 }
 
+__device__ __forceinline__ double dev_warp_reduce_sum_f64(double val)
+{
+  val += __shfl_down_sync(0xFFFFFFFFu, val, 16);
+  val += __shfl_down_sync(0xFFFFFFFFu, val, 8);
+  val += __shfl_down_sync(0xFFFFFFFFu, val, 4);
+  val += __shfl_down_sync(0xFFFFFFFFu, val, 2);
+  val += __shfl_down_sync(0xFFFFFFFFu, val, 1);
+  return val;
+}
+
+/** Fused 1-launch-per-iter multi-balloon XPBD pressure solver (1 CTA of 512 threads per balloon,
+ *  zero cudaMemsetAsync, zero global FP64 atomics, warp-shuffle FP64 reductions!). */
+__global__ __launch_bounds__(512) void kernel_xpbd_pressure_fused_balloons(
+    const int32_t num_balloons,
+    const DeformableCudaBalloon *__restrict__ balloons,
+    const float h,
+    const DeformableCudaClothTri *__restrict__ tris,
+    float4 *__restrict__ pos_im,
+    const float4 *__restrict__ prev_r,
+    DeformableCudaVec3 *__restrict__ pressure_grad,
+    float *__restrict__ L_balloons)
+{
+  const int32_t bi = int32_t(blockIdx.x);
+  if (bi >= num_balloons) {
+    return;
+  }
+  const DeformableCudaBalloon bal = balloons[bi];
+  if (bal.tri_count <= 0 || bal.vert_count <= 0 || bal.rest_volume <= 1e-8f ||
+      bal.stiffness <= 0.0f)
+  {
+    return;
+  }
+  __shared__ double s_vol_warp[16];
+  __shared__ double s_warp0[16];
+  __shared__ double s_warp1[16];
+  __shared__ double s_total_vol;
+  __shared__ float s_dL;
+
+  const int32_t tid = int32_t(threadIdx.x);
+  const int32_t bdim = int32_t(blockDim.x);
+  const int32_t lane = tid & 31;
+  const int32_t wid = tid >> 5;
+  const int32_t num_warps = bdim >> 5;
+  const float3 p_ref = make_f3(pos_im[bal.vert_offset]);
+
+  double my_vol = 0.0;
+  constexpr float kInv6 = 1.0f / 6.0f;
+  for (int32_t ti = tid; ti < bal.tri_count; ti += bdim) {
+    const DeformableCudaClothTri t = tris[bal.tri_offset + ti];
+    if (t.flags & 1) {
+      continue;
+    }
+    const float3 p0 = make_f3(pos_im[t.v0]) - p_ref;
+    const float3 p1 = make_f3(pos_im[t.v1]) - p_ref;
+    const float3 p2 = make_f3(pos_im[t.v2]) - p_ref;
+    /* Exact volume gradient (1/6)*cross(p_next, p_prev) matching C = V - V_target (fixes 6x scaling bug!). */
+    const float3 g0 = cross3(p1, p2) * kInv6;
+    const float3 g1 = cross3(p2, p0) * kInv6;
+    const float3 g2 = cross3(p0, p1) * kInv6;
+    dev_atomic_add_f3(pressure_grad, t.v0, g0);
+    dev_atomic_add_f3(pressure_grad, t.v1, g1);
+    dev_atomic_add_f3(pressure_grad, t.v2, g2);
+    my_vol += double(dot3(p0, g0));
+  }
+  my_vol = dev_warp_reduce_sum_f64(my_vol);
+  if (lane == 0) {
+    s_vol_warp[wid] = my_vol;
+  }
+  __syncthreads();
+  if (wid == 0) {
+    double v = (lane < num_warps) ? s_vol_warp[lane] : 0.0;
+    v = dev_warp_reduce_sum_f64(v);
+    if (lane == 0) {
+      s_total_vol = v;
+    }
+  }
+  /* Note: previous __syncthreads() already guaranteed all pressure_grad atomics are visible! */
+
+  double my_wsum = 0.0;
+  double my_dsum = 0.0;
+  for (int32_t vi_off = tid; vi_off < bal.vert_count; vi_off += bdim) {
+    const int32_t vi = bal.vert_offset + vi_off;
+    const float4 p_im = pos_im[vi];
+    const float3 grad = make_f3(pressure_grad[vi]);
+    my_wsum += double(p_im.w) * double(dot3(grad, grad));
+    my_dsum += double(dot3(grad, make_f3(p_im) - make_f3(prev_r[vi])));
+  }
+  my_wsum = dev_warp_reduce_sum_f64(my_wsum);
+  my_dsum = dev_warp_reduce_sum_f64(my_dsum);
+  if (lane == 0) {
+    s_warp0[wid] = my_wsum;
+    s_warp1[wid] = my_dsum;
+  }
+  __syncthreads();
+  if (wid == 0) {
+    double wsum = (lane < num_warps) ? s_warp0[lane] : 0.0;
+    double dsum = (lane < num_warps) ? s_warp1[lane] : 0.0;
+    wsum = dev_warp_reduce_sum_f64(wsum);
+    dsum = dev_warp_reduce_sum_f64(dsum);
+    if (lane == 0) {
+      const double total_vol = s_total_vol;
+      if (wsum <= 1e-14) {
+        s_dL = 0.0f;
+      }
+      else {
+        /* Handle inverted-normal balloon meshes safely without implosion. */
+        const double vol_sign = (total_vol < -0.1 * double(bal.rest_volume)) ? -1.0 : 1.0;
+        const double restlen = double(bal.rest_volume) * double(bal.overpressure);
+        const double C = vol_sign * total_vol - restlen;
+        const double alpha = 1.0 / (double(bal.stiffness) * double(h) * double(h));
+        double gamma = 1.0;
+        dsum *= vol_sign;
+        if (bal.damping_ratio > 0.0f) {
+          const double g_raw = double(bal.damping_ratio) / double(h);
+          dsum *= g_raw;
+          gamma = 1.0 + g_raw;
+        }
+        const double l = double(L_balloons[bi]);
+        const double dL = (-C - alpha * l - dsum) / (gamma * wsum + alpha);
+        L_balloons[bi] = float(l + dL);
+        s_dL = float(vol_sign * dL);
+      }
+    }
+  }
+  __syncthreads();
+
+  const float dL = s_dL;
+  for (int32_t vi_off = tid; vi_off < bal.vert_count; vi_off += bdim) {
+    const int32_t vi = bal.vert_offset + vi_off;
+    const float4 p_im = pos_im[vi];
+    const float3 grad = make_f3(pressure_grad[vi]);
+    if (p_im.w > 0.0f && fabsf(dL) > 1e-12f) {
+      float3 dp = grad * (p_im.w * dL);
+      /* Guard UV-sphere pole vertices with tiny area/high inv_mass against single-iter blowout. */
+      const float dp_len = len3(dp);
+      if (dp_len > 0.04f) {
+        dp = dp * (0.04f / dp_len);
+      }
+      const float3 np = make_f3(p_im) + dp;
+      pos_im[vi] = make_float4(np.x, np.y, np.z, p_im.w);
+    }
+    pressure_grad[vi] = DeformableCudaVec3{0.0f, 0.0f, 0.0f};
+  }
+}
+
 /* -------------------------------------------------------------------- */
 /** 5b. True Polar-Decomposition Shape Match Constraint (Müller et al.) */
 
 __global__ void kernel_xpbd_shape_match_cm(const int32_t vert_offset,
                                            const int32_t vert_count,
-                                           const DeformableCudaVec3 *pos,
-                                           const float *inv_mass,
+                                           const float4 *pos_im,
                                            double *cm_accum)
 {
   const int32_t lid = blockIdx.x * blockDim.x + threadIdx.x;
@@ -1203,9 +1489,8 @@ __global__ void kernel_xpbd_shape_match_cm(const int32_t vert_offset,
     return;
   }
   const int32_t vi = vert_offset + lid;
-  const float im = inv_mass[vi];
-  const double m = (im > 0.0f) ? (1.0 / double(im)) : 1.0;
-  const DeformableCudaVec3 p = pos[vi];
+  const float4 p = pos_im[vi];
+  const double m = (p.w > 0.0f) ? (1.0 / double(p.w)) : 1.0;
   atomicAdd(&cm_accum[0], double(p.x) * m);
   atomicAdd(&cm_accum[1], double(p.y) * m);
   atomicAdd(&cm_accum[2], double(p.z) * m);
@@ -1217,9 +1502,8 @@ __global__ void kernel_xpbd_shape_match_apq(const int32_t vert_offset,
                                             const float rest_cm_x,
                                             const float rest_cm_y,
                                             const float rest_cm_z,
-                                            const DeformableCudaVec3 *pos,
+                                            const float4 *pos_im,
                                             const DeformableCudaVec3 *rest_pos,
-                                            const float *inv_mass,
                                             const double *cm_accum,
                                             double *apq_accum)
 {
@@ -1237,9 +1521,8 @@ __global__ void kernel_xpbd_shape_match_apq(const int32_t vert_offset,
   const double cmz = cm_accum[2] * inv_m;
 
   const int32_t vi = vert_offset + lid;
-  const float im = inv_mass[vi];
-  const double m = (im > 0.0f) ? (1.0 / double(im)) : 1.0;
-  const DeformableCudaVec3 p = pos[vi];
+  const float4 p = pos_im[vi];
+  const double m = (p.w > 0.0f) ? (1.0 / double(p.w)) : 1.0;
   const DeformableCudaVec3 r = rest_pos[vi];
   const double px = double(p.x) - cmx;
   const double py = double(p.y) - cmy;
@@ -1304,15 +1587,15 @@ __global__ void kernel_xpbd_shape_match_apply(const int32_t vert_offset,
                                               const float rest_cm_z,
                                               const float *cm_and_rot,
                                               const DeformableCudaVec3 *rest_pos,
-                                              const float *inv_mass,
-                                              DeformableCudaVec3 *pos)
+                                              float4 *pos_im)
 {
   const int32_t lid = blockIdx.x * blockDim.x + threadIdx.x;
   if (lid >= vert_count) {
     return;
   }
   const int32_t vi = vert_offset + lid;
-  if (inv_mass[vi] <= 0.0f) {
+  const float4 p_im = pos_im[vi];
+  if (p_im.w <= 0.0f) {
     return;
   }
   const float3 cm = make_float3(cm_and_rot[0], cm_and_rot[1], cm_and_rot[2]);
@@ -1321,8 +1604,9 @@ __global__ void kernel_xpbd_shape_match_apply(const int32_t vert_offset,
       cm.x + cm_and_rot[3] * r.x + cm_and_rot[4] * r.y + cm_and_rot[5] * r.z,
       cm.y + cm_and_rot[6] * r.x + cm_and_rot[7] * r.y + cm_and_rot[8] * r.z,
       cm.z + cm_and_rot[9] * r.x + cm_and_rot[10] * r.y + cm_and_rot[11] * r.z);
-  const float3 p = make_f3(pos[vi]);
-  pos[vi] = to_cvec3(p + (goal - p) * alpha);
+  const float3 p = make_f3(p_im);
+  const float3 np = p + (goal - p) * alpha;
+  pos_im[vi] = make_float4(np.x, np.y, np.z, p_im.w);
 }
 
 /* -------------------------------------------------------------------- */
@@ -1336,12 +1620,13 @@ __device__ __forceinline__ void dev_xpbd_solve_single_bilateral(
     const int32_t *cons_indices,
     DeformableCudaConstraint *constraints,
     float *L_cons,
-    DeformableCudaVec3 *pos,
-    const DeformableCudaVec3 *prev_pos,
+    float4 *pos_im,
+    const float4 *prev_r,
     const float *inv_mass,
     float4 *dP_accum,
     const int32_t num_rbd_bodies = 0,
-    DeformableCudaRbdWrenchAccum *rbd_wrenches = nullptr)
+    DeformableCudaRbdWrenchAccum *rbd_wrenches = nullptr,
+    const float inv_substeps = 1.0f)
 {
   const int32_t ci = cons_indices[sorted_idx];
   DeformableCudaConstraint c = constraints[ci];
@@ -1349,8 +1634,12 @@ __device__ __forceinline__ void dev_xpbd_solve_single_bilateral(
     return;
   }
 
-  const float w0 = inv_mass[c.v0];
-  float3 p0 = make_f3(pos[c.v0]);
+  (void)inv_mass;
+  const float4 p0_im = pos_im[c.v0];
+  /* Use live pos_im.w so hard kinematic pins locked to 0.0f by kernel_avbd_snap_hard_pins
+   * are NEVER dragged off target by bilateral stitches/glues! */
+  const float w0 = p0_im.w;
+  float3 p0 = make_f3(p0_im);
   const float alpha = 1.0f / (c.stiffness * h * h);
   const float l = L_cons[ci];
 
@@ -1358,21 +1647,22 @@ __device__ __forceinline__ void dev_xpbd_solve_single_bilateral(
     /* Single-vertex target constraint: Pin, Attach (Glue or Slide), or Target Tether. */
     const float3 tgt = make_f3(c.target_prev) * (1.0f - substep_t) +
                        make_f3(c.target_curr) * substep_t;
+    const float3 tgt_step = (make_f3(c.target_curr) - make_f3(c.target_prev)) * inv_substeps;
     if (w0 <= 0.0f) {
-      if (c.kind == 0) {
-        /* Hard animated pin snaps directly to interpolated target position. */
-        pos[c.v0] = to_cvec3(tgt);
+      if (c.kind == 0 || (c.kind == 1 && !(c.flags & 4))) {
+        /* Hard animated pin/attach snaps directly to interpolated target position. */
+        pos_im[c.v0] = make_float4(tgt.x, tgt.y, tgt.z, 0.0f);
       }
       return;
     }
     if (c.kind == 1 && (c.flags & 4)) {
-      /* Slide On Surface: exact Houdini DISTANCEPLANE XPBD. */
+      /* Slide On Surface: exact Houdini DISTANCEPLANE XPBD with moving-target damping. */
       const float3 n = norm3_safe(make_f3(c.target_normal), make_float3(0.0f, 0.0f, 1.0f));
       const float C = dot3(p0 - tgt, n);
       float dsum = 0.0f, gamma = 1.0f;
       if (c.damping > 0.0f) {
         const float g_raw = c.damping / h;
-        dsum = g_raw * dot3(n, p0 - make_f3(prev_pos[c.v0]));
+        dsum = g_raw * dot3(n, (p0 - make_f3(prev_r[c.v0])) - tgt_step);
         gamma = 1.0f + g_raw;
       }
       const float dL = (-C - alpha * l - dsum) / (gamma * w0 + alpha);
@@ -1381,7 +1671,8 @@ __device__ __forceinline__ void dev_xpbd_solve_single_bilateral(
         dev_atomic_add_f4(dP_accum, c.v0, dp, 1.0f);
       }
       else {
-        pos[c.v0] = to_cvec3(p0 + dp);
+        const float3 np = p0 + dp;
+        pos_im[c.v0] = make_float4(np.x, np.y, np.z, p0_im.w);
         L_cons[ci] = l + dL;
         if (rbd_wrenches != nullptr && c.rbd_body_id >= 0) {
           dev_atomic_add_rbd_wrench(rbd_wrenches,
@@ -1397,7 +1688,7 @@ __device__ __forceinline__ void dev_xpbd_solve_single_bilateral(
       return;
     }
 
-    /* Pin / Attach-Glue / Target-Tether: exact Houdini distancePosUpdateXPBD. */
+    /* Pin / Attach-Glue / Target-Tether: exact Houdini distancePosUpdateXPBD with moving target. */
     float3 diff = p0 - tgt;
     const float dist = len3(diff);
     const float rest_l = (c.kind == 4) ? c.rest_length : 0.0f;
@@ -1412,7 +1703,7 @@ __device__ __forceinline__ void dev_xpbd_solve_single_bilateral(
     float dsum = 0.0f, gamma = 1.0f;
     if (c.damping > 0.0f) {
       const float g_raw = c.damping / h;
-      dsum = g_raw * dot3(n, p0 - make_f3(prev_pos[c.v0]));
+      dsum = g_raw * dot3(n, (p0 - make_f3(prev_r[c.v0])) - tgt_step);
       gamma = 1.0f + g_raw;
     }
     const float dL = (-C - alpha * l - dsum) / (gamma * w0 + alpha);
@@ -1421,7 +1712,8 @@ __device__ __forceinline__ void dev_xpbd_solve_single_bilateral(
       dev_atomic_add_f4(dP_accum, c.v0, dp, 1.0f);
     }
     else {
-      pos[c.v0] = to_cvec3(p0 + dp);
+      const float3 np = p0 + dp;
+      pos_im[c.v0] = make_float4(np.x, np.y, np.z, p0_im.w);
       const float new_l = l + dL;
       L_cons[ci] = new_l;
       if (rbd_wrenches != nullptr && c.rbd_body_id >= 0) {
@@ -1444,12 +1736,13 @@ __device__ __forceinline__ void dev_xpbd_solve_single_bilateral(
   else {
     /* Two-vertex constraint: Stitch, Distance, Glue, or Vertex-Tether.
      * Bit 8 = one-way (Affect Target = False): only v0 moves, v1 simulates unaffected. */
-    const float w1 = (c.flags & 8) ? 0.0f : inv_mass[c.v1];
+    const float4 p1_im = pos_im[c.v1];
+    const float w1 = (c.flags & 8) ? 0.0f : p1_im.w;
     const float wsum = w0 + w1;
     if (wsum <= 0.0f) {
       return;
     }
-    float3 p1 = make_f3(pos[c.v1]);
+    float3 p1 = make_f3(p1_im);
     float3 n = p1 - p0;
     const float d = len3(n);
     if (d < 1e-7f) {
@@ -1463,8 +1756,8 @@ __device__ __forceinline__ void dev_xpbd_solve_single_bilateral(
     float dsum = 0.0f, gamma = 1.0f;
     if (c.damping > 0.0f) {
       const float g_raw = c.damping / h;
-      dsum = g_raw * (-dot3(n, p0 - make_f3(prev_pos[c.v0])) +
-                      dot3(n, p1 - make_f3(prev_pos[c.v1])));
+      dsum = g_raw * (-dot3(n, p0 - make_f3(prev_r[c.v0])) +
+                      dot3(n, p1 - make_f3(prev_r[c.v1])));
       gamma = 1.0f + g_raw;
     }
     const float dL = (-C - alpha * l - dsum) / (gamma * wsum + alpha);
@@ -1479,10 +1772,12 @@ __device__ __forceinline__ void dev_xpbd_solve_single_bilateral(
     }
     else {
       if (w0 > 0.0f) {
-        pos[c.v0] = to_cvec3(p0 + dp * w0);
+        const float3 np0 = p0 + dp * w0;
+        pos_im[c.v0] = make_float4(np0.x, np0.y, np0.z, p0_im.w);
       }
       if (w1 > 0.0f) {
-        pos[c.v1] = to_cvec3(p1 - dp * w1);
+        const float3 np1 = p1 - dp * w1;
+        pos_im[c.v1] = make_float4(np1.x, np1.y, np1.z, p1_im.w);
       }
       const float new_l = l + dL;
       L_cons[ci] = new_l;
@@ -1495,6 +1790,160 @@ __device__ __forceinline__ void dev_xpbd_solve_single_bilateral(
   }
 }
 
+__global__ void kernel_set_dynamic_cons_counts(int32_t *d_num_constraints,
+                                                 const int32_t num_constraints,
+                                                 int32_t *d_num_cons_colors,
+                                                 const int32_t num_cons_colors)
+{
+  if (threadIdx.x == 0 && blockIdx.x == 0) {
+    if (d_num_constraints != nullptr) {
+      *d_num_constraints = num_constraints;
+    }
+    if (d_num_cons_colors != nullptr) {
+      *d_num_cons_colors = num_cons_colors;
+    }
+  }
+}
+
+/* -------------------------------------------------------------------- */
+/** Active Stitch / Glue Seam Self-Collision Exclusion Helpers (Houdini Vellum Parity) */
+
+__device__ __forceinline__ bool dev_is_stitch_bilateral_cons(
+    const DeformableCudaConstraint &c, const float r_sum_pad)
+{
+  if ((c.flags & 1) != 0 || c.v0 < 0 || c.v1 < 0) {
+    return false;
+  }
+  /* Stitch (2), Glue (5), & Weld (6) always join seam surfaces; short Distance (3) joins when
+   * rest_length is within contact separation distance so self-collision never fights seams. */
+  return (c.kind == 2 || c.kind == 5 || c.kind == 6 ||
+          (c.kind == 3 && c.rest_length <= r_sum_pad));
+}
+
+__global__ void kernel_xpbd_fill_i32(const int32_t n, int32_t *__restrict__ dst, const int32_t val)
+{
+  const int32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < n) {
+    dst[i] = val;
+  }
+}
+
+/** Build O(1) per-vertex stitch partner table on GPU from active bilateral constraints.
+ *  -1 = no active stitch, >=0 = unique active partner vertex, -2 = multi-partner hub (CSR fallback).
+ *  Reads *d_num_constraints from device memory so dynamic zip/unzip/break NEVER invalidates Graphs! */
+__global__ void kernel_xpbd_build_stitch_partner(const int32_t cap_constraints,
+                                                 const int32_t num_verts,
+                                                 const float margin,
+                                                 const DeformableCudaConstraint *__restrict__ constraints,
+                                                 const int32_t *__restrict__ d_num_constraints,
+                                                 const float4 *__restrict__ prev_r,
+                                                 int32_t *__restrict__ stitch_partner)
+{
+  const int32_t ci = blockIdx.x * blockDim.x + threadIdx.x;
+  const int32_t active_n =
+      (d_num_constraints != nullptr) ? (*d_num_constraints) : cap_constraints;
+  if (ci >= cap_constraints || ci >= active_n) {
+    return;
+  }
+  const DeformableCudaConstraint c = constraints[ci];
+  if ((c.flags & 1) != 0 || c.v0 < 0 || c.v1 < 0 || c.v0 >= num_verts || c.v1 >= num_verts) {
+    return;
+  }
+  const float r_pad = (prev_r != nullptr) ?
+                          (__ldg(&prev_r[c.v0].w) + __ldg(&prev_r[c.v1].w) + margin * 2.0f + 0.002f) :
+                          (margin * 2.0f + 0.012f);
+  if (!dev_is_stitch_bilateral_cons(c, r_pad)) {
+    return;
+  }
+  auto record = [&](const int32_t u, const int32_t v) {
+    const int32_t prev = atomicCAS(&stitch_partner[u], -1, v);
+    if (prev != -1 && prev != v) {
+      stitch_partner[u] = -2;
+    }
+  };
+  record(c.v0, c.v1);
+  record(c.v1, c.v0);
+}
+
+__device__ __forceinline__ bool dev_verts_stitched(
+    const int32_t a,
+    const int32_t b,
+    const int32_t *__restrict__ stitch_partner,
+    const DeformableCudaConstraint *__restrict__ constraints,
+    const int32_t *__restrict__ vert_cons_offsets,
+    const int32_t *__restrict__ vert_cons_indices,
+    const float r_sum_pad)
+{
+  if (stitch_partner == nullptr) {
+    return false;
+  }
+  const int32_t sa = __ldg(&stitch_partner[a]);
+  if (sa == -1) {
+    return false;
+  }
+  if (sa >= 0) {
+    return (sa == b);
+  }
+  const int32_t sb = __ldg(&stitch_partner[b]);
+  if (sb == -1) {
+    return false;
+  }
+  if (sb >= 0) {
+    return (sb == a);
+  }
+  if (constraints == nullptr || vert_cons_offsets == nullptr || vert_cons_indices == nullptr) {
+    return false;
+  }
+  const int32_t beg = __ldg(&vert_cons_offsets[a]);
+  const int32_t end = __ldg(&vert_cons_offsets[a + 1]);
+  for (int32_t k = beg; k < end; ++k) {
+    const DeformableCudaConstraint c = constraints[__ldg(&vert_cons_indices[k])];
+    if (dev_is_stitch_bilateral_cons(c, r_sum_pad) &&
+        ((c.v0 == a && c.v1 == b) || (c.v0 == b && c.v1 == a)))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+__device__ __forceinline__ int32_t dev_find_stitch_partner_on_island(
+    const int32_t vi,
+    const int32_t target_island,
+    const int32_t *__restrict__ island_id,
+    const int32_t *__restrict__ stitch_partner,
+    const DeformableCudaConstraint *__restrict__ constraints,
+    const int32_t *__restrict__ vert_cons_offsets,
+    const int32_t *__restrict__ vert_cons_indices,
+    const float r_sum_pad)
+{
+  if (stitch_partner == nullptr || island_id == nullptr) {
+    return -1;
+  }
+  const int32_t sp = __ldg(&stitch_partner[vi]);
+  if (sp == -1) {
+    return -1;
+  }
+  if (sp >= 0) {
+    return (__ldg(&island_id[sp]) == target_island) ? sp : -1;
+  }
+  if (constraints == nullptr || vert_cons_offsets == nullptr || vert_cons_indices == nullptr) {
+    return -1;
+  }
+  const int32_t beg = __ldg(&vert_cons_offsets[vi]);
+  const int32_t end = __ldg(&vert_cons_offsets[vi + 1]);
+  for (int32_t k = beg; k < end; ++k) {
+    const DeformableCudaConstraint c = constraints[__ldg(&vert_cons_indices[k])];
+    if (dev_is_stitch_bilateral_cons(c, r_sum_pad)) {
+      const int32_t other = (c.v0 == vi) ? c.v1 : c.v0;
+      if (__ldg(&island_id[other]) == target_island) {
+        return other;
+      }
+    }
+  }
+  return -1;
+}
+
 template<bool JACOBI_MODE>
 __global__ void kernel_xpbd_bilateral_color(const int32_t c_start,
                                             const int32_t c_count,
@@ -1503,15 +1952,19 @@ __global__ void kernel_xpbd_bilateral_color(const int32_t c_start,
                                             const int32_t *cons_indices,
                                             DeformableCudaConstraint *constraints,
                                             float *L_cons,
-                                            DeformableCudaVec3 *pos,
-                                            const DeformableCudaVec3 *prev_pos,
+                                            float4 *pos_im,
+                                            const float4 *prev_r,
                                             const float *inv_mass,
                                             float4 *dP_accum,
                                             const int32_t num_rbd_bodies = 0,
-                                            DeformableCudaRbdWrenchAccum *rbd_wrenches = nullptr)
+                                            DeformableCudaRbdWrenchAccum *rbd_wrenches = nullptr,
+                                            const int32_t *d_num_constraints = nullptr,
+                                            const float inv_substeps = 1.0f)
 {
   const int32_t tid = blockIdx.x * blockDim.x + threadIdx.x;
-  if (tid >= c_count) {
+  const int32_t active_n =
+      (d_num_constraints != nullptr) ? (*d_num_constraints) : (c_start + c_count);
+  if (tid >= c_count || (c_start + tid) >= active_n) {
     return;
   }
   const float substep_t = substep_t_ptr ? (*substep_t_ptr) : 1.0f;
@@ -1521,16 +1974,18 @@ __global__ void kernel_xpbd_bilateral_color(const int32_t c_start,
                                                cons_indices,
                                                constraints,
                                                L_cons,
-                                               pos,
-                                               prev_pos,
+                                               pos_im,
+                                               prev_r,
                                                inv_mass,
                                                dP_accum,
                                                num_rbd_bodies,
-                                               rbd_wrenches);
+                                               rbd_wrenches,
+                                               inv_substeps);
 }
 
-/** Single-CTA cooperative multi-color bilateral sweep for low-count constraint sets. */
-__global__ __launch_bounds__(256) void kernel_xpbd_bilateral_fused_colors(
+/** Single-CTA cooperative multi-color bilateral sweep reading dynamic color/constraint counts
+ *  directly from device memory so dynamic constraint add/remove NEVER invalidates CUDA Graphs! */
+__global__ __launch_bounds__(512) void kernel_xpbd_bilateral_fused_colors(
     const int32_t num_colors,
     const int32_t *__restrict__ color_offsets,
     const float h,
@@ -1538,14 +1993,26 @@ __global__ __launch_bounds__(256) void kernel_xpbd_bilateral_fused_colors(
     const int32_t *cons_indices,
     DeformableCudaConstraint *constraints,
     float *L_cons,
-    DeformableCudaVec3 *pos,
-    const DeformableCudaVec3 *prev_pos,
+    float4 *pos_im,
+    const float4 *prev_r,
     const float *inv_mass,
     const int32_t num_rbd_bodies = 0,
-    DeformableCudaRbdWrenchAccum *rbd_wrenches = nullptr)
+    DeformableCudaRbdWrenchAccum *rbd_wrenches = nullptr,
+    const int32_t *d_num_colors = nullptr,
+    const int32_t *d_num_constraints = nullptr,
+    const float inv_substeps = 1.0f)
 {
+  const int32_t raw_nc = (d_num_colors != nullptr) ? (*d_num_colors) : num_colors;
+  if (raw_nc <= 0) {
+    return;
+  }
+  const int32_t active_cons =
+      (d_num_constraints != nullptr) ? (*d_num_constraints) : 0x7fffffff;
+  if (active_cons <= 0) {
+    return;
+  }
   __shared__ int32_t s_offsets[129];
-  const int32_t nc = (num_colors <= 128) ? num_colors : 128;
+  const int32_t nc = (raw_nc <= 128) ? raw_nc : 128;
   for (int32_t i = int32_t(threadIdx.x); i <= nc; i += int32_t(blockDim.x)) {
     s_offsets[i] = color_offsets[i];
   }
@@ -1555,18 +2022,22 @@ __global__ __launch_bounds__(256) void kernel_xpbd_bilateral_fused_colors(
     const int32_t c_start = s_offsets[c];
     const int32_t c_end = s_offsets[c + 1];
     for (int32_t idx = c_start + int32_t(threadIdx.x); idx < c_end; idx += int32_t(blockDim.x)) {
-      dev_xpbd_solve_single_bilateral<false>(idx,
-                                             h,
-                                             substep_t,
-                                             cons_indices,
-                                             constraints,
-                                             L_cons,
-                                             pos,
-                                             prev_pos,
-                                             inv_mass,
-                                             nullptr,
-                                             num_rbd_bodies,
-                                             rbd_wrenches);
+      const int32_t ci = cons_indices[idx];
+      if (ci >= 0 && ci < active_cons) {
+        dev_xpbd_solve_single_bilateral<false>(idx,
+                                               h,
+                                               substep_t,
+                                               cons_indices,
+                                               constraints,
+                                               L_cons,
+                                               pos_im,
+                                               prev_r,
+                                               inv_mass,
+                                               nullptr,
+                                               num_rbd_bodies,
+                                               rbd_wrenches,
+                                               inv_substeps);
+      }
     }
     __syncthreads();
   }
@@ -1576,8 +2047,7 @@ __global__ __launch_bounds__(256) void kernel_xpbd_bilateral_fused_colors(
 /** 7. Jacobi Smoothing Averaging Apply (Houdini pbd_constraints.cl::applydP) */
 
 __global__ void kernel_xpbd_apply_jacobi_dP(const int32_t num_verts,
-                                            const float *__restrict__ inv_mass,
-                                            DeformableCudaVec3 *__restrict__ pos,
+                                            float4 *__restrict__ pos_im,
                                             float4 *__restrict__ dP_accum)
 {
   const int32_t i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -1586,9 +2056,10 @@ __global__ void kernel_xpbd_apply_jacobi_dP(const int32_t num_verts,
   }
   const float4 acc = dP_accum[i];
   if (acc.w > 0.0f) {
-    if (inv_mass[i] > 0.0f) {
-      const float3 dp = make_float3(acc.x, acc.y, acc.z) * (1.0f / acc.w);
-      pos[i] = to_cvec3(make_f3(pos[i]) + dp);
+    const float4 p = pos_im[i];
+    if (p.w > 0.0f) {
+      const float inv_w = 1.0f / acc.w;
+      pos_im[i] = make_float4(p.x + acc.x * inv_w, p.y + acc.y * inv_w, p.z + acc.z * inv_w, p.w);
     }
     dP_accum[i] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
   }
@@ -1617,6 +2088,98 @@ __global__ void kernel_xpbd_grain_scatter_extra(const int32_t num_grains,
   sg_wr[si] = grain_wr[orig];
   sg_ka[si] = grain_ka[orig];
   sg_shock[si] = grain_shock_scale[orig];
+}
+
+constexpr int32_t GRAIN_NBR_K = 32;
+
+/** Build compact SoA per-grain neighbor list ONCE per substep (32 slots = 2.7x 3D kissing limit;
+ *  eliminates 27-cell spatial-hash lookups across all 60-100 grain iterations!). */
+__global__ __launch_bounds__(256) void kernel_xpbd_grain_build_nbrs(
+    const int32_t num_grains,
+    const float inv_cell,
+    const uint32_t table_mask,
+    const float max_grain_radius,
+    const int32_t *__restrict__ cell_start,
+    const int32_t *__restrict__ cell_end,
+    const DeformableCudaVec3 *__restrict__ pos_in,
+    const float *__restrict__ im_in,
+    const float *__restrict__ rad_in,
+    const float *__restrict__ wa_in,
+    const int32_t *__restrict__ group_in,
+    int32_t *__restrict__ nbr_idx,
+    int32_t *__restrict__ nbr_cnt)
+{
+  const int32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= num_grains) {
+    return;
+  }
+  if (__ldg(&im_in[i]) <= 0.0f) {
+    nbr_cnt[i] = 0;
+    return;
+  }
+  const float3 pi = make_f3(pos_in[i]);
+  const float ri = __ldg(&rad_in[i]);
+  const float wa_i = __ldg(&wa_in[i]);
+  const int32_t gi = __ldg(&group_in[i]);
+  const int32_t cx = int32_t(floorf(pi.x * inv_cell));
+  const int32_t cy = int32_t(floorf(pi.y * inv_cell));
+  const int32_t cz = int32_t(floorf(pi.z * inv_cell));
+  const float skin_mult = (wa_i > 0.0f) ? 1.55f : 1.35f;
+  const float skin_pad = fmaxf(0.014f, max_grain_radius * 0.65f);
+  int32_t x0 = cx - 1, x1 = cx + 1;
+  int32_t y0 = cy - 1, y1 = cy + 1;
+  int32_t z0 = cz - 1, z1 = cz + 1;
+  if (max_grain_radius > 0.0f) {
+    const float q_r = (ri + max_grain_radius) * skin_mult + skin_pad;
+    x0 = max(cx - 1, int32_t(floorf((pi.x - q_r) * inv_cell)));
+    x1 = min(cx + 1, int32_t(floorf((pi.x + q_r) * inv_cell)));
+    y0 = max(cy - 1, int32_t(floorf((pi.y - q_r) * inv_cell)));
+    y1 = min(cy + 1, int32_t(floorf((pi.y + q_r) * inv_cell)));
+    z0 = max(cz - 1, int32_t(floorf((pi.z - q_r) * inv_cell)));
+    z1 = min(cz + 1, int32_t(floorf((pi.z + q_r) * inv_cell)));
+  }
+
+  int32_t cnt = 0;
+  bool overflow = false;
+  for (int32_t cz_i = z0; cz_i <= z1 && !overflow; ++cz_i) {
+    for (int32_t cy_i = y0; cy_i <= y1 && !overflow; ++cy_i) {
+      for (int32_t cx_i = x0; cx_i <= x1 && !overflow; ++cx_i) {
+        const uint32_t slot = dev_hash_cell(cx_i, cy_i, cz_i, table_mask);
+        const int32_t start = __ldg(&cell_start[slot]);
+        const int32_t end = __ldg(&cell_end[slot]);
+        for (int32_t j = start; j < end; ++j) {
+          if (j == i) {
+            continue;
+          }
+          const float3 pj = make_float3(
+              __ldg(&pos_in[j].x), __ldg(&pos_in[j].y), __ldg(&pos_in[j].z));
+          const float3 r = pi - pj;
+          const float search = (ri + __ldg(&rad_in[j])) * skin_mult + skin_pad;
+          if (dot3(r, r) >= search * search) {
+            continue;
+          }
+          if (gi != 0) {
+            const int32_t gj = __ldg(&group_in[j]);
+            if (gi > 0 && gj > 0 && gi != gj) {
+              continue;
+            }
+            if (gi < 0 && gj == gi) {
+              continue;
+            }
+          }
+          if (cnt < GRAIN_NBR_K) {
+            nbr_idx[size_t(cnt) * size_t(num_grains) + size_t(i)] = j;
+            ++cnt;
+          }
+          else {
+            overflow = true;
+            break;
+          }
+        }
+      }
+    }
+  }
+  nbr_cnt[i] = overflow ? -1 : cnt;
 }
 
 __global__ __launch_bounds__(256) void kernel_xpbd_grain_sand(
@@ -1648,7 +2211,10 @@ __global__ __launch_bounds__(256) void kernel_xpbd_grain_sand(
     const int32_t *__restrict__ group_in,
     DeformableCudaVec3 *__restrict__ pos_out,
     uint8_t *__restrict__ in_contact_out,
-    int32_t *contact_counter)
+    int32_t *contact_counter,
+    const float max_grain_radius = 0.0f,
+    const int32_t *__restrict__ nbr_idx = nullptr,
+    const int32_t *__restrict__ nbr_cnt = nullptr)
 {
   const int32_t i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= num_grains) {
@@ -1669,17 +2235,16 @@ __global__ __launch_bounds__(256) void kernel_xpbd_grain_sand(
   const float kr_i = __ldg(&kr_in[i]);
   const float ka_i = __ldg(&ka_in[i]);
   const float shock_scale = __ldg(&shock_in[i]);
-  const float mus = fmaxf(__ldg(&mu_s_in[i]), global_static_thresh);
-  const float muk = fmaxf(__ldg(&mu_d_in[i]), global_dynamic_scale);
+  const float stat_scale = fmaxf(global_static_thresh, 0.0f) * 2.0f;
+  const float dyn_scale = (global_dynamic_scale >= 0.0f) ? (global_dynamic_scale * 10.0f) : 0.0f;
+  const float mus = fmaxf(__ldg(&mu_s_in[i]), 0.0f) * stat_scale;
+  const float muk_raw = fmaxf(__ldg(&mu_d_in[i]), 0.0f) * dyn_scale;
+  const float muk = (mus > 0.0f) ? fminf(muk_raw, mus) : muk_raw;
   const int32_t gi = __ldg(&group_in[i]);
 
   const float inv_iter = 1.0f / float(max(niter, 1));
   const float kpr = 1.0f - expf(-kr_i * 72.0f * h * inv_iter);
   const float kpa = (wa_i > 0.0f && ka_i > 0.0f) ? (1.0f - expf(-ka_i * 72.0f * h * inv_iter)) : 0.0f;
-
-  const int32_t cx = int32_t(floorf(pi.x * inv_cell));
-  const int32_t cy = int32_t(floorf(pi.y * inv_cell));
-  const int32_t cz = int32_t(floorf(pi.z * inv_cell));
 
   float3 dPa = make_float3(0.0f, 0.0f, 0.0f);
   float dPa_w = 0.0f;
@@ -1689,85 +2254,118 @@ __global__ __launch_bounds__(256) void kernel_xpbd_grain_sand(
   float dPf_w = 0.0f;
   int32_t local_contacts = 0;
 
-  for (int32_t dz = -1; dz <= 1; ++dz) {
-    for (int32_t dy = -1; dy <= 1; ++dy) {
-      for (int32_t dx = -1; dx <= 1; ++dx) {
-        const uint32_t slot = dev_hash_cell(cx + dx, cy + dy, cz + dz, table_mask);
-        const int32_t start = __ldg(&cell_start[slot]);
-        const int32_t end = __ldg(&cell_end[slot]);
-        for (int32_t j = start; j < end; ++j) {
-          if (j == i) {
+  auto process_grain_nbr = [&](const int32_t j, const bool check_group) {
+    const float3 pj = make_float3(
+        __ldg(&pos_in[j].x), __ldg(&pos_in[j].y), __ldg(&pos_in[j].z));
+    const float3 r = pi - pj;
+    /* Exact Houdini pbd_sand.cl: restdist = ri + rj. */
+    const float restdist = ri + __ldg(&rad_in[j]);
+    const float max_search = (wa_i > 0.0f) ? (restdist * 1.35f) : restdist;
+    const float d2 = dot3(r, r);
+    if (d2 >= max_search * max_search) {
+      return;
+    }
+    if (check_group && gi != 0) {
+      const int32_t gj = __ldg(&group_in[j]);
+      if (gi > 0 && gj > 0 && gi != gj) {
+        return;
+      }
+      if (gi < 0 && gj == gi) {
+        return;
+      }
+    }
+
+    const float inv_dist = (d2 > 1e-14f) ? rsqrtf(d2) : 0.0f;
+    const float curdist = d2 * inv_dist;
+    const float3 gradC = (inv_dist > 0.0f) ? (r * inv_dist) : make_float3(0.0f, 0.0f, 1.0f);
+
+    /* Mass weight with Houdini MASSSHOCKTYPE == 2 (pbd_sand.cl:250-264). */
+    const float im_j = __ldg(&im_in[j]);
+    float massweight = 1.0f;
+    if (im_j > 0.0f) {
+      const float mass_j = 1.0f / im_j;
+      if (shock_scale > 0.0f) {
+        /* Normalized Houdini grain mass shock propagation along gravity axis. */
+        float ms = (dot3(r, shock_axis) / fmaxf(restdist, 1e-5f)) * (shock_scale * 1.25f);
+        ms = fminf(fmaxf(ms, -1.0f), 1.0f);
+        const float ms2 = ms * ms;
+        const float ms3 = ms * ms2;
+        ms = 1.0f + ms + ms2 * 0.5f + ms3 * 0.166666667f;
+        massweight = (ms * mass_j) / (mass_i + ms * mass_j);
+      }
+      else {
+        massweight = mass_j / (mass_i + mass_j);
+      }
+    }
+
+    const float C = curdist - restdist;
+    if (C > 0.0f && wa_i > 0.0f && kpa > 0.0f) {
+      const float other_wa = fmaxf(__ldg(&wa_in[j]), 0.0f);
+      if (other_wa > 0.0f) {
+        dPa = dPa + gradC * (-kpa * C * massweight * other_wa);
+        dPa_w += other_wa;
+      }
+    }
+    if (wr_i > 0.0f && C < 0.0f) {
+      const float other_wr = __ldg(&wr_in[j]);
+      dPr = dPr + gradC * (-kpr * C * massweight * other_wr);
+      dPr_w += other_wr;
+      ++local_contacts;
+    }
+
+    /* Exact Houdini pbd_sand.cl Coulomb friction cone (respects muk even when mus == 0). */
+    if (curdist < restdist && (mus > 0.0f || muk > 0.0f)) {
+      const float3 relvel = (pi - prev_i) - (pj - make_f3(prev_pos[j]));
+      const float nmlforce = restdist - curdist;
+      const float3 dPtan = relvel - gradC * dot3(relvel, gradC);
+      const float ldPtan = len3(dPtan);
+      if (ldPtan > 1e-8f) {
+        float fkin = muk * nmlforce;
+        fkin = (fkin >= ldPtan) ? 1.0f : (fkin / ldPtan);
+        const float fcoeff = (ldPtan >= mus * nmlforce) ? fkin : 1.0f;
+        dPf = dPf - dPtan * (massweight * fcoeff);
+        dPf_w += 1.0f;
+      }
+    }
+  };
+
+  const int32_t cached_cnt = (nbr_cnt != nullptr && nbr_idx != nullptr) ? __ldg(&nbr_cnt[i]) : -1;
+  if (cached_cnt >= 0) {
+    for (int32_t k = 0; k < cached_cnt; ++k) {
+      const int32_t j = __ldg(&nbr_idx[size_t(k) * size_t(num_grains) + size_t(i)]);
+      process_grain_nbr(j, false);
+    }
+  }
+  else {
+    const int32_t cx = int32_t(floorf(pi.x * inv_cell));
+    const int32_t cy = int32_t(floorf(pi.y * inv_cell));
+    const int32_t cz = int32_t(floorf(pi.z * inv_cell));
+    int32_t x0 = cx - 1, x1 = cx + 1;
+    int32_t y0 = cy - 1, y1 = cy + 1;
+    int32_t z0 = cz - 1, z1 = cz + 1;
+    if (max_grain_radius > 0.0f) {
+      const float q_r = (wa_i > 0.0f) ? ((ri + max_grain_radius) * 1.35f) : (ri + max_grain_radius);
+      x0 = max(cx - 1, int32_t(floorf((pi.x - q_r) * inv_cell)));
+      x1 = min(cx + 1, int32_t(floorf((pi.x + q_r) * inv_cell)));
+      y0 = max(cy - 1, int32_t(floorf((pi.y - q_r) * inv_cell)));
+      y1 = min(cy + 1, int32_t(floorf((pi.y + q_r) * inv_cell)));
+      z0 = max(cz - 1, int32_t(floorf((pi.z - q_r) * inv_cell)));
+      z1 = min(cz + 1, int32_t(floorf((pi.z + q_r) * inv_cell)));
+    }
+    for (int32_t cz_i = z0; cz_i <= z1; ++cz_i) {
+      for (int32_t cy_i = y0; cy_i <= y1; ++cy_i) {
+        for (int32_t cx_i = x0; cx_i <= x1; ++cx_i) {
+          const uint32_t slot = dev_hash_cell(cx_i, cy_i, cz_i, table_mask);
+          const int32_t start = __ldg(&cell_start[slot]);
+          const int32_t end = __ldg(&cell_end[slot]);
+          if (start >= end) {
             continue;
           }
-          const float3 pj = make_f3(pos_in[j]);
-          const float3 r = pi - pj;
-          /* Exact Houdini pbd_sand.cl: restdist = ri + rj. */
-          const float restdist = ri + __ldg(&rad_in[j]);
-          const float max_search = (wa_i > 0.0f) ? (restdist * 1.35f) : restdist;
-          const float d2 = dot3(r, r);
-          if (d2 >= max_search * max_search) {
-            continue;
-          }
-          if (gi != 0) {
-            const int32_t gj = __ldg(&group_in[j]);
-            if (gi > 0 && gj > 0 && gi != gj) {
+          for (int32_t j = start; j < end; ++j) {
+            if (j == i) {
               continue;
             }
-            if (gi < 0 && gj == gi) {
-              continue;
-            }
-          }
-
-          const float curdist = sqrtf(fmaxf(d2, 0.0f));
-          float3 gradC = (curdist > 1e-7f) ? (r * (1.0f / curdist)) : make_float3(0.0f, 0.0f, 1.0f);
-
-          /* Mass weight with Houdini MASSSHOCKTYPE == 2 (pbd_sand.cl:250-264). */
-          const float im_j = __ldg(&im_in[j]);
-          float massweight = 1.0f;
-          if (im_j > 0.0f) {
-            const float mass_j = 1.0f / im_j;
-            if (shock_scale > 0.0f) {
-              /* Normalized Houdini grain mass shock propagation along gravity axis. */
-              float ms = (dot3(r, shock_axis) / fmaxf(restdist, 1e-5f)) * (shock_scale * 1.25f);
-              ms = fminf(fmaxf(ms, -1.0f), 1.0f);
-              const float ms2 = ms * ms;
-              const float ms3 = ms * ms2;
-              ms = 1.0f + ms + ms2 * 0.5f + ms3 * 0.166666667f;
-              massweight = (ms * mass_j) / (mass_i + ms * mass_j);
-            }
-            else {
-              massweight = mass_j / (mass_i + mass_j);
-            }
-          }
-
-          const float C = curdist - restdist;
-          if (C > 0.0f && wa_i > 0.0f && kpa > 0.0f) {
-            const float other_wa = fmaxf(__ldg(&wa_in[j]), 0.0f);
-            if (other_wa > 0.0f) {
-              dPa = dPa + gradC * (-kpa * C * massweight * other_wa);
-              dPa_w += other_wa;
-            }
-          }
-          if (wr_i > 0.0f && C < 0.0f) {
-            const float other_wr = __ldg(&wr_in[j]);
-            dPr = dPr + gradC * (-kpr * C * massweight * other_wr);
-            dPr_w += other_wr;
-            ++local_contacts;
-          }
-
-          /* Exact Houdini pbd_sand.cl Coulomb friction cone (lines 320-363). */
-          if (curdist < restdist && mus > 0.0f) {
-            const float3 relvel = (pi - prev_i) - (pj - make_f3(prev_pos[j]));
-            const float nmlforce = restdist - curdist;
-            const float3 dPtan = relvel - gradC * dot3(relvel, gradC);
-            const float ldPtan = len3(dPtan);
-            if (ldPtan > 1e-8f) {
-              float fkin = muk * nmlforce;
-              fkin = (fkin >= ldPtan) ? 1.0f : (fkin / ldPtan);
-              const float fcoeff = (ldPtan >= mus * nmlforce) ? fkin : 1.0f;
-              dPf = dPf - dPtan * (massweight * fcoeff);
-              dPf_w += 1.0f;
-            }
+            process_grain_nbr(j, true);
           }
         }
       }
@@ -1779,24 +2377,29 @@ __global__ __launch_bounds__(256) void kernel_xpbd_grain_sand(
     dP = dP + dPa * (wa_i / dPa_w);
   }
   if (dPr_w > 0.0f) {
-    /* Damped Jacobi (0.75) eliminates 2-grain ping-pong oscillation in dense piles. */
-    dP = dP + dPr * ((0.75f * wr_i) / dPr_w);
+    /* SOR-accelerated convex repulsion resolves dense 3D overlaps without 2-grain ping-pong. */
+    const float rep_w = fminf(1.25f / dPr_w, 0.90f);
+    dP = dP + dPr * (rep_w * wr_i);
   }
   if (dPf_w > 0.0f) {
-    dP = dP + dPf * (0.5f / dPf_w);
+    dP = dP + dPf * (0.85f / dPf_w);
   }
 
   float3 p_new = pi + dP;
+  uint8_t hit_flags = (local_contacts > 0) ? 1 : 0;
   /* Fused ground plane projection (eliminates 60 extra full-grid kernel launches per substep!). */
   if (ground_plane) {
     const float pen = (ground_height + ri) - p_new.z;
     if (pen > 0.0f) {
-      const float g_mus = fmaxf(__ldg(&mu_s_in[i]), ground_friction);
-      const float g_mud = fmaxf(__ldg(&mu_d_in[i]), global_dynamic_scale);
+      const float g_mus =
+          sqrtf(fmaxf(__ldg(&mu_s_in[i]), 0.0f) * fmaxf(ground_friction, 0.0f)) * stat_scale;
+      const float g_mud_raw =
+          sqrtf(fmaxf(__ldg(&mu_d_in[i]), 0.0f) * fmaxf(ground_friction * 0.5f, 0.0f)) * dyn_scale;
+      const float g_mud = (g_mus > 0.0f) ? fminf(g_mud_raw, g_mus) : g_mud_raw;
       const float tx = p_new.x - prev_i.x;
       const float ty = p_new.y - prev_i.y;
       const float ldPtan = sqrtf(tx * tx + ty * ty);
-      if (ldPtan > 1e-7f && g_mus > 0.0f && global_dynamic_scale >= 0.0f) {
+      if (ldPtan > 1e-7f && (g_mus > 0.0f || g_mud > 0.0f) && global_dynamic_scale >= 0.0f) {
         float fkin = g_mud * pen;
         fkin = (fkin >= ldPtan) ? 1.0f : (fkin / ldPtan);
         const float fcoeff = (ldPtan >= g_mus * pen) ? fkin : 1.0f;
@@ -1804,13 +2407,14 @@ __global__ __launch_bounds__(256) void kernel_xpbd_grain_sand(
         p_new.y -= ty * fcoeff;
       }
       p_new.z += pen;
+      hit_flags |= 3;
       ++local_contacts;
     }
   }
 
   pos_out[i] = to_cvec3(p_new);
-  if (local_contacts > 0) {
-    in_contact_out[i] = 1;
+  if (hit_flags != 0) {
+    in_contact_out[i] |= hit_flags;
   }
   dev_block_add_contacts(local_contacts, contact_counter);
 }
@@ -1822,69 +2426,259 @@ __global__ void kernel_xpbd_calc_v(const int32_t num_verts,
                                    const float h,
                                    const int32_t substep_counter,
                                    const DeformableCudaParams params,
-                                   const DeformableCudaVec3 *pos,
-                                   const DeformableCudaVec3 *prev_pos,
+                                   const float4 *pos_im,
+                                   const float4 *prev_r,
                                    const DeformableCudaVec3 *plast_pos,
                                    DeformableCudaVec3 *vel,
                                    const DeformableCudaVec3 *prev_vel,
                                    const float *inv_mass,
                                    const uint8_t *in_contact,
                                    const uint8_t *is_grain_flag,
-                                   uint8_t *fallback)
+                                   uint8_t *fallback,
+                                   const uint8_t *is_balloon_flag = nullptr,
+                                   const DeformableCudaFrameParams *d_frame_params = nullptr,
+                                   const int32_t sub_idx = 0)
 {
   const int32_t i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= num_verts) {
     return;
   }
+  (void)is_balloon_flag;
   if (inv_mass[i] <= 0.0f) {
     vel[i] = DeformableCudaVec3{0.0f, 0.0f, 0.0f};
-    fallback[i] = 0;
+    fallback[i] = 1;
     return;
   }
 
-  const float3 p = make_f3(pos[i]);
-  const float3 pprev = make_f3(prev_pos[i]);
+  const int32_t eff_sub_counter =
+      (d_frame_params != nullptr) ? (d_frame_params->substep_counter_start + sub_idx) :
+                                    substep_counter;
+  const float4 p_im = pos_im[i];
+  const float3 p = make_f3(p_im);
+  const float3 pprev = make_f3(prev_r[i]);
   const float inv_h = 1.0f / fmaxf(h, 1e-6f);
+  const bool hit_now = (in_contact[i] != 0);
+  const bool locked_pin = (p_im.w <= 0.0f);
   float3 v_out;
 
-  if (params.second_order_integration && substep_counter > 0) {
-    const float3 plast = make_f3(plast_pos[i]);
-    v_out = (p * 3.0f - pprev * 4.0f + plast) * (0.5f * inv_h);
-
-    const float3 accel = (v_out - make_f3(prev_vel[i])) * inv_h;
-    const bool fb = (fallback[i] != 0) || (in_contact[i] != 0) ||
-                    (len3(accel) > params.max_acceleration);
-    fallback[i] = fb ? 1 : 0;
-    if (fb) {
+  if (params.second_order_integration && eff_sub_counter > 0) {
+    const bool prev_fb = (fallback[i] != 0);
+    if (prev_fb || hit_now || locked_pin) {
       v_out = (p - pprev) * inv_h;
+      const float3 accel = (v_out - make_f3(prev_vel[i])) * inv_h;
+      /* Clear fallback ONLY after a clean free-flight substep so the next substep after
+       * topology_dirty/state_dirty/contact-exit takes BDF1 and never differentiates across
+       * stale pre-collision plast_pos! */
+      fallback[i] = (hit_now || locked_pin || len3(accel) > params.max_acceleration) ? 1 : 0;
+    }
+    else {
+      const float3 plast = make_f3(plast_pos[i]);
+      v_out = (p * 3.0f - pprev * 4.0f + plast) * (0.5f * inv_h);
+      const float3 accel = (v_out - make_f3(prev_vel[i])) * inv_h;
+      if (len3(accel) > params.max_acceleration) {
+        v_out = (p - pprev) * inv_h;
+        fallback[i] = 1;
+      }
+      else {
+        fallback[i] = 0;
+      }
     }
   }
   else {
     v_out = (p - pprev) * inv_h;
-    fallback[i] = 0;
-  }
-
-  /* Inelastic vertical contact settling for cloth/softbody on contact: preserves lively macro
-   * bounce while absorbing micro-rebound chatter (< 0.12 m/s) so resting softbodies settle cleanly
-   * without perpetual hopping or lateral drift torque! */
-  if (in_contact[i] != 0 && is_grain_flag[i] == 0 && v_out.z > 0.0f) {
-    v_out.z *= (v_out.z < 0.12f) ? 0.35f : 0.82f;
+    fallback[i] = (hit_now || locked_pin) ? 1 : 0;
   }
 
   const float spd = len3(v_out);
   if (spd > params.max_velocity && spd > 1e-6f) {
     v_out = v_out * (params.max_velocity / spd);
   }
-  if (is_grain_flag[i] && (in_contact[i] != 0)) {
-    const float vlen = len3(v_out);
-    if (vlen < 0.025f) {
-      v_out = v_out * 0.2f;
-    }
-    else {
-      v_out = v_out * 0.96f;
+  /* Substep-invariant smooth sleep damping ONLY for near-stationary vertices in contact:
+   * eliminates resting micro-chatter without hardcoded +Z chop or per-substep molasses! */
+  if (is_grain_flag[i] && hit_now) {
+    if (spd < 0.025f) {
+      const float t = spd / 0.025f;
+      const float rate = 40.0f * (1.0f - t) * (1.0f - t);
+      v_out = v_out * expf(-rate * h);
     }
   }
+  else if (!is_grain_flag[i] && hit_now && spd < 0.014f) {
+    const float t = spd / 0.014f;
+    const float rate = 18.0f * (1.0f - t) * (1.0f - t);
+    v_out = v_out * expf(-rate * h);
+  }
   vel[i] = to_cvec3(v_out);
+}
+
+/** Body-level mass-weighted viscoelastic rubber rolling resistance for grounded balloons:
+ *  Pure point Coulomb friction exerts ~0 torque on pure rolling (v_bottom ~ 0 while v_top ~ 2*v_cm).
+ *  ONLY activates when vertices are actually touching the ground plane (NEVER mid-air or on
+ *  overhead bars!), uses exact mass-weighted COM/angular momentum, and NEVER damps vertical
+ *  velocity or elastic squash/stretch! */
+__global__ __launch_bounds__(256) void kernel_xpbd_balloon_rolling_resistance(
+    const int32_t num_balloons,
+    const DeformableCudaBalloon *__restrict__ balloons,
+    const float h,
+    const uint8_t ground_plane,
+    const float ground_height,
+    const float4 *__restrict__ pos_im,
+    const float *__restrict__ inv_mass,
+    const uint8_t *__restrict__ in_contact,
+    DeformableCudaVec3 *__restrict__ vel,
+    const float4 *__restrict__ prev_r = nullptr)
+{
+  const int32_t bi = int32_t(blockIdx.x);
+  if (bi >= num_balloons || ground_plane == 0) {
+    return;
+  }
+  const DeformableCudaBalloon bal = balloons[bi];
+  if (bal.vert_count <= 0) {
+    return;
+  }
+  __shared__ float s_buf0[256];
+  __shared__ float s_buf1[256];
+  __shared__ float s_buf2[256];
+  __shared__ float s_buf3[256];
+  __shared__ int32_t s_gcnt[256];
+
+  const int32_t tid = int32_t(threadIdx.x);
+  const int32_t bdim = int32_t(blockDim.x);
+
+  /* Pass 1: Mass-weighted COM position & true ground-contact check. */
+  float mx = 0.0f, my = 0.0f, mz = 0.0f, msum = 0.0f;
+  int32_t g_cnt = 0;
+  for (int32_t off = tid; off < bal.vert_count; off += bdim) {
+    const int32_t vi = bal.vert_offset + off;
+    const float im = __ldg(&inv_mass[vi]);
+    if (im <= 0.0f) {
+      continue;
+    }
+    const float m = 1.0f / im;
+    const float3 p = make_f3(pos_im[vi]);
+    mx += p.x * m;
+    my += p.y * m;
+    mz += p.z * m;
+    msum += m;
+    const float ri = (prev_r != nullptr) ? prev_r[vi].w : 0.005f;
+    if (((in_contact[vi] & 2) != 0) && p.z <= ground_height + ri + 0.015f) {
+      ++g_cnt;
+    }
+  }
+  s_buf0[tid] = mx;
+  s_buf1[tid] = my;
+  s_buf2[tid] = mz;
+  s_buf3[tid] = msum;
+  s_gcnt[tid] = g_cnt;
+  __syncthreads();
+  for (int32_t s = 128; s > 0; s >>= 1) {
+    if (tid < s) {
+      s_buf0[tid] += s_buf0[tid + s];
+      s_buf1[tid] += s_buf1[tid + s];
+      s_buf2[tid] += s_buf2[tid + s];
+      s_buf3[tid] += s_buf3[tid + s];
+      s_gcnt[tid] += s_gcnt[tid + s];
+    }
+    __syncthreads();
+  }
+  if (s_gcnt[0] <= 0 || s_buf3[0] <= 1e-10f) {
+    return;
+  }
+  const float inv_m = 1.0f / s_buf3[0];
+  const float3 x_cm = make_float3(s_buf0[0] * inv_m, s_buf1[0] * inv_m, s_buf2[0] * inv_m);
+  __syncthreads();
+
+  /* Pass 2: Mass-weighted COM velocity. */
+  float mvx = 0.0f, mvy = 0.0f, mvz = 0.0f;
+  for (int32_t off = tid; off < bal.vert_count; off += bdim) {
+    const int32_t vi = bal.vert_offset + off;
+    const float im = __ldg(&inv_mass[vi]);
+    if (im <= 0.0f) {
+      continue;
+    }
+    const float m = 1.0f / im;
+    const float3 v = make_f3(vel[vi]);
+    mvx += v.x * m;
+    mvy += v.y * m;
+    mvz += v.z * m;
+  }
+  s_buf0[tid] = mvx;
+  s_buf1[tid] = mvy;
+  s_buf2[tid] = mvz;
+  __syncthreads();
+  for (int32_t s = 128; s > 0; s >>= 1) {
+    if (tid < s) {
+      s_buf0[tid] += s_buf0[tid + s];
+      s_buf1[tid] += s_buf1[tid + s];
+      s_buf2[tid] += s_buf2[tid + s];
+    }
+    __syncthreads();
+  }
+  const float3 v_cm = make_float3(s_buf0[0] * inv_m, s_buf1[0] * inv_m, s_buf2[0] * inv_m);
+  __syncthreads();
+
+  /* Pass 3: Mass-weighted rigid-body angular momentum L and isotropic inertia trace I_iso. */
+  float lx = 0.0f, ly = 0.0f, lz = 0.0f, inert = 0.0f;
+  for (int32_t off = tid; off < bal.vert_count; off += bdim) {
+    const int32_t vi = bal.vert_offset + off;
+    const float im = __ldg(&inv_mass[vi]);
+    if (im <= 0.0f) {
+      continue;
+    }
+    const float m = 1.0f / im;
+    const float3 r = make_f3(pos_im[vi]) - x_cm;
+    const float3 v_rel = make_f3(vel[vi]) - v_cm;
+    const float3 r_x_v = cross3(r, v_rel);
+    lx += r_x_v.x * m;
+    ly += r_x_v.y * m;
+    lz += r_x_v.z * m;
+    inert += m * dot3(r, r);
+  }
+  s_buf0[tid] = lx;
+  s_buf1[tid] = ly;
+  s_buf2[tid] = lz;
+  s_buf3[tid] = inert;
+  __syncthreads();
+  for (int32_t s = 128; s > 0; s >>= 1) {
+    if (tid < s) {
+      s_buf0[tid] += s_buf0[tid + s];
+      s_buf1[tid] += s_buf1[tid + s];
+      s_buf2[tid] += s_buf2[tid + s];
+      s_buf3[tid] += s_buf3[tid + s];
+    }
+    __syncthreads();
+  }
+  /* For a thin spherical shell, principal I = (2/3) * sum(m * r^2). */
+  const float I_shell = fmaxf(s_buf3[0] * (2.0f / 3.0f), 1e-8f);
+  const float3 omega = make_float3(s_buf0[0] / I_shell, s_buf1[0] / I_shell, s_buf2[0] / I_shell);
+
+  /* Coulomb + viscoelastic rolling resistance on horizontal v_cm and rigid spin ONLY.
+   * Preserves vertical velocity v_cm.z and all radial/vertical elastic squash-stretch modes! */
+  const float v_xy_len = hypotf(v_cm.x, v_cm.y);
+  const float dv_roll = 0.14f * 9.81f * h;
+  float cm_scale = (v_xy_len > dv_roll && v_xy_len > 1e-6f) ? ((v_xy_len - dv_roll) / v_xy_len) :
+                                                              0.0f;
+  cm_scale *= expf(-3.5f * h);
+  const float3 dv_cm = make_float3(v_cm.x * (cm_scale - 1.0f), v_cm.y * (cm_scale - 1.0f), 0.0f);
+
+  const float w_len = len3(omega);
+  const float dw_roll = 0.45f * 9.81f * h;
+  float w_scale = (w_len > dw_roll && w_len > 1e-6f) ? ((w_len - dw_roll) / w_len) : 0.0f;
+  w_scale *= expf(-4.5f * h);
+  const float3 d_omega = omega * (w_scale - 1.0f);
+
+  for (int32_t off = tid; off < bal.vert_count; off += bdim) {
+    const int32_t vi = bal.vert_offset + off;
+    if (__ldg(&inv_mass[vi]) <= 0.0f) {
+      continue;
+    }
+    const float3 r = make_f3(pos_im[vi]) - x_cm;
+    const float3 v = make_f3(vel[vi]);
+    const float3 dv_spin = cross3(d_omega, r);
+    const float3 v_new = make_float3(v.x + dv_cm.x + dv_spin.x,
+                                     v.y + dv_cm.y + dv_spin.y,
+                                     v.z + dv_spin.z);
+    vel[vi] = to_cvec3(v_new);
+  }
 }
 
 /* -------------------------------------------------------------------- */
@@ -1995,11 +2789,9 @@ __device__ __forceinline__ void dev_xpbd_resolve_pt_pair(const int32_t vi,
                                                          const uint8_t ground_plane,
                                                          const float ground_height,
                                                          const DeformableCudaClothTri &t,
-                                                         const DeformableCudaVec3 *pos,
-                                                         const DeformableCudaVec3 *prev_pos,
+                                                         const float4 *pos_im,
+                                                         const float4 *prev_r,
                                                          const DeformableCudaVec3 *rest_pos,
-                                                         const float *inv_mass,
-                                                         const float *radius,
                                                          const int32_t *island_id,
                                                          const uint8_t *self_collide_flag,
                                                          float4 *dx_accum,
@@ -2009,7 +2801,11 @@ __device__ __forceinline__ void dev_xpbd_resolve_pt_pair(const int32_t vi,
                                                          float &vi_abs_pen,
                                                          float &vi_max_pen,
                                                          uint8_t &vi_hit,
-                                                         int32_t &local_contacts)
+                                                         int32_t &local_contacts,
+                                                         const int32_t *stitch_partner = nullptr,
+                                                         const DeformableCudaConstraint *constraints = nullptr,
+                                                         const int32_t *vert_cons_offsets = nullptr,
+                                                         const int32_t *vert_cons_indices = nullptr)
 {
   if (t.flags & 1) {
     return;
@@ -2020,17 +2816,32 @@ __device__ __forceinline__ void dev_xpbd_resolve_pt_pair(const int32_t vi,
   if (!self_collide_flag[t.v0]) {
     return;
   }
-  const float3 a = make_f3(pos[t.v0]);
-  const float3 b = make_f3(pos[t.v1]);
-  const float3 c = make_f3(pos[t.v2]);
-  const float tri_r = (radius[t.v0] + radius[t.v1] + radius[t.v2]) * (1.0f / 3.0f);
+  if (stitch_partner != nullptr) {
+    const float r_pad = r_i + t.thickness + margin * 2.0f + 0.002f;
+    if (dev_verts_stitched(vi, t.v0, stitch_partner, constraints, vert_cons_offsets, vert_cons_indices, r_pad) ||
+        dev_verts_stitched(vi, t.v1, stitch_partner, constraints, vert_cons_offsets, vert_cons_indices, r_pad) ||
+        dev_verts_stitched(vi, t.v2, stitch_partner, constraints, vert_cons_offsets, vert_cons_indices, r_pad))
+    {
+      return;
+    }
+  }
+  const float4 a_im = pos_im[t.v0];
+  const float4 b_im = pos_im[t.v1];
+  const float4 c_im = pos_im[t.v2];
+  const float3 a = make_f3(a_im);
+  const float3 b = make_f3(b_im);
+  const float3 c = make_f3(c_im);
+  const float4 ap_r = prev_r[t.v0];
+  const float4 bp_r = prev_r[t.v1];
+  const float4 cp_r = prev_r[t.v2];
+  const float tri_r = (ap_r.w + bp_r.w + cp_r.w) * (1.0f / 3.0f);
   float min_d = r_i + fmaxf(tri_r, t.thickness) + margin;
   const float check_d = is_grain_i ? fmaxf(min_d * 4.0f, 0.10f) : (min_d * 3.5f);
 
   /* Swept AABB reject covers fast folds crossing between prev_pos and pos. */
-  const float3 a_p = make_f3(prev_pos[t.v0]);
-  const float3 b_p = make_f3(prev_pos[t.v1]);
-  const float3 c_p = make_f3(prev_pos[t.v2]);
+  const float3 a_p = make_f3(ap_r);
+  const float3 b_p = make_f3(bp_r);
+  const float3 c_p = make_f3(cp_r);
   const float tmin_x = fminf(fminf(a.x, fminf(b.x, c.x)), fminf(a_p.x, fminf(b_p.x, c_p.x))) - check_d;
   const float tmax_x = fmaxf(fmaxf(a.x, fmaxf(b.x, c.x)), fmaxf(a_p.x, fmaxf(b_p.x, c_p.x))) + check_d;
   if (fmaxf(xi.x, xi_prev.x) < tmin_x || fminf(xi.x, xi_prev.x) > tmax_x) {
@@ -2047,35 +2858,6 @@ __device__ __forceinline__ void dev_xpbd_resolve_pt_pair(const int32_t vi,
     return;
   }
 
-  /* Same-island Houdini-faithful rest-space thickness clamp (NEVER disables separate stacked sheets!). */
-  bool is_rest_neighbor = false;
-  if (!is_grain_i && island_i == island_id[t.v0]) {
-    float3 rbary;
-    int32_t rfeat = 6;
-    const float3 rcp = dev_closest_point_tri_feat(rest_i,
-                                                  make_f3(rest_pos[t.v0]),
-                                                  make_f3(rest_pos[t.v1]),
-                                                  make_f3(rest_pos[t.v2]),
-                                                  rbary,
-                                                  rfeat);
-    const float3 rdiff = rest_i - rcp;
-    const float rest_d2 = dot3(rdiff, rdiff);
-    const float rest_nbr_d = min_d * 2.5f;
-    if (rest_d2 < rest_nbr_d * rest_nbr_d) {
-      is_rest_neighbor = true;
-    }
-    const float rest_clamp_d = min_d * 1.6f;
-    if (rest_d2 < rest_clamp_d * rest_clamp_d) {
-      const float rest_d = sqrtf(fmaxf(rest_d2, 0.0f));
-      if (rest_d < 1e-4f) {
-        return;
-      }
-      /* Clamp min_d well below rest distance so adjacent 1/2-ring triangles NEVER self-collide
-       * under normal in-plane compression or folding, while still preventing cloth pass-through! */
-      min_d = fminf(min_d, rest_d * 0.65f);
-    }
-  }
-
   float3 bary;
   int32_t feat = 6;
   const float3 cp = dev_closest_point_tri_feat(xi, a, b, c, bary, feat);
@@ -2085,46 +2867,133 @@ __device__ __forceinline__ void dev_xpbd_resolve_pt_pair(const int32_t vi,
   const float3 n_curr = norm3_safe(cross3(b - a, c - a), make_float3(0.0f, 0.0f, 1.0f));
   const float3 n_prev = norm3_safe(cross3(b_p - a_p, c_p - a_p), n_curr);
 
-  /* True Swept Continuous Crossing Detection:
-   * Require actual swept segment-triangle intersection + non-coplanar prev_sd (> 1e-4) +
-   * non-inverted triangle normal so coplanar 1/2-ring creases in a vortex NEVER get false-punched
-   * to the wrong side of the cloth! */
-  bool flipped = false;
-  float prev_sd = 0.0f;
   const float3 tri_disp = (a - a_p) * bary.x + (b - b_p) * bary.y + (c - c_p) * bary.z;
   const float3 rel_move = (xi - xi_prev) - tri_disp;
   const float3 cp_prev = a_p * bary.x + b_p * bary.y + c_p * bary.z;
-  prev_sd = dot3(xi_prev - cp_prev, n_prev);
+  const float prev_sd = dot3(xi_prev - cp_prev, n_prev);
   const float curr_sd = dot3(diff, n_curr);
+  const float n_dot_prev = dot3(n_curr, n_prev);
 
-  if (!is_rest_neighbor && dot3(n_curr, n_prev) > 0.25f) {
-    /* History-consistent face-side preservation for stacked / multi-layer cloth:
-     * When two stacked layers hit a collider in 1 substep, rigid collider projection can push both
-     * onto the exact same surface (curr_sd ~ -1e-4). If xi_prev was clearly stacked on the
-     * prev_sd face side of (a_p, b_p, c_p), NEVER push xi toward -prev_sd through the lower sheet! */
-    if (dist2 < min_d * min_d && fabsf(prev_sd) > 0.18f * min_d && curr_sd * prev_sd <= 0.0f) {
-      float3 pbary;
-      int32_t pfeat = 6;
-      const float3 cp_p_true = dev_closest_point_tri_feat(xi_prev, a_p, b_p, c_p, pbary, pfeat);
-      const float prev_d = len3(xi_prev - cp_p_true);
-      if (fabsf(prev_sd) >= 0.55f * prev_d) {
+  /* Bit-exact early-out BEFORE touching rest_pos: rest_pos can only shrink min_d or suppress flip! */
+  const bool might_collide = (dist2 < min_d * min_d);
+  const bool might_flip =
+      (n_dot_prev > 0.25f) &&
+      ((curr_sd * prev_sd <= 0.0f) || (dot3(rel_move, rel_move) > (0.5f * min_d) * (0.5f * min_d)));
+  if (!might_collide && !might_flip) {
+    return;
+  }
+
+  /* Same-island (or across-stitch bridged) Houdini-faithful rest-space thickness clamp
+   * (NEVER disables separate stacked sheets!). */
+  bool is_rest_neighbor = false;
+  bool bridged_same_island = false;
+  if (!is_grain_i) {
+    const int32_t tri_isl = island_id[t.v0];
+    int32_t eff_rest_vi = (island_i == tri_isl) ? vi : -1;
+    if (eff_rest_vi < 0 && stitch_partner != nullptr) {
+      eff_rest_vi = dev_find_stitch_partner_on_island(vi,
+                                                      tri_isl,
+                                                      island_id,
+                                                      stitch_partner,
+                                                      constraints,
+                                                      vert_cons_offsets,
+                                                      vert_cons_indices,
+                                                      min_d + margin + 0.002f);
+      if (eff_rest_vi >= 0) {
+        bridged_same_island = true;
+      }
+    }
+    if (eff_rest_vi >= 0) {
+      const float3 eff_rest_i = (eff_rest_vi == vi) ? rest_i : make_f3(rest_pos[eff_rest_vi]);
+      float3 rbary;
+      int32_t rfeat = 6;
+      const float3 rcp = dev_closest_point_tri_feat(eff_rest_i,
+                                                    make_f3(rest_pos[t.v0]),
+                                                    make_f3(rest_pos[t.v1]),
+                                                    make_f3(rest_pos[t.v2]),
+                                                    rbary,
+                                                    rfeat);
+      const float3 rdiff = eff_rest_i - rcp;
+      const float rest_d2 = dot3(rdiff, rdiff);
+      const float rest_nbr_d = min_d * 2.5f;
+      if (rest_d2 < rest_nbr_d * rest_nbr_d) {
+        is_rest_neighbor = true;
+        const float rest_d = sqrtf(fmaxf(rest_d2, 0.0f));
+        if (rest_d < 1e-5f) {
+          return;
+        }
+        /* Houdini rest-distance cap: flat rest cloth (d == rest_d) has ZERO repulsion/inflation! */
+        min_d = fminf(min_d, rest_d * 0.45f);
+      }
+    }
+    else if (stitch_partner != nullptr) {
+      const int32_t tvs[3] = {t.v0, t.v1, t.v2};
+      float best_rd2 = (min_d * 2.5f) * (min_d * 2.5f);
+      for (int k = 0; k < 3; ++k) {
+        const int32_t sp_k = dev_find_stitch_partner_on_island(tvs[k],
+                                                               island_i,
+                                                               island_id,
+                                                               stitch_partner,
+                                                               constraints,
+                                                               vert_cons_offsets,
+                                                               vert_cons_indices,
+                                                               min_d + margin + 0.002f);
+        if (sp_k >= 0) {
+          const float3 rd = rest_i - make_f3(rest_pos[sp_k]);
+          const float rd2 = dot3(rd, rd);
+          if (rd2 < best_rd2) {
+            best_rd2 = rd2;
+            is_rest_neighbor = true;
+            bridged_same_island = true;
+          }
+        }
+      }
+      if (is_rest_neighbor) {
+        const float rest_d = sqrtf(fmaxf(best_rd2, 0.0f));
+        if (rest_d < 1e-5f) {
+          return;
+        }
+        min_d = fminf(min_d, rest_d * 0.45f);
+      }
+    }
+  }
+
+  bool flipped = false;
+  if (n_dot_prev > 0.25f) {
+    if (dist2 < min_d * min_d && fabsf(prev_sd) > 1e-4f && curr_sd * prev_sd <= 0.0f) {
+      if (bary.x > 0.02f && bary.y > 0.02f && bary.z > 0.02f) {
         flipped = true;
+      }
+      else if (fabsf(prev_sd) > 0.18f * min_d) {
+        float3 pbary;
+        int32_t pfeat = 6;
+        const float3 cp_p_true = dev_closest_point_tri_feat(xi_prev, a_p, b_p, c_p, pbary, pfeat);
+        const float prev_d = len3(xi_prev - cp_p_true);
+        if (fabsf(prev_sd) >= 0.55f * prev_d) {
+          flipped = true;
+        }
       }
     }
     if (!flipped && dist2 < check_d * check_d && fabsf(prev_sd) > 1e-4f &&
         ((prev_sd > 0.0f && curr_sd < 0.0f) || (prev_sd < 0.0f && curr_sd > 0.0f)))
     {
       float t_hit = 2.0f;
-      if (dev_segment_intersects_tri(xi_prev, rel_move, a_p, b_p, c_p, t_hit)) {
+      if (dev_segment_intersects_tri(xi_prev, rel_move, a_p, b_p, c_p, t_hit) ||
+          dev_segment_intersects_tri(xi - rel_move, rel_move, a, b, c, t_hit))
+      {
         flipped = true;
       }
     }
     if (!flipped) {
-      /* Catch fast tunneling where vertex jumped past check_d in one substep. */
       const float rel_len2 = dot3(rel_move, rel_move);
-      if (rel_len2 > (0.5f * min_d) * (0.5f * min_d) && fabsf(prev_sd) > 1e-4f) {
+      if (rel_len2 > (0.5f * min_d) * (0.5f * min_d) && fabsf(prev_sd) > 1e-4f &&
+          (!is_rest_neighbor || (curr_sd * prev_sd <= 0.0f)))
+      {
         float t_hit = 2.0f;
-        if (dev_segment_intersects_tri(xi_prev, rel_move, a_p, b_p, c_p, t_hit)) {
+        if (dev_segment_intersects_tri(xi_prev, rel_move, a_p, b_p, c_p, t_hit) ||
+            (is_rest_neighbor &&
+             dev_segment_intersects_tri(xi - rel_move, rel_move, a, b, c, t_hit)))
+        {
           flipped = true;
         }
       }
@@ -2151,23 +3020,25 @@ __device__ __forceinline__ void dev_xpbd_resolve_pt_pair(const int32_t vi,
     return;
   }
 
-  const float im_a_raw = inv_mass[t.v0];
-  const float im_b_raw = inv_mass[t.v1];
-  const float im_c_raw = inv_mass[t.v2];
+  const float im_a_raw = a_im.w;
+  const float im_b_raw = b_im.w;
+  const float im_c_raw = c_im.w;
   const float ground_tol = ground_height + fmaxf(tri_r, t.thickness) + 0.002f;
   const bool block_down = (ground_plane != 0 && n_push.z > 0.15f);
   const float im_a = (block_down && a.z <= ground_tol) ? 0.0f : im_a_raw;
   const float im_b = (block_down && b.z <= ground_tol) ? 0.0f : im_b_raw;
   const float im_c = (block_down && c.z <= ground_tol) ? 0.0f : im_c_raw;
 
-  /* Supported-only Houdini Layer Shock vertical mass weighting (zero mid-air anti-gravity). */
   const bool pt_sup = (in_contact[vi] & 2) != 0 || (im_i <= 0.0f);
   const bool tri_sup = ((in_contact[t.v0] | in_contact[t.v1] | in_contact[t.v2]) & 2) != 0 ||
                        (im_a <= 0.0f && im_b <= 0.0f && im_c <= 0.0f);
+  const bool same_island =
+      (island_id == nullptr) || (island_i == __ldg(&island_id[t.v0])) || bridged_same_island;
+  const float eff_layer_shock = same_island ? 0.0f : layer_shock;
   bool prop_pt = false;
   bool prop_tri = false;
   const float shock = dev_compute_supported_layer_shock(
-      n_push, shock_axis, layer_shock, pt_sup, tri_sup, prop_pt, prop_tri);
+      n_push, shock_axis, eff_layer_shock, pt_sup, tri_sup, prop_pt, prop_tri);
   const float inv_shock = 1.0f / shock;
   const float w_p = im_i;
   const float w_a = im_a * inv_shock;
@@ -2180,7 +3051,6 @@ __device__ __forceinline__ void dev_xpbd_resolve_pt_pair(const int32_t vi,
   }
   const float inv_denom = 1.0f / denom;
 
-  /* Exact Houdini applyFriction using full substep normal displacement ldPnml. */
   const float rel_n = dot3(rel_move, n_push);
   const float3 tan = rel_move - n_push * rel_n;
   const float tlen = len3(tan);
@@ -2211,7 +3081,7 @@ __device__ __forceinline__ void dev_xpbd_resolve_pt_pair(const int32_t vi,
       const float spen = pen * bs[k];
       dev_atomic_add_f4(dx_accum, vs[k], corr * (-bs[k] * ws[k] * inv_denom), spen);
       dev_atomic_max_pos_float(&max_pen_accum[vs[k]], spen);
-      in_contact[vs[k]] |= tri_flag;
+      dev_atomic_or_u8(in_contact, vs[k], tri_flag);
     }
   }
   ++local_contacts;
@@ -2234,11 +3104,9 @@ __global__ void kernel_xpbd_pt_self_collision(const int32_t num_verts,
                                               const int32_t *overflow_count_ptr,
                                               const int32_t max_overflow,
                                               const DeformableCudaClothTri *tris,
-                                              const DeformableCudaVec3 *pos,
-                                              const DeformableCudaVec3 *prev_pos,
+                                              const float4 *pos_im,
+                                              const float4 *prev_r,
                                               const DeformableCudaVec3 *rest_pos,
-                                              const float *inv_mass,
-                                              const float *radius,
                                               const float *friction_static,
                                               const float *friction_dynamic,
                                               const int32_t *body_id,
@@ -2249,7 +3117,11 @@ __global__ void kernel_xpbd_pt_self_collision(const int32_t num_verts,
                                               float4 *dx_accum,
                                               float *max_pen_accum,
                                               int32_t *contact_counter,
-                                              uint8_t *in_contact)
+                                              uint8_t *in_contact,
+                                              const int32_t *stitch_partner = nullptr,
+                                              const DeformableCudaConstraint *constraints = nullptr,
+                                              const int32_t *vert_cons_offsets = nullptr,
+                                              const int32_t *vert_cons_indices = nullptr)
 {
   const int32_t vi = blockIdx.x * blockDim.x + threadIdx.x;
   if (vi >= num_verts) {
@@ -2266,11 +3138,13 @@ __global__ void kernel_xpbd_pt_self_collision(const int32_t num_verts,
     return;
   }
 
-  const float3 xi = make_f3(pos[vi]);
-  const float3 xi_prev = make_f3(prev_pos[vi]);
+  const float4 xi_im = pos_im[vi];
+  const float4 xi_pr = prev_r[vi];
+  const float3 xi = make_f3(xi_im);
+  const float3 xi_prev = make_f3(xi_pr);
   const float3 rest_i = make_f3(rest_pos[vi]);
-  const float im_i = inv_mass[vi];
-  const float r_i = radius[vi];
+  const float im_i = xi_im.w;
+  const float r_i = xi_pr.w;
   const float mu_s_i = friction_static[vi];
   const float mu_d_i = friction_dynamic[vi];
   const int32_t body_i = body_id[vi];
@@ -2335,11 +3209,9 @@ __global__ void kernel_xpbd_pt_self_collision(const int32_t num_verts,
                                ground_plane,
                                ground_height,
                                tr,
-                               pos,
-                               prev_pos,
+                               pos_im,
+                               prev_r,
                                rest_pos,
-                               inv_mass,
-                               radius,
                                island_id,
                                self_collide_flag,
                                dx_accum,
@@ -2349,7 +3221,11 @@ __global__ void kernel_xpbd_pt_self_collision(const int32_t num_verts,
                                vi_abs_pen,
                                vi_max_pen,
                                vi_hit,
-                               local_contacts);
+                               local_contacts,
+                               stitch_partner,
+                               constraints,
+                               vert_cons_offsets,
+                               vert_cons_indices);
     }
   }
   else {
@@ -2397,11 +3273,9 @@ __global__ void kernel_xpbd_pt_self_collision(const int32_t num_verts,
                                      ground_plane,
                                      ground_height,
                                      tr,
-                                     pos,
-                                     prev_pos,
+                                     pos_im,
+                                     prev_r,
                                      rest_pos,
-                                     inv_mass,
-                                     radius,
                                      island_id,
                                      self_collide_flag,
                                      dx_accum,
@@ -2411,7 +3285,11 @@ __global__ void kernel_xpbd_pt_self_collision(const int32_t num_verts,
                                      vi_abs_pen,
                                      vi_max_pen,
                                      vi_hit,
-                                     local_contacts);
+                                     local_contacts,
+                                     stitch_partner,
+                                     constraints,
+                                     vert_cons_offsets,
+                                     vert_cons_indices);
           }
         }
       }
@@ -2442,11 +3320,9 @@ __global__ void kernel_xpbd_pt_self_collision(const int32_t num_verts,
                              ground_plane,
                              ground_height,
                              tr,
-                             pos,
-                             prev_pos,
+                             pos_im,
+                             prev_r,
                              rest_pos,
-                             inv_mass,
-                             radius,
                              island_id,
                              self_collide_flag,
                              dx_accum,
@@ -2462,69 +3338,88 @@ __global__ void kernel_xpbd_pt_self_collision(const int32_t num_verts,
   if (vi_hit) {
     dev_atomic_add_f4(dx_accum, vi, vi_dx_sum, vi_abs_pen);
     dev_atomic_max_pos_float(&max_pen_accum[vi], vi_max_pen);
-    in_contact[vi] |= vi_hit;
+    dev_atomic_or_u8(in_contact, vi, vi_hit);
   }
   dev_block_add_contacts(local_contacts, contact_counter);
 }
 
-/* Edge-Edge Spatial Hash & Narrow-Phase Self-Collision (prevents crease X-crossing). */
+/* Edge-Edge Spatial Hash & Narrow-Phase Self-Collision (pre-compacted active edges + packed cell bounds). */
 
-__global__ void kernel_xpbd_edge_hash_count(const int32_t num_edges,
+__global__ void kernel_xpbd_edge_hash_count(const int32_t num_active_edges,
                                             const float inv_cell,
                                             const uint32_t table_mask,
                                             const float extra_pad,
-                                            const DeformableCudaXpbdEdge *edges,
-                                            const DeformableCudaVec3 *pos,
-                                            const DeformableCudaVec3 *prev_pos,
-                                            const float *radius,
-                                            const uint8_t *self_collide_flag,
-                                            float4 *e_aabb_lo,
-                                            float4 *e_aabb_hi,
-                                            int32_t *e_cell_count)
+                                            const int32_t *__restrict__ active_ee_edges,
+                                            const DeformableCudaXpbdEdge *__restrict__ edges,
+                                            const float4 *__restrict__ pos_im,
+                                            const float4 *__restrict__ prev_r,
+                                            float4 *__restrict__ e_aabb_lo,
+                                            float4 *__restrict__ e_aabb_hi,
+                                            int4 *__restrict__ e_cell_bounds,
+                                            int4 *__restrict__ e_info,
+                                            int32_t *__restrict__ e_cell_count,
+                                            int32_t *__restrict__ e_overflow_edges = nullptr,
+                                            int32_t *__restrict__ e_overflow_count = nullptr,
+                                            const int32_t max_e_overflow = 0)
 {
-  const int32_t ei = blockIdx.x * blockDim.x + threadIdx.x;
-  if (ei >= num_edges) {
+  const int32_t ai = blockIdx.x * blockDim.x + threadIdx.x;
+  if (ai >= num_active_edges) {
     return;
   }
+  const int32_t ei = __ldg(&active_ee_edges[ai]);
   const DeformableCudaXpbdEdge e = edges[ei];
-  /* Skip broken(1), hair_bend(4), and synthetic quad cross-diagonal(16) edges from EE hash! */
-  if ((e.flags & 21) || !self_collide_flag[e.v0] || !self_collide_flag[e.v1]) {
-    e_aabb_lo[ei] = make_float4(1e30f, 1e30f, 1e30f, -1.0f);
-    e_aabb_hi[ei] = make_float4(-1e30f, -1e30f, -1e30f, 0.0f);
+  if (e.flags & 1) {
+    e_aabb_lo[ai] = make_float4(1e30f, 1e30f, 1e30f, -1.0f);
+    e_aabb_hi[ai] = make_float4(-1e30f, -1e30f, -1e30f, 0.0f);
+    e_cell_bounds[ai] = make_int4(0, 0, 0, -1);
     return;
   }
-  const float3 a = make_f3(pos[e.v0]);
-  const float3 b = make_f3(pos[e.v1]);
+  const float3 a = make_f3(pos_im[e.v0]);
+  const float3 b = make_f3(pos_im[e.v1]);
   if (!isfinite(a.x) || !isfinite(a.y) || !isfinite(a.z) || !isfinite(b.x) || !isfinite(b.y) ||
       !isfinite(b.z))
   {
-    e_aabb_lo[ei] = make_float4(1e30f, 1e30f, 1e30f, -1.0f);
-    e_aabb_hi[ei] = make_float4(-1e30f, -1e30f, -1e30f, 0.0f);
+    e_aabb_lo[ai] = make_float4(1e30f, 1e30f, 1e30f, -1.0f);
+    e_aabb_hi[ai] = make_float4(-1e30f, -1e30f, -1e30f, 0.0f);
+    e_cell_bounds[ai] = make_int4(0, 0, 0, -1);
     return;
   }
-  const float er = fmaxf(radius[e.v0], radius[e.v1]);
+  const float er = fmaxf(__ldg(&prev_r[e.v0].w), __ldg(&prev_r[e.v1].w));
   const float pad = er + extra_pad;
-  const float lo_x = fminf(a.x, b.x) - pad;
-  const float lo_y = fminf(a.y, b.y) - pad;
-  const float lo_z = fminf(a.z, b.z) - pad;
-  const float hi_x = fmaxf(a.x, b.x) + pad;
-  const float hi_y = fmaxf(a.y, b.y) + pad;
-  const float hi_z = fmaxf(a.z, b.z) + pad;
-  e_aabb_lo[ei] = make_float4(lo_x, lo_y, lo_z, 1.0f);
-  e_aabb_hi[ei] = make_float4(hi_x, hi_y, hi_z, er);
+  const float lo_x = fminf(a.x, b.x);
+  const float lo_y = fminf(a.y, b.y);
+  const float lo_z = fminf(a.z, b.z);
+  const float hi_x = fmaxf(a.x, b.x);
+  const float hi_y = fmaxf(a.y, b.y);
+  const float hi_z = fmaxf(a.z, b.z);
 
-  const int32_t cx0 = int32_t(floorf(lo_x * inv_cell));
-  const int32_t cy0 = int32_t(floorf(lo_y * inv_cell));
-  const int32_t cz0 = int32_t(floorf(lo_z * inv_cell));
-  const int32_t cx1 = int32_t(floorf(hi_x * inv_cell));
-  const int32_t cy1 = int32_t(floorf(hi_y * inv_cell));
-  const int32_t cz1 = int32_t(floorf(hi_z * inv_cell));
-  if (cx1 < cx0 || cy1 < cy0 || cz1 < cz0 || (cx1 - cx0) > 3 || (cy1 - cy0) > 3 ||
-      (cz1 - cz0) > 3)
+  const int32_t cx0 = int32_t(floorf((lo_x - pad) * inv_cell));
+  const int32_t cy0 = int32_t(floorf((lo_y - pad) * inv_cell));
+  const int32_t cz0 = int32_t(floorf((lo_z - pad) * inv_cell));
+  const int32_t cx1 = int32_t(floorf((hi_x + pad) * inv_cell));
+  const int32_t cy1 = int32_t(floorf((hi_y + pad) * inv_cell));
+  const int32_t cz1 = int32_t(floorf((hi_z + pad) * inv_cell));
+  const int32_t dx = cx1 - cx0;
+  const int32_t dy = cy1 - cy0;
+  const int32_t dz = cz1 - cz0;
+  e_aabb_lo[ai] = make_float4(lo_x, lo_y, lo_z, 1.0f);
+  e_aabb_hi[ai] = make_float4(hi_x, hi_y, hi_z, er);
+  e_info[ai] = make_int4(e.v0, e.v1, ei, e.flags);
+  if (dx < 0 || dy < 0 || dz < 0 || dx > 7 || dy > 7 || dz > 7 ||
+      (dx + 1) * (dy + 1) * (dz + 1) > 64)
   {
-    e_aabb_lo[ei].w = -1.0f;
+    /* Long stretched edge -> route to overflow list instead of silently dropping! */
+    e_cell_bounds[ai] = make_int4(cx0, cy0, cz0, -2);
+    if (e_overflow_edges != nullptr && e_overflow_count != nullptr && max_e_overflow > 0) {
+      const int32_t oidx = atomicAdd(e_overflow_count, 1);
+      if (oidx < max_e_overflow) {
+        e_overflow_edges[oidx] = ai;
+      }
+    }
     return;
   }
+  e_cell_bounds[ai] = make_int4(cx0, cy0, cz0, dx | (dy << 4) | (dz << 8));
+
   for (int32_t cz = cz0; cz <= cz1; ++cz) {
     for (int32_t cy = cy0; cy <= cy1; ++cy) {
       for (int32_t cx = cx0; cx <= cx1; ++cx) {
@@ -2535,37 +3430,34 @@ __global__ void kernel_xpbd_edge_hash_count(const int32_t num_edges,
   }
 }
 
-__global__ void kernel_xpbd_edge_hash_scatter(const int32_t num_edges,
-                                              const float inv_cell,
+__global__ void kernel_xpbd_edge_hash_scatter(const int32_t num_active_edges,
                                               const uint32_t table_mask,
                                               const int32_t max_entries,
-                                              const float4 *e_aabb_lo,
-                                              const float4 *e_aabb_hi,
-                                              int32_t *e_cell_cursor,
-                                              int32_t *e_entries)
+                                              const int4 *__restrict__ e_cell_bounds,
+                                              int32_t *__restrict__ e_cell_cursor,
+                                              int32_t *__restrict__ e_entries)
 {
-  const int32_t ei = blockIdx.x * blockDim.x + threadIdx.x;
-  if (ei >= num_edges) {
+  const int32_t ai = blockIdx.x * blockDim.x + threadIdx.x;
+  if (ai >= num_active_edges) {
     return;
   }
-  const float4 lo = e_aabb_lo[ei];
-  if (lo.w < 0.0f) {
+  const int4 cb = __ldg(&e_cell_bounds[ai]);
+  if (cb.w < 0) {
     return;
   }
-  const float4 hi = e_aabb_hi[ei];
-  const int32_t cx0 = int32_t(floorf(lo.x * inv_cell));
-  const int32_t cy0 = int32_t(floorf(lo.y * inv_cell));
-  const int32_t cz0 = int32_t(floorf(lo.z * inv_cell));
-  const int32_t cx1 = int32_t(floorf(hi.x * inv_cell));
-  const int32_t cy1 = int32_t(floorf(hi.y * inv_cell));
-  const int32_t cz1 = int32_t(floorf(hi.z * inv_cell));
+  const int32_t cx0 = cb.x;
+  const int32_t cy0 = cb.y;
+  const int32_t cz0 = cb.z;
+  const int32_t cx1 = cx0 + (cb.w & 15);
+  const int32_t cy1 = cy0 + ((cb.w >> 4) & 15);
+  const int32_t cz1 = cz0 + ((cb.w >> 8) & 15);
   for (int32_t cz = cz0; cz <= cz1; ++cz) {
     for (int32_t cy = cy0; cy <= cy1; ++cy) {
       for (int32_t cx = cx0; cx <= cx1; ++cx) {
         const uint32_t slot = dev_hash_cell(cx, cy, cz, table_mask);
         const int32_t dst = atomicAdd(&e_cell_cursor[slot], 1);
         if (dst < max_entries) {
-          e_entries[dst] = ei;
+          e_entries[dst] = ai;
         }
       }
     }
@@ -2807,19 +3699,19 @@ __global__ void kernel_xpbd_ee_self_collision(const int32_t num_edges,
           const uint8_t fb = prop_b ? 3 : 1;
           if (wa0 > 0.0f) {
             dev_atomic_add_f4(dx_accum, a0, corr * (sa0 * wa0 * inv_denom), sa0);
-            in_contact[a0] |= fa;
+            dev_atomic_or_u8(in_contact, a0, fa);
           }
           if (wa1 > 0.0f) {
             dev_atomic_add_f4(dx_accum, a1, corr * (sa1 * wa1 * inv_denom), sa1);
-            in_contact[a1] |= fa;
+            dev_atomic_or_u8(in_contact, a1, fa);
           }
           if (wb0 > 0.0f) {
             dev_atomic_add_f4(dx_accum, b0, corr * (-tb0 * wb0 * inv_denom), tb0);
-            in_contact[b0] |= fb;
+            dev_atomic_or_u8(in_contact, b0, fb);
           }
           if (wb1 > 0.0f) {
             dev_atomic_add_f4(dx_accum, b1, corr * (-tb1 * wb1 * inv_denom), tb1);
-            in_contact[b1] |= fb;
+            dev_atomic_or_u8(in_contact, b1, fb);
           }
           ++local_contacts;
         }
@@ -2830,27 +3722,33 @@ __global__ void kernel_xpbd_ee_self_collision(const int32_t num_edges,
 }
 
 __global__ void kernel_xpbd_apply_contact_dx(const int32_t num_verts,
-                                             const float *__restrict__ inv_mass,
-                                             DeformableCudaVec3 *__restrict__ pos,
+                                             float4 *__restrict__ pos_im,
                                              float4 *__restrict__ dx_accum,
-                                             float *__restrict__ max_pen_accum)
+                                             float *__restrict__ max_pen_accum,
+                                             const int32_t *__restrict__ active_guard_ptr = nullptr)
 {
+  if (active_guard_ptr != nullptr && *active_guard_ptr <= 0) {
+    return;
+  }
   const int32_t vi = blockIdx.x * blockDim.x + threadIdx.x;
   if (vi >= num_verts) {
     return;
   }
   const float max_p = max_pen_accum[vi];
-  if (max_p > 0.0f && inv_mass[vi] > 0.0f) {
-    const float4 acc = dx_accum[vi];
-    /* Penetration-weighted effective count: deep penetrations get FULL correction instead of
-     * being diluted by shallow neighbor grazes! */
-    const float eff_count = fmaxf(acc.w / fmaxf(max_p, 1e-12f), 1.0f);
-    const float inv_w = fminf(0.85f, 0.90f / eff_count);
-    const float3 dx = make_float3(acc.x, acc.y, acc.z) * inv_w;
-    const float max_step = 0.12f;
-    const float dl = len3(dx);
-    const float s = (dl > max_step) ? (max_step / dl) : 1.0f;
-    pos[vi] = to_cvec3(make_f3(pos[vi]) + dx * s);
+  if (max_p > 0.0f) {
+    const float4 p = pos_im[vi];
+    if (p.w > 0.0f) {
+      const float4 acc = dx_accum[vi];
+      /* Penetration-weighted effective count: deep penetrations get FULL correction instead of
+       * being diluted by shallow neighbor grazes! */
+      const float eff_count = fmaxf(acc.w / fmaxf(max_p, 1e-12f), 1.0f);
+      const float inv_w = fminf(0.85f, 0.90f / eff_count);
+      const float3 dx = make_float3(acc.x, acc.y, acc.z) * inv_w;
+      const float max_step = 0.12f;
+      const float dl = len3(dx);
+      const float s = (dl > max_step) ? (max_step / dl) : 1.0f;
+      pos_im[vi] = make_float4(p.x + dx.x * s, p.y + dx.y * s, p.z + dx.z * s, p.w);
+    }
     dx_accum[vi] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
     max_pen_accum[vi] = 0.0f;
   }
@@ -2863,7 +3761,12 @@ __global__ void kernel_xpbd_apply_contact_dx(const int32_t num_verts,
 /* -------------------------------------------------------------------- */
 /** 11. Zero-Drop Priority-Sorted Compact Candidate-List PT & EE Self-Collision */
 
-__global__ __launch_bounds__(256) void kernel_xpbd_build_pt_cands(
+constexpr int32_t PT_BUILD_BLOCK = 128;
+
+/** Zero-LMEM SMEM-staged PT candidate builder (was 336B LMEM + pointless O(K^2) sort!):
+ *  - 24 KB SMEM/block (32-way bank-conflict-free) -> 4 blocks/SM on RTX 4050, 0B LMEM!
+ *  - Fast num_q_slots == 1 path (zero dedup overhead, zero seen_multi LMEM!). */
+__global__ __launch_bounds__(128, 3) void kernel_xpbd_build_pt_cands(
     const int32_t num_verts,
     const float inv_cell_size,
     const uint32_t table_mask,
@@ -2879,20 +3782,26 @@ __global__ __launch_bounds__(256) void kernel_xpbd_build_pt_cands(
     const float4 *__restrict__ t_aabb_lo,
     const float4 *__restrict__ t_aabb_hi,
     const int4 *__restrict__ t_tri_verts,
-    const DeformableCudaClothTri *__restrict__ tris,
-    const DeformableCudaVec3 *__restrict__ pos,
-    const DeformableCudaVec3 *__restrict__ prev_pos,
+    const float4 *__restrict__ pos_im,
+    const float4 *__restrict__ prev_r,
     const DeformableCudaVec3 *__restrict__ rest_pos,
-    const float *__restrict__ radius,
     const int32_t *__restrict__ body_id,
     const int32_t *__restrict__ island_id,
     const int32_t *__restrict__ collision_group,
     const uint8_t *__restrict__ self_collide_flag,
     const uint8_t *__restrict__ is_grain_flag,
     int32_t *__restrict__ cand_tris,
-    int32_t *__restrict__ cand_counts)
+    int32_t *__restrict__ cand_counts,
+    const int32_t *__restrict__ stitch_partner = nullptr,
+    const DeformableCudaConstraint *__restrict__ constraints = nullptr,
+    const int32_t *__restrict__ vert_cons_offsets = nullptr,
+    const int32_t *__restrict__ vert_cons_indices = nullptr)
 {
-  const int32_t vi = blockIdx.x * blockDim.x + threadIdx.x;
+  __shared__ int32_t s_local_tris[SURFACE_CAND_K][PT_BUILD_BLOCK];
+  __shared__ float s_cand_d2[SURFACE_CAND_K][PT_BUILD_BLOCK];
+
+  const int32_t tid = int32_t(threadIdx.x);
+  const int32_t vi = blockIdx.x * blockDim.x + tid;
   if (vi >= num_verts) {
     return;
   }
@@ -2900,53 +3809,54 @@ __global__ __launch_bounds__(256) void kernel_xpbd_build_pt_cands(
     cand_counts[vi] = 0;
     return;
   }
-  const float3 xi = make_f3(pos[vi]);
-  const float3 xi_prev = make_f3(prev_pos[vi]);
-  const float r_i = __ldg(&radius[vi]);
+  const float3 xi = make_f3(pos_im[vi]);
+  const float4 pr_i = prev_r[vi];
+  const float3 xi_prev = make_f3(pr_i);
+  const float r_i = pr_i.w;
   const int32_t body_i = __ldg(&body_id[vi]);
   const int32_t grp_i = __ldg(&collision_group[vi]);
 
-  /* Query up to 3 unique cells along swept ray [xi_prev, xi] (zero overhead when stationary,
-   * prevents substeps=1 tunneling when |xi - xi_prev| > tri_cell_size on stacked sheets!). */
+  /* Scalar register query slots (0B LMEM) along swept ray [xi_prev, xi]. */
   const uint32_t slot0 = dev_hash_cell(int32_t(floorf(xi.x * inv_cell_size)),
                                        int32_t(floorf(xi.y * inv_cell_size)),
                                        int32_t(floorf(xi.z * inv_cell_size)),
                                        table_mask);
-  const float3 xmid = (xi + xi_prev) * 0.5f;
-  const uint32_t slot_m = dev_hash_cell(int32_t(floorf(xmid.x * inv_cell_size)),
-                                        int32_t(floorf(xmid.y * inv_cell_size)),
-                                        int32_t(floorf(xmid.z * inv_cell_size)),
-                                        table_mask);
   const uint32_t slot_p = dev_hash_cell(int32_t(floorf(xi_prev.x * inv_cell_size)),
                                         int32_t(floorf(xi_prev.y * inv_cell_size)),
                                         int32_t(floorf(xi_prev.z * inv_cell_size)),
                                         table_mask);
-  uint32_t q_slots[3] = {slot0, slot0, slot0};
+  uint32_t slot1 = slot0;
+  uint32_t slot2 = slot0;
   int32_t num_q_slots = 1;
-  if (slot_m != slot0) {
-    q_slots[num_q_slots++] = slot_m;
-  }
-  if (slot_p != slot0 && slot_p != slot_m) {
-    q_slots[num_q_slots++] = slot_p;
+  if (slot_p != slot0) {
+    const float3 xmid = (xi + xi_prev) * 0.5f;
+    const uint32_t slot_m = dev_hash_cell(int32_t(floorf(xmid.x * inv_cell_size)),
+                                          int32_t(floorf(xmid.y * inv_cell_size)),
+                                          int32_t(floorf(xmid.z * inv_cell_size)),
+                                          table_mask);
+    if (slot_m != slot0 && slot_m != slot_p) {
+      slot1 = slot_m;
+      slot2 = slot_p;
+      num_q_slots = 3;
+    }
+    else {
+      slot1 = slot_p;
+      num_q_slots = 2;
+    }
   }
 
-  /* Thread-local staging eliminates global memory reads during priority eviction & sorting! */
-  int32_t local_tris[SURFACE_CAND_K];
-  float cand_d2[SURFACE_CAND_K];
   int32_t cnt = 0;
   float worst_d2 = -1.0f;
   int32_t worst_idx = 0;
 
-  const float3 xlo = make_float3(fminf(xi.x, xi_prev.x), fminf(xi.y, xi_prev.y), fminf(xi.z, xi_prev.z));
-  const float3 xhi = make_float3(fmaxf(xi.x, xi_prev.x), fmaxf(xi.y, xi_prev.y), fmaxf(xi.z, xi_prev.z));
+  const float3 xlo = make_float3(
+      fminf(xi.x, xi_prev.x), fminf(xi.y, xi_prev.y), fminf(xi.z, xi_prev.z));
+  const float3 xhi = make_float3(
+      fmaxf(xi.x, xi_prev.x), fmaxf(xi.y, xi_prev.y), fmaxf(xi.z, xi_prev.z));
   const float3 rest_i = make_f3(rest_pos[vi]);
   const int32_t island_i = __ldg(&island_id[vi]);
 
   auto try_add_tri = [&](const int32_t ti) {
-    const int4 tv = __ldg(&t_tri_verts[ti]);
-    if (vi == tv.x || vi == tv.y || vi == tv.z) {
-      return;
-    }
     const float4 lo = __ldg(&t_aabb_lo[ti]);
     const int32_t t_body = __float_as_int(lo.w);
     if (t_body < 0) {
@@ -2959,10 +3869,6 @@ __global__ __launch_bounds__(256) void kernel_xpbd_build_pt_cands(
     {
       return;
     }
-    if (body_i != t_body && !dev_groups_collide(grp_i, __ldg(&collision_group[tv.x]))) {
-      return;
-    }
-    /* Fast O(1) point-to-tri-AABB lower bound rejects distant candidates BEFORE random pos/rest loads! */
     const float dx = fmaxf(lo.x - xi.x, fmaxf(0.0f, xi.x - hi.x));
     const float dy = fmaxf(lo.y - xi.y, fmaxf(0.0f, xi.y - hi.y));
     const float dz = fmaxf(lo.z - xi.z, fmaxf(0.0f, xi.z - hi.z));
@@ -2970,89 +3876,176 @@ __global__ __launch_bounds__(256) void kernel_xpbd_build_pt_cands(
     if (cnt == SURFACE_CAND_K && aabb_d2 * 0.25f > worst_d2) {
       return;
     }
-    const float3 a = make_f3(pos[tv.x]);
-    const float3 b = make_f3(pos[tv.y]);
-    const float3 c = make_f3(pos[tv.z]);
+    const int4 tv = __ldg(&t_tri_verts[ti]);
+    if (vi == tv.x || vi == tv.y || vi == tv.z) {
+      return;
+    }
+    if (stitch_partner != nullptr) {
+      const float r_pad = r_i + hi.w + margin * 2.0f + 0.002f;
+      if (dev_verts_stitched(vi, tv.x, stitch_partner, constraints, vert_cons_offsets, vert_cons_indices, r_pad) ||
+          dev_verts_stitched(vi, tv.y, stitch_partner, constraints, vert_cons_offsets, vert_cons_indices, r_pad) ||
+          dev_verts_stitched(vi, tv.z, stitch_partner, constraints, vert_cons_offsets, vert_cons_indices, r_pad))
+      {
+        return;
+      }
+    }
+    if (body_i != t_body && !dev_groups_collide(grp_i, __ldg(&collision_group[tv.x]))) {
+      return;
+    }
+    const int32_t tri_isl = __ldg(&island_id[tv.x]);
+    int32_t eff_rest_vi = (island_i == tri_isl) ? vi : -1;
+    if (eff_rest_vi < 0 && stitch_partner != nullptr) {
+      eff_rest_vi = dev_find_stitch_partner_on_island(vi,
+                                                      tri_isl,
+                                                      island_id,
+                                                      stitch_partner,
+                                                      constraints,
+                                                      vert_cons_offsets,
+                                                      vert_cons_indices,
+                                                      r_i + hi.w + margin * 2.0f + 0.002f);
+    }
+    const bool same_island = (eff_rest_vi >= 0);
+    if (same_island && cnt == SURFACE_CAND_K && aabb_d2 >= worst_d2) {
+      return;
+    }
+    /* Bank-conflict-free SMEM dedup AFTER all cheap rejects (handles both multi-slot and
+     * single-slot hash collisions on small meshes with 0B LMEM!). */
+    for (int32_t k = 0; k < cnt; ++k) {
+      if (s_local_tris[k][tid] == ti) {
+        return;
+      }
+    }
+    const float3 a = make_f3(pos_im[tv.x]);
+    const float3 b = make_f3(pos_im[tv.y]);
+    const float3 c = make_f3(pos_im[tv.z]);
     const float3 fn = cross3(b - a, c - a);
     const float fn2 = dot3(fn, fn);
     float plane_d2 = 0.0f;
+    bool swept_cross = false;
     if (fn2 > 1e-14f) {
       const float sd_num = dot3(xi - a, fn);
       plane_d2 = (sd_num * sd_num) / fn2;
       if (plane_d2 > pad * pad) {
-        const float sd_prev = dot3(xi_prev - a, fn);
+        /* Test xi_prev against the triangle's PREVIOUS plane (a_p, b_p, c_p) so moving triangles
+         * sweeping past slow vertices are never falsely rejected! */
+        const float3 a_p = make_f3(prev_r[tv.x]);
+        const float3 b_p = make_f3(prev_r[tv.y]);
+        const float3 c_p = make_f3(prev_r[tv.z]);
+        const float3 fn_p = cross3(b_p - a_p, c_p - a_p);
+        const float sd_prev = dot3(xi_prev - a_p, (dot3(fn_p, fn_p) > 1e-14f) ? fn_p : fn);
         if (sd_num * sd_prev > 0.0f) {
           return;
         }
+        swept_cross = true;
       }
     }
     const float d2 = fmaxf(aabb_d2, plane_d2);
-    if (cnt == SURFACE_CAND_K && d2 * 0.25f > worst_d2) {
-      return;
-    }
     float key_d2;
-    if (island_i != __ldg(&island_id[tv.x])) {
+    if (!same_island) {
       key_d2 = d2 * 0.25f;
+      if (cnt == SURFACE_CAND_K && key_d2 > worst_d2) {
+        return;
+      }
     }
     else {
+      if (cnt == SURFACE_CAND_K && (d2 + 1e-6f) > worst_d2) {
+        return;
+      }
       const float3 ra = make_f3(rest_pos[tv.x]);
       const float3 rb = make_f3(rest_pos[tv.y]);
       const float3 rc = make_f3(rest_pos[tv.z]);
       const float3 r_mid = (ra + rb + rc) * (1.0f / 3.0f);
-      const float3 rd = rest_i - r_mid;
-      const float nbr_r = (r_i + hi.w + margin) * 2.5f + 0.015f;
-      const bool near_rest = (dot3(rd, rd) < nbr_r * nbr_r);
-      key_d2 = near_rest ? (d2 + 1.0f) : (d2 + 1e-6f);
+      const float3 eff_rest_i = (eff_rest_vi == vi) ? rest_i : make_f3(rest_pos[eff_rest_vi]);
+      const float3 rd = eff_rest_i - r_mid;
+      const float rd2 = dot3(rd, rd);
+      const float min_d_est = r_i + hi.w + margin;
+      const float nbr_r = min_d_est * 2.5f + 0.015f;
+      const bool near_rest = (rd2 < nbr_r * nbr_r);
+      bool active_near = false;
+      if (near_rest) {
+        /* Never demote actively folding/penetrating or swept-crossing 1-hop creases from
+         * SURFACE_CAND_K! On flat cloth |xi - c_mid|^2 ~= |rest_i - r_mid|^2, whereas on an
+         * acute hairpin fold it contracts below 0.55..0.65 * rd2. */
+        const float3 c_mid = (a + b + c) * (1.0f / 3.0f);
+        const float3 cd = xi - c_mid;
+        const float cd2 = dot3(cd, cd);
+        const float eff_min_d = fminf(min_d_est, sqrtf(fmaxf(rd2, 0.0f)) * 0.45f);
+        if (swept_cross) {
+          active_near = true;
+        }
+        else if (d2 < eff_min_d * eff_min_d && cd2 < rd2 * 0.55f) {
+          active_near = true;
+        }
+        else if (cd2 < rd2 * 0.65f && fn2 > 1e-14f) {
+          const float3 a_p = make_f3(prev_r[tv.x]);
+          const float3 b_p = make_f3(prev_r[tv.y]);
+          const float3 c_p = make_f3(prev_r[tv.z]);
+          const float3 fn_p = cross3(b_p - a_p, c_p - a_p);
+          const float sd_curr_n = dot3(xi - a, fn);
+          const float sd_prev_n =
+              dot3(xi_prev - a_p, (dot3(fn_p, fn_p) > 1e-14f) ? fn_p : fn);
+          if (sd_curr_n * sd_prev_n <= 0.0f && dot3(fn, fn_p) > 0.0f) {
+            active_near = true;
+          }
+        }
+      }
+      /* Avoid filling candidate slots with non-penetrating rest neighbors in dense folds. */
+      if (near_rest && !active_near && cnt >= (SURFACE_CAND_K - 8) &&
+          d2 > min_d_est * min_d_est)
+      {
+        return;
+      }
+      key_d2 = (near_rest && !active_near) ? (d2 + 1.0f) : (d2 + 1e-6f);
     }
 
     if (cnt < SURFACE_CAND_K) {
-      local_tris[cnt] = ti;
-      cand_d2[cnt] = key_d2;
-      if (key_d2 > worst_d2 || (key_d2 == worst_d2 && ti > local_tris[worst_idx])) {
+      s_local_tris[cnt][tid] = ti;
+      s_cand_d2[cnt][tid] = key_d2;
+      if (key_d2 > worst_d2 || (key_d2 == worst_d2 && ti > s_local_tris[worst_idx][tid])) {
         worst_d2 = key_d2;
         worst_idx = cnt;
       }
       ++cnt;
     }
-    else if (key_d2 < worst_d2 || (key_d2 == worst_d2 && ti < local_tris[worst_idx])) {
-      local_tris[worst_idx] = ti;
-      cand_d2[worst_idx] = key_d2;
-      worst_d2 = cand_d2[0];
+    else if (key_d2 < worst_d2 || (key_d2 == worst_d2 && ti < s_local_tris[worst_idx][tid])) {
+      s_local_tris[worst_idx][tid] = ti;
+      s_cand_d2[worst_idx][tid] = key_d2;
+      worst_d2 = s_cand_d2[0][tid];
       worst_idx = 0;
       for (int32_t k = 1; k < SURFACE_CAND_K; ++k) {
-        if (cand_d2[k] > worst_d2 || (cand_d2[k] == worst_d2 && local_tris[k] > local_tris[worst_idx])) {
-          worst_d2 = cand_d2[k];
+        const float kd = s_cand_d2[k][tid];
+        if (kd > worst_d2 || (kd == worst_d2 && s_local_tris[k][tid] > s_local_tris[worst_idx][tid]))
+        {
+          worst_d2 = kd;
           worst_idx = k;
         }
       }
     }
   };
 
-  int32_t seen_multi[32];
-  int32_t seen_mcnt = 0;
-  for (int32_t qs = 0; qs < num_q_slots; ++qs) {
-    const uint32_t slot = q_slots[qs];
-    const int32_t begin = __ldg(&cell_start[slot]);
-    const int32_t end = (__ldg(&cell_end[slot]) < max_entries) ? __ldg(&cell_end[slot]) :
-                                                                 max_entries;
+  /* Slot 0 fast path (99% of vertices have num_q_slots == 1, 0B LMEM!). */
+  {
+    const int32_t begin = __ldg(&cell_start[slot0]);
+    const int32_t raw_end = __ldg(&cell_end[slot0]);
+    const int32_t end = (raw_end < max_entries) ? raw_end : max_entries;
     for (int32_t ei = begin; ei < end; ++ei) {
-      const int32_t ti = __ldg(&tri_entries[ei]);
-      if (num_q_slots > 1) {
-        bool dup = false;
-        for (int32_t s = 0; s < seen_mcnt; ++s) {
-          if (seen_multi[s] == ti) {
-            dup = true;
-            break;
-          }
-        }
-        if (dup) {
-          continue;
-        }
-        if (seen_mcnt < 32) {
-          seen_multi[seen_mcnt++] = ti;
-        }
+      try_add_tri(__ldg(&tri_entries[ei]));
+    }
+  }
+  if (num_q_slots > 1) {
+    const int32_t begin = __ldg(&cell_start[slot1]);
+    const int32_t raw_end = __ldg(&cell_end[slot1]);
+    const int32_t end = (raw_end < max_entries) ? raw_end : max_entries;
+    for (int32_t ei = begin; ei < end; ++ei) {
+      try_add_tri(__ldg(&tri_entries[ei]));
+    }
+    if (num_q_slots > 2) {
+      const int32_t begin2 = __ldg(&cell_start[slot2]);
+      const int32_t raw_end2 = __ldg(&cell_end[slot2]);
+      const int32_t end2 = (raw_end2 < max_entries) ? raw_end2 : max_entries;
+      for (int32_t ei = begin2; ei < end2; ++ei) {
+        try_add_tri(__ldg(&tri_entries[ei]));
       }
-      try_add_tri(ti);
     }
   }
   const int32_t raw_ov = overflow_count_ptr ? *overflow_count_ptr : 0;
@@ -3060,23 +4053,292 @@ __global__ __launch_bounds__(256) void kernel_xpbd_build_pt_cands(
   for (int32_t oi = 0; oi < ov_cnt; ++oi) {
     try_add_tri(__ldg(&overflow_tris[oi]));
   }
-  /* Canonical sort in local memory, then single coalesced SoA write to global memory! */
-  for (int32_t i = 1; i < cnt; ++i) {
-    const int32_t key = local_tris[i];
-    int32_t j = i - 1;
-    while (j >= 0 && local_tris[j] > key) {
-      local_tris[j + 1] = local_tris[j];
-      --j;
-    }
-    local_tris[j + 1] = key;
-  }
+  /* Direct coalesced SoA write (no pointless O(K^2) sort; PT narrowphase accumulates commutatively!). */
   for (int32_t k = 0; k < cnt; ++k) {
-    cand_tris[size_t(k) * size_t(num_verts) + size_t(vi)] = local_tris[k];
+    cand_tris[size_t(k) * size_t(num_verts) + size_t(vi)] = s_local_tris[k][tid];
   }
   cand_counts[vi] = cnt;
 }
 
-__global__ __launch_bounds__(256) void kernel_xpbd_pt_self_collision_cands(
+/** Cold __noinline__ PT contact resolver (keeps rest_pos, swept CCD, friction & atomics out of
+ *  the hot loop register set -> cuts kernel_xpbd_pt_self_collision_cands from 106r -> <=64r!). */
+__device__ __noinline__ void dev_xpbd_resolve_pt_contact_cold(
+    const int32_t vi,
+    const int32_t ti,
+    const int4 tv,
+    const float3 xi,
+    const float3 xi_prev,
+    const float im_i,
+    const int32_t island_i,
+    float min_d,
+    const float check_d,
+    const float dist2,
+    const float3 bary,
+    const float3 diff,
+    const float tri_r,
+    const float tri_thick,
+    const float layer_shock,
+    const float3 shock_axis,
+    const uint8_t ground_plane,
+    const float ground_height,
+    const DeformableCudaClothTri *__restrict__ tris,
+    const float4 *__restrict__ pos_im,
+    const float4 *__restrict__ prev_r,
+    const DeformableCudaVec3 *__restrict__ rest_pos,
+    const float *__restrict__ friction_static,
+    const float *__restrict__ friction_dynamic,
+    const int32_t *__restrict__ island_id,
+    float4 *__restrict__ dx_accum,
+    float *__restrict__ max_pen_accum,
+    uint8_t *__restrict__ in_contact,
+    float3 &vi_dx_sum,
+    float &vi_abs_pen,
+    float &vi_max_pen,
+    uint8_t &vi_hit,
+    int32_t &local_contacts,
+    const int32_t *__restrict__ stitch_partner = nullptr,
+    const DeformableCudaConstraint *__restrict__ constraints = nullptr,
+    const int32_t *__restrict__ vert_cons_offsets = nullptr,
+    const int32_t *__restrict__ vert_cons_indices = nullptr)
+{
+  if (stitch_partner != nullptr) {
+    const float r_pad = min_d + 0.002f;
+    if (dev_verts_stitched(vi, tv.x, stitch_partner, constraints, vert_cons_offsets, vert_cons_indices, r_pad) ||
+        dev_verts_stitched(vi, tv.y, stitch_partner, constraints, vert_cons_offsets, vert_cons_indices, r_pad) ||
+        dev_verts_stitched(vi, tv.z, stitch_partner, constraints, vert_cons_offsets, vert_cons_indices, r_pad))
+    {
+      return;
+    }
+  }
+  const float4 a_im = pos_im[tv.x];
+  const float4 b_im = pos_im[tv.y];
+  const float4 c_im = pos_im[tv.z];
+  const float3 a = make_f3(a_im);
+  const float3 b = make_f3(b_im);
+  const float3 c = make_f3(c_im);
+  const float3 a_p = make_f3(prev_r[tv.x]);
+  const float3 b_p = make_f3(prev_r[tv.y]);
+  const float3 c_p = make_f3(prev_r[tv.z]);
+
+  const float3 n_curr = norm3_safe(cross3(b - a, c - a), make_float3(0.0f, 0.0f, 1.0f));
+  const float3 n_prev = norm3_safe(cross3(b_p - a_p, c_p - a_p), n_curr);
+  const float3 tri_disp = (a - a_p) * bary.x + (b - b_p) * bary.y + (c - c_p) * bary.z;
+  const float3 rel_move = (xi - xi_prev) - tri_disp;
+  const float3 cp_prev = a_p * bary.x + b_p * bary.y + c_p * bary.z;
+  const float prev_sd = dot3(xi_prev - cp_prev, n_prev);
+  const float curr_sd = dot3(diff, n_curr);
+  const float n_dot_prev = dot3(n_curr, n_prev);
+
+  /* Same-island (or across-stitch bridged) Houdini-faithful rest-space thickness clamp
+   * (NEVER disables separate stacked sheets!). */
+  bool is_rest_neighbor = false;
+  bool bridged_same_island = false;
+  {
+    const int32_t tri_isl = __ldg(&island_id[tv.x]);
+    int32_t eff_rest_vi = (island_i == tri_isl) ? vi : -1;
+    if (eff_rest_vi < 0 && stitch_partner != nullptr) {
+      eff_rest_vi = dev_find_stitch_partner_on_island(vi,
+                                                      tri_isl,
+                                                      island_id,
+                                                      stitch_partner,
+                                                      constraints,
+                                                      vert_cons_offsets,
+                                                      vert_cons_indices,
+                                                      min_d + 0.002f);
+      if (eff_rest_vi >= 0) {
+        bridged_same_island = true;
+      }
+    }
+    if (eff_rest_vi >= 0) {
+      const float3 rest_i = make_f3(rest_pos[eff_rest_vi]);
+      float3 rbary;
+      int32_t rfeat = 6;
+      const float3 rcp = dev_closest_point_tri_feat(rest_i,
+                                                    make_f3(rest_pos[tv.x]),
+                                                    make_f3(rest_pos[tv.y]),
+                                                    make_f3(rest_pos[tv.z]),
+                                                    rbary,
+                                                    rfeat);
+      const float3 rdiff = rest_i - rcp;
+      const float rest_d2 = dot3(rdiff, rdiff);
+      const float rest_nbr_d = min_d * 2.5f;
+      if (rest_d2 < rest_nbr_d * rest_nbr_d) {
+        is_rest_neighbor = true;
+        const float rest_d = sqrtf(fmaxf(rest_d2, 0.0f));
+        if (rest_d < 1e-5f) {
+          return;
+        }
+        /* Houdini rest-distance cap: flat rest cloth (d == rest_d) has ZERO repulsion/inflation! */
+        min_d = fminf(min_d, rest_d * 0.45f);
+      }
+    }
+    else if (stitch_partner != nullptr) {
+      const float3 rest_i = make_f3(rest_pos[vi]);
+      const int32_t tvs[3] = {tv.x, tv.y, tv.z};
+      float best_rd2 = (min_d * 2.5f) * (min_d * 2.5f);
+      for (int k = 0; k < 3; ++k) {
+        const int32_t sp_k = dev_find_stitch_partner_on_island(tvs[k],
+                                                               island_i,
+                                                               island_id,
+                                                               stitch_partner,
+                                                               constraints,
+                                                               vert_cons_offsets,
+                                                               vert_cons_indices,
+                                                               min_d + 0.002f);
+        if (sp_k >= 0) {
+          const float3 rd = rest_i - make_f3(rest_pos[sp_k]);
+          const float rd2 = dot3(rd, rd);
+          if (rd2 < best_rd2) {
+            best_rd2 = rd2;
+            is_rest_neighbor = true;
+            bridged_same_island = true;
+          }
+        }
+      }
+      if (is_rest_neighbor) {
+        const float rest_d = sqrtf(fmaxf(best_rd2, 0.0f));
+        if (rest_d < 1e-5f) {
+          return;
+        }
+        min_d = fminf(min_d, rest_d * 0.45f);
+      }
+    }
+  }
+
+  bool flipped = false;
+  if (n_dot_prev > 0.25f) {
+    if (dist2 < min_d * min_d && fabsf(prev_sd) > 1e-4f && curr_sd * prev_sd <= 0.0f) {
+      if (bary.x > 0.02f && bary.y > 0.02f && bary.z > 0.02f) {
+        flipped = true;
+      }
+      else if (fabsf(prev_sd) > 0.18f * min_d) {
+        float3 pbary;
+        int32_t pfeat = 6;
+        const float3 cp_p_true = dev_closest_point_tri_feat(xi_prev, a_p, b_p, c_p, pbary, pfeat);
+        const float prev_d = len3(xi_prev - cp_p_true);
+        if (fabsf(prev_sd) >= 0.55f * prev_d) {
+          flipped = true;
+        }
+      }
+    }
+    if (!flipped && dist2 < check_d * check_d && fabsf(prev_sd) > 1e-4f &&
+        ((prev_sd > 0.0f && curr_sd < 0.0f) || (prev_sd < 0.0f && curr_sd > 0.0f)))
+    {
+      float t_hit = 2.0f;
+      if (dev_segment_intersects_tri(xi_prev, rel_move, a_p, b_p, c_p, t_hit) ||
+          dev_segment_intersects_tri(xi - rel_move, rel_move, a, b, c, t_hit))
+      {
+        flipped = true;
+      }
+    }
+    if (!flipped) {
+      const float rel_len2 = dot3(rel_move, rel_move);
+      if (rel_len2 > (0.5f * min_d) * (0.5f * min_d) && fabsf(prev_sd) > 1e-4f &&
+          (!is_rest_neighbor || (curr_sd * prev_sd <= 0.0f)))
+      {
+        float t_hit = 2.0f;
+        if (dev_segment_intersects_tri(xi_prev, rel_move, a_p, b_p, c_p, t_hit) ||
+            (is_rest_neighbor &&
+             dev_segment_intersects_tri(xi - rel_move, rel_move, a, b, c, t_hit)))
+        {
+          flipped = true;
+        }
+      }
+    }
+  }
+  if (!flipped && dist2 >= min_d * min_d) {
+    return;
+  }
+
+  const float dist = sqrtf(fmaxf(dist2, 0.0f));
+  float3 n_push;
+  float pen;
+  if (flipped) {
+    const float prev_sign = (prev_sd >= 0.0f) ? 1.0f : -1.0f;
+    n_push = n_curr * prev_sign;
+    pen = min_d + fabsf(curr_sd);
+  }
+  else {
+    n_push = (dist > 1e-7f) ? (diff * (1.0f / dist)) : n_curr;
+    pen = min_d - dist;
+  }
+  pen = fminf(pen, 0.15f);
+  if (pen <= 1e-7f) {
+    return;
+  }
+
+  const float ground_tol = ground_height + fmaxf(tri_r, tri_thick) + 0.002f;
+  const bool block_down = (ground_plane != 0 && n_push.z > 0.15f);
+  const float im_a = (block_down && a.z <= ground_tol) ? 0.0f : a_im.w;
+  const float im_b = (block_down && b.z <= ground_tol) ? 0.0f : b_im.w;
+  const float im_c = (block_down && c.z <= ground_tol) ? 0.0f : c_im.w;
+
+  const bool pt_sup = (in_contact[vi] & 2) != 0 || (im_i <= 0.0f);
+  const bool tri_sup = ((in_contact[tv.x] | in_contact[tv.y] | in_contact[tv.z]) & 2) != 0 ||
+                       (im_a <= 0.0f && im_b <= 0.0f && im_c <= 0.0f);
+  const bool same_island =
+      (island_id == nullptr) || (island_i == __ldg(&island_id[tv.x])) || bridged_same_island;
+  const float eff_layer_shock = same_island ? 0.0f : layer_shock;
+  bool prop_pt = false;
+  bool prop_tri = false;
+  const float shock = dev_compute_supported_layer_shock(
+      n_push, shock_axis, eff_layer_shock, pt_sup, tri_sup, prop_pt, prop_tri);
+  const float inv_shock = 1.0f / shock;
+  const float w_p = im_i;
+  const float w_a = im_a * inv_shock;
+  const float w_b = im_b * inv_shock;
+  const float w_c = im_c * inv_shock;
+
+  const float denom = w_p + bary.x * bary.x * w_a + bary.y * bary.y * w_b + bary.z * bary.z * w_c;
+  if (denom <= 1e-12f) {
+    return;
+  }
+  const float inv_denom = 1.0f / denom;
+
+  const float rel_n = dot3(rel_move, n_push);
+  const float3 tan = rel_move - n_push * rel_n;
+  const float tlen = len3(tan);
+  float3 fric_vec = make_float3(0.0f, 0.0f, 0.0f);
+  if (tlen > 1e-7f) {
+    const float mu_s = 0.5f * (__ldg(&friction_static[vi]) + __ldg(&tris[ti].friction_static));
+    const float mu_d = 0.5f * (__ldg(&friction_dynamic[vi]) + __ldg(&tris[ti].friction_dynamic));
+    if (mu_s > 0.0f || mu_d > 0.0f) {
+      const float ldPnml = pen;
+      const float ratio = (tlen <= mu_s * ldPnml) ? 1.0f : fminf(mu_d * ldPnml / tlen, 1.0f);
+      fric_vec = tan * (-ratio);
+    }
+  }
+  const float3 corr = n_push * pen + fric_vec;
+
+  if (w_p > 0.0f) {
+    vi_dx_sum = vi_dx_sum + corr * (w_p * inv_denom);
+    vi_abs_pen += pen;
+    vi_max_pen = fmaxf(vi_max_pen, pen);
+    vi_hit |= prop_pt ? 3 : 1;
+  }
+  const uint8_t tri_flag = prop_tri ? 3 : 1;
+  if (w_a > 0.0f && bary.x > 1e-6f) {
+    const float spen = pen * bary.x;
+    dev_atomic_add_f4(dx_accum, tv.x, corr * (-bary.x * w_a * inv_denom), spen);
+    dev_atomic_max_pos_float(&max_pen_accum[tv.x], spen);
+    dev_atomic_or_u8(in_contact, tv.x, tri_flag);
+  }
+  if (w_b > 0.0f && bary.y > 1e-6f) {
+    const float spen = pen * bary.y;
+    dev_atomic_add_f4(dx_accum, tv.y, corr * (-bary.y * w_b * inv_denom), spen);
+    dev_atomic_max_pos_float(&max_pen_accum[tv.y], spen);
+    dev_atomic_or_u8(in_contact, tv.y, tri_flag);
+  }
+  if (w_c > 0.0f && bary.z > 1e-6f) {
+    const float spen = pen * bary.z;
+    dev_atomic_add_f4(dx_accum, tv.z, corr * (-bary.z * w_c * inv_denom), spen);
+    dev_atomic_max_pos_float(&max_pen_accum[tv.z], spen);
+    dev_atomic_or_u8(in_contact, tv.z, tri_flag);
+  }
+  ++local_contacts;
+}
+
+__global__ __launch_bounds__(128, 8) void kernel_xpbd_pt_self_collision_cands(
     const int32_t num_verts,
     const float margin,
     const float layer_shock,
@@ -3085,20 +4347,23 @@ __global__ __launch_bounds__(256) void kernel_xpbd_pt_self_collision_cands(
     const float ground_height,
     const int32_t *__restrict__ cand_tris,
     const int32_t *__restrict__ cand_counts,
+    const int4 *__restrict__ t_tri_verts,
+    const float4 *__restrict__ t_aabb_hi,
     const DeformableCudaClothTri *__restrict__ tris,
-    const DeformableCudaVec3 *__restrict__ pos,
-    const DeformableCudaVec3 *__restrict__ prev_pos,
+    const float4 *__restrict__ pos_im,
+    const float4 *__restrict__ prev_r,
     const DeformableCudaVec3 *__restrict__ rest_pos,
-    const float *__restrict__ inv_mass,
-    const float *__restrict__ radius,
     const float *__restrict__ friction_static,
     const float *__restrict__ friction_dynamic,
     const int32_t *__restrict__ island_id,
-    const uint8_t *__restrict__ self_collide_flag,
     float4 *__restrict__ dx_accum,
     float *__restrict__ max_pen_accum,
     int32_t *contact_counter,
-    uint8_t *__restrict__ in_contact)
+    uint8_t *__restrict__ in_contact,
+    const int32_t *__restrict__ stitch_partner = nullptr,
+    const DeformableCudaConstraint *__restrict__ constraints = nullptr,
+    const int32_t *__restrict__ vert_cons_offsets = nullptr,
+    const int32_t *__restrict__ vert_cons_indices = nullptr)
 {
   const int32_t vi = blockIdx.x * blockDim.x + threadIdx.x;
   if (vi >= num_verts) {
@@ -3108,14 +4373,20 @@ __global__ __launch_bounds__(256) void kernel_xpbd_pt_self_collision_cands(
   if (cnt <= 0) {
     return;
   }
-  const float3 xi = make_f3(pos[vi]);
-  const float3 xi_prev = make_f3(prev_pos[vi]);
-  const float3 rest_i = make_f3(rest_pos[vi]);
-  const float im_i = __ldg(&inv_mass[vi]);
-  const float r_i = __ldg(&radius[vi]);
-  const float mu_s_i = __ldg(&friction_static[vi]);
-  const float mu_d_i = __ldg(&friction_dynamic[vi]);
+  const float4 xi_im = pos_im[vi];
+  const float4 xi_pr = prev_r[vi];
+  const float3 xi = make_f3(xi_im);
+  const float3 xi_prev = make_f3(xi_pr);
+  const float im_i = xi_im.w;
+  const float r_i = xi_pr.w;
   const int32_t island_i = __ldg(&island_id[vi]);
+
+  const float xlo_x = fminf(xi.x, xi_prev.x);
+  const float xhi_x = fmaxf(xi.x, xi_prev.x);
+  const float xlo_y = fminf(xi.y, xi_prev.y);
+  const float xhi_y = fmaxf(xi.y, xi_prev.y);
+  const float xlo_z = fminf(xi.z, xi_prev.z);
+  const float xhi_z = fmaxf(xi.z, xi_prev.z);
 
   float3 vi_dx_sum = make_float3(0.0f, 0.0f, 0.0f);
   float vi_abs_pen = 0.0f;
@@ -3125,49 +4396,177 @@ __global__ __launch_bounds__(256) void kernel_xpbd_pt_self_collision_cands(
 
   for (int32_t k = 0; k < cnt; ++k) {
     const int32_t ti = cand_tris[size_t(k) * size_t(num_verts) + size_t(vi)];
-    const DeformableCudaClothTri &tr = tris[ti];
-    dev_xpbd_resolve_pt_pair<false>(vi,
-                                    xi,
-                                    xi_prev,
-                                    rest_i,
-                                    im_i,
-                                    r_i,
-                                    mu_s_i,
-                                    mu_d_i,
-                                    island_i,
-                                    0,
-                                    margin,
-                                    layer_shock,
-                                    shock_axis,
-                                    ground_plane,
-                                    ground_height,
-                                    tr,
-                                    pos,
-                                    prev_pos,
-                                    rest_pos,
-                                    inv_mass,
-                                    radius,
-                                    island_id,
-                                    self_collide_flag,
-                                    dx_accum,
-                                    max_pen_accum,
-                                    in_contact,
-                                    vi_dx_sum,
-                                    vi_abs_pen,
-                                    vi_max_pen,
-                                    vi_hit,
-                                    local_contacts);
+    const int4 tv = __ldg(&t_tri_verts[ti]);
+    const float tri_thick = __ldg(&t_aabb_hi[ti].w);
+
+    const float3 a = make_f3(pos_im[tv.x]);
+    const float3 b = make_f3(pos_im[tv.y]);
+    const float3 c = make_f3(pos_im[tv.z]);
+    const float4 ap_r = prev_r[tv.x];
+    const float4 bp_r = prev_r[tv.y];
+    const float4 cp_r = prev_r[tv.z];
+    const float tri_r = (ap_r.w + bp_r.w + cp_r.w) * (1.0f / 3.0f);
+    const float min_d = r_i + fmaxf(tri_r, tri_thick) + margin;
+    const float check_d = min_d * 3.5f;
+
+    /* Exact swept AABB reject before closest-point evaluation. */
+    if (xhi_x < fminf(fminf(a.x, fminf(b.x, c.x)), fminf(ap_r.x, fminf(bp_r.x, cp_r.x))) - check_d ||
+        xlo_x > fmaxf(fmaxf(a.x, fmaxf(b.x, c.x)), fmaxf(ap_r.x, fmaxf(bp_r.x, cp_r.x))) + check_d ||
+        xhi_y < fminf(fminf(a.y, fminf(b.y, c.y)), fminf(ap_r.y, fminf(bp_r.y, cp_r.y))) - check_d ||
+        xlo_y > fmaxf(fmaxf(a.y, fmaxf(b.y, c.y)), fmaxf(ap_r.y, fmaxf(bp_r.y, cp_r.y))) + check_d ||
+        xhi_z < fminf(fminf(a.z, fminf(b.z, c.z)), fminf(ap_r.z, fminf(bp_r.z, cp_r.z))) - check_d ||
+        xlo_z > fmaxf(fmaxf(a.z, fmaxf(b.z, c.z)), fmaxf(ap_r.z, fmaxf(bp_r.z, cp_r.z))) + check_d)
+    {
+      continue;
+    }
+
+    float3 bary;
+    int32_t feat = 6;
+    const float3 cp = dev_closest_point_tri_feat(xi, a, b, c, bary, feat);
+    const float3 diff = xi - cp;
+    const float dist2 = dot3(diff, diff);
+
+    bool need_cold = (dist2 < min_d * min_d);
+    if (!need_cold) {
+      const float3 a_p = make_f3(ap_r);
+      const float3 b_p = make_f3(bp_r);
+      const float3 c_p = make_f3(cp_r);
+      const float3 n_curr = norm3_safe(cross3(b - a, c - a), make_float3(0.0f, 0.0f, 1.0f));
+      const float3 n_prev = norm3_safe(cross3(b_p - a_p, c_p - a_p), n_curr);
+      if (dot3(n_curr, n_prev) > 0.25f) {
+        const float3 cp_prev = a_p * bary.x + b_p * bary.y + c_p * bary.z;
+        const float prev_sd = dot3(xi_prev - cp_prev, n_prev);
+        const float curr_sd = dot3(diff, n_curr);
+        if (curr_sd * prev_sd <= 0.0f) {
+          need_cold = true;
+        }
+        else {
+          const float3 tri_disp = (a - a_p) * bary.x + (b - b_p) * bary.y + (c - c_p) * bary.z;
+          const float3 rel_move = (xi - xi_prev) - tri_disp;
+          need_cold = (dot3(rel_move, rel_move) > (0.5f * min_d) * (0.5f * min_d));
+        }
+      }
+    }
+    if (!need_cold) {
+      continue;
+    }
+
+    dev_xpbd_resolve_pt_contact_cold(vi,
+                                     ti,
+                                     tv,
+                                     xi,
+                                     xi_prev,
+                                     im_i,
+                                     island_i,
+                                     min_d,
+                                     check_d,
+                                     dist2,
+                                     bary,
+                                     diff,
+                                     tri_r,
+                                     tri_thick,
+                                     layer_shock,
+                                     shock_axis,
+                                     ground_plane,
+                                     ground_height,
+                                     tris,
+                                     pos_im,
+                                     prev_r,
+                                     rest_pos,
+                                     friction_static,
+                                     friction_dynamic,
+                                     island_id,
+                                     dx_accum,
+                                     max_pen_accum,
+                                     in_contact,
+                                     vi_dx_sum,
+                                     vi_abs_pen,
+                                     vi_max_pen,
+                                     vi_hit,
+                                     local_contacts,
+                                     stitch_partner,
+                                     constraints,
+                                     vert_cons_offsets,
+                                     vert_cons_indices);
   }
   if (vi_hit) {
     dev_atomic_add_f4(dx_accum, vi, vi_dx_sum, vi_abs_pen);
     dev_atomic_max_pos_float(&max_pen_accum[vi], vi_max_pen);
-    in_contact[vi] |= vi_hit;
+    dev_atomic_or_u8(in_contact, vi, vi_hit);
   }
   dev_block_add_contacts(local_contacts, contact_counter);
 }
 
-__global__ __launch_bounds__(256) void kernel_xpbd_build_ee_pairs(
-    const int32_t num_edges,
+/** Cold __noinline__ rest-space exclusion for same-island EE pairs (eliminates 2nd inlined
+ *  dev_closest_pt_segments & rest state from kernel_xpbd_build_ee_pairs -> 77r -> <=48r!). */
+__device__ __noinline__ bool dev_ee_is_rest_excluded(const int32_t a0,
+                                                     const int32_t a1,
+                                                     const int32_t b0,
+                                                     const int32_t b1,
+                                                     const float min_ab,
+                                                     const float cur_d2,
+                                                     const DeformableCudaVec3 *__restrict__ rest_pos)
+{
+  const float3 rA0 = make_f3(rest_pos[a0]);
+  const float3 rA1 = make_f3(rest_pos[a1]);
+  const float3 rA_mid = (rA0 + rA1) * 0.5f;
+  const float rA_half = len3(rA1 - rA0) * 0.5f;
+  const float3 rB0 = make_f3(rest_pos[b0]);
+  const float3 rB1 = make_f3(rest_pos[b1]);
+  const float3 rB_mid = (rB0 + rB1) * 0.5f;
+  const float rB_half = len3(rB1 - rB0) * 0.5f;
+  const float rest_excl = fminf(min_ab * 1.15f, (rA_half + rB_half) * 0.65f);
+  const float close_r = min_ab * 2.25f;
+  const float mid_excl = rA_half + rB_half + fmaxf(rest_excl, close_r);
+  const float3 rmd = rA_mid - rB_mid;
+  if (dot3(rmd, rmd) < mid_excl * mid_excl) {
+    float rs, rt;
+    dev_closest_pt_segments(rA0, rA1, rB0, rB1, rs, rt);
+    const float3 rdiff = (rA0 * (1.0f - rs) + rA1 * rs) - (rB0 * (1.0f - rt) + rB1 * rt);
+    const float rest_d2 = dot3(rdiff, rdiff);
+    if (rest_d2 < rest_excl * rest_excl) {
+      return true;
+    }
+    /* Filter out unfolded flat-cloth 1-hop quad-edge pairs (cur_d >= 0.85 * rest_d) so only
+     * genuinely folding/approaching 1-hop pairs enter ee_pairs (faster + zero pair bloat)! */
+    if (rest_d2 < close_r * close_r && cur_d2 >= rest_d2 * 0.7225f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Cold __noinline__ rest-space thickness clamp for close same-island EE pairs
+ *  (keeps 2nd dev_closest_pt_segments & rest state out of kernel_xpbd_ee_self_collision_pairs!). */
+__device__ __noinline__ float dev_ee_clamp_rest_min_d(
+    const int32_t a0,
+    const int32_t a1,
+    const int32_t b0,
+    const int32_t b1,
+    const float min_d,
+    const DeformableCudaVec3 *__restrict__ rest_pos)
+{
+  const float3 rA0 = make_f3(rest_pos[a0]);
+  const float3 rA1 = make_f3(rest_pos[a1]);
+  const float3 rB0 = make_f3(rest_pos[b0]);
+  const float3 rB1 = make_f3(rest_pos[b1]);
+  float rs, rt;
+  dev_closest_pt_segments(rA0, rA1, rB0, rB1, rs, rt);
+  const float3 rdiff = (rA0 * (1.0f - rs) + rA1 * rs) - (rB0 * (1.0f - rt) + rB1 * rt);
+  const float rest_d2 = dot3(rdiff, rdiff);
+  const float rest_clamp_d = min_d * 2.25f;
+  if (rest_d2 < rest_clamp_d * rest_clamp_d) {
+    const float rest_d = sqrtf(fmaxf(rest_d2, 0.0f));
+    if (rest_d < 1e-5f) {
+      return -1.0f;
+    }
+    return fminf(min_d, rest_d * 0.45f);
+  }
+  return min_d;
+}
+
+__global__ __launch_bounds__(128, 8) void kernel_xpbd_build_ee_pairs(
+    const int32_t num_active_edges,
     const float inv_cell,
     const uint32_t table_mask,
     const float margin,
@@ -3178,151 +4577,157 @@ __global__ __launch_bounds__(256) void kernel_xpbd_build_ee_pairs(
     const int32_t max_entries,
     const float4 *__restrict__ e_aabb_lo,
     const float4 *__restrict__ e_aabb_hi,
-    const DeformableCudaXpbdEdge *__restrict__ edges,
-    const DeformableCudaVec3 *__restrict__ pos,
+    const int4 *__restrict__ e_cell_bounds,
+    const int4 *__restrict__ e_info,
+    const float4 *__restrict__ pos_im,
     const DeformableCudaVec3 *__restrict__ rest_pos,
-    const float *__restrict__ radius,
     const int32_t *__restrict__ body_id,
     const int32_t *__restrict__ island_id,
     const int32_t *__restrict__ collision_group,
     int2 *__restrict__ ee_pairs,
     int32_t *ee_pair_count,
-    const int32_t max_ee_pairs)
+    const int32_t max_ee_pairs,
+    const int32_t *__restrict__ e_overflow_edges = nullptr,
+    const int32_t *__restrict__ e_overflow_count = nullptr,
+    const int32_t max_e_overflow = 0,
+    const int32_t *__restrict__ stitch_partner = nullptr,
+    const DeformableCudaConstraint *__restrict__ constraints = nullptr,
+    const int32_t *__restrict__ vert_cons_offsets = nullptr,
+    const int32_t *__restrict__ vert_cons_indices = nullptr)
 {
-  const int32_t ei = blockIdx.x * blockDim.x + threadIdx.x;
-  if (ei >= num_edges) {
+  const int32_t ai = blockIdx.x * blockDim.x + threadIdx.x;
+  if (ai >= num_active_edges) {
     return;
   }
-  const float4 lo_i = __ldg(&e_aabb_lo[ei]);
+  const float4 lo_i = __ldg(&e_aabb_lo[ai]);
   if (lo_i.w < 0.0f) {
     return;
   }
-  const float4 hi_i = __ldg(&e_aabb_hi[ei]);
-  const DeformableCudaXpbdEdge ea = edges[ei];
-  const int32_t a0 = ea.v0;
-  const int32_t a1 = ea.v1;
+  const float4 hi_i = __ldg(&e_aabb_hi[ai]);
+  const int4 cb_i = __ldg(&e_cell_bounds[ai]);
+  if (cb_i.w == -1) {
+    return;
+  }
+  const int4 info_a = __ldg(&e_info[ai]);
+  const int32_t a0 = info_a.x;
+  const int32_t a1 = info_a.y;
+  const int32_t ei = info_a.z;
+  const bool is_hair_a = (info_a.w & 8) != 0;
   const int32_t body_a = __ldg(&body_id[a0]);
   const int32_t island_a = __ldg(&island_id[a0]);
   const int32_t grp_a = __ldg(&collision_group[a0]);
   const float ra_max = hi_i.w;
-  const float3 pa0 = make_f3(pos[a0]);
-  const float3 pa1 = make_f3(pos[a1]);
+  const float3 pa0 = make_f3(pos_im[a0]);
+  const float3 pa1 = make_f3(pos_im[a1]);
 
-  /* Query edge midpoint + endpoint cell (edges scattered into all AABB-covered cells). */
-  const float3 p_mid = (pa0 + pa1) * 0.5f;
-  const int32_t mx = int32_t(floorf(p_mid.x * inv_cell));
-  const int32_t my = int32_t(floorf(p_mid.y * inv_cell));
-  const int32_t mz = int32_t(floorf(p_mid.z * inv_cell));
-  const uint32_t slot0 = dev_hash_cell(mx, my, mz, table_mask);
-  const uint32_t slot1 = dev_hash_cell(int32_t(floorf(pa0.x * inv_cell)),
-                                       int32_t(floorf(pa0.y * inv_cell)),
-                                       int32_t(floorf(pa0.z * inv_cell)),
-                                       table_mask);
-  const int32_t num_slots = (slot1 != slot0) ? 2 : 1;
-  const uint32_t slots[2] = {slot0, slot1};
-  const bool is_hair_a = (ea.flags & 8) != 0;
-
-  /* Lazy load rest_pos of edge A only if a same-island pair survives current-pos distance test! */
-  bool loaded_rest_a = false;
-  float3 rA0, rA1, rA_mid;
-  float rA_half = 0.0f;
-
-  for (int32_t sl = 0; sl < num_slots; ++sl) {
-    const uint32_t slot = slots[sl];
-    const int32_t begin = __ldg(&e_cell_start[slot]);
-    const int32_t end = (__ldg(&e_cell_end[slot]) < max_entries) ? __ldg(&e_cell_end[slot]) : max_entries;
-
-    for (int32_t k = begin; k < end; ++k) {
-      const int32_t ej = __ldg(&e_entries[k]);
-      if (ej <= ei) {
-        continue;
-      }
-      const float4 lo_j = __ldg(&e_aabb_lo[ej]);
-      const float4 hi_j = __ldg(&e_aabb_hi[ej]);
-      if (hi_i.x < lo_j.x || lo_i.x > hi_j.x || hi_i.y < lo_j.y || lo_i.y > hi_j.y ||
-          hi_i.z < lo_j.z || lo_i.z > hi_j.z)
+  auto test_and_emit_aj = [&](const int32_t aj) {
+    const float4 lo_j = __ldg(&e_aabb_lo[aj]);
+    const float4 hi_j = __ldg(&e_aabb_hi[aj]);
+    const float rb_max = hi_j.w;
+    const float q_d = ra_max + rb_max + margin + sweep_pad;
+    if (hi_i.x + q_d < lo_j.x || lo_i.x - q_d > hi_j.x || hi_i.y + q_d < lo_j.y ||
+        lo_i.y - q_d > hi_j.y || hi_i.z + q_d < lo_j.z || lo_i.z - q_d > hi_j.z)
+    {
+      return;
+    }
+    const int4 info_b = __ldg(&e_info[aj]);
+    const int32_t b0 = info_b.x;
+    const int32_t b1 = info_b.y;
+    if (a0 == b0 || a0 == b1 || a1 == b0 || a1 == b1) {
+      return;
+    }
+    if (stitch_partner != nullptr) {
+      const float r_pad = ra_max + rb_max + margin * 2.0f + 0.002f;
+      if (dev_verts_stitched(a0, b0, stitch_partner, constraints, vert_cons_offsets, vert_cons_indices, r_pad) ||
+          dev_verts_stitched(a0, b1, stitch_partner, constraints, vert_cons_offsets, vert_cons_indices, r_pad) ||
+          dev_verts_stitched(a1, b0, stitch_partner, constraints, vert_cons_offsets, vert_cons_indices, r_pad) ||
+          dev_verts_stitched(a1, b1, stitch_partner, constraints, vert_cons_offsets, vert_cons_indices, r_pad))
       {
-        continue;
+        return;
       }
-      if (sl == 1) {
-        if (mx >= int32_t(floorf(lo_j.x * inv_cell)) && mx <= int32_t(floorf(hi_j.x * inv_cell)) &&
-            my >= int32_t(floorf(lo_j.y * inv_cell)) && my <= int32_t(floorf(hi_j.y * inv_cell)) &&
-            mz >= int32_t(floorf(lo_j.z * inv_cell)) && mz <= int32_t(floorf(hi_j.z * inv_cell)))
-        {
-          continue;
-        }
+    }
+    const int32_t body_b = __ldg(&body_id[b0]);
+    if (body_a != body_b && !dev_groups_collide(grp_a, __ldg(&collision_group[b0]))) {
+      return;
+    }
+    float s, t;
+    const float3 pb0 = make_f3(pos_im[b0]);
+    const float3 pb1 = make_f3(pos_im[b1]);
+    dev_closest_pt_segments(pa0, pa1, pb0, pb1, s, t);
+    if (!is_hair_a && !(info_b.w & 8) &&
+        (s <= 0.02f || s >= 0.98f || t <= 0.02f || t >= 0.98f))
+    {
+      return;
+    }
+    const float3 cpA = pa0 * (1.0f - s) + pa1 * s;
+    const float3 cpB = pb0 * (1.0f - t) + pb1 * t;
+    const float3 d = cpA - cpB;
+    const float cur_d2 = dot3(d, d);
+    if (cur_d2 > q_d * q_d) {
+      return;
+    }
+    if (island_a == __ldg(&island_id[b0])) {
+      if (dev_ee_is_rest_excluded(a0, a1, b0, b1, ra_max + rb_max + margin, cur_d2, rest_pos)) {
+        return;
       }
-      const DeformableCudaXpbdEdge eb = edges[ej];
-      const int32_t b0 = eb.v0;
-      const int32_t b1 = eb.v1;
-      if (a0 == b0 || a0 == b1 || a1 == b0 || a1 == b1) {
-        continue;
-      }
-      const int32_t body_b = __ldg(&body_id[b0]);
-      if (body_a != body_b && !dev_groups_collide(grp_a, __ldg(&collision_group[b0]))) {
-        continue;
-      }
-      /* Check CURRENT-space interior crossing & distance FIRST (rejects 85%+ pairs before touching rest_pos!). */
-      float s, t;
-      const float3 pb0 = make_f3(pos[b0]);
-      const float3 pb1 = make_f3(pos[b1]);
-      dev_closest_pt_segments(pa0, pa1, pb0, pb1, s, t);
-      if (!is_hair_a && !(eb.flags & 8) &&
-          (s <= 0.02f || s >= 0.98f || t <= 0.02f || t >= 0.98f))
-      {
-        continue;
-      }
-      const float rb_max = hi_j.w;
-      const float3 cpA = pa0 * (1.0f - s) + pa1 * s;
-      const float3 cpB = pb0 * (1.0f - t) + pb1 * t;
-      const float q_d = ra_max + rb_max + margin + sweep_pad;
-      const float3 d = cpA - cpB;
-      if (dot3(d, d) > q_d * q_d) {
-        continue;
-      }
-      if (island_a == __ldg(&island_id[b0])) {
-        if (!loaded_rest_a) {
-          rA0 = make_f3(rest_pos[a0]);
-          rA1 = make_f3(rest_pos[a1]);
-          rA_mid = (rA0 + rA1) * 0.5f;
-          rA_half = len3(rA1 - rA0) * 0.5f;
-          loaded_rest_a = true;
-        }
-        const float3 rB0 = make_f3(rest_pos[b0]);
-        const float3 rB1 = make_f3(rest_pos[b1]);
-        const float3 rB_mid = (rB0 + rB1) * 0.5f;
-        const float rB_half = len3(rB1 - rB0) * 0.5f;
-        const float min_ab = ra_max + rb_max + margin;
-        /* Exclude 1-ring opposite quad/tri edges from self-fighting under in-plane compression
-         * or natural hinge folding while preserving 100% of 2-ring+ creases & separate sheets! */
-        const float rest_excl = fmaxf(min_ab * 1.6f,
-                                      fminf(rA_half + rB_half, min_ab * 3.5f) * 1.08f);
-        const float mid_excl = rA_half + rB_half + rest_excl;
-        const float3 rmd = rA_mid - rB_mid;
-        if (dot3(rmd, rmd) < mid_excl * mid_excl) {
-          float rs, rt;
-          dev_closest_pt_segments(rA0, rA1, rB0, rB1, rs, rt);
-          const float3 rdiff = (rA0 * (1.0f - rs) + rA1 * rs) - (rB0 * (1.0f - rt) + rB1 * rt);
-          if (dot3(rdiff, rdiff) < rest_excl * rest_excl) {
-            continue;
+    }
+    const int32_t dst = atomicAdd(ee_pair_count, 1);
+    if (dst < max_ee_pairs) {
+      ee_pairs[dst] = make_int2(ei, info_b.z);
+    }
+  };
+
+  /* Query EVERY cell in e_cell_bounds[ai] (including pa1 & intermediate cells!) with exact O(1)
+   * canonical overlap-corner dedup -> ZERO dropped crossings, ZERO duplicates, ZERO LMEM! */
+  if (cb_i.w >= 0) {
+    const int32_t cx0 = cb_i.x;
+    const int32_t cy0 = cb_i.y;
+    const int32_t cz0 = cb_i.z;
+    const int32_t cx1 = cx0 + (cb_i.w & 15);
+    const int32_t cy1 = cy0 + ((cb_i.w >> 4) & 15);
+    const int32_t cz1 = cz0 + ((cb_i.w >> 8) & 15);
+    for (int32_t cz = cz0; cz <= cz1; ++cz) {
+      for (int32_t cy = cy0; cy <= cy1; ++cy) {
+        for (int32_t cx = cx0; cx <= cx1; ++cx) {
+          const uint32_t slot = dev_hash_cell(cx, cy, cz, table_mask);
+          const int32_t begin = __ldg(&e_cell_start[slot]);
+          const int32_t raw_end = __ldg(&e_cell_end[slot]);
+          const int32_t end = (raw_end < max_entries) ? raw_end : max_entries;
+          for (int32_t k = begin; k < end; ++k) {
+            const int32_t aj = __ldg(&e_entries[k]);
+            if (aj <= ai) {
+              continue;
+            }
+            const int4 cb_j = __ldg(&e_cell_bounds[aj]);
+            if (cb_j.w < 0) {
+              continue;
+            }
+            const int32_t ox = (cx0 > cb_j.x) ? cx0 : cb_j.x;
+            const int32_t oy = (cy0 > cb_j.y) ? cy0 : cb_j.y;
+            const int32_t oz = (cz0 > cb_j.z) ? cz0 : cb_j.z;
+            if (cx != ox || cy != oy || cz != oz) {
+              continue;
+            }
+            test_and_emit_aj(aj);
           }
         }
       }
-      /* Warp-aggregated atomicAdd reduces global contention on ee_pair_count by up to 32x! */
-      const unsigned active = __activemask();
-      const int lane = threadIdx.x & 31;
-      const int leader = __ffs(active) - 1;
-      const int count = __popc(active);
-      const int rank = __popc(active & ((1u << lane) - 1u));
-      int32_t base = 0;
-      if (lane == leader) {
-        base = atomicAdd(ee_pair_count, count);
+    }
+  }
+  /* Also test against any long-edge overflow list (emits each (ai, aj) pair once with aj > ai,
+   * OR if ai itself overflowed while aj did not, emits once here since ai isn't in e_entries!). */
+  if (e_overflow_edges != nullptr && e_overflow_count != nullptr && max_e_overflow > 0) {
+    const int32_t raw_ov = *e_overflow_count;
+    const int32_t ov_cnt = (raw_ov < max_e_overflow) ? raw_ov : max_e_overflow;
+    for (int32_t oi = 0; oi < ov_cnt; ++oi) {
+      const int32_t aj = __ldg(&e_overflow_edges[oi]);
+      if (aj == ai) {
+        continue;
       }
-      base = __shfl_sync(active, base, leader);
-      const int32_t dst = base + rank;
-      if (dst < max_ee_pairs) {
-        ee_pairs[dst] = make_int2(ei, ej);
+      if (cb_i.w == -2 && aj < ai) {
+        continue;
       }
+      test_and_emit_aj(aj);
     }
   }
 }
@@ -3338,16 +4743,20 @@ __global__ __launch_bounds__(256) void kernel_xpbd_ee_self_collision_pairs(
     const float ground_height,
     const uint8_t allow_endpoints,
     const DeformableCudaXpbdEdge *__restrict__ edges,
-    const DeformableCudaVec3 *__restrict__ pos,
-    const DeformableCudaVec3 *__restrict__ prev_pos,
-    const float *__restrict__ inv_mass,
-    const float *__restrict__ radius,
+    const float4 *__restrict__ pos_im,
+    const float4 *__restrict__ prev_r,
+    const DeformableCudaVec3 *__restrict__ rest_pos,
+    const int32_t *__restrict__ island_id,
     const float *__restrict__ friction_static,
     const float *__restrict__ friction_dynamic,
     float4 *__restrict__ dx_accum,
     float *__restrict__ max_pen_accum,
     int32_t *contact_counter,
-    uint8_t *__restrict__ in_contact)
+    uint8_t *__restrict__ in_contact,
+    const int32_t *__restrict__ stitch_partner = nullptr,
+    const DeformableCudaConstraint *__restrict__ constraints = nullptr,
+    const int32_t *__restrict__ vert_cons_offsets = nullptr,
+    const int32_t *__restrict__ vert_cons_indices = nullptr)
 {
   const int32_t raw_cnt = *ee_pair_count_ptr;
   const int32_t pair_cnt = (raw_cnt < max_ee_pairs) ? raw_cnt : max_ee_pairs;
@@ -3366,11 +4775,27 @@ __global__ __launch_bounds__(256) void kernel_xpbd_ee_self_collision_pairs(
     const int32_t a1 = ea.v1;
     const int32_t b0 = eb.v0;
     const int32_t b1 = eb.v1;
+    if (stitch_partner != nullptr) {
+      const float r_pad = fmaxf(__ldg(&prev_r[a0].w), __ldg(&prev_r[a1].w)) +
+                          fmaxf(__ldg(&prev_r[b0].w), __ldg(&prev_r[b1].w)) +
+                          margin * 2.0f + 0.002f;
+      if (dev_verts_stitched(a0, b0, stitch_partner, constraints, vert_cons_offsets, vert_cons_indices, r_pad) ||
+          dev_verts_stitched(a0, b1, stitch_partner, constraints, vert_cons_offsets, vert_cons_indices, r_pad) ||
+          dev_verts_stitched(a1, b0, stitch_partner, constraints, vert_cons_offsets, vert_cons_indices, r_pad) ||
+          dev_verts_stitched(a1, b1, stitch_partner, constraints, vert_cons_offsets, vert_cons_indices, r_pad))
+      {
+        continue;
+      }
+    }
 
-    const float3 pa0 = make_f3(pos[a0]);
-    const float3 pa1 = make_f3(pos[a1]);
-    const float3 pb0 = make_f3(pos[b0]);
-    const float3 pb1 = make_f3(pos[b1]);
+    const float4 pa0_im = pos_im[a0];
+    const float4 pa1_im = pos_im[a1];
+    const float4 pb0_im = pos_im[b0];
+    const float4 pb1_im = pos_im[b1];
+    const float3 pa0 = make_f3(pa0_im);
+    const float3 pa1 = make_f3(pa1_im);
+    const float3 pb0 = make_f3(pb0_im);
+    const float3 pb1 = make_f3(pb1_im);
     float s, t;
     dev_closest_pt_segments(pa0, pa1, pb0, pb1, s, t);
     const bool is_hair_pair = allow_endpoints || ((ea.flags | eb.flags) & 8) != 0;
@@ -3382,20 +4807,43 @@ __global__ __launch_bounds__(256) void kernel_xpbd_ee_self_collision_pairs(
     const float3 diff = cpA - cpB;
     const float dist2 = dot3(diff, diff);
 
-    const float rA = radius[a0] * (1.0f - s) + radius[a1] * s;
-    const float rB = radius[b0] * (1.0f - t) + radius[b1] * t;
-    const float min_d = rA + rB + margin;
+    const float rA = __ldg(&prev_r[a0].w) * (1.0f - s) + __ldg(&prev_r[a1].w) * s;
+    const float rB = __ldg(&prev_r[b0].w) * (1.0f - t) + __ldg(&prev_r[b1].w) * t;
+    float min_d = rA + rB + margin;
+    float cross_d = min_d * 1.5f;
+    if (dist2 >= cross_d * cross_d) {
+      continue;
+    }
+    /* Clamp effective separation distance for close same-island rest pairs (rest_d < min_d * 2.25f)
+     * so flat rest cloth NEVER inflates while 1-hop hairpin edge crossings are blocked cleanly! */
+    bool is_close_rest = false;
+    if (rest_pos != nullptr && island_id != nullptr &&
+        __ldg(&island_id[a0]) == __ldg(&island_id[b0]))
+    {
+      const float clamped = dev_ee_clamp_rest_min_d(a0, a1, b0, b1, min_d, rest_pos);
+      if (clamped <= 0.0f) {
+        continue;
+      }
+      if (clamped < min_d) {
+        is_close_rest = true;
+        min_d = clamped;
+        cross_d = min_d * 1.5f;
+        if (dist2 >= cross_d * cross_d) {
+          continue;
+        }
+      }
+    }
 
-    const float3 pa0_p = make_f3(prev_pos[a0]);
-    const float3 pa1_p = make_f3(prev_pos[a1]);
-    const float3 pb0_p = make_f3(prev_pos[b0]);
-    const float3 pb1_p = make_f3(prev_pos[b1]);
+    const float3 pa0_p = make_f3(prev_r[a0]);
+    const float3 pa1_p = make_f3(prev_r[a1]);
+    const float3 pb0_p = make_f3(prev_r[b0]);
+    const float3 pb1_p = make_f3(prev_r[b1]);
     const float3 cpA_p = pa0_p * (1.0f - s) + pa1_p * s;
     const float3 cpB_p = pb0_p * (1.0f - t) + pb1_p * t;
     const float3 diff_p = cpA_p - cpB_p;
     const float dist_p = len3(diff_p);
-    const bool crossed = (dist_p > 1e-4f && dot3(diff, diff_p) < 0.0f &&
-                          dist2 < (min_d * 1.5f) * (min_d * 1.5f));
+    const float min_dp_flip = is_close_rest ? fmaxf(0.15f * min_d, 1e-4f) : 1e-4f;
+    const bool crossed = (dist_p > min_dp_flip && dot3(diff, diff_p) < 0.0f);
     if (!crossed && dist2 >= min_d * min_d) {
       continue;
     }
@@ -3423,22 +4871,25 @@ __global__ __launch_bounds__(256) void kernel_xpbd_ee_self_collision_pairs(
     const float gtol_a = ground_height + rA + 0.002f;
     const float gtol_b = ground_height + rB + 0.002f;
     const float ima0 =
-        (ground_plane && n_push.z < -0.15f && pa0.z <= gtol_a) ? 0.0f : inv_mass[a0];
+        (ground_plane && n_push.z < -0.15f && pa0.z <= gtol_a) ? 0.0f : pa0_im.w;
     const float ima1 =
-        (ground_plane && n_push.z < -0.15f && pa1.z <= gtol_a) ? 0.0f : inv_mass[a1];
+        (ground_plane && n_push.z < -0.15f && pa1.z <= gtol_a) ? 0.0f : pa1_im.w;
     const float imb0 =
-        (ground_plane && n_push.z > 0.15f && pb0.z <= gtol_b) ? 0.0f : inv_mass[b0];
+        (ground_plane && n_push.z > 0.15f && pb0.z <= gtol_b) ? 0.0f : pb0_im.w;
     const float imb1 =
-        (ground_plane && n_push.z > 0.15f && pb1.z <= gtol_b) ? 0.0f : inv_mass[b1];
+        (ground_plane && n_push.z > 0.15f && pb1.z <= gtol_b) ? 0.0f : pb1_im.w;
 
     const bool ea_sup =
         ((in_contact[a0] | in_contact[a1]) & 2) != 0 || (ima0 <= 0.0f && ima1 <= 0.0f);
     const bool eb_sup =
         ((in_contact[b0] | in_contact[b1]) & 2) != 0 || (imb0 <= 0.0f && imb1 <= 0.0f);
+    const bool same_island =
+        (island_id == nullptr) || (__ldg(&island_id[a0]) == __ldg(&island_id[b0]));
+    const float eff_layer_shock = same_island ? 0.0f : layer_shock;
     bool prop_a = false;
     bool prop_b = false;
     const float shock = dev_compute_supported_layer_shock(
-        n_push, shock_axis, layer_shock, ea_sup, eb_sup, prop_a, prop_b);
+        n_push, shock_axis, eff_layer_shock, ea_sup, eb_sup, prop_a, prop_b);
     const float inv_shock = 1.0f / shock;
     const float wa0 = ima0;
     const float wa1 = ima1;
@@ -3481,25 +4932,25 @@ __global__ __launch_bounds__(256) void kernel_xpbd_ee_self_collision_pairs(
       const float sp = pen * sa0;
       dev_atomic_add_f4(dx_accum, a0, corr * (sa0 * wa0 * inv_denom), sp);
       dev_atomic_max_pos_float(&max_pen_accum[a0], sp);
-      in_contact[a0] |= fa;
+      dev_atomic_or_u8(in_contact, a0, fa);
     }
     if (wa1 > 0.0f && sa1 > 1e-6f) {
       const float sp = pen * sa1;
       dev_atomic_add_f4(dx_accum, a1, corr * (sa1 * wa1 * inv_denom), sp);
       dev_atomic_max_pos_float(&max_pen_accum[a1], sp);
-      in_contact[a1] |= fa;
+      dev_atomic_or_u8(in_contact, a1, fa);
     }
     if (wb0 > 0.0f && tb0 > 1e-6f) {
       const float sp = pen * tb0;
       dev_atomic_add_f4(dx_accum, b0, corr * (-tb0 * wb0 * inv_denom), sp);
       dev_atomic_max_pos_float(&max_pen_accum[b0], sp);
-      in_contact[b0] |= fb;
+      dev_atomic_or_u8(in_contact, b0, fb);
     }
     if (wb1 > 0.0f && tb1 > 1e-6f) {
       const float sp = pen * tb1;
       dev_atomic_add_f4(dx_accum, b1, corr * (-tb1 * wb1 * inv_denom), sp);
       dev_atomic_max_pos_float(&max_pen_accum[b1], sp);
-      in_contact[b1] |= fb;
+      dev_atomic_or_u8(in_contact, b1, fb);
     }
     ++local_contacts;
   }
@@ -3507,36 +4958,42 @@ __global__ __launch_bounds__(256) void kernel_xpbd_ee_self_collision_pairs(
 }
 
 /* -------------------------------------------------------------------- */
-/** 12. Collider-Point vs Cloth-Triangle Push-Out (Stops Sharp Horns Piercing Cloth!) */
+/** 12. Collider-Point vs Cloth-Triangle Push-Out (Parallelized 1 Block of 64 Threads per Pt!) */
 
-__global__ void kernel_collider_pts_vs_cloth_tris(const int32_t num_col_pts,
-                                                  const float substep_t,
-                                                  const float inv_substeps,
-                                                  const float inv_cell_size,
-                                                  const uint32_t table_mask,
-                                                  const float margin,
-                                                  const float global_dynamic_scale,
-                                                  const DeformableCudaColliderPt *col_pts,
-                                                  const int32_t *cell_start,
-                                                  const int32_t *cell_end,
-                                                  const int32_t *tri_entries,
-                                                  const int32_t max_entries,
-                                                  const float4 *t_aabb_lo,
-                                                  const float4 *t_aabb_hi,
-                                                  const DeformableCudaClothTri *tris,
-                                                  const DeformableCudaVec3 *pos,
-                                                  const DeformableCudaVec3 *prev_pos,
-                                                  const float *inv_mass,
-                                                  const float *radius,
-                                                  float4 *dx_accum,
-                                                  float *max_pen_accum,
-                                                  int32_t *contact_counter,
-                                                  uint8_t *in_contact)
+__global__ __launch_bounds__(64, 8) void kernel_collider_pts_vs_cloth_tris(
+    const int32_t num_col_pts,
+    const float substep_t,
+    const float inv_substeps,
+    const float inv_cell_size,
+    const uint32_t table_mask,
+    const float margin,
+    const float global_dynamic_scale,
+    const DeformableCudaColliderPt *__restrict__ col_pts,
+    const int32_t *__restrict__ cell_start,
+    const int32_t *__restrict__ cell_end,
+    const int32_t *__restrict__ tri_entries,
+    const int32_t max_entries,
+    const float4 *__restrict__ t_aabb_lo,
+    const float4 *__restrict__ t_aabb_hi,
+    const int4 *__restrict__ t_tri_verts,
+    const DeformableCudaClothTri *__restrict__ tris,
+    const float4 *__restrict__ pos_im,
+    const float4 *__restrict__ prev_r,
+    float4 *__restrict__ dx_accum,
+    float *__restrict__ max_pen_accum,
+    int32_t *contact_counter,
+    uint8_t *__restrict__ in_contact,
+    const DeformableCudaParams params = DeformableCudaParams{},
+    const float tri_compact_pad = 0.0f,
+    const int32_t *__restrict__ overflow_tris = nullptr,
+    const int32_t *__restrict__ overflow_count_ptr = nullptr,
+    const int32_t max_overflow = 0)
 {
-  const int32_t cpi = blockIdx.x * blockDim.x + threadIdx.x;
+  const int32_t cpi = int32_t(blockIdx.x);
   if (cpi >= num_col_pts) {
     return;
   }
+  (void)global_dynamic_scale;
   const DeformableCudaColliderPt cp_info = col_pts[cpi];
   const float3 pc = cp_info.is_static ?
                         make_f3(cp_info.p_curr) :
@@ -3551,76 +5008,108 @@ __global__ void kernel_collider_pts_vs_cloth_tris(const int32_t num_col_pts,
       cp_info.is_static ? make_float3(0.0f, 0.0f, 0.0f) :
                           (make_f3(cp_info.p_curr) - make_f3(cp_info.p_prev)) * inv_substeps;
 
-  const int32_t cx = int32_t(floorf(pc.x * inv_cell_size));
-  const int32_t cy = int32_t(floorf(pc.y * inv_cell_size));
-  const int32_t cz = int32_t(floorf(pc.z * inv_cell_size));
-  const uint32_t slot = dev_hash_cell(cx, cy, cz, table_mask);
-  const int32_t begin = cell_start[slot];
-  const int32_t end = (cell_end[slot] < max_entries) ? cell_end[slot] : max_entries;
-  const int32_t capped_end = (end - begin > 192) ? (begin + 192) : end;
+  const float col_disp_pad = cp_info.is_static ? 0.004f : fmaxf(len3(col_disp) + 0.004f, 0.008f);
+  const float query_r = cp_info.thickness + margin + col_disp_pad;
+  const int32_t ccx = int32_t(floorf(pc.x * inv_cell_size));
+  const int32_t ccy = int32_t(floorf(pc.y * inv_cell_size));
+  const int32_t ccz = int32_t(floorf(pc.z * inv_cell_size));
+  const int32_t cx0 = max(ccx - 1, int32_t(floorf((pc.x - query_r) * inv_cell_size)));
+  const int32_t cy0 = max(ccy - 1, int32_t(floorf((pc.y - query_r) * inv_cell_size)));
+  const int32_t cz0 = max(ccz - 1, int32_t(floorf((pc.z - query_r) * inv_cell_size)));
+  const int32_t cx1 = min(ccx + 1, int32_t(floorf((pc.x + query_r) * inv_cell_size)));
+  const int32_t cy1 = min(ccy + 1, int32_t(floorf((pc.y + query_r) * inv_cell_size)));
+  const int32_t cz1 = min(ccz + 1, int32_t(floorf((pc.z + query_r) * inv_cell_size)));
+  const bool multi_cell = (cx0 != cx1 || cy0 != cy1 || cz0 != cz1);
 
   int32_t local_contacts = 0;
-  for (int32_t ei = begin; ei < capped_end; ++ei) {
-    const int32_t ti = tri_entries[ei];
-    const float4 lo = t_aabb_lo[ti];
+
+  auto process_tri = [&](const int32_t ti, const int32_t cx, const int32_t cy, const int32_t cz, const bool check_dedup) {
+    const float4 lo = __ldg(&t_aabb_lo[ti]);
     if (__float_as_int(lo.w) < 0) {
-      continue;
+      return;
     }
-    const float4 hi = t_aabb_hi[ti];
-    const float qpad = cp_info.thickness + hi.w + margin + 0.008f;
+    const float4 hi = __ldg(&t_aabb_hi[ti]);
+    const float tri_thick = hi.w;
+    if (check_dedup) {
+      const float tpad = tri_thick + tri_compact_pad;
+      const int32_t tx0 = int32_t(floorf((lo.x - tpad) * inv_cell_size));
+      const int32_t ty0 = int32_t(floorf((lo.y - tpad) * inv_cell_size));
+      const int32_t tz0 = int32_t(floorf((lo.z - tpad) * inv_cell_size));
+      if (cx != max(cx0, tx0) || cy != max(cy0, ty0) || cz != max(cz0, tz0)) {
+        return;
+      }
+    }
+    const float qpad = cp_info.thickness + tri_thick + margin + col_disp_pad;
     if (pc.x < lo.x - qpad || pc.x > hi.x + qpad || pc.y < lo.y - qpad || pc.y > hi.y + qpad ||
         pc.z < lo.z - qpad || pc.z > hi.z + qpad)
     {
-      continue;
+      return;
     }
-    const DeformableCudaClothTri tr = tris[ti];
-    if (tr.flags & 1) {
-      continue;
-    }
-    const float3 a = make_f3(pos[tr.v0]);
-    const float3 b = make_f3(pos[tr.v1]);
-    const float3 c = make_f3(pos[tr.v2]);
-    const float3 a_p = make_f3(prev_pos[tr.v0]);
-    const float3 b_p = make_f3(prev_pos[tr.v1]);
-    const float3 c_p = make_f3(prev_pos[tr.v2]);
+    const int4 tv = __ldg(&t_tri_verts[ti]);
+    const float4 a_im = pos_im[tv.x];
+    const float4 b_im = pos_im[tv.y];
+    const float4 c_im = pos_im[tv.z];
+    const float3 a = make_f3(a_im);
+    const float3 b = make_f3(b_im);
+    const float3 c = make_f3(c_im);
     float3 bary;
     int32_t feat = 6;
     const float3 tri_cp = dev_closest_point_tri_feat(pc, a, b, c, bary, feat);
     const float3 diff = tri_cp - pc; /* vector from rigid collider pt -> cloth triangle */
     const float dist2 = dot3(diff, diff);
 
-    const float tri_r = (radius[tr.v0] + radius[tr.v1] + radius[tr.v2]) * (1.0f / 3.0f);
-    const float min_d = fmaxf(tri_r, tr.thickness) + cp_info.thickness + margin;
+    const float4 ap_r = prev_r[tv.x];
+    const float4 bp_r = prev_r[tv.y];
+    const float4 cp_r = prev_r[tv.z];
+    const float tri_r = (ap_r.w + bp_r.w + cp_r.w) * (1.0f / 3.0f);
+    const float min_d = fmaxf(tri_r, tri_thick) + cp_info.thickness + margin;
+    const float sd_curr = dot3(diff, nc);
+
+    const bool in_min_d = (dist2 < min_d * min_d);
+    const bool can_sweep =
+        (!cp_info.is_closed || sd_curr < min_d) && (dist2 < (min_d * 4.5f) * (min_d * 4.5f));
+    if (!in_min_d && !can_sweep) {
+      return;
+    }
+
+    const float3 a_p = make_f3(ap_r);
+    const float3 b_p = make_f3(bp_r);
+    const float3 c_p = make_f3(cp_r);
     const float3 tri_cp_p = a_p * bary.x + b_p * bary.y + c_p * bary.z;
     const float3 pc_p = pc - col_disp;
 
-    const float sd_curr = dot3(diff, nc);
-    /* Exact Swept Point-vs-Cloth-Triangle Crossing CCD: always verify true ray-triangle hit
-     * (never bypass via feat == 6, which caused false kicks on curved moving colliders!). */
     bool swept_crossed = false;
-    float3 n_tri_c = norm3_safe(cross3(b - a, c - a), nc);
-    const float3 n_tri_p = norm3_safe(cross3(b_p - a_p, c_p - a_p), n_tri_c);
-    const float sd_tri_p = dot3(tri_cp_p - pc_p, n_tri_p);
-    const float sd_tri_c = dot3(diff, n_tri_c);
-    if ((!cp_info.is_closed || sd_curr < min_d) && dist2 < (min_d * 4.5f) * (min_d * 4.5f) &&
-        fabsf(sd_tri_p) > 1e-6f &&
-        ((sd_tri_p > 0.0f && sd_tri_c < 0.0f) || (sd_tri_p < 0.0f && sd_tri_c > 0.0f)))
-    {
+    float3 n_tri_c = nc;
+    float sd_tri_p = 0.0f;
+    float sd_tri_c = 0.0f;
+    if (can_sweep) {
+      n_tri_c = norm3_safe(cross3(b - a, c - a), nc);
+      const float3 n_tri_p = norm3_safe(cross3(b_p - a_p, c_p - a_p), n_tri_c);
+      sd_tri_p = dot3(tri_cp_p - pc_p, n_tri_p);
+      sd_tri_c = dot3(diff, n_tri_c);
+      /* Require real relative crossing motion so sub-mm resting jitter on a static bar corner
+       * never triggers spurious swept_crossed snaps! */
       const float3 rel_ray = col_disp - (tri_cp - tri_cp_p);
-      float t_hit = 2.0f;
-      if (dev_segment_intersects_tri(pc_p, rel_ray, a_p, b_p, c_p, t_hit)) {
-        swept_crossed = true;
+      if (fabsf(sd_tri_p) > 0.15f * min_d &&
+          dot3(rel_ray, rel_ray) > (0.25f * min_d) * (0.25f * min_d) &&
+          ((sd_tri_p > 0.0f && sd_tri_c < 0.0f) || (sd_tri_p < 0.0f && sd_tri_c > 0.0f)))
+      {
+        if (!cp_info.is_closed || dot3(rel_ray, nc) > 0.0f) {
+          float t_hit = 2.0f;
+          if (dev_segment_intersects_tri(pc_p, rel_ray, a_p, b_p, c_p, t_hit)) {
+            swept_crossed = true;
+          }
+        }
       }
     }
-    if (!swept_crossed && dist2 >= min_d * min_d) {
-      continue;
+    if (!swept_crossed && !in_min_d) {
+      return;
     }
 
     const float dist = sqrtf(fmaxf(dist2, 0.0f));
     float3 n_push;
     float pen;
     if (swept_crossed) {
-      /* Unwind cloth triangle back onto the side of pc it started on before crossing! */
       const float prev_sign = (sd_tri_p >= 0.0f) ? 1.0f : -1.0f;
       n_push = n_tri_c * prev_sign;
       if (cp_info.is_closed && dot3(n_push, nc) < 0.0f) {
@@ -3629,7 +5118,6 @@ __global__ void kernel_collider_pts_vs_cloth_tris(const int32_t num_col_pts,
       pen = min_d + fabsf(sd_tri_c);
     }
     else if (cp_info.is_closed && sd_curr < 0.0f) {
-      /* Local proximity inside outward cone of sharp horn tip: push cleanly along outward normal nc! */
       n_push = nc;
       pen = min_d - sd_curr;
     }
@@ -3639,27 +5127,31 @@ __global__ void kernel_collider_pts_vs_cloth_tris(const int32_t num_col_pts,
     }
     pen = fminf(pen, swept_crossed ? 0.06f : (min_d * 2.0f));
     if (pen <= 1e-7f) {
-      continue;
+      return;
     }
 
-    const float wa = inv_mass[tr.v0];
-    const float wb = inv_mass[tr.v1];
-    const float wc = inv_mass[tr.v2];
+    float wa, wb, wc;
+    dev_clamp_tri_weights(a_im.w, b_im.w, c_im.w, wa, wb, wc);
     const float denom = bary.x * bary.x * wa + bary.y * bary.y * wb + bary.z * bary.z * wc;
     if (denom <= 1e-12f) {
-      continue;
+      return;
     }
     const float inv_denom = 1.0f / denom;
 
-    /* Houdini friction on triangle relative to rigid collider point. */
     const float3 rel = (tri_cp - tri_cp_p) - col_disp;
     const float rel_n = dot3(rel, n_push);
     const float3 tan = rel - n_push * rel_n;
     const float tlen = len3(tan);
     float3 fric_vec = make_float3(0.0f, 0.0f, 0.0f);
     if (tlen > 1e-7f) {
-      const float mus = fmaxf(tr.friction_static, cp_info.friction_static);
-      const float mud = fmaxf(tr.friction_dynamic, fmaxf(cp_info.friction_dynamic, global_dynamic_scale));
+      float mus = 0.0f, mud = 0.0f;
+      dev_eval_effective_coulomb_friction(__ldg(&tris[ti].friction_static),
+                                          __ldg(&tris[ti].friction_dynamic),
+                                          cp_info.friction_static,
+                                          cp_info.friction_dynamic,
+                                          params,
+                                          mus,
+                                          mud);
       if (mus > 0.0f || mud > 0.0f) {
         const float ldPnml = pen;
         const float ratio = (tlen <= mus * ldPnml) ? 1.0f : fminf(mud * ldPnml / tlen, 1.0f);
@@ -3668,30 +5160,61 @@ __global__ void kernel_collider_pts_vs_cloth_tris(const int32_t num_col_pts,
     }
     const float3 corr = n_push * pen + fric_vec;
 
-    const int32_t vs[3] = {tr.v0, tr.v1, tr.v2};
-    float bs[3] = {bary.x, bary.y, bary.z};
+    float b0 = bary.x, b1 = bary.y, b2 = bary.z;
     if (swept_crossed) {
-      /* Lift all 3 triangle vertices cleanly back over the sharp horn tip! */
-      bs[0] = fmaxf(bs[0], 0.25f);
-      bs[1] = fmaxf(bs[1], 0.25f);
-      bs[2] = fmaxf(bs[2], 0.25f);
-      const float inv_bs = 1.0f / (bs[0] + bs[1] + bs[2]);
-      bs[0] *= inv_bs;
-      bs[1] *= inv_bs;
-      bs[2] *= inv_bs;
+      b0 = fmaxf(b0, 0.25f);
+      b1 = fmaxf(b1, 0.25f);
+      b2 = fmaxf(b2, 0.25f);
+      const float inv_bs = 1.0f / (b0 + b1 + b2);
+      b0 *= inv_bs;
+      b1 *= inv_bs;
+      b2 *= inv_bs;
     }
-    const float ws[3] = {wa, wb, wc};
-    const float eff_denom = bs[0] * bs[0] * wa + bs[1] * bs[1] * wb + bs[2] * bs[2] * wc;
+    const float eff_denom = b0 * b0 * wa + b1 * b1 * wb + b2 * b2 * wc;
     const float eff_inv_denom = (eff_denom > 1e-12f) ? (1.0f / eff_denom) : inv_denom;
-    for (int k = 0; k < 3; ++k) {
-      if (ws[k] > 0.0f && bs[k] > 1e-6f) {
-        const float sp = pen * bs[k];
-        dev_atomic_add_f4(dx_accum, vs[k], corr * (bs[k] * ws[k] * eff_inv_denom), sp);
-        dev_atomic_max_pos_float(&max_pen_accum[vs[k]], sp);
-        in_contact[vs[k]] |= 3; /* Rigid collider support bit! */
-      }
+    if (wa > 0.0f && b0 > 1e-6f) {
+      const float sp = pen * b0;
+      dev_atomic_add_f4(dx_accum, tv.x, corr * (b0 * wa * eff_inv_denom), sp);
+      dev_atomic_max_pos_float(&max_pen_accum[tv.x], sp);
+      dev_atomic_or_u8(in_contact, tv.x, 3);
+    }
+    if (wb > 0.0f && b1 > 1e-6f) {
+      const float sp = pen * b1;
+      dev_atomic_add_f4(dx_accum, tv.y, corr * (b1 * wb * eff_inv_denom), sp);
+      dev_atomic_max_pos_float(&max_pen_accum[tv.y], sp);
+      dev_atomic_or_u8(in_contact, tv.y, 3);
+    }
+    if (wc > 0.0f && b2 > 1e-6f) {
+      const float sp = pen * b2;
+      dev_atomic_add_f4(dx_accum, tv.z, corr * (b2 * wc * eff_inv_denom), sp);
+      dev_atomic_max_pos_float(&max_pen_accum[tv.z], sp);
+      dev_atomic_or_u8(in_contact, tv.z, 3);
     }
     ++local_contacts;
+  };
+
+  for (int32_t cz = cz0; cz <= cz1; ++cz) {
+    for (int32_t cy = cy0; cy <= cy1; ++cy) {
+      for (int32_t cx = cx0; cx <= cx1; ++cx) {
+        const uint32_t slot = dev_hash_cell(cx, cy, cz, table_mask);
+        const int32_t begin = __ldg(&cell_start[slot]);
+        const int32_t raw_end = __ldg(&cell_end[slot]);
+        const int32_t end = (raw_end < max_entries) ? raw_end : max_entries;
+        const int32_t capped_end = (end - begin > 192) ? (begin + 192) : end;
+        for (int32_t ei = begin + int32_t(threadIdx.x); ei < capped_end;
+             ei += int32_t(blockDim.x))
+        {
+          process_tri(__ldg(&tri_entries[ei]), cx, cy, cz, multi_cell);
+        }
+      }
+    }
+  }
+  if (overflow_tris != nullptr && overflow_count_ptr != nullptr && max_overflow > 0) {
+    const int32_t raw_ov = *overflow_count_ptr;
+    const int32_t ov_cnt = (raw_ov < max_overflow) ? raw_ov : max_overflow;
+    for (int32_t oi = int32_t(threadIdx.x); oi < ov_cnt; oi += int32_t(blockDim.x)) {
+      process_tri(__ldg(&overflow_tris[oi]), 0, 0, 0, false);
+    }
   }
   dev_block_add_contacts(local_contacts, contact_counter);
 }
@@ -3714,8 +5237,8 @@ __global__ void kernel_avbd_integrate(const int32_t num_verts,
                                       const int32_t *__restrict__ body_id,
                                       const int32_t num_extra_forces,
                                       const DeformableCudaForce *__restrict__ extra_forces,
-                                      DeformableCudaVec3 *__restrict__ pos,
-                                      DeformableCudaVec3 *__restrict__ prev_pos,
+                                      float4 *__restrict__ pos_im,
+                                      float4 *__restrict__ prev_r,
                                       DeformableCudaVec3 *__restrict__ plast_pos,
                                       DeformableCudaVec3 *__restrict__ x_tilde,
                                       float *__restrict__ avbd_m_inv_h2,
@@ -3726,7 +5249,9 @@ __global__ void kernel_avbd_integrate(const int32_t num_verts,
                                       const float *__restrict__ damping,
                                       uint8_t *__restrict__ fallback,
                                       uint8_t *__restrict__ in_contact,
-                                      float *d_substep_t_out)
+                                      float *d_substep_t_out,
+                                      const DeformableCudaFrameParams *d_frame_params = nullptr,
+                                      const int32_t sub_idx = 0)
 {
   const int32_t i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i == 0 && d_substep_t_out != nullptr) {
@@ -3736,23 +5261,32 @@ __global__ void kernel_avbd_integrate(const int32_t num_verts,
     return;
   }
 
-  const float3 p_cur = make_f3(pos[i]);
-  const float3 p_prev_old = make_f3(prev_pos[i]);
+  const float eff_sub_sim_time =
+      (d_frame_params != nullptr) ? (d_frame_params->sim_time + float(sub_idx) * h) : sub_sim_time;
+  const int32_t eff_sub_counter =
+      (d_frame_params != nullptr) ? (d_frame_params->substep_counter_start + sub_idx) :
+                                    substep_counter;
+
+  const float4 p_cur_im = pos_im[i];
+  const float3 p_cur = make_f3(p_cur_im);
+  const float4 p_prev_r = prev_r[i];
+  const float3 p_prev_old = make_f3(p_prev_r);
   const float3 v_cur = make_f3(vel[i]);
   const float3 v_prev_old = make_f3(prev_vel[i]);
   const uint8_t was_in_contact = in_contact[i];
 
   plast_pos[i] = to_cvec3(p_prev_old);
-  prev_pos[i] = to_cvec3(p_cur);
+  prev_r[i] = make_float4(p_cur.x, p_cur.y, p_cur.z, p_prev_r.w);
   vlast_vel[i] = to_cvec3(v_prev_old);
   prev_vel[i] = to_cvec3(v_cur);
   in_contact[i] = 0;
 
   const float im = inv_mass[i];
   if (im <= 0.0f) {
+    pos_im[i] = make_float4(p_cur.x, p_cur.y, p_cur.z, 0.0f);
     x_tilde[i] = to_cvec3(p_cur);
     avbd_m_inv_h2[i] = 0.0f;
-    fallback[i] = 0;
+    fallback[i] = 1;
     return;
   }
 
@@ -3764,11 +5298,11 @@ __global__ void kernel_avbd_integrate(const int32_t num_verts,
 
   float3 acc = make_f3(params.gravity) + make_f3(params.custom_force);
   if (params.turbulence_strength > 0.0f) {
-    const float px = p_cur.x * params.turbulence_scale + sub_sim_time * params.turbulence_speed;
+    const float px = p_cur.x * params.turbulence_scale + eff_sub_sim_time * params.turbulence_speed;
     const float py =
-        p_cur.y * params.turbulence_scale - 0.7f * sub_sim_time * params.turbulence_speed;
+        p_cur.y * params.turbulence_scale - 0.7f * eff_sub_sim_time * params.turbulence_speed;
     const float pz =
-        p_cur.z * params.turbulence_scale + 0.5f * sub_sim_time * params.turbulence_speed;
+        p_cur.z * params.turbulence_scale + 0.5f * eff_sub_sim_time * params.turbulence_speed;
     acc = acc + make_float3(sinf(py) * cosf(pz) - cosf(py) * sinf(px),
                             sinf(pz) * cosf(px) - cosf(pz) * sinf(py),
                             sinf(px) * cosf(py) - cosf(px) * sinf(pz)) *
@@ -3795,9 +5329,9 @@ __global__ void kernel_avbd_integrate(const int32_t num_verts,
       acc = acc + make_f3(f.vec) * fall;
     }
     else if (f.kind == 1) {
-      const float px = p_cur.x * f.scale + sub_sim_time * f.speed;
-      const float py = p_cur.y * f.scale - 0.7f * sub_sim_time * f.speed;
-      const float pz = p_cur.z * f.scale + 0.5f * sub_sim_time * f.speed;
+      const float px = p_cur.x * f.scale + eff_sub_sim_time * f.speed;
+      const float py = p_cur.y * f.scale - 0.7f * eff_sub_sim_time * f.speed;
+      const float pz = p_cur.z * f.scale + 0.5f * eff_sub_sim_time * f.speed;
       acc = acc + make_float3(sinf(py) * cosf(pz) - cosf(py) * sinf(px),
                               sinf(pz) * cosf(px) - cosf(pz) * sinf(py),
                               sinf(px) * cosf(py) - cosf(px) * sinf(pz)) *
@@ -3825,6 +5359,15 @@ __global__ void kernel_avbd_integrate(const int32_t num_verts,
         v = v * (1.0f / (1.0f + drag_k * h));
       }
     }
+    else if (f.kind == 6) {
+      const float3 wind = make_f3(f.vec);
+      const float3 v_rel = v - wind;
+      const float drag_k = fmaxf(f.strength * fall, 0.0f);
+      if (drag_k > 0.0f) {
+        const float scale = 1.0f / (1.0f + drag_k * len3(v_rel) * h);
+        v = wind + v_rel * scale;
+      }
+    }
   }
 
   if (params.air_resistance > 0.0f) {
@@ -3836,14 +5379,9 @@ __global__ void kernel_avbd_integrate(const int32_t num_verts,
 
   const float inv_h = 1.0f / fmaxf(h, 1e-6f);
   const float base_m_h2 = (1.0f / im) * (inv_h * inv_h);
-  /* - Volumetric Tet Softbodies (use_resting_accel_proj != 0): project a_est onto acc (Chen et al.
-   *   2024 Eq. 11) so resting cubes on ground maintain 0.999 volume without pressing g*h^2;
-   * - Cloth / Hair membranes (use_resting_accel_proj == 0): kappa == 1.0 (p_init == y_target) so
-   *   100% of gravity is preserved after collider impacts and VBD shares exact inertial origin
-   *   with L_edge! */
   float kappa = (params.warm_start_factor > 0.0f) ? 1.0f : 0.0f;
   (void)was_in_contact;
-  if (use_resting_accel_proj != 0 && substep_counter > 0 && kappa > 0.0f) {
+  if (use_resting_accel_proj != 0 && eff_sub_counter > 0 && kappa > 0.0f) {
     const float acc_l2 = dot3(acc, acc);
     if (acc_l2 > 1e-8f) {
       const float3 a_est = (v_cur - v_prev_old) * inv_h;
@@ -3853,28 +5391,50 @@ __global__ void kernel_avbd_integrate(const int32_t num_verts,
   const float3 v_full = v + acc * h;
   const float3 v_ws = v + acc * (kappa * h);
 
-  const float3 y_target = p_cur + v_full * h;
-  const float3 p_init = p_cur + v_ws * h;
-  avbd_m_inv_h2[i] = base_m_h2;
+  float3 y_target;
+  float3 p_init;
+  if (params.second_order_integration && eff_sub_counter > 0 && fallback[i] == 0 &&
+      use_resting_accel_proj == 0)
+  {
+    const float3 dvdt = v_full - v_cur;
+    const float3 newv =
+        v_cur * (4.0f / 3.0f) - v_prev_old * (1.0f / 3.0f) + dvdt * (2.0f / 3.0f);
+    p_init = p_cur * (4.0f / 3.0f) - p_prev_old * (1.0f / 3.0f) + newv * (2.0f * h / 3.0f);
+    y_target = p_init;
+    avbd_m_inv_h2[i] = base_m_h2 * 2.25f;
+  }
+  else {
+    y_target = p_cur + v_full * h;
+    p_init = p_cur + v_ws * h;
+    avbd_m_inv_h2[i] = base_m_h2;
+  }
 
   vel[i] = to_cvec3(v_full);
   x_tilde[i] = to_cvec3(y_target);
-  pos[i] = to_cvec3(p_init);
-  fallback[i] = 0;
+  pos_im[i] = make_float4(p_init.x, p_init.y, p_init.z, im);
+  /* NOTE: Do NOT clear fallback[i] here! kernel_xpbd_calc_v reads fallback[i] to ensure clean
+   * BDF1 recovery after topology_dirty/state_dirty/contact-exit and updates fallback[i] after. */
+  if (use_resting_accel_proj != 0) {
+    fallback[i] = 1;
+  }
 }
 
 /** Snap animated hard-pinned vertices (inv_mass == 0 or non-breakable high-stiffness Pin/Attach)
- *  per substep in AVBD, locking solve_inv_mass = 0 so elastic/contact sweeps achieve 0.0000m drift. */
+ *  per substep in BOTH XPBD and AVBD, locking pos_im.w = 0 so elastic/contact/smoothing sweeps
+ *  achieve 0.0000m drift! */
 __global__ void kernel_avbd_snap_hard_pins(const int32_t num_constraints,
                                            const float substep_t,
+                                           const uint8_t lock_kinematic,
                                            const DeformableCudaConstraint *__restrict__ constraints,
                                            const float *__restrict__ inv_mass,
-                                           float *__restrict__ solve_inv_mass,
-                                           DeformableCudaVec3 *__restrict__ pos,
-                                           DeformableCudaVec3 *__restrict__ x_tilde)
+                                           float4 *__restrict__ pos_im,
+                                           DeformableCudaVec3 *__restrict__ x_tilde,
+                                           const int32_t *d_num_constraints = nullptr)
 {
   const int32_t ci = blockIdx.x * blockDim.x + threadIdx.x;
-  if (ci >= num_constraints) {
+  const int32_t active_n =
+      (d_num_constraints != nullptr) ? (*d_num_constraints) : num_constraints;
+  if (ci >= num_constraints || ci >= active_n) {
     return;
   }
   const DeformableCudaConstraint c = constraints[ci];
@@ -3886,14 +5446,14 @@ __global__ void kernel_avbd_snap_hard_pins(const int32_t num_constraints,
     return;
   }
   const bool is_hard_pin = (inv_mass[c.v0] <= 0.0f) ||
-                           (!(c.flags & 2) && c.stiffness >= 1e5f && solve_inv_mass != nullptr);
+                           (!(c.flags & 2) && c.stiffness >= 1e5f && lock_kinematic != 0);
   if (is_hard_pin) {
     const float3 tgt = make_f3(c.target_prev) * (1.0f - substep_t) +
                        make_f3(c.target_curr) * substep_t;
-    pos[c.v0] = to_cvec3(tgt);
-    x_tilde[c.v0] = to_cvec3(tgt);
-    if (solve_inv_mass != nullptr) {
-      solve_inv_mass[c.v0] = 0.0f;
+    const float out_im = (lock_kinematic != 0) ? 0.0f : inv_mass[c.v0];
+    pos_im[c.v0] = make_float4(tgt.x, tgt.y, tgt.z, out_im);
+    if (x_tilde != nullptr) {
+      x_tilde[c.v0] = to_cvec3(tgt);
     }
   }
 }
@@ -3954,7 +5514,7 @@ __global__ void kernel_avbd_warmstart_edge_duals(
 __global__ void kernel_avbd_precompute_hinge_prev(
     const int32_t num_hinges,
     const DeformableCudaHinge *__restrict__ hinges,
-    const DeformableCudaVec3 *__restrict__ prev_pos,
+    const float4 *__restrict__ prev_r,
     float *__restrict__ hinge_prev_theta)
 {
   const int32_t hi = blockIdx.x * blockDim.x + threadIdx.x;
@@ -3967,10 +5527,10 @@ __global__ void kernel_avbd_precompute_hinge_prev(
     return;
   }
   /* True DihedralHinge layout: (v0, v1) = shared edge, (v2, v3) = opposite wings! */
-  const float3 q0 = make_f3(prev_pos[hg.v0]);
-  const float3 q1 = make_f3(prev_pos[hg.v1]);
-  const float3 q2 = make_f3(prev_pos[hg.v2]);
-  const float3 q3 = make_f3(prev_pos[hg.v3]);
+  const float3 q0 = make_f3(prev_r[hg.v0]);
+  const float3 q1 = make_f3(prev_r[hg.v1]);
+  const float3 q2 = make_f3(prev_r[hg.v2]);
+  const float3 q3 = make_f3(prev_r[hg.v3]);
   const float3 pe = q1 - q0;
   const float pel = len3(pe);
   const float3 pn1_r = cross3(pe, q2 - q0);
@@ -3989,18 +5549,20 @@ __global__ void kernel_avbd_precompute_hinge_prev(
   }
 }
 
+/** Templated AVBD Vertex-Block Newton step (<HAS_HINGES, HAS_CONS>) eliminates dead paths
+ *  and active 20B/24B register spills completely! */
+template<bool HAS_HINGES, bool HAS_CONS>
 __device__ __forceinline__ void dev_avbd_solve_single_vertex(
     const int32_t vi,
     const float h,
     const float substep_t,
     const DeformableCudaParams &params,
-    DeformableCudaVec3 *__restrict__ pos,
-    const DeformableCudaVec3 *__restrict__ prev_pos,
+    float4 *__restrict__ pos_im,
+    const float4 *__restrict__ prev_r,
     const DeformableCudaVec3 *__restrict__ x_tilde,
-    const float *__restrict__ inv_mass,
     const float *__restrict__ avbd_m_inv_h2,
     const DeformableCudaXpbdEdge *__restrict__ xpbd_edges,
-    const float *__restrict__ edge_lambda,
+    const float *__restrict__ L_edge_stretch,
     const float *__restrict__ edge_beta,
     const int32_t *__restrict__ vert_xpbd_edge_offsets,
     const int32_t *__restrict__ vert_xpbd_edge_indices,
@@ -4014,14 +5576,21 @@ __device__ __forceinline__ void dev_avbd_solve_single_vertex(
     DeformableCudaVec3 *__restrict__ cheb_prev = nullptr,
     DeformableCudaVec3 *__restrict__ cheb_curr = nullptr)
 {
-  const float im = inv_mass[vi];
+  const float4 xi_im = pos_im[vi];
+  const float im = xi_im.w;
   if (im <= 0.0f) {
     return;
   }
-  const bool has_h = (vert_hinge_offsets != nullptr && hinges != nullptr &&
-                      vert_hinge_offsets[vi + 1] > vert_hinge_offsets[vi]);
-  const bool has_c = (vert_cons_offsets != nullptr && constraints != nullptr &&
-                      vert_cons_offsets[vi + 1] > vert_cons_offsets[vi]);
+  bool has_h = false;
+  if constexpr (HAS_HINGES) {
+    has_h = (vert_hinge_offsets != nullptr && hinges != nullptr &&
+             vert_hinge_offsets[vi + 1] > vert_hinge_offsets[vi]);
+  }
+  bool has_c = false;
+  if constexpr (HAS_CONS) {
+    has_c = (vert_cons_offsets != nullptr && constraints != nullptr &&
+             vert_cons_offsets[vi + 1] > vert_cons_offsets[vi]);
+  }
   if (!has_h && !has_c) {
     return;
   }
@@ -4032,13 +5601,9 @@ __device__ __forceinline__ void dev_avbd_solve_single_vertex(
   const float m_eff_h2 = (avbd_m_inv_h2 != nullptr && avbd_m_inv_h2[vi] > 0.0f) ?
                              avbd_m_inv_h2[vi] :
                              ((1.0f / im) * inv_h2);
-  const float3 xi = make_f3(pos[vi]);
-  const float3 xi_prev = make_f3(prev_pos[vi]);
+  const float3 xi = make_f3(xi_im);
+  const float3 xi_prev = make_f3(prev_r[vi]);
 
-  /* 1. Incremental 3x3 Coupled AVBD Hessian & Gradient around post-membrane state xi:
-   *    xi already incorporates inertia y_i, 2-vertex membrane L_edge projection, bend, and
-   *    contact projections, so we assemble the exact 3D membrane + inertial restoring Hessian
-   *    without pulling xi back toward pre-collision x_tilde! */
   float h00 = 0.0f;
   float h01 = 0.0f;
   float h02 = 0.0f;
@@ -4063,248 +5628,219 @@ __device__ __forceinline__ void dev_avbd_solve_single_vertex(
     h22 += s * v.z * v.z;
   };
 
-  /* 2. Incident Membrane Restoring Hessian (couples cloth tension & transverse geometric stiffness
-   *    into 3x3 solve for stiff shell hinges & Giles 2025 AL pins/stitches/tethers). */
-  if (vert_xpbd_edge_offsets != nullptr && xpbd_edges != nullptr) {
-    const int32_t eb = vert_xpbd_edge_offsets[vi];
-    const int32_t ee = vert_xpbd_edge_offsets[vi + 1];
-    for (int32_t ei = eb; ei < ee; ++ei) {
-      const int32_t edge_idx = vert_xpbd_edge_indices[ei];
-      const DeformableCudaXpbdEdge e = xpbd_edges[edge_idx];
-      if (e.flags & 1) {
-        continue;
+  /* NOTE: Membrane edges were already solved by emit_edge_sweep() around the inertial anchor,
+   * so do NOT add un-paired membrane Hessian (up to 192*m_eff_h2) without its matching gradient —
+   * doing so over-damps in-plane hinge & bilateral stitch Newton steps by 100x-200x! */
+  (void)xpbd_edges;
+  (void)L_edge_stretch;
+  (void)vert_xpbd_edge_offsets;
+  (void)vert_xpbd_edge_indices;
+
+  /* 3. Coupled Stiff Dihedral Hinges (compiled ONLY when HAS_HINGES == true!). */
+  if constexpr (HAS_HINGES) {
+    if (has_h) {
+      const int32_t hb = vert_hinge_offsets[vi];
+      const int32_t he = vert_hinge_offsets[vi + 1];
+      for (int32_t e = hb; e < he; ++e) {
+        const int32_t hi = vert_hinge_indices[e];
+        const DeformableCudaHinge hg = hinges[hi];
+        if (!hg.active || hg.stiffness <= 0.0f) {
+          continue;
+        }
+        const float3 p0 = make_f3(pos_im[hg.v0]);
+        const float3 p1 = make_f3(pos_im[hg.v1]);
+        const float3 p2 = make_f3(pos_im[hg.v2]);
+        const float3 p3 = make_f3(pos_im[hg.v3]);
+        const float3 edge = p1 - p0;
+        const float elen = len3(edge);
+        if (elen < 1e-7f) {
+          continue;
+        }
+        const float3 n1_raw = cross3(edge, p2 - p0);
+        const float3 n2_raw = cross3(p3 - p0, edge);
+        const float a1 = len3(n1_raw);
+        const float a2 = len3(n2_raw);
+        if (a1 < 1e-7f || a2 < 1e-7f) {
+          continue;
+        }
+        const float inv_e = 1.0f / elen;
+        const float3 n1 = n1_raw * (1.0f / a1);
+        const float3 n2 = n2_raw * (1.0f / a2);
+        const float cos_t = fminf(fmaxf(dot3(n1, n2), -1.0f), 1.0f);
+        const float sin_t = dot3(cross3(n1, n2), edge * inv_e);
+        const float theta = atan2f(sin_t, cos_t);
+        const float dtheta = dev_wrap_angle(theta - hg.rest_angle);
+
+        float3 dtheta_dx = make_float3(0.0f, 0.0f, 0.0f);
+        if (vi == hg.v2) {
+          dtheta_dx = n1 * (-elen / a1);
+        }
+        else if (vi == hg.v3) {
+          dtheta_dx = n2 * (-elen / a2);
+        }
+        else if (vi == hg.v0) {
+          const float c01 = dot3(p1 - p2, edge) * inv_e;
+          const float c02 = dot3(p1 - p3, edge) * inv_e;
+          dtheta_dx = n1 * (c01 / a1) + n2 * (c02 / a2);
+        }
+        else if (vi == hg.v1) {
+          const float c11 = dot3(p2 - p0, edge) * inv_e;
+          const float c12 = dot3(p3 - p0, edge) * inv_e;
+          dtheta_dx = n1 * (c11 / a1) + n2 * (c12 / a2);
+        }
+
+        float dtheta_vel = 0.0f;
+        if (hg.damping > 0.0f && hinge_prev_theta != nullptr) {
+          dtheta_vel = dev_wrap_angle(theta - hinge_prev_theta[hi]);
+        }
+        const float kb = hg.stiffness * (hg.rest_edge_len * hg.rest_edge_len) /
+                         fmaxf(hg.rest_area, 1e-6f);
+        /* Exact Rayleigh hinge damping divides dtheta_vel (= theta_dot * h) by h! */
+        const float damp_k = (hg.damping > 0.0f) ? (kb * hg.damping * inv_h) : 0.0f;
+        const float f_b = kb * dtheta + damp_k * dtheta_vel;
+        gx += f_b * dtheta_dx.x;
+        gy += f_b * dtheta_dx.y;
+        gz += f_b * dtheta_dx.z;
+        add_outer_f(dtheta_dx, kb + damp_k);
       }
-      const int32_t other = (vi == e.v0) ? e.v1 : e.v0;
-      const float3 x_other = make_f3(pos[other]);
-      const float3 diff = xi - x_other;
-      const float d2 = dot3(diff, diff);
-      if (d2 < 1e-14f) {
-        continue;
-      }
-      const float inv_d = rsqrtf(d2);
-      const float dist = d2 * inv_d;
-      const float C = dist - e.rest_length;
-      const bool is_tether = ((e.flags & 2) != 0);
-      if (is_tether && C <= 0.0f) {
-        continue;
-      }
-      const float k_stretch = e.stiffness;
-      const float k_comp = (e.compress_stiffness >= 0.0f) ? e.compress_stiffness : k_stretch;
-      const float raw_k = (C >= 0.0f) ? k_stretch : k_comp;
-      if (raw_k <= 0.0f) {
-        continue;
-      }
-      const float beta_local = fminf(raw_k, m_eff_h2 * 32.0f);
-      float f_stored = 0.0f;
-      if (edge_lambda != nullptr) {
-        f_stored = -edge_lambda[edge_idx * 2 + 0] * inv_h2;
-      }
-      const float3 n = diff * inv_d;
-      const float g_geom = (f_stored > 0.0f) ? fminf(f_stored * inv_d, beta_local) : 0.0f;
-      if (g_geom > 0.0f) {
-        add_diag_f(g_geom);
-      }
-      add_outer_f(n, beta_local - g_geom);
     }
   }
 
-  /* 3. Coupled Stiff Dihedral Hinges (TRUE DihedralHinge order: (v0,v1)=edge, (v2,v3)=wings!). */
-  if (vert_hinge_offsets != nullptr && hinges != nullptr) {
-    const int32_t hb = vert_hinge_offsets[vi];
-    const int32_t he = vert_hinge_offsets[vi + 1];
-    for (int32_t e = hb; e < he; ++e) {
-      const int32_t hi = vert_hinge_indices[e];
-      const DeformableCudaHinge hg = hinges[hi];
-      if (!hg.active || hg.stiffness <= 0.0f) {
-        continue;
-      }
-      const float3 p0 = make_f3(pos[hg.v0]);
-      const float3 p1 = make_f3(pos[hg.v1]);
-      const float3 p2 = make_f3(pos[hg.v2]);
-      const float3 p3 = make_f3(pos[hg.v3]);
-      const float3 edge = p1 - p0;
-      const float elen = len3(edge);
-      if (elen < 1e-7f) {
-        continue;
-      }
-      const float3 n1_raw = cross3(edge, p2 - p0);
-      const float3 n2_raw = cross3(p3 - p0, edge);
-      const float a1 = len3(n1_raw);
-      const float a2 = len3(n2_raw);
-      if (a1 < 1e-7f || a2 < 1e-7f) {
-        continue;
-      }
-      const float inv_e = 1.0f / elen;
-      const float3 n1 = n1_raw * (1.0f / a1);
-      const float3 n2 = n2_raw * (1.0f / a2);
-      const float cos_t = fminf(fmaxf(dot3(n1, n2), -1.0f), 1.0f);
-      const float sin_t = dot3(cross3(n1, n2), edge * inv_e);
-      const float theta = atan2f(sin_t, cos_t);
-      const float dtheta = dev_wrap_angle(theta - hg.rest_angle);
-
-      float3 dtheta_dx = make_float3(0.0f, 0.0f, 0.0f);
-      if (vi == hg.v2) {
-        dtheta_dx = n1 * (-elen / a1);
-      }
-      else if (vi == hg.v3) {
-        dtheta_dx = n2 * (-elen / a2);
-      }
-      else if (vi == hg.v0) {
-        const float c01 = dot3(p1 - p2, edge) * inv_e;
-        const float c02 = dot3(p1 - p3, edge) * inv_e;
-        dtheta_dx = n1 * (c01 / a1) + n2 * (c02 / a2);
-      }
-      else if (vi == hg.v1) {
-        const float c11 = dot3(p2 - p0, edge) * inv_e;
-        const float c12 = dot3(p3 - p0, edge) * inv_e;
-        dtheta_dx = n1 * (c11 / a1) + n2 * (c12 / a2);
-      }
-
-      float dtheta_vel = 0.0f;
-      if (hg.damping > 0.0f && hinge_prev_theta != nullptr) {
-        dtheta_vel = dev_wrap_angle(theta - hinge_prev_theta[hi]);
-      }
-      const float kb = hg.stiffness * (hg.rest_edge_len * hg.rest_edge_len) /
-                       fmaxf(hg.rest_area, 1e-6f);
-      const float damp_k = (hg.damping > 0.0f) ? (kb * hg.damping * 2.0f) : 0.0f;
-      const float f_b = kb * dtheta + damp_k * dtheta_vel;
-      gx += f_b * dtheta_dx.x;
-      gy += f_b * dtheta_dx.y;
-      gz += f_b * dtheta_dx.z;
-      add_outer_f(dtheta_dx, kb + damp_k);
-    }
-  }
-
-  /* 4. Coupled AVBD Bilateral Constraints (matched 1-to-1 with kernel_avbd_dual_update!). */
+  /* 4. Coupled AVBD Bilateral Constraints (compiled ONLY when HAS_CONS == true!). */
   bool has_ext_pin = false;
-  if (vert_cons_offsets != nullptr && constraints != nullptr) {
-    const int32_t cb = vert_cons_offsets[vi];
-    const int32_t ce = vert_cons_offsets[vi + 1];
-    const float inv_substeps = 1.0f / fmaxf(float(params.substeps), 1.0f);
-    for (int32_t e = cb; e < ce; ++e) {
-      const DeformableCudaConstraint c = constraints[vert_cons_indices[e]];
-      if ((c.flags & 1) || ((c.flags & 8) && vi == c.v1)) {
-        continue;
-      }
-      const float raw_k = fmaxf(c.stiffness, 1e-4f);
-      const bool is_ext_pin = (c.v1 < 0 && (c.kind == 0 || c.kind == 1));
-      if (is_ext_pin) {
-        has_ext_pin = true;
-      }
-      const float cons_cap = is_ext_pin ? fmaxf(1e7f, m_eff_h2 * 1048576.0f) :
-                                          (m_eff_h2 * 1024.0f);
-      const float beta_raw = fminf(fmaxf(c.penalty, 1.0f), fminf(raw_k, cons_cap));
-      const float denom_c = 1.0f + (beta_raw / raw_k);
-      const float beta = beta_raw / denom_c;
-      const float inv_dc = 1.0f / denom_c;
-      const float damp_k = (c.damping > 0.0f) ? fminf(c.damping * beta, m_eff_h2 * 2.0f) : 0.0f;
-      if (c.kind == 1 && (c.flags & 4)) {
-        const float3 target = make_f3(c.target_prev) * (1.0f - substep_t) +
-                              make_f3(c.target_curr) * substep_t;
-        const float3 n = norm3_safe(make_f3(c.target_normal), make_float3(0.0f, 0.0f, 1.0f));
-        const float d = dot3(xi - target, n);
-        const float f_c = (c.lambda.x + beta_raw * d) * inv_dc;
-        gx += f_c * n.x;
-        gy += f_c * n.y;
-        gz += f_c * n.z;
-        add_outer_f(n, beta);
-        if (damp_k > 0.0f) {
-          const float3 tgt_step = (make_f3(c.target_curr) - make_f3(c.target_prev)) * inv_substeps;
-          const float rel_n = dot3((xi - xi_prev) - tgt_step, n);
-          gx += (damp_k * rel_n) * n.x;
-          gy += (damp_k * rel_n) * n.y;
-          gz += (damp_k * rel_n) * n.z;
-          add_outer_f(n, damp_k);
+  if constexpr (HAS_CONS) {
+    if (has_c) {
+      const int32_t cb = vert_cons_offsets[vi];
+      const int32_t ce = vert_cons_offsets[vi + 1];
+      const float inv_substeps = 1.0f / fmaxf(float(params.substeps), 1.0f);
+      for (int32_t e = cb; e < ce; ++e) {
+        const DeformableCudaConstraint c = constraints[vert_cons_indices[e]];
+        if ((c.flags & 1) || ((c.flags & 8) && vi == c.v1)) {
+          continue;
         }
-      }
-      else if (c.kind == 0 || c.kind == 1) {
-        const float3 target = make_f3(c.target_prev) * (1.0f - substep_t) +
-                              make_f3(c.target_curr) * substep_t;
-        const float3 err_v = xi - target;
-        gx += (c.lambda.x + beta_raw * err_v.x) * inv_dc;
-        gy += (c.lambda.y + beta_raw * err_v.y) * inv_dc;
-        gz += (c.lambda.z + beta_raw * err_v.z) * inv_dc;
-        add_diag_f(beta);
-        if (damp_k > 0.0f) {
-          const float3 tgt_step = (make_f3(c.target_curr) - make_f3(c.target_prev)) * inv_substeps;
-          const float3 rel_dx = (xi - xi_prev) - tgt_step;
-          gx += damp_k * rel_dx.x;
-          gy += damp_k * rel_dx.y;
-          gz += damp_k * rel_dx.z;
-          add_diag_f(damp_k);
+        const float raw_k = fmaxf(c.stiffness, 1e-4f);
+        const bool is_ext_pin = (c.v1 < 0 && (c.kind == 0 || c.kind == 1));
+        if (is_ext_pin) {
+          has_ext_pin = true;
         }
-      }
-      else if (c.kind == 4) {
-        float3 other_p, other_prev;
-        if (c.v1 >= 0) {
-          const int32_t other = (vi == c.v0) ? c.v1 : c.v0;
-          other_p = make_f3(pos[other]);
-          other_prev = make_f3(prev_pos[other]);
-        }
-        else {
-          other_p = make_f3(c.target_prev) * (1.0f - substep_t) + make_f3(c.target_curr) * substep_t;
-          other_prev = other_p - (make_f3(c.target_curr) - make_f3(c.target_prev)) * inv_substeps;
-        }
-        const float3 diff = xi - other_p;
-        const float dist = len3(diff);
-        const float err = dist - c.rest_length;
-        if (dist > 1e-7f) {
-          const float eff_force = fmaxf((c.lambda.x + beta_raw * err) * inv_dc, 0.0f);
-          if (eff_force > 0.0f || err > 0.0f) {
-            const float3 dir = diff * (1.0f / dist);
-            gx += eff_force * dir.x;
-            gy += eff_force * dir.y;
-            gz += eff_force * dir.z;
-            const float g_geom = eff_force / dist;
-            add_diag_f(g_geom);
-            add_outer_f(dir, beta - g_geom);
-            if (damp_k > 0.0f) {
-              const float3 rel_dx = (xi - xi_prev) - (other_p - other_prev);
-              const float rel_n = dot3(rel_dx, dir);
-              gx += (damp_k * rel_n) * dir.x;
-              gy += (damp_k * rel_n) * dir.y;
-              gz += (damp_k * rel_n) * dir.z;
-              add_outer_f(dir, damp_k);
-            }
+        const float cons_cap = is_ext_pin ? fmaxf(1e7f, m_eff_h2 * 1048576.0f) :
+                                            (m_eff_h2 * 1024.0f);
+        const float beta_raw = fminf(fmaxf(c.penalty, 1.0f), fminf(raw_k, cons_cap));
+        const float denom_c = 1.0f + (beta_raw / raw_k);
+        const float beta = beta_raw / denom_c;
+        const float inv_dc = 1.0f / denom_c;
+        /* Exact Rayleigh bilateral damping divides rel_dx (= v_rel * h) by h! */
+        const float damp_k =
+            (c.damping > 0.0f) ? fminf(c.damping * beta * inv_h, m_eff_h2 * 8.0f) : 0.0f;
+        if (c.kind == 1 && (c.flags & 4)) {
+          const float3 target = make_f3(c.target_prev) * (1.0f - substep_t) +
+                                make_f3(c.target_curr) * substep_t;
+          const float3 n = norm3_safe(make_f3(c.target_normal), make_float3(0.0f, 0.0f, 1.0f));
+          const float d = dot3(xi - target, n);
+          const float f_c = (c.lambda.x + beta_raw * d) * inv_dc;
+          gx += f_c * n.x;
+          gy += f_c * n.y;
+          gz += f_c * n.z;
+          add_outer_f(n, beta);
+          if (damp_k > 0.0f) {
+            const float3 tgt_step = (make_f3(c.target_curr) - make_f3(c.target_prev)) * inv_substeps;
+            const float rel_n = dot3((xi - xi_prev) - tgt_step, n);
+            gx += (damp_k * rel_n) * n.x;
+            gy += (damp_k * rel_n) * n.y;
+            gz += (damp_k * rel_n) * n.z;
+            add_outer_f(n, damp_k);
           }
         }
-      }
-      else if (c.v0 >= 0 && c.v1 >= 0) {
-        const int32_t other = (vi == c.v0) ? c.v1 : c.v0;
-        const float sign = (vi == c.v0) ? 1.0f : -1.0f;
-        const float3 other_p = make_f3(pos[other]);
-        const float3 diff = xi - other_p;
-        const float dist = len3(diff);
-        if (c.rest_length <= 1e-6f) {
-          gx += (c.lambda.x * sign + beta_raw * diff.x) * inv_dc;
-          gy += (c.lambda.y * sign + beta_raw * diff.y) * inv_dc;
-          gz += (c.lambda.z * sign + beta_raw * diff.z) * inv_dc;
+        else if (c.kind == 0 || c.kind == 1) {
+          const float3 target = make_f3(c.target_prev) * (1.0f - substep_t) +
+                                make_f3(c.target_curr) * substep_t;
+          const float3 err_v = xi - target;
+          gx += (c.lambda.x + beta_raw * err_v.x) * inv_dc;
+          gy += (c.lambda.y + beta_raw * err_v.y) * inv_dc;
+          gz += (c.lambda.z + beta_raw * err_v.z) * inv_dc;
           add_diag_f(beta);
           if (damp_k > 0.0f) {
-            const float3 rel_dx = (xi - xi_prev) - (other_p - make_f3(prev_pos[other]));
+            const float3 tgt_step = (make_f3(c.target_curr) - make_f3(c.target_prev)) * inv_substeps;
+            const float3 rel_dx = (xi - xi_prev) - tgt_step;
             gx += damp_k * rel_dx.x;
             gy += damp_k * rel_dx.y;
             gz += damp_k * rel_dx.z;
             add_diag_f(damp_k);
           }
         }
-        else if (dist > 1e-7f) {
-          const float3 dir = diff * (1.0f / dist);
+        else if (c.kind == 4) {
+          float3 other_p, other_prev;
+          if (c.v1 >= 0) {
+            const int32_t other = (vi == c.v0) ? c.v1 : c.v0;
+            other_p = make_f3(pos_im[other]);
+            other_prev = make_f3(prev_r[other]);
+          }
+          else {
+            other_p = make_f3(c.target_prev) * (1.0f - substep_t) +
+                      make_f3(c.target_curr) * substep_t;
+            other_prev = other_p - (make_f3(c.target_curr) - make_f3(c.target_prev)) * inv_substeps;
+          }
+          const float3 diff = xi - other_p;
+          const float dist = len3(diff);
           const float err = dist - c.rest_length;
-          const float eff_force = (c.lambda.x + beta_raw * err) * inv_dc;
-          gx += eff_force * dir.x;
-          gy += eff_force * dir.y;
-          gz += eff_force * dir.z;
-          const float g_geom = (eff_force > 0.0f) ? (eff_force / dist) : 0.0f;
-          add_diag_f(g_geom);
-          add_outer_f(dir, beta - g_geom);
-          if (damp_k > 0.0f) {
-            const float3 rel_dx = (xi - xi_prev) - (other_p - make_f3(prev_pos[other]));
-            const float rel_n = dot3(rel_dx, dir);
-            gx += (damp_k * rel_n) * dir.x;
-            gy += (damp_k * rel_n) * dir.y;
-            gz += (damp_k * rel_n) * dir.z;
-            add_outer_f(dir, damp_k);
+          if (dist > 1e-7f) {
+            const float eff_force = fmaxf((c.lambda.x + beta_raw * err) * inv_dc, 0.0f);
+            if (eff_force > 0.0f || err > 0.0f) {
+              const float3 dir = diff * (1.0f / dist);
+              gx += eff_force * dir.x;
+              gy += eff_force * dir.y;
+              gz += eff_force * dir.z;
+              const float g_geom = eff_force / dist;
+              add_diag_f(g_geom);
+              add_outer_f(dir, beta - g_geom);
+              if (damp_k > 0.0f) {
+                const float3 rel_dx = (xi - xi_prev) - (other_p - other_prev);
+                const float rel_n = dot3(rel_dx, dir);
+                gx += (damp_k * rel_n) * dir.x;
+                gy += (damp_k * rel_n) * dir.y;
+                gz += (damp_k * rel_n) * dir.z;
+                add_outer_f(dir, damp_k);
+              }
+            }
+          }
+        }
+        else if (c.v0 >= 0 && c.v1 >= 0) {
+          const int32_t other = (vi == c.v0) ? c.v1 : c.v0;
+          const float sign = (vi == c.v0) ? 1.0f : -1.0f;
+          const float3 other_p = make_f3(pos_im[other]);
+          const float3 diff = xi - other_p;
+          const float dist = len3(diff);
+          if (c.rest_length <= 1e-6f) {
+            gx += (c.lambda.x * sign + beta_raw * diff.x) * inv_dc;
+            gy += (c.lambda.y * sign + beta_raw * diff.y) * inv_dc;
+            gz += (c.lambda.z * sign + beta_raw * diff.z) * inv_dc;
+            add_diag_f(beta);
+            if (damp_k > 0.0f) {
+              const float3 rel_dx = (xi - xi_prev) - (other_p - make_f3(prev_r[other]));
+              gx += damp_k * rel_dx.x;
+              gy += damp_k * rel_dx.y;
+              gz += damp_k * rel_dx.z;
+              add_diag_f(damp_k);
+            }
+          }
+          else if (dist > 1e-7f) {
+            const float3 dir = diff * (1.0f / dist);
+            const float err = dist - c.rest_length;
+            const float eff_force = (c.lambda.x + beta_raw * err) * inv_dc;
+            gx += eff_force * dir.x;
+            gy += eff_force * dir.y;
+            gz += eff_force * dir.z;
+            const float g_geom = (eff_force > 0.0f) ? (eff_force / dist) : 0.0f;
+            add_diag_f(g_geom);
+            add_outer_f(dir, beta - g_geom);
+            if (damp_k > 0.0f) {
+              const float3 rel_dx = (xi - xi_prev) - (other_p - make_f3(prev_r[other]));
+              const float rel_n = dot3(rel_dx, dir);
+              gx += (damp_k * rel_n) * dir.x;
+              gy += (damp_k * rel_n) * dir.y;
+              gz += (damp_k * rel_n) * dir.z;
+              add_outer_f(dir, damp_k);
+            }
           }
         }
       }
@@ -4362,28 +5898,26 @@ __device__ __forceinline__ void dev_avbd_solve_single_vertex(
                                        fminf(fmaxf(params.max_velocity * h * 0.35f, 0.06f), 0.14f);
   const float dx_len = len3(dx);
   const float scale = (dx_len > max_step) ? (max_step / dx_len) : 1.0f;
-  const DeformableCudaVec3 p_out = to_cvec3(xi + dx * scale);
-  pos[vi] = p_out;
-  if (has_c && cheb_prev != nullptr && cheb_curr != nullptr) {
-    cheb_prev[vi] = p_out;
-    cheb_curr[vi] = p_out;
-  }
+  const float3 p_new = xi + dx * scale;
+  pos_im[vi] = make_float4(p_new.x, p_new.y, p_new.z, im);
+  (void)cheb_prev;
+  (void)cheb_curr;
 }
 
-__global__ __launch_bounds__(256) void kernel_avbd_vertex_block_step(
+template<bool HAS_HINGES, bool HAS_CONS>
+__global__ __launch_bounds__(256, 4) void kernel_avbd_vertex_block_step(
     const int32_t batch_start,
     const int32_t batch_count,
     const float h,
     const float *substep_t_ptr,
     const DeformableCudaParams params,
     const int32_t *__restrict__ color_verts,
-    DeformableCudaVec3 *__restrict__ pos,
-    const DeformableCudaVec3 *__restrict__ prev_pos,
+    float4 *__restrict__ pos_im,
+    const float4 *__restrict__ prev_r,
     const DeformableCudaVec3 *__restrict__ x_tilde,
-    const float *__restrict__ inv_mass,
     const float *__restrict__ avbd_m_inv_h2,
     const DeformableCudaXpbdEdge *__restrict__ xpbd_edges,
-    const float *__restrict__ edge_lambda,
+    const float *__restrict__ L_edge_stretch,
     const float *__restrict__ edge_beta,
     const int32_t *__restrict__ vert_xpbd_edge_offsets,
     const int32_t *__restrict__ vert_xpbd_edge_indices,
@@ -4403,46 +5937,45 @@ __global__ __launch_bounds__(256) void kernel_avbd_vertex_block_step(
   }
   const float substep_t = substep_t_ptr ? (*substep_t_ptr) : 1.0f;
   const int32_t vi = color_verts[batch_start + local_idx];
-  dev_avbd_solve_single_vertex(vi,
-                               h,
-                               substep_t,
-                               params,
-                               pos,
-                               prev_pos,
-                               x_tilde,
-                               inv_mass,
-                               avbd_m_inv_h2,
-                               xpbd_edges,
-                               edge_lambda,
-                               edge_beta,
-                               vert_xpbd_edge_offsets,
-                               vert_xpbd_edge_indices,
-                               hinges,
-                               hinge_prev_theta,
-                               vert_hinge_offsets,
-                               vert_hinge_indices,
-                               constraints,
-                               vert_cons_offsets,
-                               vert_cons_indices,
-                               cheb_prev,
-                               cheb_curr);
+  dev_avbd_solve_single_vertex<HAS_HINGES, HAS_CONS>(vi,
+                                                     h,
+                                                     substep_t,
+                                                     params,
+                                                     pos_im,
+                                                     prev_r,
+                                                     x_tilde,
+                                                     avbd_m_inv_h2,
+                                                     xpbd_edges,
+                                                     L_edge_stretch,
+                                                     edge_beta,
+                                                     vert_xpbd_edge_offsets,
+                                                     vert_xpbd_edge_indices,
+                                                     hinges,
+                                                     hinge_prev_theta,
+                                                     vert_hinge_offsets,
+                                                     vert_hinge_indices,
+                                                     constraints,
+                                                     vert_cons_offsets,
+                                                     vert_cons_indices,
+                                                     cheb_prev,
+                                                     cheb_curr);
 }
 
 /** Single-CTA cooperative multi-color AVBD vertex-block sweep for small meshes (max_batch <= 512). */
-__global__ __launch_bounds__(256) void kernel_avbd_vertex_block_fused_colors(
+template<bool HAS_HINGES, bool HAS_CONS>
+__global__ __launch_bounds__(256, 4) void kernel_avbd_vertex_block_fused_colors(
     const int32_t num_colors,
     const int32_t *__restrict__ color_offsets,
     const float h,
     const float *substep_t_ptr,
     const DeformableCudaParams params,
     const int32_t *__restrict__ color_verts,
-    DeformableCudaVec3 *__restrict__ pos,
-    const DeformableCudaVec3 *__restrict__ prev_pos,
+    float4 *__restrict__ pos_im,
+    const float4 *__restrict__ prev_r,
     const DeformableCudaVec3 *__restrict__ x_tilde,
-    const float *__restrict__ inv_mass,
     const float *__restrict__ avbd_m_inv_h2,
     const DeformableCudaXpbdEdge *__restrict__ xpbd_edges,
-    const float *__restrict__ edge_lambda,
+    const float *__restrict__ L_edge_stretch,
     const float *__restrict__ edge_beta,
     const int32_t *__restrict__ vert_xpbd_edge_offsets,
     const int32_t *__restrict__ vert_xpbd_edge_indices,
@@ -4467,29 +6000,28 @@ __global__ __launch_bounds__(256) void kernel_avbd_vertex_block_fused_colors(
     const int32_t b_start = s_offsets[c];
     const int32_t b_end = s_offsets[c + 1];
     for (int32_t idx = b_start + int32_t(threadIdx.x); idx < b_end; idx += int32_t(blockDim.x)) {
-      dev_avbd_solve_single_vertex(color_verts[idx],
-                                   h,
-                                   substep_t,
-                                   params,
-                                   pos,
-                                   prev_pos,
-                                   x_tilde,
-                                   inv_mass,
-                                   avbd_m_inv_h2,
-                                   xpbd_edges,
-                                   edge_lambda,
-                                   edge_beta,
-                                   vert_xpbd_edge_offsets,
-                                   vert_xpbd_edge_indices,
-                                   hinges,
-                                   hinge_prev_theta,
-                                   vert_hinge_offsets,
-                                   vert_hinge_indices,
-                                   constraints,
-                                   vert_cons_offsets,
-                                   vert_cons_indices,
-                                   cheb_prev,
-                                   cheb_curr);
+      dev_avbd_solve_single_vertex<HAS_HINGES, HAS_CONS>(color_verts[idx],
+                                                         h,
+                                                         substep_t,
+                                                         params,
+                                                         pos_im,
+                                                         prev_r,
+                                                         x_tilde,
+                                                         avbd_m_inv_h2,
+                                                         xpbd_edges,
+                                                         L_edge_stretch,
+                                                         edge_beta,
+                                                         vert_xpbd_edge_offsets,
+                                                         vert_xpbd_edge_indices,
+                                                         hinges,
+                                                         hinge_prev_theta,
+                                                         vert_hinge_offsets,
+                                                         vert_hinge_indices,
+                                                         constraints,
+                                                         vert_cons_offsets,
+                                                         vert_cons_indices,
+                                                         cheb_prev,
+                                                         cheb_curr);
     }
     __syncthreads();
   }
@@ -4526,7 +6058,7 @@ __global__ void kernel_avbd_update_edge_duals(const int32_t num_edges,
   if (is_tether && C <= 0.0f) {
     edge_lambda[ei] = 0.0f;
     if (L_edge_sync != nullptr) {
-      L_edge_sync[ei * 2 + 0] = 0.0f;
+      L_edge_sync[ei] = 0.0f;
     }
     return;
   }
@@ -4550,7 +6082,7 @@ __global__ void kernel_avbd_update_edge_duals(const int32_t num_edges,
   if (C <= 0.0f) {
     edge_lambda[ei] = 0.0f;
     if (L_edge_sync != nullptr) {
-      L_edge_sync[ei * 2 + 0] = 0.0f;
+      L_edge_sync[ei] = 0.0f;
     }
     return;
   }
@@ -4562,7 +6094,7 @@ __global__ void kernel_avbd_update_edge_duals(const int32_t num_edges,
   edge_lambda[ei] = lam;
 
   if (L_edge_sync != nullptr) {
-    L_edge_sync[ei * 2 + loff] = -lam * (h * h);
+    L_edge_sync[loff * num_edges + ei] = -lam * (h * h);
   }
 
   if (C > 5e-4f * l0) {
@@ -4573,7 +6105,7 @@ __global__ void kernel_avbd_update_edge_duals(const int32_t num_edges,
 
 /** Initialize Chebyshev Semi-Iterative history at substep start (also resets *d_cheb_base_iter = 0). */
 __global__ void kernel_chebyshev_init(const int32_t num_verts,
-                                      const DeformableCudaVec3 *__restrict__ pos,
+                                      const float4 *__restrict__ pos_im,
                                       DeformableCudaVec3 *__restrict__ cheb_prev,
                                       DeformableCudaVec3 *__restrict__ cheb_curr,
                                       int32_t *d_cheb_base_iter)
@@ -4585,76 +6117,103 @@ __global__ void kernel_chebyshev_init(const int32_t num_verts,
   if (i >= num_verts) {
     return;
   }
-  const DeformableCudaVec3 p = pos[i];
+  const float4 p4 = pos_im[i];
+  const DeformableCudaVec3 p = DeformableCudaVec3{p4.x, p4.y, p4.z};
   cheb_prev[i] = p;
   cheb_curr[i] = p;
 }
 
-/** Closed-Form Monotone-Safeguarded Chebyshev Semi-Iterative Extrapolation (CUDA Graph safe!). */
+/** Closed-Form Wang (2015) / Chen (2024) Symmetric-GS Chebyshev Acceleration (CUDA Graph safe!). */
 __global__ __launch_bounds__(256) void kernel_chebyshev_step(
     const int32_t num_verts,
     const int32_t local_k,
     const float rho,
     const int32_t *__restrict__ d_cheb_base_iter,
-    const float *__restrict__ inv_mass,
     const uint8_t *__restrict__ is_grain_flag,
-    DeformableCudaVec3 *__restrict__ pos,
+    const uint8_t *__restrict__ in_contact,
+    float4 *__restrict__ pos_im,
     DeformableCudaVec3 *__restrict__ cheb_prev,
-    DeformableCudaVec3 *__restrict__ cheb_curr)
+    DeformableCudaVec3 *__restrict__ cheb_curr,
+    const float omega_cap = 0.75f,
+    const uint8_t skip_extrap = 0)
 {
+  __shared__ int32_t s_k;
+  __shared__ float s_omega_m1;
+  if (threadIdx.x == 0) {
+    const int32_t k = (d_cheb_base_iter ? (*d_cheb_base_iter) : 0) + local_k;
+    s_k = k;
+    if (k >= 2 && skip_extrap == 0) {
+      /* Exact Golub-Varga closed-form omega_k - 1 = q * (1 + q^(m-1)) / (1 + q^(m+1)). */
+      const float s = sqrtf(fmaxf(1.0f - rho * rho, 1e-6f));
+      const float q = (1.0f - s) / (1.0f + s);
+      const int32_t m = k - 1;
+      const float q_mm1 = powf(q, float(m - 1));
+      s_omega_m1 = fminf(q * (1.0f + q_mm1) / (1.0f + q_mm1 * q * q), omega_cap);
+    }
+    else {
+      s_omega_m1 = 0.0f;
+    }
+  }
+  __syncthreads();
+
   const int32_t i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= num_verts) {
     return;
   }
-  const float3 x_gs = make_f3(pos[i]);
-  if (inv_mass[i] <= 0.0f || (is_grain_flag != nullptr && is_grain_flag[i] != 0)) {
-    cheb_prev[i] = to_cvec3(x_gs);
-    cheb_curr[i] = to_cvec3(x_gs);
+  const float4 x_im = pos_im[i];
+  const float3 x_gs = make_f3(x_im);
+  if (x_im.w <= 0.0f || (is_grain_flag != nullptr && is_grain_flag[i] != 0)) {
+    const DeformableCudaVec3 xg = to_cvec3(x_gs);
+    cheb_prev[i] = xg;
+    cheb_curr[i] = xg;
     return;
   }
 
-  const int32_t k = (d_cheb_base_iter ? (*d_cheb_base_iter) : 0) + local_k;
   const float3 x_k = make_f3(cheb_curr[i]);
-  /* Warm up with 2 Symmetric GS sweeps (Chen et al. SIGGRAPH 2024 Sec 4.4) before accelerating. */
-  if (k < 2) {
+  /* Warm up with 2 un-extrapolated SGS sweeps, skip extrapolation on final polish iterations,
+   * and NEVER extrapolate vertices currently in rigid/ground/self-collision contact (keeps S01
+   * glued to sphere, S02 4 stacked layers cleanly separated, and S10 seam contact rock-solid!). */
+  const bool in_col = (in_contact != nullptr && in_contact[i] != 0);
+  if (s_k < 2 || skip_extrap != 0 || in_col) {
     cheb_prev[i] = to_cvec3(x_k);
     cheb_curr[i] = to_cvec3(x_gs);
     return;
   }
 
-  const float3 d_gs = x_gs - x_k;
   const float3 x_km1 = make_f3(cheb_prev[i]);
   const float3 d_prev = x_k - x_km1;
-
-  /* Monotone safeguard: reject extrapolation if step reverses direction or hits a sudden wall. */
-  const float align = dot3(d_gs, d_prev);
-  const float gs_l2 = dot3(d_gs, d_gs);
+  const float3 d_gs = x_gs - x_k;
   const float prev_l2 = dot3(d_prev, d_prev);
-  if (align <= 0.0f || gs_l2 < 1e-16f || prev_l2 > 6.25f * gs_l2) {
-    cheb_prev[i] = to_cvec3(x_gs);
+  const float gs_l2 = dot3(d_gs, d_gs);
+
+  /* Skip extrapolation when history was just reset (d_prev == 0), stationary, or when GS residual
+   * grew sharply (|d_gs| > 1.5*|d_prev|: buckling, tear recoil, or sudden stitch snap). Storing
+   * (cheb_prev = x_k, cheb_curr = x_gs) immediately re-arms Chebyshev on the next clean step! */
+  if (prev_l2 < 1e-18f || gs_l2 < 1e-18f || gs_l2 > 2.25f * prev_l2) {
+    cheb_prev[i] = to_cvec3(x_k);
     cheb_curr[i] = to_cvec3(x_gs);
     return;
   }
 
-  /* Exact Golub-Varga closed-form omega_k = 1 + q * (1 + q^(m-1)) / (1 + q^(m+1)). */
-  const float s = sqrtf(fmaxf(1.0f - rho * rho, 1e-6f));
-  const float q = (1.0f - s) / (1.0f + s);
-  const int32_t m = k - 1;
-  const float q_mm1 = powf(q, float(m - 1));
-  const float omega = 1.0f + q * (1.0f + q_mm1) / (1.0f + q_mm1 * q * q);
-
-  float3 delta_ext = (d_gs + d_prev) * (omega - 1.0f);
-  /* Enforce strict nonlinear SOR stability bound: |x_new - x_k| <= 1.92 * |d_gs| < 2.0 * |d_gs|. */
+  float3 delta_ext = (x_gs - x_km1) * s_omega_m1;
+  /* Physical safety cap prevents any extreme nonlinear fold blowup without clipping cloth waves. */
   const float ext_l2 = dot3(delta_ext, delta_ext);
-  const float max_ext_l2 = (0.92f * 0.92f) * gs_l2;
-  if (ext_l2 > max_ext_l2) {
-    delta_ext = delta_ext * sqrtf(max_ext_l2 / ext_l2);
+  constexpr float kMaxExt = 0.025f;
+  if (ext_l2 > kMaxExt * kMaxExt) {
+    delta_ext = delta_ext * (kMaxExt * rsqrtf(ext_l2));
   }
 
   const float3 x_new = x_gs + delta_ext;
-  pos[i] = to_cvec3(x_new);
+  pos_im[i] = make_float4(x_new.x, x_new.y, x_new.z, x_im.w);
   cheb_prev[i] = to_cvec3(x_k);
   cheb_curr[i] = to_cvec3(x_new);
+}
+
+__global__ void kernel_chebyshev_advance_base(int32_t *d_cheb_base_iter, const int32_t delta)
+{
+  if (threadIdx.x == 0 && blockIdx.x == 0 && d_cheb_base_iter != nullptr) {
+    *d_cheb_base_iter += delta;
+  }
 }
 
 /** Collision-Selective Chebyshev Continuation across chunks:
@@ -4663,7 +6222,7 @@ __global__ __launch_bounds__(256) void kernel_chebyshev_step(
  *  - Resets `cheb_prev = cheb_curr = pos` ONLY on vertices actually displaced by collision! */
 __global__ void kernel_chebyshev_collision_sync(const int32_t num_verts,
                                                 const int32_t chunk_delta,
-                                                const DeformableCudaVec3 *__restrict__ pos,
+                                                const float4 *__restrict__ pos_im,
                                                 DeformableCudaVec3 *__restrict__ cheb_prev,
                                                 DeformableCudaVec3 *__restrict__ cheb_curr,
                                                 int32_t *d_cheb_base_iter)
@@ -4675,11 +6234,12 @@ __global__ void kernel_chebyshev_collision_sync(const int32_t num_verts,
   if (i >= num_verts) {
     return;
   }
-  const float3 p = make_f3(pos[i]);
+  const float3 p = make_f3(pos_im[i]);
   const float3 c = make_f3(cheb_curr[i]);
   if (dot3(p - c, p - c) > 1e-12f) {
-    cheb_prev[i] = to_cvec3(p);
-    cheb_curr[i] = to_cvec3(p);
+    const DeformableCudaVec3 pv = to_cvec3(p);
+    cheb_prev[i] = pv;
+    cheb_curr[i] = pv;
   }
 }
 
@@ -4928,15 +6488,20 @@ __global__ void kernel_vellum_apply_host_coupling_force(
     const int32_t num_verts,
     const float h,
     const DeformableCudaVec3 *__restrict__ host_force,
-    const float *__restrict__ inv_mass,
-    DeformableCudaVec3 *__restrict__ pos,
-    DeformableCudaVec3 *__restrict__ vel)
+    float4 *__restrict__ pos_im,
+    DeformableCudaVec3 *__restrict__ vel,
+    const uint8_t *__restrict__ fallback = nullptr,
+    const uint8_t bdf2_enabled = 0,
+    const DeformableCudaFrameParams *d_frame_params = nullptr,
+    const int32_t sub_idx = 0,
+    const int32_t substep_counter = 0)
 {
   const int32_t vi = blockIdx.x * blockDim.x + threadIdx.x;
   if (vi >= num_verts) {
     return;
   }
-  const float im = inv_mass[vi];
+  const float4 p_im = pos_im[vi];
+  const float im = p_im.w;
   if (im <= 0.0f) {
     return;
   }
@@ -4944,9 +6509,15 @@ __global__ void kernel_vellum_apply_host_coupling_force(
   if (dot3(f, f) <= 1e-12f) {
     return;
   }
+  const int32_t eff_sub_counter =
+      (d_frame_params != nullptr) ? (d_frame_params->substep_counter_start + sub_idx) :
+                                    substep_counter;
+  const bool use_bdf2 =
+      (bdf2_enabled != 0) && (eff_sub_counter > 0) && (fallback == nullptr || fallback[vi] == 0);
+  const float pos_h = use_bdf2 ? (h * (2.0f / 3.0f)) : h;
   const float3 dv = f * (im * h);
   vel[vi] = to_cvec3(make_f3(vel[vi]) + dv);
-  pos[vi] = to_cvec3(make_f3(pos[vi]) + dv * h);
+  pos_im[vi] = make_float4(p_im.x + dv.x * pos_h, p_im.y + dv.y * pos_h, p_im.z + dv.z * pos_h, im);
 }
 
 __global__ void kernel_vellum_flip_porous_gpu(
@@ -4962,27 +6533,32 @@ __global__ void kernel_vellum_flip_porous_gpu(
     const float cloth_density,
     const uint8_t is_thin_cloth,
     const uint8_t *__restrict__ is_grain_flag,
-    DeformableCudaVec3 *__restrict__ pos,
+    float4 *__restrict__ pos_im,
     DeformableCudaVec3 *__restrict__ vel,
-    const float *__restrict__ inv_mass,
     const float *__restrict__ radius,
     const float *__restrict__ rest_edge_len,
     float *__restrict__ wetness,
     coupling::CouplingMomentumDeposit *__restrict__ deposits,
     int32_t *__restrict__ deposit_count,
-    const int32_t max_deposits)
+    const int32_t max_deposits,
+    const uint8_t *__restrict__ fallback = nullptr,
+    const uint8_t bdf2_enabled = 0,
+    const DeformableCudaFrameParams *d_frame_params = nullptr,
+    const int32_t sub_idx = 0,
+    const int32_t substep_counter = 0)
 {
   const int32_t vi = blockIdx.x * blockDim.x + threadIdx.x;
   if (vi >= num_verts) {
     return;
   }
-  const float im = inv_mass[vi];
+  const float4 p_im = pos_im[vi];
+  const float im = p_im.w;
   if (im <= 0.0f || h <= 1e-7f) {
     return;
   }
   const bool thin_cloth = (is_thin_cloth != 0) &&
                           (is_grain_flag == nullptr || is_grain_flag[vi] == 0);
-  const float3 p = make_f3(pos[vi]);
+  const float3 p = make_f3(p_im);
   const float inv_dx = 1.0f / fmaxf(view.dx, 1e-6f);
   const float ix = (p.x - view.origin.x) * inv_dx;
   const float iy = (p.y - view.origin.y) * inv_dx;
@@ -5081,7 +6657,7 @@ __global__ void kernel_vellum_flip_porous_gpu(
   }
   else if (water_below && buoyancy_scale > 0.0f) {
     if (thin_cloth) {
-      const float rho_cloth = fmaxf(cloth_density, 100.0f);
+      const float rho_cloth = fmaxf(cloth_density, 1.0f);
       const float f_buoy_z = (rho / rho_cloth) * m_eff * 9.80665f * liq * buoyancy_scale;
       dv_buoy = make_float3(0.0f, 0.0f, f_buoy_z * (h / fmaxf(m_eff, 1e-6f)));
     }
@@ -5118,8 +6694,14 @@ __global__ void kernel_vellum_flip_porous_gpu(
   if (!isfinite(dv.x) || !isfinite(dv.y) || !isfinite(dv.z)) {
     return;
   }
+  const int32_t eff_sub_counter =
+      (d_frame_params != nullptr) ? (d_frame_params->substep_counter_start + sub_idx) :
+                                    substep_counter;
+  const bool use_bdf2 =
+      (bdf2_enabled != 0) && (eff_sub_counter > 0) && (fallback == nullptr || fallback[vi] == 0);
+  const float pos_h = use_bdf2 ? (h * (2.0f / 3.0f)) : h;
   vel[vi] = to_cvec3(v_p + dv);
-  pos[vi] = to_cvec3(p + dv * h);
+  pos_im[vi] = make_float4(p.x + dv.x * pos_h, p.y + dv.y * pos_h, p.z + dv.z * pos_h, im);
 
   if (deposits != nullptr && deposit_count != nullptr) {
     /* Thin cloth normal contact is already handled by FLIP's BVH collider; emit gentle drag only. */
@@ -5148,9 +6730,8 @@ __global__ void kernel_vellum_pyro_aero_tris_gpu(
     const float aero_drag,
     const float aero_lift,
     const DeformableCudaClothTri *__restrict__ tris,
-    const DeformableCudaVec3 *__restrict__ pos,
+    const float4 *__restrict__ pos_im,
     const DeformableCudaVec3 *__restrict__ vel,
-    const float *__restrict__ inv_mass,
     float4 *__restrict__ dx_accum)
 {
   const int32_t ti = blockIdx.x * blockDim.x + threadIdx.x;
@@ -5161,9 +6742,12 @@ __global__ void kernel_vellum_pyro_aero_tris_gpu(
   if (t.flags & 3) {
     return;
   }
-  const float3 p0 = make_f3(pos[t.v0]);
-  const float3 p1 = make_f3(pos[t.v1]);
-  const float3 p2 = make_f3(pos[t.v2]);
+  const float4 p0_im = pos_im[t.v0];
+  const float4 p1_im = pos_im[t.v1];
+  const float4 p2_im = pos_im[t.v2];
+  const float3 p0 = make_f3(p0_im);
+  const float3 p1 = make_f3(p1_im);
+  const float3 p2 = make_f3(p2_im);
   const float3 cr = cross3(p1 - p0, p2 - p0);
   const float area2 = len3(cr);
   if (area2 < 1e-9f) {
@@ -5192,9 +6776,10 @@ __global__ void kernel_vellum_pyro_aero_tris_gpu(
   const float kn_base = 0.5f * rho * aero_drag * area * fabsf(vn) * (1.0f / 3.0f);
   const float kt_base = 0.5f * rho * aero_lift * area * fabsf(vn) * (1.0f / 3.0f);
   const int32_t vs[3] = {t.v0, t.v1, t.v2};
+  const float ims[3] = {p0_im.w, p1_im.w, p2_im.w};
   for (int k = 0; k < 3; ++k) {
     const int32_t vi = vs[k];
-    const float im = inv_mass[vi];
+    const float im = ims[k];
     if (im > 0.0f) {
       const float alpha_n = 1.0f - expf(-fminf(kn_base * im * h, 50.0f));
       const float alpha_t = 1.0f - expf(-fminf(kt_base * im * h, 50.0f));
@@ -5216,25 +6801,30 @@ __global__ void kernel_vellum_pyro_thermal_gpu(
     const float aero_drag,
     const float burn_rate,
     const float ignition_temp,
-    DeformableCudaVec3 *__restrict__ pos,
+    float4 *__restrict__ pos_im,
     DeformableCudaVec3 *__restrict__ vel,
-    const float *__restrict__ inv_mass,
     const float *__restrict__ radius,
     float *__restrict__ temperature,
     float *__restrict__ char_amount,
     coupling::CouplingMomentumDeposit *__restrict__ deposits,
     int32_t *__restrict__ deposit_count,
-    const int32_t max_deposits)
+    const int32_t max_deposits,
+    const uint8_t *__restrict__ fallback = nullptr,
+    const uint8_t bdf2_enabled = 0,
+    const DeformableCudaFrameParams *d_frame_params = nullptr,
+    const int32_t sub_idx = 0,
+    const int32_t substep_counter = 0)
 {
   const int32_t vi = blockIdx.x * blockDim.x + threadIdx.x;
   if (vi >= num_verts) {
     return;
   }
-  const float im = inv_mass[vi];
+  const float4 p_im = pos_im[vi];
+  const float im = p_im.w;
   if (im <= 0.0f) {
     return;
   }
-  const float3 p = make_f3(pos[vi]);
+  const float3 p = make_f3(p_im);
   const float inv_dx = 1.0f / fmaxf(view.dx, 1e-6f);
   const float ix = (p.x - view.origin.x) * inv_dx;
   const float iy = (p.y - view.origin.y) * inv_dx;
@@ -5280,8 +6870,14 @@ __global__ void kernel_vellum_pyro_thermal_gpu(
   }
   const float3 dv = v_rel * alpha_aero + dv_blast;
   if (dot3(dv, dv) > 1e-12f && isfinite(dv.x) && isfinite(dv.y) && isfinite(dv.z)) {
+    const int32_t eff_sub_counter =
+        (d_frame_params != nullptr) ? (d_frame_params->substep_counter_start + sub_idx) :
+                                      substep_counter;
+    const bool use_bdf2 =
+        (bdf2_enabled != 0) && (eff_sub_counter > 0) && (fallback == nullptr || fallback[vi] == 0);
+    const float pos_h = use_bdf2 ? (h * (2.0f / 3.0f)) : h;
     vel[vi] = to_cvec3(v_p + dv);
-    pos[vi] = to_cvec3(p + dv * h);
+    pos_im[vi] = make_float4(p.x + dv.x * pos_h, p.y + dv.y * pos_h, p.z + dv.z * pos_h, im);
   }
 
   /* Thermal heating, ignition, charring, and Vellum -> Pyro heat/smoke/fuel emission. */

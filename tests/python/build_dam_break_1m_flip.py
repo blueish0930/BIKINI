@@ -160,7 +160,9 @@ def build_scene():
     if "Min Substeps" in fs.inputs:
         fs.inputs["Min Substeps"].default_value = 1
     if "Max Substeps" in fs.inputs:
-        fs.inputs["Max Substeps"].default_value = 1
+        fs.inputs["Max Substeps"].default_value = 3
+    if "CFL Number" in fs.inputs:
+        fs.inputs["CFL Number"].default_value = 1.5
     if "Pressure Iterations" in fs.inputs:
         fs.inputs["Pressure Iterations"].default_value = 150
 

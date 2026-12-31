@@ -4885,7 +4885,7 @@ bool mpm_solver_step(const MpmSolverSettings &settings,
                                    r_error,
                                    coupling_in,
                                    coupling_out);
-  if (ok && settings.device == MpmDeviceMode::CUDA && !fallback_reason.empty() && r_error.empty()) {
+  if (ok && settings.device != MpmDeviceMode::CPU && !fallback_reason.empty() && r_error.empty()) {
     r_error = "MPM switched to CPU fallback: " + fallback_reason;
   }
   return ok;

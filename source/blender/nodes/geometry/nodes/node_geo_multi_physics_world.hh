@@ -1755,6 +1755,7 @@ inline void evaluate_physics_custom_effectors(GeoNodeExecParams &params,
 
     GeoNodesUserData user_data = parent_user_data;
     eval_params.user_data = &user_data;
+    eval_params.caller_node = &params.node();
 
     evaluate_closure_eagerly(*eff.closure, eval_params);
 
@@ -1805,6 +1806,7 @@ inline void evaluate_physics_world_custom_effectors(GeoNodeExecParams &params,
 
     GeoNodesUserData user_data = parent_user_data;
     eval_params.user_data = &user_data;
+    eval_params.caller_node = &params.node();
 
     evaluate_closure_eagerly(*eff.closure, eval_params);
 

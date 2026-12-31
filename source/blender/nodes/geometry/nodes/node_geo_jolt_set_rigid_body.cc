@@ -22,8 +22,10 @@
 
 #include "BLI_array.hh"
 #include "BLI_bounds.hh"
+#include "BLI_map.hh"
 #include "BLI_math_matrix.hh"
 #include "BLI_math_vector.hh"
+#include "BLI_task.hh"
 #include "BLI_vector.hh"
 
 #include "DNA_mesh_types.h"
@@ -78,7 +80,8 @@ static const EnumPropertyItem body_type_items[] = {
      "KINEMATIC",
      0,
      N_("Kinematic"),
-     N_("Follows the animation / node graph; pushes dynamics. Same as Animated")},
+     N_("Driven by keyframe/node-graph transforms (not simulated); pushes Dynamic bodies with "
+        "computed motion velocity")},
     {int(BodyType::Dynamic), "DYNAMIC", 0, N_("Dynamic"), N_("Simulated under gravity / forces")},
 };
 
@@ -93,17 +96,19 @@ static const EnumPropertyItem shape_type_items[] = {
      "CAPSULE",
      0,
      N_("Capsule"),
-     N_("Z-up. Size.X = diameter, Size.Y = total height")},
+     N_("Z-up. Size.X/Y = diameter, Size.Z = total height (falls back to Y if Z <= 0)")},
     {int(ShapeType::Cylinder),
      "CYLINDER",
      0,
      N_("Cylinder"),
-     N_("Z-up. Size.X = diameter, Size.Y = height")},
+     N_("Local Z is the cylinder axis. A bare two-ring wheel can recover a baked X "
+        "or Y axis when its height matches Size.Z")},
     {int(ShapeType::BoundingBox),
      "BOUNDING_BOX",
      0,
      N_("Bounding Box"),
-     N_("Box from mesh AABB")},
+     N_("Fit a box to the mesh bounds. Preserve the edge orientation of a bare "
+        "rectangular cuboid")},
     {int(ShapeType::ConvexHull),
      "CONVEX_HULL",
      0,
@@ -147,8 +152,51 @@ constexpr StringRefNull radius_top = "radius_top";
 constexpr StringRefNull ccd = "ccd";
 }  // namespace attr
 
+static std::optional<ShapeType> active_shape_type(const bNode *node)
+{
+  if (node == nullptr) {
+    return std::nullopt;
+  }
+  const bNodeSocket *sock = bke::node_find_socket(*node, SOCK_IN, "Shape"_ustr);
+  if (sock == nullptr || sock->default_value == nullptr || sock->link != nullptr) {
+    return std::nullopt;
+  }
+  return ShapeType(sock->default_value_typed<bNodeSocketValueMenu>()->value);
+}
+
 static void node_declare(NodeDeclarationBuilder &b)
 {
+  const std::optional<ShapeType> active_shape = active_shape_type(b.node_or_null());
+  const char *size_desc =
+      "Full XYZ extents for Box / Sphere(X) / Capsule(X/Y=diameter, Z=height) / "
+      "Cylinder(X/Y=diameter, Z=height). Axes <= 0 automatically fit the geometry bounding box";
+  if (active_shape.has_value()) {
+    switch (*active_shape) {
+      case ShapeType::Box:
+        size_desc =
+            "Full box width, depth, and height (XYZ) in meters. Components <= 0 automatically fit "
+            "the geometry bounding box";
+        break;
+      case ShapeType::Sphere:
+        size_desc =
+            "Sphere diameter in meters (uses X component). Leave <= 0 to auto-fit from geometry "
+            "bounds";
+        break;
+      case ShapeType::Capsule:
+        size_desc =
+            "Z-up capsule dimensions in meters: X/Y = diameter, Z = total height including caps "
+            "(<= 0 auto-fits geometry bounds)";
+        break;
+      case ShapeType::Cylinder:
+        size_desc =
+            "Z-up cylinder dimensions in meters: X/Y = diameter, Z = total height (<= 0 auto-fits "
+            "geometry bounds)";
+        break;
+      default:
+        break;
+    }
+  }
+
   b.use_custom_socket_order();
 
   b.add_output<decl::Bundle>("World"_ustr)
@@ -177,15 +225,17 @@ static void node_declare(NodeDeclarationBuilder &b)
   b.add_input<decl::Bool>("Animated"_ustr)
       .default_value(false)
       .evaluated_geometry_field()
+      .usage_by_menu("Body Type"_ustr, int(BodyType::Dynamic))
       .description(
-          "Follow the animation as a kinematic body while true. Keyframe it or toggle the "
-          "'animated' attribute in a Physics Custom Effector to hand off seamlessly between "
-          "animation and physics");
+          "Temporarily drive this Dynamic body as Kinematic so it follows animation transforms; "
+          "turn off (or keyframe/drive via Field or Custom Effector) to hand off seamlessly to "
+          "physics simulation");
   b.add_input<decl::Menu>("Shape"_ustr)
       .static_items(shape_type_items)
       .default_value(ShapeType::BoundingBox)
       .optional_label()
-      .description("Collision shape used by the solver");
+      .description("Choose a collision shape. Use instances before rotating geometry to "
+        "preserve the local axes of a custom collider");
 
   b.add_input<decl::Geometry>("Proxy"_ustr)
       .description("Compound only: optional collision mesh")
@@ -195,9 +245,7 @@ static void node_declare(NodeDeclarationBuilder &b)
       .default_value(float3(0.0f, 0.0f, 0.0f))
       .subtype(PROP_XYZ)
       .evaluated_geometry_field()
-      .description(
-          "Full XYZ extents for Box / Sphere(X) / Capsule(X,Y) / Cylinder(X,Y). Axes <= 0 "
-          "automatically fit the geometry bounding box")
+      .description(size_desc)
       .usage_by_menu("Shape"_ustr,
                      {int(ShapeType::Box),
                       int(ShapeType::Sphere),
@@ -258,7 +306,97 @@ static void node_declare(NodeDeclarationBuilder &b)
   }
 }
 
-static GeometrySet mesh_to_centered_instance(GeometrySet geometry, float3 &r_half_extents)
+/* Transform Geometry bakes a bare mesh's rotation into its vertices. Recover a
+ * local collision frame only for unambiguous primitives. Instances already have
+ * their own frame, and arbitrary meshes keep their usual axis-aligned bounds. */
+static float3x3 primitive_frame(const Mesh &mesh,
+                                const ShapeType shape,
+                                const float3 center,
+                                const float3 half,
+                                const float3 requested)
+{
+  const float3x3 identity = float3x3::identity();
+  const Span<float3> verts = mesh.vert_positions();
+  if (shape == ShapeType::Cylinder && verts.size() >= 12 && requested.z > 0.0f) {
+    /* A wheel extruded along X or Y has two planar ends separated by Size.Z.
+     * Reject ambiguous heights, non-circular bounds and meshes with interior rings. */
+    const float height = requested.z;
+    const float tolerance = height * 1.0e-5f;
+    const float diameter = math::max(requested.x, requested.y);
+    if (diameter <= 0.0f || math::abs(2.0f * half.z - height) <= tolerance) {
+      return identity;
+    }
+    for (const int axis : {0, 1}) {
+      const float width = 2.0f * half[1 - axis];
+      if (math::abs(2.0f * half[axis] - height) > tolerance ||
+          math::abs(width - height) <= tolerance ||
+          math::abs(width - 2.0f * half.z) > 0.05f * diameter ||
+          math::abs(width - diameter) > 0.1f * diameter)
+      {
+        continue;
+      }
+      int positive = 0;
+      for (const float3 &v : verts) {
+        const float delta = v[axis] - center[axis];
+        if (math::abs(math::abs(delta) - half[axis]) > tolerance) {
+          return identity;
+        }
+        positive += int(delta > 0.0f);
+      }
+      if (positive * 2 == verts.size()) {
+        float3x3 frame = identity;
+        frame[axis] = identity[2];
+        frame[2] = -identity[axis];
+        return frame;
+      }
+    }
+  }
+  if (shape != ShapeType::BoundingBox || verts.size() != 8 || mesh.edges_num != 12 ||
+      mesh.faces_num != 6)
+  {
+    return identity;
+  }
+  /* A rectangular link on a curved chain needs its own edge directions. The
+   * world AABB fills the inside corner and intersects the next link and wheel. */
+  float3x3 frame;
+  int count = 0;
+  for (const int2 edge : mesh.edges()) {
+    if (edge[0] != 0 && edge[1] != 0) {
+      continue;
+    }
+    if (count == 3) {
+      return identity;
+    }
+    frame[count++] = math::normalize(verts[edge[0] + edge[1]] - verts[0]);
+  }
+  if (count != 3 || !math::is_orthonormal(frame)) {
+    return identity;
+  }
+  const float3 local_half = math::abs(math::transpose(frame) * (verts[0] - center));
+  const float tolerance = math::length(half) * 1.0e-5f;
+  bool aligned = true;
+  int corners = 0;
+  for (const float3 &v : verts) {
+    const float3 delta = v - center;
+    aligned &= math::length(math::abs(delta) - half) <= tolerance;
+    const float3 local = math::transpose(frame) * delta;
+    if (math::length(math::abs(local) - local_half) > tolerance) {
+      return identity;
+    }
+    corners |= 1 << (int(local.x > 0) + 2 * int(local.y > 0) + 4 * int(local.z > 0));
+  }
+  if (aligned || corners != 255) {
+    return identity;
+  }
+  frame[2] = math::normalize(math::cross(frame[0], frame[1]));
+  frame[1] = math::cross(frame[2], frame[0]);
+  return frame;
+}
+
+static GeometrySet mesh_to_instance(GeometrySet geometry,
+                                    const ShapeType shape,
+                                    float3 &r_half_extents,
+                                    const float3 requested = float3(0.0f))
 {
   r_half_extents = float3(0.5f);
   if (geometry.has_instances() || !geometry.has_mesh()) {
@@ -269,26 +407,52 @@ static GeometrySet mesh_to_centered_instance(GeometrySet geometry, float3 &r_hal
     }
     return geometry;
   }
-  Mesh *mesh = geometry.get_mesh_for_write();
-  if (!mesh || mesh->verts_num == 0) {
+  const Mesh *mesh_ro = geometry.get_mesh();
+  if (!mesh_ro || mesh_ro->verts_num == 0) {
     return geometry;
   }
-  const std::optional<Bounds<float3>> bounds = mesh->bounds_min_max();
+  const std::optional<Bounds<float3>> bounds = mesh_ro->bounds_min_max();
   float3 center(0.0f);
   if (bounds) {
     center = bounds->center();
     r_half_extents = math::max(bounds->size() * 0.5f, float3(1e-5f));
-    MutableSpan<float3> positions = mesh->vert_positions_for_write();
-    for (float3 &p : positions) {
-      p -= center;
-    }
-    mesh->tag_positions_changed();
   }
-  GeometrySet reference = geometry;
+  /* Keep the mesh read-only (zero-copy) and preserve local (0,0,0) as pivot/COM for
+   * vertex-driven shapes (ConvexHull / TriangleMesh / Compound / HeightField) or meshes already
+   * centered at origin. Only recenter bare meshes for primitive shapes whose vertices were
+   * translated away from local (0,0,0) (e.g. Cube -> Transform Geometry -> Set Rigid Body). */
+  const bool keep_local_origin = ELEM(shape,
+                                      ShapeType::ConvexHull,
+                                      ShapeType::TriangleMesh,
+                                      ShapeType::Compound,
+                                      ShapeType::HeightField);
+  const float3x3 frame = primitive_frame(*mesh_ro, shape, center, r_half_extents, requested);
+  const bool rotate = frame != float3x3::identity();
+  GeometrySet reference = std::move(geometry);
+  float4x4 inst_tf = float4x4::identity();
+  if (!keep_local_origin && (rotate || math::length_squared(center) > 1e-10f)) {
+    if (Mesh *mesh = reference.get_mesh_for_write()) {
+      MutableSpan<float3> positions = mesh->vert_positions_for_write();
+      threading::parallel_for(positions.index_range(), 4096, [&](const IndexRange range) {
+        for (const int i : range) {
+          positions[i] -= center;
+          if (rotate) {
+            positions[i] = math::transpose(frame) * positions[i];
+          }
+        }
+      });
+      mesh->tag_positions_changed();
+      inst_tf = float4x4(frame);
+      inst_tf.location() = center;
+      if (rotate) {
+        r_half_extents = mesh->bounds_min_max()->size() * 0.5f;
+      }
+    }
+  }
   std::unique_ptr<bke::Instances> instances = std::make_unique<bke::Instances>(1);
   const int handle = instances->add_reference(bke::InstanceReference{std::move(reference)});
   instances->reference_handles_for_write().first() = handle;
-  instances->transforms_for_write().first() = math::from_location<float4x4>(center);
+  instances->transforms_for_write().first() = inst_tf;
   GeometrySet out;
   out.replace_instances(instances.release());
   return out;
@@ -319,20 +483,60 @@ static Mesh *preview_box_mesh(const float3 half)
 
 static Mesh *preview_sphere_mesh(const float radius)
 {
-  return geometry::create_uv_sphere_mesh(radius, 8, 12, {});
+  return geometry::create_uv_sphere_mesh(math::max(radius, 1e-5f), 16, 10, {});
 }
 
 static Mesh *preview_cylinder_mesh(const float radius, const float half_height)
 {
   geometry::ConeAttributeOutputs dummy;
-  return geometry::create_cylinder_or_cone_mesh(radius,
-                                                radius,
+  return geometry::create_cylinder_or_cone_mesh(math::max(radius, 1e-5f),
+                                                math::max(radius, 1e-5f),
                                                 math::max(half_height * 2.0f, 1e-4f),
-                                                12,
+                                                16,
                                                 1,
                                                 1,
                                                 geometry::ConeFillType::NGon,
                                                 dummy);
+}
+
+static Mesh *preview_capsule_mesh(const float radius, const float half_total)
+{
+  /* Matches intern/jolt_bridge/jolt.cc make_capsule():
+   * shape_size.x = radius, shape_size.y = half of total height (caps included), Z-up. */
+  const float r = math::max(radius, 1e-4f);
+  const float ht = math::max(half_total, r);
+  const float half_cyl = math::max(ht - r, 0.0f);
+  /* Odd ring count (11) places 5 rings above z=0 and 5 below, so shifting z>0 by +half_cyl
+   * and z<0 by -half_cyl forms an exact cylindrical shaft + two hemispherical caps. */
+  Mesh *mesh = geometry::create_uv_sphere_mesh(r, 16, 11, {});
+  if (mesh != nullptr && half_cyl > 1e-6f) {
+    MutableSpan<float3> positions = mesh->vert_positions_for_write();
+    for (float3 &p : positions) {
+      p.z += (p.z >= 0.0f) ? half_cyl : -half_cyl;
+    }
+    mesh->tag_positions_changed();
+  }
+  return mesh;
+}
+
+static float3 auto_fit_half_for_shape(const float3 elem_half, const ShapeType shape)
+{
+  if (shape == ShapeType::Sphere) {
+    const float r = math::max(math::max(elem_half.x, elem_half.y), math::max(elem_half.z, 1e-5f));
+    return float3(r);
+  }
+  if (ELEM(shape,
+           ShapeType::Capsule,
+           ShapeType::Cylinder,
+           ShapeType::TaperedCapsule,
+           ShapeType::TaperedCylinder))
+  {
+    /* Z-up convention: x = radius from XY, y = half-height from Z, z = radius. */
+    const float r = math::max(math::max(elem_half.x, elem_half.y), 1e-5f);
+    const float hh = math::max(elem_half.z, 1e-5f);
+    return float3(r, hh, r);
+  }
+  return math::max(elem_half, float3(1e-5f));
 }
 
 static void write_attrs(bke::MutableAttributeAccessor attributes,
@@ -349,12 +553,16 @@ static void write_attrs(bke::MutableAttributeAccessor attributes,
                         const Field<float> &friction_field,
                         const Field<float> &restitution_field,
                         const float3 mesh_half,
+                        const Span<float3> per_elem_half,
                         const float lin_damp,
                         const float ang_damp,
                         const float convex_r,
                         const bool sensor,
-                        const bool ccd)
+                        const bool ccd,
+                        Array<bool> &r_selected)
 {
+  r_selected.reinitialize(math::max(size, 0));
+  r_selected.fill(false);
   if (size <= 0) {
     return;
   }
@@ -367,6 +575,7 @@ static void write_attrs(bke::MutableAttributeAccessor attributes,
   evaluator.add(animated_field);
   evaluator.evaluate();
   const IndexMask selection = evaluator.get_evaluated_selection_as_mask();
+  selection.foreach_index([&](const int i) { r_selected[i] = true; });
 
   /* First tagging stamps every element (Compound pieces outside the selection must not fall
    * back to a bounding box). Once the attributes exist only the selection changes, so a second
@@ -433,25 +642,48 @@ static void write_attrs(bke::MutableAttributeAccessor attributes,
                                 int(ShapeType::HeightField));
 
   selection.foreach_index([&](const int i) {
+    const bool is_dynamic = (body_type == int(BodyType::Dynamic));
+    const bool is_anim = (body_type == int(BodyType::Kinematic)) || (is_dynamic && animated[i]);
     if (body_w) {
-      body_w.span[i] = animated[i] ? int(BodyType::Kinematic) : body_type;
+      body_w.span[i] = is_anim ? int(BodyType::Kinematic) : body_type;
     }
     if (anim_w) {
-      anim_w.span[i] = animated[i];
+      anim_w.span[i] = is_anim;
     }
     if (shape_w) {
       shape_w.span[i] = shape_type;
     }
-    float3 half = mesh_half;
+    const float3 elem_half = (i < per_elem_half.size()) ? per_elem_half[i] : mesh_half;
+    float3 half = auto_fit_half_for_shape(elem_half, ShapeType(shape_type));
     if (!mesh_driven) {
       const float3 req = sizes_in[i];
       if (shape_type == int(ShapeType::Box)) {
-        half = float3((req.x > 0.0f) ? (req.x * 0.5f) : mesh_half.x,
-                      (req.y > 0.0f) ? (req.y * 0.5f) : mesh_half.y,
-                      (req.z > 0.0f) ? (req.z * 0.5f) : mesh_half.z);
+        half = float3((req.x > 0.0f) ? (req.x * 0.5f) : elem_half.x,
+                      (req.y > 0.0f) ? (req.y * 0.5f) : elem_half.y,
+                      (req.z > 0.0f) ? (req.z * 0.5f) : elem_half.z);
+      }
+      else if (shape_type == int(ShapeType::Sphere)) {
+        const float r = (req.x > 0.0f) ? (req.x * 0.5f) : half.x;
+        half = float3(math::max(r, 1e-5f));
+      }
+      else if (ELEM(shape_type,
+                    int(ShapeType::Capsule),
+                    int(ShapeType::Cylinder),
+                    int(ShapeType::TaperedCapsule),
+                    int(ShapeType::TaperedCylinder)))
+      {
+        /* Z-up convention: when Z > 0, X/Y specify full diameter and Z specifies full height.
+         * When Z <= 0, fall back to legacy (X = diameter, Y = height) convention. */
+        const float diam = (req.z > 0.0f && req.x > 0.0f && req.y > 0.0f) ?
+                               math::max(req.x, req.y) :
+                               ((req.x > 0.0f) ? req.x : 0.0f);
+        const float r = (diam > 0.0f) ? (diam * 0.5f) : half.x;
+        const float h_full = (req.z > 0.0f) ? req.z : ((req.y > 0.0f) ? req.y : 0.0f);
+        const float hh = (h_full > 0.0f) ? (h_full * 0.5f) : half.y;
+        half = float3(math::max(r, 1e-5f), math::max(hh, 1e-5f), math::max(r, 1e-5f));
       }
       else if (req.x > 0.0f || req.y > 0.0f || req.z > 0.0f) {
-        const float3 fallback_full = mesh_half * 2.0f;
+        const float3 fallback_full = elem_half * 2.0f;
         const float3 eff_full(req.x > 0.0f ? req.x : fallback_full.x,
                               req.y > 0.0f ? req.y : fallback_full.y,
                               req.z > 0.0f ? req.z : fallback_full.z);
@@ -624,101 +856,326 @@ static Mesh *preview_hull_mesh(const Span<float3> verts, const float3 fallback_h
   return preview_box_mesh(fallback_half);
 }
 
-static GeometrySet simple_preview(const GeometrySet &geometry, const ShapeType shape, const float3 half)
+static GeometrySet simple_preview(const GeometrySet &geometry,
+                                  const ShapeType default_shape,
+                                  const int default_body_type,
+                                  const float3 fallback_half,
+                                  const Span<bool> selected_mask,
+                                  const bool filter_by_selection)
 {
   GeometrySet preview;
-  auto mesh_for = [&](const float3 h) -> Mesh * {
+
+  auto build_single_mesh = [&](const ShapeType shape, const float3 h) -> Mesh * {
     if (shape == ShapeType::Sphere) {
       return preview_sphere_mesh(h.x);
     }
-    if (shape == ShapeType::Capsule) {
-      return preview_cylinder_mesh(h.x, math::max(h.y, h.x));
+    if (shape == ShapeType::Capsule || shape == ShapeType::TaperedCapsule) {
+      return preview_capsule_mesh(h.x, h.y);
     }
-    if (shape == ShapeType::Cylinder || shape == ShapeType::TaperedCylinder ||
-        shape == ShapeType::TaperedCapsule)
-    {
+    if (shape == ShapeType::Cylinder || shape == ShapeType::TaperedCylinder) {
       return preview_cylinder_mesh(h.x, h.y);
     }
     return preview_box_mesh(h);
   };
+
   if (const bke::Instances *src = geometry.get_instances()) {
     const int n = src->instances_num();
     if (n == 0) {
       return preview;
     }
-    if (ELEM(shape, ShapeType::ConvexHull, ShapeType::TriangleMesh, ShapeType::HeightField)) {
-      const Span<bke::InstanceReference> refs = src->references();
-      const Span<int> src_handles = src->reference_handles();
-      const Span<float4x4> src_tf = src->transforms();
-      std::unique_ptr<bke::Instances> out = std::make_unique<bke::Instances>();
-      Array<int> mapped_handles(refs.size(), -1);
-      for (const int r_i : refs.index_range()) {
+    const Span<bke::InstanceReference> refs = src->references();
+    const Span<int> src_handles = src->reference_handles();
+    const Span<float4x4> src_tf = src->transforms();
+    const bke::AttributeAccessor attrs = src->attributes();
+    const VArray<int> shape_types = *attrs.lookup_or_default<int>(
+        attr::shape_type, bke::AttrDomain::Instance, int(default_shape));
+    const VArray<int> body_types = *attrs.lookup_or_default<int>(
+        attr::body_type, bke::AttrDomain::Instance, default_body_type);
+    const VArray<float3> shape_sizes = *attrs.lookup_or_default<float3>(
+        attr::shape_size, bke::AttrDomain::Instance, fallback_half);
+
+    /* Extract reference mesh bounds (half-extents + local center) once per unique reference. */
+    Array<float3> ref_halfs(refs.size(), fallback_half);
+    Array<float3> ref_centers(refs.size(), float3(0.0f));
+    Array<bool> ref_has_mesh(refs.size(), false);
+    for (const int r_i : refs.index_range()) {
+      const GeometrySet extracted = box_engine::collision_geometry_from_reference(refs[r_i]);
+      if (const Mesh *m = extracted.get_mesh(); m != nullptr && m->verts_num > 0) {
+        ref_has_mesh[r_i] = true;
+        if (const std::optional<Bounds<float3>> b = m->bounds_min_max()) {
+          ref_halfs[r_i] = math::max(b->size() * 0.5f, float3(1e-5f));
+          ref_centers[r_i] = b->center();
+        }
+      }
+    }
+
+    std::unique_ptr<bke::Instances> out = std::make_unique<bke::Instances>();
+    int unit_box_h = -1;
+    int unit_sphere_h = -1;
+    int unit_cyl_h = -1;
+    Array<int> hull_handles(refs.size(), -1);
+    Array<int> trimesh_handles(refs.size(), -1);
+    Map<int2, int> capsule_handles;
+
+    auto ensure_unit_box = [&]() {
+      if (unit_box_h < 0) {
+        GeometrySet ref;
+        ref.replace_mesh(preview_box_mesh(float3(1.0f)));
+        unit_box_h = out->add_reference(bke::InstanceReference{std::move(ref)});
+      }
+      return unit_box_h;
+    };
+    auto ensure_unit_sphere = [&]() {
+      if (unit_sphere_h < 0) {
+        GeometrySet ref;
+        ref.replace_mesh(preview_sphere_mesh(1.0f));
+        unit_sphere_h = out->add_reference(bke::InstanceReference{std::move(ref)});
+      }
+      return unit_sphere_h;
+    };
+    auto ensure_unit_cyl = [&]() {
+      if (unit_cyl_h < 0) {
+        GeometrySet ref;
+        ref.replace_mesh(preview_cylinder_mesh(1.0f, 1.0f));
+        unit_cyl_h = out->add_reference(bke::InstanceReference{std::move(ref)});
+      }
+      return unit_cyl_h;
+    };
+    auto ensure_capsule = [&](const float r, const float ht) {
+      const int2 key(int(std::lround(r * 10000.0f)), int(std::lround(ht * 10000.0f)));
+      return capsule_handles.lookup_or_add_cb(key, [&]() {
+        GeometrySet ref;
+        ref.replace_mesh(preview_capsule_mesh(r, ht));
+        return out->add_reference(bke::InstanceReference{std::move(ref)});
+      });
+    };
+    auto ensure_hull = [&](const int r_i) {
+      if (hull_handles[r_i] < 0) {
         GeometrySet extracted = box_engine::collision_geometry_from_reference(refs[r_i]);
         const Mesh *src_mesh = extracted.get_mesh();
         GeometrySet ref;
-        if (src_mesh && src_mesh->verts_num >= 3) {
-          if (shape == ShapeType::ConvexHull) {
-            ref.replace_mesh(preview_hull_mesh(src_mesh->vert_positions(), half));
-          }
-          else {
-            ref.replace_mesh(BKE_mesh_copy_for_eval(*src_mesh));
-          }
+        if (src_mesh != nullptr && src_mesh->verts_num >= 3) {
+          ref.replace_mesh(preview_hull_mesh(src_mesh->vert_positions(), ref_halfs[r_i]));
         }
         else {
-          ref.replace_mesh(preview_box_mesh(half));
+          ref.replace_mesh(preview_box_mesh(ref_halfs[r_i]));
         }
-        mapped_handles[r_i] = out->add_reference(bke::InstanceReference{std::move(ref)});
+        hull_handles[r_i] = out->add_reference(bke::InstanceReference{std::move(ref)});
       }
-      out->resize(n);
-      MutableSpan<int> handles = out->reference_handles_for_write();
-      MutableSpan<float4x4> tfs = out->transforms_for_write();
-      for (int i = 0; i < n; i++) {
-        const int r_i = src_handles[i];
-        handles[i] = (r_i >= 0 && r_i < mapped_handles.size()) ? mapped_handles[r_i] : 0;
-        tfs[i] = src_tf[i];
+      return hull_handles[r_i];
+    };
+    auto ensure_trimesh = [&](const int r_i) {
+      if (trimesh_handles[r_i] < 0) {
+        GeometrySet extracted = box_engine::collision_geometry_from_reference(refs[r_i]);
+        const Mesh *src_mesh = extracted.get_mesh();
+        GeometrySet ref;
+        if (src_mesh != nullptr && src_mesh->verts_num >= 3) {
+          ref.replace_mesh(BKE_mesh_copy_for_eval(*src_mesh));
+        }
+        else {
+          ref.replace_mesh(preview_box_mesh(ref_halfs[r_i]));
+        }
+        trimesh_handles[r_i] = out->add_reference(bke::InstanceReference{std::move(ref)});
       }
+      return trimesh_handles[r_i];
+    };
+
+    Vector<int> out_handles;
+    Vector<float4x4> out_tfs;
+    out_handles.reserve(n);
+    out_tfs.reserve(n);
+
+    for (const int i : IndexRange(n)) {
+      if (filter_by_selection && i < selected_mask.size() && !selected_mask[i]) {
+        continue;
+      }
+      const int r_i = src_handles[i];
+      const bool valid_ref = (r_i >= 0 && r_i < refs.size());
+      const float4x4 &tf = src_tf[i];
+      const float3 loc = tf.location();
+      const math::Quaternion rot = math::normalized_to_quaternion_safe(
+          math::normalize(float3x3(tf)));
+      const float3 scale = math::max(math::abs(math::to_scale(tf)), float3(1e-5f));
+
+      ShapeType sh = ShapeType(shape_types[i]);
+      const int bt = body_types[i];
+      /* Matches node_geo_jolt_solver.cc consume_collision_mesh(): Dynamic TriangleMesh uses a
+       * ConvexHull in Jolt. */
+      if (sh == ShapeType::TriangleMesh && bt == int(BodyType::Dynamic)) {
+        sh = ShapeType::ConvexHull;
+      }
+
+      if (sh == ShapeType::ConvexHull && valid_ref) {
+        out_handles.append(ensure_hull(r_i));
+        out_tfs.append(tf);
+        continue;
+      }
+      if (ELEM(sh, ShapeType::TriangleMesh, ShapeType::HeightField) && valid_ref) {
+        out_handles.append(ensure_trimesh(r_i));
+        out_tfs.append(tf);
+        continue;
+      }
+
+      float3 sz = math::max(shape_sizes[i], float3(1e-5f));
+      if (sh == ShapeType::BoundingBox) {
+        const float3 rh = (valid_ref && ref_has_mesh[r_i]) ? ref_halfs[r_i] : sz;
+        const float3 rc = (valid_ref && ref_has_mesh[r_i]) ? ref_centers[r_i] : float3(0.0f);
+        const float3 world_center = math::transform_point(tf, rc);
+        out_handles.append(ensure_unit_box());
+        out_tfs.append(math::from_loc_rot_scale<float4x4>(world_center, rot, rh * scale));
+      }
+      else if (sh == ShapeType::Sphere) {
+        const float eff_r = math::max(sz.x * ((scale.x + scale.y + scale.z) / 3.0f), 1e-5f);
+        out_handles.append(ensure_unit_sphere());
+        out_tfs.append(math::from_loc_rot_scale<float4x4>(loc, rot, float3(eff_r)));
+      }
+      else if (ELEM(sh, ShapeType::Capsule, ShapeType::TaperedCapsule)) {
+        const float eff_r = math::max(sz.x * ((scale.x + scale.y) * 0.5f), 1e-5f);
+        const float eff_ht = math::max(sz.y * scale.z, eff_r);
+        out_handles.append(ensure_capsule(eff_r, eff_ht));
+        out_tfs.append(math::from_loc_rot_scale<float4x4>(loc, rot, float3(1.0f)));
+      }
+      else if (ELEM(sh, ShapeType::Cylinder, ShapeType::TaperedCylinder)) {
+        const float eff_r = math::max(sz.x * ((scale.x + scale.y) * 0.5f), 1e-5f);
+        const float eff_hh = math::max(sz.y * scale.z, 1e-5f);
+        out_handles.append(ensure_unit_cyl());
+        out_tfs.append(math::from_loc_rot_scale<float4x4>(loc, rot, float3(eff_r, eff_r, eff_hh)));
+      }
+      else {
+        /* Box (or fallback). */
+        out_handles.append(ensure_unit_box());
+        out_tfs.append(math::from_loc_rot_scale<float4x4>(loc, rot, sz * scale));
+      }
+    }
+
+    if (!out_handles.is_empty()) {
+      out->resize(out_handles.size());
+      out->reference_handles_for_write().copy_from(out_handles);
+      out->transforms_for_write().copy_from(out_tfs);
       preview.replace_instances(out.release());
-      return preview;
     }
-    std::unique_ptr<bke::Instances> out = std::make_unique<bke::Instances>();
-    GeometrySet ref;
-    ref.replace_mesh(mesh_for(half));
-    const int h = out->add_reference(bke::InstanceReference{std::move(ref)});
-    out->resize(n);
-    MutableSpan<int> handles = out->reference_handles_for_write();
-    MutableSpan<float4x4> tfs = out->transforms_for_write();
-    const Span<float4x4> src_tf = src->transforms();
-    for (int i = 0; i < n; i++) {
-      handles[i] = h;
-      tfs[i] = src_tf[i];
-    }
-    preview.replace_instances(out.release());
     return preview;
   }
+
   if (const PointCloud *points = geometry.get_pointcloud()) {
     if (points->totpoint > 0) {
+      const int n = points->totpoint;
       const Span<float3> positions = points->positions();
       const bke::AttributeAccessor attributes = points->attributes();
+      const VArray<int> shape_types = *attributes.lookup_or_default<int>(
+          attr::shape_type, bke::AttrDomain::Point, int(default_shape));
       const VArray<float3> sizes = *attributes.lookup_or_default<float3>(
-          attr::shape_size, bke::AttrDomain::Point, half);
+          attr::shape_size, bke::AttrDomain::Point, fallback_half);
+
       std::unique_ptr<bke::Instances> out = std::make_unique<bke::Instances>();
-      out->resize(points->totpoint);
-      MutableSpan<int> handles = out->reference_handles_for_write();
-      MutableSpan<float4x4> tfs = out->transforms_for_write();
-      GeometrySet ref;
-      ref.replace_mesh(mesh_for(float3(1.0f)));
-      const int h = out->add_reference(bke::InstanceReference{std::move(ref)});
-      for (const int i : IndexRange(points->totpoint)) {
+      int unit_box_h = -1;
+      int unit_sphere_h = -1;
+      int unit_cyl_h = -1;
+      Map<int2, int> capsule_handles;
+      auto ensure_unit_box = [&]() {
+        if (unit_box_h < 0) {
+          GeometrySet ref;
+          ref.replace_mesh(preview_box_mesh(float3(1.0f)));
+          unit_box_h = out->add_reference(bke::InstanceReference{std::move(ref)});
+        }
+        return unit_box_h;
+      };
+      auto ensure_unit_sphere = [&]() {
+        if (unit_sphere_h < 0) {
+          GeometrySet ref;
+          ref.replace_mesh(preview_sphere_mesh(1.0f));
+          unit_sphere_h = out->add_reference(bke::InstanceReference{std::move(ref)});
+        }
+        return unit_sphere_h;
+      };
+      auto ensure_unit_cyl = [&]() {
+        if (unit_cyl_h < 0) {
+          GeometrySet ref;
+          ref.replace_mesh(preview_cylinder_mesh(1.0f, 1.0f));
+          unit_cyl_h = out->add_reference(bke::InstanceReference{std::move(ref)});
+        }
+        return unit_cyl_h;
+      };
+      auto ensure_capsule = [&](const float r, const float ht) {
+        const int2 key(int(std::lround(r * 10000.0f)), int(std::lround(ht * 10000.0f)));
+        return capsule_handles.lookup_or_add_cb(key, [&]() {
+          GeometrySet ref;
+          ref.replace_mesh(preview_capsule_mesh(r, ht));
+          return out->add_reference(bke::InstanceReference{std::move(ref)});
+        });
+      };
+
+      Vector<int> out_handles;
+      Vector<float4x4> out_tfs;
+      out_handles.reserve(n);
+      out_tfs.reserve(n);
+
+      for (const int i : IndexRange(n)) {
+        if (filter_by_selection && i < selected_mask.size() && !selected_mask[i]) {
+          continue;
+        }
         const float3 s = math::max(sizes[i], float3(1e-5f));
-        handles[i] = h;
-        tfs[i] = math::from_loc_rot_scale<float4x4>(
-            positions[i], math::Quaternion::identity(), s);
+        const ShapeType sh = ShapeType(shape_types[i]);
+        if (sh == ShapeType::Sphere) {
+          out_handles.append(ensure_unit_sphere());
+          out_tfs.append(
+              math::from_loc_rot_scale<float4x4>(positions[i], math::Quaternion::identity(), float3(s.x)));
+        }
+        else if (ELEM(sh, ShapeType::Capsule, ShapeType::TaperedCapsule)) {
+          out_handles.append(ensure_capsule(s.x, math::max(s.y, s.x)));
+          out_tfs.append(math::from_location<float4x4>(positions[i]));
+        }
+        else if (ELEM(sh, ShapeType::Cylinder, ShapeType::TaperedCylinder)) {
+          out_handles.append(ensure_unit_cyl());
+          out_tfs.append(math::from_loc_rot_scale<float4x4>(
+              positions[i], math::Quaternion::identity(), float3(s.x, s.x, s.y)));
+        }
+        else {
+          out_handles.append(ensure_unit_box());
+          out_tfs.append(
+              math::from_loc_rot_scale<float4x4>(positions[i], math::Quaternion::identity(), s));
+        }
       }
-      preview.replace_instances(out.release());
+
+      if (!out_handles.is_empty()) {
+        out->resize(out_handles.size());
+        out->reference_handles_for_write().copy_from(out_handles);
+        out->transforms_for_write().copy_from(out_tfs);
+        preview.replace_instances(out.release());
+      }
       return preview;
     }
   }
-  preview.replace_mesh(mesh_for(half));
+  preview.replace_mesh(build_single_mesh(default_shape, fallback_half));
+  return preview;
+}
+
+static GeometrySet compound_preview(const Span<Vector<float3>> islands, const float3 fallback_half)
+{
+  GeometrySet preview;
+  if (islands.is_empty()) {
+    return preview;
+  }
+  std::unique_ptr<bke::Instances> out = std::make_unique<bke::Instances>();
+  Vector<int> handles;
+  Vector<float4x4> tfs;
+  handles.reserve(islands.size());
+  tfs.reserve(islands.size());
+  for (const Vector<float3> &island : islands) {
+    if (island.size() < 3) {
+      continue;
+    }
+    GeometrySet ref;
+    ref.replace_mesh(preview_hull_mesh(island, fallback_half));
+    handles.append(out->add_reference(bke::InstanceReference{std::move(ref)}));
+    tfs.append(float4x4::identity());
+  }
+  if (!handles.is_empty()) {
+    out->resize(handles.size());
+    out->reference_handles_for_write().copy_from(handles);
+    out->transforms_for_write().copy_from(tfs);
+    preview.replace_instances(out.release());
+  }
   return preview;
 }
 
@@ -726,16 +1183,18 @@ static void node_geo_exec(GeoNodeExecParams params)
 {
   GeometrySet geometry = params.extract_input<GeometrySet>("Geometry"_ustr);
   GeometrySet proxy_geo = params.extract_input<GeometrySet>("Proxy"_ustr);
-  float3 mesh_half(0.5f);
-  geometry = mesh_to_centered_instance(std::move(geometry), mesh_half);
-
   const int body_type = int(params.extract_input<BodyType>("Body Type"_ustr));
   const ShapeType shape_type = params.extract_input<ShapeType>("Shape"_ustr);
+  float3 mesh_half(0.5f);
+  const Field<float3> size_field = params.extract_input<Field<float3>>("Size"_ustr);
+  const float3 requested = (shape_type == ShapeType::Cylinder && !size_field.depends_on_input()) ?
+                               fn::evaluate_constant_field(size_field) :
+                               float3(0.0f);
+  geometry = mesh_to_instance(std::move(geometry), shape_type, mesh_half, requested);
   const int dofs = int(params.extract_input<DOFType>("DOFs"_ustr));
   const Field<bool> selection = params.extract_input<Field<bool>>("Selection"_ustr);
   const Field<bool> animated = params.extract_input<Field<bool>>("Animated"_ustr);
   const std::string name_prefix = params.extract_input<std::string>("Name Prefix"_ustr);
-  const Field<float3> size_field = params.extract_input<Field<float3>>("Size"_ustr);
   const Field<float> density_field = params.extract_input<Field<float>>("Density"_ustr);
   const Field<float> friction = params.extract_input<Field<float>>("Friction"_ustr);
   const Field<float> restitution = params.extract_input<Field<float>>("Restitution"_ustr);
@@ -750,7 +1209,7 @@ static void node_geo_exec(GeoNodeExecParams params)
   if (shape_type == ShapeType::Compound) {
     if (proxy_geo.has_mesh() || proxy_geo.has_instances()) {
       float3 proxy_half(0.5f);
-      GeometrySet proxy_centered = mesh_to_centered_instance(std::move(proxy_geo), proxy_half);
+      GeometrySet proxy_centered = mesh_to_instance(std::move(proxy_geo), shape_type, proxy_half);
       box_engine::collect_islands_from_geometry(proxy_centered, compound_islands);
       mesh_half = proxy_half;
     }
@@ -760,8 +1219,31 @@ static void node_geo_exec(GeoNodeExecParams params)
     compound_proxy_mesh = box_engine::bake_compound_islands(compound_islands);
   }
 
+  Array<bool> selected_mask;
+  const bool selection_linked = params.node().input_by_identifier("Selection"_ustr) != nullptr &&
+                                params.node().input_by_identifier("Selection"_ustr)->is_logically_linked();
+
   if (bke::Instances *instances = geometry.get_instances_for_write()) {
     const int n = instances->instances_num();
+    const Span<bke::InstanceReference> refs = instances->references();
+    const Span<int> ref_handles = instances->reference_handles();
+    Array<float3> ref_halfs(refs.size(), mesh_half);
+    for (const int r_i : refs.index_range()) {
+      const GeometrySet extracted = box_engine::collision_geometry_from_reference(refs[r_i]);
+      if (const Mesh *m = extracted.get_mesh(); m != nullptr && m->verts_num > 0) {
+        if (const std::optional<Bounds<float3>> b = m->bounds_min_max()) {
+          ref_halfs[r_i] = math::max(b->size() * 0.5f, float3(1e-5f));
+        }
+      }
+    }
+    Array<float3> per_elem_half(n, mesh_half);
+    for (const int i : IndexRange(n)) {
+      const int r_i = ref_handles[i];
+      if (r_i >= 0 && r_i < ref_halfs.size()) {
+        per_elem_half[i] = ref_halfs[r_i];
+      }
+    }
+
     bke::InstancesFieldContext context(*instances);
     write_attrs(instances->attributes_for_write(),
                 bke::AttrDomain::Instance,
@@ -777,11 +1259,13 @@ static void node_geo_exec(GeoNodeExecParams params)
                 friction,
                 restitution,
                 mesh_half,
+                per_elem_half,
                 lin_damp,
                 ang_damp,
                 convex_r,
                 sensor,
-                ccd);
+                ccd,
+                selected_mask);
     box_engine::ensure_unique_body_names(
         instances->attributes_for_write(), bke::AttrDomain::Instance, n, name_prefix);
   }
@@ -801,23 +1285,29 @@ static void node_geo_exec(GeoNodeExecParams params)
                 friction,
                 restitution,
                 mesh_half,
+                {},
                 lin_damp,
                 ang_damp,
                 convex_r,
                 sensor,
-                ccd);
+                ccd,
+                selected_mask);
     box_engine::ensure_unique_body_names(
         points->attributes_for_write(), bke::AttrDomain::Point, points->totpoint, name_prefix);
   }
 
   if (params.output_is_required("Collision"_ustr)) {
     if (shape_type == ShapeType::Compound && !compound_islands.is_empty()) {
-      GeometrySet prev;
-      prev.replace_mesh(box_engine::bake_compound_islands(compound_islands));
-      params.set_output("Collision"_ustr, std::move(prev));
+      params.set_output("Collision"_ustr, compound_preview(compound_islands, mesh_half));
     }
     else {
-      params.set_output("Collision"_ustr, simple_preview(geometry, shape_type, mesh_half));
+      params.set_output("Collision"_ustr,
+                        simple_preview(geometry,
+                                       shape_type,
+                                       body_type,
+                                       mesh_half,
+                                       selected_mask,
+                                       selection_linked));
     }
   }
   if (compound_proxy_mesh) {
