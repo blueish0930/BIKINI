@@ -207043,3 +207043,10 @@ msgstr "当前约束类型的运动范围限位及可选弹性弹簧设置"
 msgid "Motor settings to actively spin a Hinge/Gear or push/pull a Slider"
 msgstr "用于主动旋转铰链/齿轮或推拉滑块的马达设置"
 
+# Physics Collider updated descriptions
+msgid "Surface sliding friction or tangential airflow drag during contact (0 = free slip)"
+msgstr "接触时的表面滑动摩擦或切向气流阻力（0 = 自由滑移）"
+
+msgid "Domain-specific surface offset, adhesion, and boundary options"
+msgstr "按当前物理域生效的表面厚度偏移、黏附与边界选项"
+

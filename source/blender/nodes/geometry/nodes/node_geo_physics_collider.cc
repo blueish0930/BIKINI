@@ -64,6 +64,8 @@ static const EnumPropertyItem mpm_contact_items[] = {
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
+  using Domain = multi_physics_world::PhysicsTargetDomain;
+
   /* Single output "Collider" does not match first input "Geometry": keep output above inputs. */
   b.add_output<decl::Bundle>("Collider"_ustr)
       .description(
@@ -80,41 +82,64 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description("Enable or disable this collider");
   b.add_input<decl::Menu>("Target Domain"_ustr)
       .static_items(target_domain_items)
-      .default_value(MenuValue(multi_physics_world::PhysicsTargetDomain::All))
+      .default_value(MenuValue(Domain::All))
       .optional_label()
       .description("Restrict this collider to a specific physics domain or apply to All");
   b.add_input<decl::String>("Filter"_ustr)
       .default_value("")
       .description(
           "Optional tag filter expression restricting which simulated bodies collide with this "
-          "collider (empty matches all)");
+          "collider (empty matches all)")
+      .usage_by_menu("Target Domain"_ustr,
+                     Array<int>{int(Domain::All),
+                                int(Domain::Vellum),
+                                int(Domain::RBD),
+                                int(Domain::MPM)});
   b.add_input<decl::Bool>("Animated"_ustr)
       .default_value(true)
       .description(
           "Track collider motion and surface velocity across frames (disable for strictly static "
-          "colliders to cache collision structures)");
+          "colliders to cache collision structures)")
+      .usage_by_menu("Target Domain"_ustr,
+                     Array<int>{int(Domain::All),
+                                int(Domain::FLIP),
+                                int(Domain::Pyro),
+                                int(Domain::Vellum),
+                                int(Domain::MPM)});
   b.add_input<decl::Float>("Friction"_ustr)
       .default_value(0.35f)
       .min(0.0f)
       .max(2.0f)
-      .description("Surface sliding friction coefficient during contact");
+      .description(
+          "Surface sliding friction or tangential airflow drag during contact (0 = free slip)");
   b.add_input<decl::Float>("Bounce"_ustr)
       .default_value(0.0f)
       .min(0.0f)
       .max(1.0f)
       .subtype(PROP_FACTOR)
-      .description("Restitution coefficient controlling bounce off the collider surface");
+      .description("Restitution coefficient controlling bounce off the collider surface")
+      .usage_by_menu("Target Domain"_ustr,
+                     Array<int>{int(Domain::All),
+                                int(Domain::FLIP),
+                                int(Domain::Vellum),
+                                int(Domain::RBD),
+                                int(Domain::MPM)});
 
   {
     auto &resp = b.add_panel("Surface Response"_ustr)
                      .default_closed(true)
-                     .description("Advanced surface thickness, adhesion, and particle culling");
+                     .description("Domain-specific surface offset, adhesion, and boundary options");
     resp.add_input<decl::Float>("Sticky"_ustr)
         .default_value(0.0f)
         .min(0.0f)
         .max(1.0f)
         .subtype(PROP_FACTOR)
-        .description("Adhesion damping resisting separation along the collider normal");
+        .description("Adhesion damping resisting separation along the collider normal")
+        .usage_by_menu("Target Domain"_ustr,
+                       Array<int>{int(Domain::All),
+                                  int(Domain::FLIP),
+                                  int(Domain::Vellum),
+                                  int(Domain::MPM)});
     resp.add_input<decl::Float>("Thickness"_ustr)
         .default_value(0.0f)
         .min(0.0f)
@@ -122,15 +147,20 @@ static void node_declare(NodeDeclarationBuilder &b)
         .description("Collision offset margin around the collider surface");
     resp.add_input<decl::Bool>("Double Sided"_ustr)
         .default_value(true)
-        .description("Collide against both front and back faces of open shell meshes");
+        .description("Collide against both front and back faces of open shell meshes")
+        .usage_by_menu("Target Domain"_ustr,
+                       Array<int>{int(Domain::All), int(Domain::Vellum), int(Domain::RBD)});
     resp.add_input<decl::Bool>("Kill Particles"_ustr)
         .default_value(false)
-        .description("Delete FLIP or MPM particles that enter the interior of this collider");
+        .description("Delete FLIP or MPM particles that enter the interior of this collider")
+        .usage_by_menu("Target Domain"_ustr,
+                       Array<int>{int(Domain::All), int(Domain::FLIP), int(Domain::MPM)});
     resp.add_input<decl::Menu>("MPM Contact"_ustr)
         .static_items(mpm_contact_items)
         .default_value(MenuValue(0))
         .optional_label()
-        .description("Boundary condition applied to MPM grid nodes contacting this collider");
+        .description("Boundary condition applied to MPM grid nodes contacting this collider")
+        .usage_by_menu("Target Domain"_ustr, Array<int>{int(Domain::All), int(Domain::MPM)});
   }
 }
 

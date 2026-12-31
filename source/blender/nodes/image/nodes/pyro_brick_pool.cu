@@ -1972,19 +1972,24 @@ __global__ void rasterizeColliders(Grid g, const DevCollider *cols, int colCount
   g.solid[i] = isSolid;
   g.solidVel[i] = isSolid ? pack(Q(clean(bestSolidVel), sat(bestFric))) : make_uint2(0u, 0u);
 }
+template <bool ApplyFriction = false>
 __global__ void enforceSolidVelocity(Grid g, Cell *cells) {
   if (int(blockIdx.x) / 2 >= g.live())
     return;
   int i = blockIdx.x * blockDim.x + threadIdx.x;
-  // An obstacle can affect this brick only from its interior or from
-  // a negative MAC neighbor. The rasterizer refreshes this mask every frame.
+  // An obstacle can affect this brick from its interior or any adjacent brick.
   const int brick = i >> 9;
   auto occupied = [&](int b) {
     const uint8_t *mask = g.solid + g.count * 512;
     return b >= 0 && (mask[2 * b] | mask[2 * b + 1]);
   };
-  if (!occupied(brick) && !occupied(g.adj[brick]) &&
-      !occupied(g.adj[2 * g.count + brick]) && !occupied(g.adj[4 * g.count + brick]))
+  bool nearSolid = occupied(brick) || occupied(g.adj[brick]) ||
+                   occupied(g.adj[2 * g.count + brick]) || occupied(g.adj[4 * g.count + brick]);
+  if constexpr (ApplyFriction) {
+    nearSolid = nearSolid || occupied(g.adj[g.count + brick]) ||
+                occupied(g.adj[3 * g.count + brick]) || occupied(g.adj[5 * g.count + brick]);
+  }
+  if (!nearSolid)
     return;
   if (g.solid[i]) {
     float4 sv = unpack(g.solidVel[i]);
@@ -1996,38 +2001,48 @@ __global__ void enforceSolidVelocity(Grid g, Cell *cells) {
   Fields a = get(cells[i]);
   F v = xyz(a.v);
   bool changed = false;
-  int nx = g.nextFace<0>(i);
-  if (g.isSolidAt<8>(nx)) {
-    float4 sv = unpack(g.solidVel[nx]);
-    v.x = sv.x;
-    if (sv.w > 0.f) {
-      float f = sv.w * .35f;
-      v.y = mix(v.y, sv.y, f);
-      v.z = mix(v.z, sv.z, f);
-    }
+  /* Normal no-penetration boundary on owned (-X, -Y, -Z) MAC faces. */
+  const int nx_m = g.nextFace<0>(i);
+  const bool sx_m = g.isSolidAt<8>(nx_m);
+  if (sx_m) {
+    v.x = unpack(g.solidVel[nx_m]).x;
     changed = true;
   }
-  int ny = g.nextFace<2>(i);
-  if (g.isSolidAt<8>(ny)) {
-    float4 sv = unpack(g.solidVel[ny]);
-    v.y = sv.y;
-    if (sv.w > 0.f) {
-      float f = sv.w * .35f;
-      v.x = mix(v.x, sv.x, f);
-      v.z = mix(v.z, sv.z, f);
-    }
+  const int ny_m = g.nextFace<2>(i);
+  const bool sy_m = g.isSolidAt<8>(ny_m);
+  if (sy_m) {
+    v.y = unpack(g.solidVel[ny_m]).y;
     changed = true;
   }
-  int nz = g.nextFace<4>(i);
-  if (g.isSolidAt<8>(nz)) {
-    float4 sv = unpack(g.solidVel[nz]);
-    v.z = sv.z;
-    if (sv.w > 0.f) {
-      float f = sv.w * .35f;
-      v.x = mix(v.x, sv.x, f);
-      v.y = mix(v.y, sv.y, f);
-    }
+  const int nz_m = g.nextFace<4>(i);
+  const bool sz_m = g.isSolidAt<8>(nz_m);
+  if (sz_m) {
+    v.z = unpack(g.solidVel[nz_m]).z;
     changed = true;
+  }
+  /* Symmetric tangential drag across all 6 faces, applied once per substep before projection. */
+  if constexpr (ApplyFriction) {
+    auto applyTang = [&](int nb, int axis) {
+      if (!g.isSolidAt<8>(nb))
+        return;
+      const float4 sv = unpack(g.solidVel[nb]);
+      if (sv.w <= 0.f)
+        return;
+      const float f = sv.w * 0.18f;
+      if (axis != 0 && !sx_m)
+        v.x = mix(v.x, sv.x, f);
+      if (axis != 1 && !sy_m)
+        v.y = mix(v.y, sv.y, f);
+      if (axis != 2 && !sz_m)
+        v.z = mix(v.z, sv.z, f);
+      changed = true;
+    };
+    if (sx_m) applyTang(nx_m, 0);
+    if (sy_m) applyTang(ny_m, 1);
+    if (sz_m) applyTang(nz_m, 2);
+    applyTang(g.nextFace<1>(i), 0);
+    applyTang(g.nextFace<3>(i), 1);
+    applyTang(g.nextFace<5>(i), 2);
   }
   if (changed) {
     a.v = Q(clean(v), a.v.w);
@@ -3048,13 +3063,61 @@ D void predictStore(Cell *dst, int i, Cell c)
   else
     dst[i] = c;
 }
-template <bool bounds, bool Compact = false, bool Classify = false>
-D Fields sampleCells(Grid g, const Cell *src, F x, Range &r, unsigned *occupied = nullptr)
+template <bool bounds, bool Compact = false, bool Classify = false, bool AvoidSolid = false>
+D Fields sampleCells(Grid g, const Cell *src, F x, Range &r, unsigned *occupied = nullptr,
+                     float4 fallback_s = {})
 {
   I base = floor3(x);
   F t = x - vec(base);
   int idx[8];
   donorStencil(g, base, idx);
+  if constexpr (AvoidSolid && !Compact && !Classify) {
+    /* Exclude solid voxels from scalar interpolation (Neumann zero-flux wall BC) so
+     * hot fire/smoke wraps around solid obstacles without being quenched by solid zeros. */
+    if (g.solid != nullptr) {
+      const float wx[2] = {1.f - t.x, t.x};
+      const float wy[2] = {1.f - t.y, t.y};
+      const float wz[2] = {1.f - t.z, t.z};
+      float4 s_sum{};
+      float w_fluid = 0.f;
+      bool has_fluid = false;
+      float4 s_lo = make_float4(1.e20f, 1.e20f, 1.e20f, 1.e20f);
+      float4 s_hi = make_float4(-1.e20f, -1.e20f, -1.e20f, -1.e20f);
+#pragma unroll
+      for (int k = 0; k < 8; ++k) {
+        const int id = idx[k];
+        if (id >= 0 && g.isSolidAt<8>(id)) {
+          continue;
+        }
+        const float w = wx[k & 1] * wy[(k >> 1) & 1] * wz[k >> 2];
+        const float4 cs = (id < 0) ? float4{} : unpack(g.scalars(src, id));
+        s_sum = make_float4(s_sum.x + cs.x * w, s_sum.y + cs.y * w,
+                            s_sum.z + cs.z * w, s_sum.w + cs.w * w);
+        w_fluid += w;
+        if constexpr (bounds) {
+          s_lo = low4(s_lo, cs);
+          s_hi = high4(s_hi, cs);
+        }
+        has_fluid = true;
+      }
+      Fields out{};
+      if (has_fluid && w_fluid > 1.e-5f) {
+        const float inv = 1.f / w_fluid;
+        out.s = make_float4(s_sum.x * inv, s_sum.y * inv, s_sum.z * inv, s_sum.w * inv);
+        if constexpr (bounds) {
+          r.lo = {s_lo, {}};
+          r.hi = {s_hi, {}};
+        }
+      } else {
+        out.s = fallback_s;
+        if constexpr (bounds) {
+          r.lo = {fallback_s, {}};
+          r.hi = {fallback_s, {}};
+        }
+      }
+      return out;
+    }
+  }
   Fields ab[4];
 #pragma unroll
   for (int pair = 0; pair < 4; pair++) {
@@ -3188,20 +3251,36 @@ D F macAt(Grid g, const Cell *src, F x)
   return V(vx, vy, vz);
 }
 // Both the cached map and the explicit RK2 path use the same collision
-// interval and disable error correction after a hit in either direction.
+// interval, sliding tangentially along solid surfaces and disabling MacCormack
+// error correction after a hit in either direction.
 D F clipSolidPath(Grid g, F x, F foot, bool &hit)
 {
   if (g.solid) {
-    const F delta=foot-x;
-    const int count=min(64,max(1,int(ceilf(len(delta)))));
-    for (int j=1;j<=count;j++) {
-      F q=x+delta*(float(j)/count);
-      if (g.isSolidAt<8>(g.index(floor3(q+V(.5f,.5f,.5f))))) {
-        foot=x+delta*(float(j-1)/count);
-        hit=true;
-        break;
+    const F delta = foot - x;
+    const float dist = len(delta);
+    const int count = min(64, max(1, int(ceilf(dist * 2.f))));
+    const F step = delta * (1.f / float(count));
+    F cur = x;
+    auto solidAt = [&](F q) -> bool {
+      return g.isSolidAt<8>(g.index(floor3(q + V(.5f, .5f, .5f))));
+    };
+    for (int j = 0; j < count; j++) {
+      F next = cur + step;
+      if (!solidAt(next)) {
+        cur = next;
+        continue;
       }
+      hit = true;
+      F slid = cur;
+      if (step.x != 0.f && !solidAt(slid + V(step.x, 0.f, 0.f)))
+        slid.x += step.x;
+      if (step.y != 0.f && !solidAt(slid + V(0.f, step.y, 0.f)))
+        slid.y += step.y;
+      if (step.z != 0.f && !solidAt(slid + V(0.f, 0.f, step.z)))
+        slid.z += step.z;
+      cur = slid;
     }
+    foot = cur;
   }
   return foot;
 }
@@ -3378,12 +3457,12 @@ __global__ void advectFullAR(Grid g, const Cell *adv_vel, const Cell *vel_src, C
       bool hit = false;
       Range r;
       F donor = trace(g, adv_vel, x, v, step_s, F{}, hit);
-      Fields pred = sampleCells<mode == 2>(g, adv_vel, donor, r);
+      Fields pred = sampleCells<mode == 2, false, false, true>(g, adv_vel, donor, r, nullptr, a.s);
       if (mode == 2 && !hit && len(v) * step_s < 12.f) {
         F back = trace(g, adv_vel, x, v, -step_s, F{}, hit);
 
         Range unused;
-        float4 reverse = sampleCells<false>(g, predictor, back, unused).s;
+        float4 reverse = sampleCells<false, false, false, true>(g, predictor, back, unused, nullptr, a.s).s;
         if (!hit) {
 #pragma unroll
           for (int j = 0; j < 4; j++)
@@ -3641,14 +3720,16 @@ __global__ void __launch_bounds__(256, 3) transport(Grid g, const Cell *__restri
                          : trace(g, src, x, v, step, F{}, hit);
         if constexpr (Cached && Colliders)
           donor = clipSolidPath(g, x, donor, hit);
-        Fields pred = sampleCells<mode == 2, false, Compact && mode == 1>(g, src, donor, r, &occupied);
+        Fields pred = sampleCells<mode == 2, false, Compact && mode == 1, Colliders>(
+            g, src, donor, r, &occupied, a.s);
         if (mode == 2 && !hit && (Cached ? (flags & 2u) != 0 : len(v) * step < 12.f)) {
           F back = Cached ? clampTrace(g, x + xyz(paths.v) + drift, F{})
                           : trace(g, src, x, v, -step, F{}, hit);
           if constexpr (Cached && Colliders)
             back = clipSolidPath(g, x, back, hit);
           Range unused;
-          float4 reverse = sampleCells<false, Compact>(g, predictor, back, unused).s;
+          float4 reverse = sampleCells<false, Compact, false, Colliders>(
+              g, predictor, back, unused, nullptr, a.s).s;
           if (!hit) {
 #pragma unroll
             for (int j = 0; j < 4; j++)
@@ -4033,18 +4114,25 @@ void *solveImpl(const void *handle, const Step *params, const Command *commands,
         if (!cm.nodes || cm.node_count <= 0 || !cm.tris || cm.tri_count <= 0)
           continue;
         float pad = fmaxf(fabsf(cm.solid_offset + 0.55f) + 8.f, cm.animated ? 16.f : 8.f);
-        I lo = P(max(0, int(floorf((cm.bmin[0] - pad) / 8.f))),
-                 max(0, int(floorf((cm.bmin[1] - pad) / 8.f))),
-                 max(0, int(floorf((cm.bmin[2] - pad) / 8.f))));
-        I hi = P(min(g.m - 1, int(floorf((cm.bmax[0] + pad) / 8.f))),
-                 min(g.m - 1, int(floorf((cm.bmax[1] + pad) / 8.f))),
-                 min(g.m - 1, int(floorf((cm.bmax[2] + pad) / 8.f))));
-        if (lo.x <= hi.x && lo.y <= hi.y && lo.z <= hi.z) {
-          I dim = P(hi.x - lo.x + 1, hi.y - lo.y + 1, hi.z - lo.z + 1);
-          int64_t bc = int64_t(dim.x) * int64_t(dim.y) * int64_t(dim.z);
-          if (bc > 0 && bc <= 3072) {
-            markColliderBox<<<int((bc + 255) / 256), 256, 0, stream>>>(g, lo, dim);
-          }
+        auto calcBounds = [&](float p, I &lo_o, I &hi_o, I &dim_o, int64_t &bc_o) {
+          lo_o = P(max(0, int(floorf((cm.bmin[0] - p) / 8.f))),
+                   max(0, int(floorf((cm.bmin[1] - p) / 8.f))),
+                   max(0, int(floorf((cm.bmin[2] - p) / 8.f))));
+          hi_o = P(min(g.m - 1, int(floorf((cm.bmax[0] + p) / 8.f))),
+                   min(g.m - 1, int(floorf((cm.bmax[1] + p) / 8.f))),
+                   min(g.m - 1, int(floorf((cm.bmax[2] + p) / 8.f))));
+          dim_o = P(hi_o.x - lo_o.x + 1, hi_o.y - lo_o.y + 1, hi_o.z - lo_o.z + 1);
+          bc_o = (lo_o.x <= hi_o.x && lo_o.y <= hi_o.y && lo_o.z <= hi_o.z)
+                     ? int64_t(dim_o.x) * int64_t(dim_o.y) * int64_t(dim_o.z) : 0;
+        };
+        I lo{}, hi{}, dim{};
+        int64_t bc = 0;
+        calcBounds(pad, lo, hi, dim, bc);
+        if (bc > 16384) {
+          calcBounds(fmaxf(fabsf(cm.solid_offset + 0.55f) + 2.f, 4.f), lo, hi, dim, bc);
+        }
+        if (bc > 0 && bc <= 16384) {
+          markColliderBox<<<int((bc + 255) / 256), 256, 0, stream>>>(g, lo, dim);
         }
       }
     }
@@ -4443,7 +4531,7 @@ void *solveImpl(const void *handle, const Step *params, const Command *commands,
       }
       a = result->data.ptr;
       if (g.solid != nullptr)
-        enforceSolidVelocity<<<blocks, 256, 0, stream>>>(g, b.ptr);
+        enforceSolidVelocity<true><<<blocks, 256, 0, stream>>>(g, b.ptr);
       stamp("forces");
       unsigned *occ = isLast ? result->occupancy.ptr : nullptr;
       if (use_ar) {
@@ -4456,12 +4544,16 @@ void *solveImpl(const void *handle, const Step *params, const Command *commands,
         } else {
           advectVelHalf<0><<<blocks, 256, 0, stream>>>(g, b.ptr, c_buf.ptr, st, nullptr);
         }
+        if (g.solid != nullptr)
+          enforceSolidVelocity<false><<<blocks, 256, 0, stream>>>(g, c_buf.ptr);
         const int midCycles = std::max(2, (st.cycles + 1) / 2);
         const int endCycles = std::max(7, st.cycles);
         pressure(g, c_buf.ptr, a, midCycles, pScratch, rScratch, nullptr, false);
         if (g.solid != nullptr)
-          enforceSolidVelocity<<<blocks, 256, 0, stream>>>(g, a);
+          enforceSolidVelocity<false><<<blocks, 256, 0, stream>>>(g, a);
         reflectVelocity<<<blocks, 256, 0, stream>>>(g, c_buf.ptr, a, c_buf.ptr);
+        if (g.solid != nullptr)
+          enforceSolidVelocity<false><<<blocks, 256, 0, stream>>>(g, c_buf.ptr);
         if (st.correct) {
           if (temp.bytes < N * sizeof(Cell))
             temp.alloc(N);
@@ -4472,10 +4564,10 @@ void *solveImpl(const void *handle, const Step *params, const Command *commands,
           advectFullAR<0><<<blocks, 256, 0, stream>>>(g, a, c_buf.ptr, b.ptr, st, occ, nullptr);
         }
         if (g.solid != nullptr)
-          enforceSolidVelocity<<<blocks, 256, 0, stream>>>(g, b.ptr);
+          enforceSolidVelocity<false><<<blocks, 256, 0, stream>>>(g, b.ptr);
         pressure(g, b.ptr, a, endCycles, pScratch, rScratch, qPtr, false);
         if (g.solid != nullptr)
-          enforceSolidVelocity<<<blocks, 256, 0, stream>>>(g, a);
+          enforceSolidVelocity<false><<<blocks, 256, 0, stream>>>(g, a);
         stamp("project");
       } else {
         if (st.project) {
