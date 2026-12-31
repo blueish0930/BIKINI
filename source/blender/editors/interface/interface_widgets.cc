@@ -3391,9 +3391,9 @@ static void widget_draw_textbox(const uiFontStyle *fstyle,
 
 /**
  * One row of the list below the caret, packed by the node as
- * `text \x1f parameter types \x1f category`. Completions always have a category (it may be
- * empty). The usage help shown inside the parentheses of a call has none, there the first row is
- * the signature and the following rows explain it.
+ * `text \x1f parameter types \x1f category [\x1f insert_text]`. Completions always have a category
+ * (it may be empty). The usage help shown inside the parentheses of a call has none, there
+ * signature rows carry `text \x1f types` and explanation rows have no `\x1f`.
  */
 struct CodeSuggestRow {
   StringRef text;
@@ -3419,7 +3419,9 @@ static CodeSuggestRow code_suggest_row(const char *raw)
     return row;
   }
   row.types = rest.substr(0, second);
-  row.category = rest.drop_prefix(second + 1);
+  const StringRef rest2 = rest.drop_prefix(second + 1);
+  const int64_t third = rest2.find('\x1f');
+  row.category = (third == StringRef::not_found) ? rest2 : rest2.substr(0, third);
   row.is_completion = true;
   return row;
 }
@@ -3427,7 +3429,7 @@ static CodeSuggestRow code_suggest_row(const char *raw)
 /** Categories reuse the type colors of the code, so a row hints at what it gives back. */
 static CodeColor code_category_color(const StringRef category)
 {
-  if (category == "Float") {
+  if (category == "Float" || category == "Constant") {
     return CodeColor::Float;
   }
   if (category == "Vector") {
@@ -3439,7 +3441,7 @@ static CodeColor code_category_color(const StringRef category)
   if (category == "Rotation") {
     return CodeColor::Rotation;
   }
-  if (category == "Color") {
+  if (category == "Color" || category == "Image") {
     return CodeColor::Color;
   }
   if (category == "String") {
@@ -3448,13 +3450,161 @@ static CodeColor code_category_color(const StringRef category)
   if (category == "Keyword") {
     return CodeColor::Keyword;
   }
-  if (category == "Array") {
+  if (category == "Array" || category == "Topology") {
     return CodeColor::Int;
   }
-  if (category == "Channel") {
+  if (category == "Channel" || category == "Geometry" || category == "Field") {
     return CodeColor::Variable;
   }
   return CodeColor::Attribute;
+}
+
+/**
+ * Count top-level commas between the enclosing unclosed `(` and \a pos to identify which
+ * parameter the user is currently typing (0-based, or -1 if not inside a call).
+ */
+static int code_suggest_active_arg_index(const char *str, const int pos)
+{
+  if (str == nullptr || pos <= 0) {
+    return -1;
+  }
+  int paren_depth = 0;
+  int bracket_depth = 0;
+  int brace_depth = 0;
+  int commas = 0;
+  int i = pos;
+  while (i > 0) {
+    const char c = str[i - 1];
+    if (c == '"' || c == '\'') {
+      const char q = c;
+      i--;
+      while (i > 0 && str[i - 1] != q) {
+        if (str[i - 1] == '\\' && i > 1) {
+          i--;
+        }
+        i--;
+      }
+      if (i > 0) {
+        i--;
+      }
+      continue;
+    }
+    if (c == '\n' || c == ';') {
+      return -1;
+    }
+    if (c == ')') {
+      paren_depth++;
+    }
+    else if (c == '(') {
+      if (paren_depth == 0) {
+        return commas;
+      }
+      paren_depth--;
+    }
+    else if (c == ']') {
+      bracket_depth++;
+    }
+    else if (c == '[') {
+      bracket_depth = std::max(0, bracket_depth - 1);
+    }
+    else if (c == '}') {
+      brace_depth++;
+    }
+    else if (c == '{') {
+      brace_depth = std::max(0, brace_depth - 1);
+    }
+    else if (c == ',' && paren_depth == 0 && bracket_depth == 0 && brace_depth == 0) {
+      commas++;
+    }
+    i--;
+  }
+  return -1;
+}
+
+struct SigParamSpan {
+  int64_t start = 0;
+  int64_t end = 0;
+};
+
+static Vector<SigParamSpan, 12> code_suggest_parse_sig_params(const StringRef sig)
+{
+  Vector<SigParamSpan, 12> params;
+  const int64_t open = sig.find('(');
+  if (open == StringRef::not_found) {
+    return params;
+  }
+  int64_t i = open + 1;
+  while (i < sig.size() && sig[i] != ')' && params.size() < 12) {
+    while (i < sig.size() && ELEM(sig[i], ' ', '\t')) {
+      i++;
+    }
+    if (i >= sig.size() || sig[i] == ')') {
+      break;
+    }
+    const int64_t p_start = i;
+    while (i < sig.size() && !ELEM(sig[i], ',', ')')) {
+      i++;
+    }
+    int64_t p_end = i;
+    while (p_end > p_start && ELEM(sig[p_end - 1], ' ', '\t')) {
+      p_end--;
+    }
+    params.append({p_start, p_end});
+    if (i < sig.size() && sig[i] == ',') {
+      i++;
+    }
+  }
+  return params;
+}
+
+/** Extract clean parameter name from a signature token like `[domain]` or `"name"`. */
+static StringRef code_suggest_clean_param_name(StringRef token)
+{
+  while (!token.is_empty() && ELEM(token.front(), ' ', '\t', '[', '"', '\'')) {
+    token = token.drop_prefix(1);
+  }
+  while (!token.is_empty() && ELEM(token.back(), ' ', '\t', ']', '"', '\'')) {
+    token = token.drop_suffix(1);
+  }
+  return token;
+}
+
+/** Measure total width needed for small parameter type labels above a signature. */
+static float code_suggest_type_labels_width(const BLFStyle &base_style,
+                                            const StringRef sig,
+                                            const StringRef types_csv,
+                                            const float font_px)
+{
+  if (types_csv.is_empty()) {
+    return 0.0f;
+  }
+  const Vector<SigParamSpan, 12> params = code_suggest_parse_sig_params(sig);
+  if (params.is_empty()) {
+    return 0.0f;
+  }
+  Vector<StringRef, 12> types;
+  StringRef rest = types_csv;
+  while (!rest.is_empty() && types.size() < 12) {
+    const int64_t comma = rest.find(',');
+    types.append(comma == StringRef::not_found ? rest : rest.substr(0, comma));
+    if (comma == StringRef::not_found) {
+      break;
+    }
+    rest = rest.drop_prefix(comma + 1);
+  }
+  BLFStyle sig_style = base_style;
+  sig_style.size = font_px;
+  const float small_px = std::max(font_px * 0.72f, 8.0f);
+  BLFStyle small_style = base_style;
+  small_style.size = small_px;
+  const int64_t count = std::min(params.size(), types.size());
+  float next_free_x = 0.0f;
+  for (int64_t k = 0; k < count; k++) {
+    const float px = BLF_width(sig_style, sig.substr(0, size_t(params[k].start)));
+    const float x = std::max(px, next_free_x);
+    next_free_x = x + BLF_width(small_style, types[k]) + 0.6f * small_px;
+  }
+  return next_free_x;
 }
 
 /** Small parameter type labels above the parameters of a signature. */
@@ -3463,10 +3613,14 @@ static void code_suggest_draw_type_labels(const BLFStyle &base_style,
                                           const StringRef types_csv,
                                           const float x0,
                                           const float y,
-                                          const float font_px)
+                                          const float font_px,
+                                          const int active_arg)
 {
-  const int64_t open = sig.find('(');
-  if (open == StringRef::not_found || types_csv.is_empty()) {
+  if (types_csv.is_empty()) {
+    return;
+  }
+  const Vector<SigParamSpan, 12> params = code_suggest_parse_sig_params(sig);
+  if (params.is_empty()) {
     return;
   }
   Vector<StringRef, 12> types;
@@ -3479,38 +3633,54 @@ static void code_suggest_draw_type_labels(const BLFStyle &base_style,
     }
     rest = rest.drop_prefix(comma + 1);
   }
-  /* Where every parameter starts, measured at the size of the signature. */
   BLFStyle sig_style = base_style;
   sig_style.size = font_px;
-  Vector<float, 12> starts;
-  int64_t i = open + 1;
-  while (starts.size() < types.size() && i < sig.size() && sig[i] != ')') {
-    while (i < sig.size() && ELEM(sig[i], ' ', '\t')) {
-      i++;
-    }
-    starts.append(BLF_width(sig_style, sig.substr(0, size_t(i))));
-    while (i < sig.size() && !ELEM(sig[i], ',', ')')) {
-      i++;
-    }
-    if (i < sig.size() && sig[i] == ',') {
-      i++;
-    }
-  }
   const float small_px = std::max(font_px * 0.72f, 8.0f);
   BLFStyle small_style = base_style;
   small_style.size = small_px;
-  const uchar label_col[3] = {130, 170, 190};
+  const uchar label_col[3] = {130, 175, 195};
+  const uchar active_label_col[3] = {255, 215, 110};
   BLFDrawParams draw_params;
-  rgb_uchar_to_float(draw_params.color, label_col);
+  const int64_t count = std::min(params.size(), types.size());
   float next_free_x = x0;
-  for (const int64_t k : starts.index_range()) {
+  for (int64_t k = 0; k < count; k++) {
+    const float start_px = BLF_width(sig_style, sig.substr(0, size_t(params[k].start)));
     /* Each label sits above its parameter. Short parameter names (`atan2(y, x)`) would make
      * the labels run into each other, so they never start before the previous one ends. */
-    const float x = std::max(x0 + starts[k], next_free_x);
+    const float x = std::max(x0 + start_px, next_free_x);
+    const bool is_active = (active_arg >= 0 && k == active_arg);
+    rgb_uchar_to_float(draw_params.color, is_active ? active_label_col : label_col);
     draw_params.position = float3(x, y, 0.0f);
     BLF_draw(small_style, draw_params, types[k]);
     next_free_x = x + BLF_width(small_style, types[k]) + 0.6f * small_px;
   }
+}
+
+static bool code_suggest_line_explains_param(const StringRef line, const StringRef param_name)
+{
+  if (param_name.is_empty() || param_name == "...") {
+    return false;
+  }
+  /* Match `  param:` or `  a, param:` or `  "param":` inside explanation lines. */
+  int64_t pos = 0;
+  while (pos < line.size()) {
+    const int64_t found = line.find(param_name, pos);
+    if (found == StringRef::not_found) {
+      return false;
+    }
+    const bool left_ok = (found == 0) ||
+                         ELEM(line[found - 1], ' ', '\t', ',', '"', '\'', '/');
+    const int64_t after = found + param_name.size();
+    const bool right_ok = (after < line.size()) &&
+                          (ELEM(line[after], ':', ',', '(', '"', '\'') ||
+                           (after + 2 < line.size() && line[after] == '\xef' &&
+                            line[after + 1] == '\xbc' && line[after + 2] == '\x9a'));
+    if (left_ok && right_ok) {
+      return true;
+    }
+    pos = found + 1;
+  }
+  return false;
 }
 
 static void textbox_draw_one_code_suggest(const ARegion *region,
@@ -3574,9 +3744,30 @@ static void textbox_draw_one_code_suggest(const ARegion *region,
     rows[si] = code_suggest_row(textbox->code_suggest[si]);
   }
   const bool is_completion = rows_num > 0 && rows[0].is_completion;
+  const int active_arg = is_completion ? -1 : code_suggest_active_arg_index(str, textbox->pos);
+  /* Find the active parameter name from the first signature row that has enough parameters. */
+  StringRef active_param_name;
+  if (!is_completion && active_arg >= 0) {
+    for (int si = 0; si < rows_num; si++) {
+      if (rows[si].types.is_empty() && si > 0) {
+        continue;
+      }
+      const Vector<SigParamSpan, 12> params = code_suggest_parse_sig_params(rows[si].text);
+      if (active_arg < int(params.size())) {
+        const SigParamSpan sp = params[active_arg];
+        active_param_name = code_suggest_clean_param_name(
+            rows[si].text.substr(size_t(sp.start), size_t(sp.end - sp.start)));
+        break;
+      }
+    }
+  }
+
   /* A long list would cover the node: the best matches come first, the rest is counted. */
-  const int max_rows = 8;
+  const int max_rows = 10;
   const int shown_num = is_completion ? std::min(rows_num, max_rows) : rows_num;
+  const int sel_row = is_completion && shown_num > 0 ?
+                          std::clamp(textbox->code_suggest_sel, 0, shown_num - 1) :
+                          0;
   const float pad_x = 0.6f * font_px;
   const float row_h = is_completion ? line_h * 1.2f : line_h;
   const float gap = 2.0f * font_px;
@@ -3595,8 +3786,12 @@ static void textbox_draw_one_code_suggest(const ARegion *region,
     }
     else {
       /* Signature rows of the usage help carry the parameter types above them. */
-      heights[si] = row.types.is_empty() ? line_h : line_h * 1.65f;
-      width += row.types.is_empty() ? 0.0f : 2.0f * font_px;
+      heights[si] = row.types.is_empty() ? line_h * 1.05f : line_h * 1.7f;
+      if (!row.types.is_empty()) {
+        const float labels_w = code_suggest_type_labels_width(
+            font_style, row.text, row.types, font_px);
+        width = std::max(width, labels_w);
+      }
     }
     total_h += heights[si];
     widest = std::max(widest, width);
@@ -3616,8 +3811,11 @@ static void textbox_draw_one_code_suggest(const ARegion *region,
 
   const float bar_w = is_completion ? std::max(2.0f, 0.22f * font_px) : 0.0f;
   float box_x = float(rect.xmin + gutter + caret_px - scroll_x);
-  /* As wide as the longest row, so a few short names do not cover the whole node. */
-  const float box_w = std::min(520.0f * UI_SCALE_FAC,
+  const int region_h = BLI_rcti_size_y(&region->winrct);
+  const int region_w = BLI_rcti_size_x(&region->winrct);
+  /* As wide as the longest row (up to a comfortable cap clamped to the region width). */
+  const float max_box_w = std::min(680.0f * UI_SCALE_FAC, std::max(float(region_w) - 8.0f, 80.0f));
+  const float box_w = std::min(max_box_w,
                                std::max(widest + bar_w + 2.0f * pad_x, 8.0f * font_px));
   const float box_h = total_h;
   const float line_bottom = float(rect.ymax) - line_h * float(line_cursor - scroll + 1);
@@ -3625,8 +3823,6 @@ static void textbox_draw_one_code_suggest(const ARegion *region,
    * would clip the region bottom and there is room above the caret. */
   float box_top = line_bottom;
   float box_bottom = box_top - box_h;
-  const int region_h = BLI_rcti_size_y(&region->winrct);
-  const int region_w = BLI_rcti_size_x(&region->winrct);
   if (box_bottom < 0.0f && line_bottom + line_h + box_h <= float(region_h)) {
     box_bottom = line_bottom + line_h;
     box_top = box_bottom + box_h;
@@ -3649,13 +3845,17 @@ static void textbox_draw_one_code_suggest(const ARegion *region,
   const uchar outline_col[3] = {84, 84, 88};
   const uchar back_col[3] = {32, 32, 34};
   const uchar first_col[3] = {44, 62, 86};
+  const uchar param_pill_col[3] = {54, 72, 100};
+  const uchar active_help_bg[3] = {42, 48, 58};
   const uchar footer_back_col[3] = {26, 26, 28};
   fill(box_x - 1.0f, box_bottom - 1.0f, box_x + box_w + 1.0f, box_top + 1.0f, outline_col);
   fill(box_x, box_bottom, box_x + box_w, box_top, back_col);
 
   const uchar bright_col[3] = {255, 255, 255};
+  const uchar active_param_col[3] = {255, 238, 170};
   const uchar dim_col[3] = {140, 140, 146};
   const uchar help_col[3] = {185, 185, 190};
+  const uchar example_col[3] = {145, 180, 160};
   const float text_x = box_x + bar_w + pad_x;
   float top = box_top;
   for (int si = 0; si < shown_num; si++) {
@@ -3663,16 +3863,16 @@ static void textbox_draw_one_code_suggest(const ARegion *region,
     const float h = heights[si];
     const float baseline = top - h + 0.5f * (h - line_h) + 0.28f * line_h;
     if (is_completion) {
-      /* Tab inserts the first row. */
-      if (si == 0) {
+      /* Tab inserts the highlighted row. */
+      if (si == sel_row) {
         fill(box_x, top - h, box_x + box_w, top, first_col);
       }
       fill(box_x, top - h, box_x + bar_w, top, code_color(code_category_color(row.category)));
 
-      /* The name up to the parenthesis, with the typed part brighter, then the rest dimmer. */
+      /* The name up to the parenthesis or dash, with the typed part brighter, then the rest dimmer. */
       int64_t name_len = row.text.find('(');
-      if (name_len == StringRef::not_found) {
-        const int64_t dash = row.text.find(" \xe2\x80\x94 ");
+      const int64_t dash = row.text.find(" \xe2\x80\x94 ");
+      if (name_len == StringRef::not_found || (dash != StringRef::not_found && dash < name_len)) {
         name_len = (dash == StringRef::not_found) ? row.text.size() : dash;
       }
       const int64_t match_len = std::min<int64_t>(typed_len, name_len);
@@ -3711,16 +3911,58 @@ static void textbox_draw_one_code_suggest(const ARegion *region,
       }
     }
     else {
+      const bool is_sig_row = (si == 0 || !row.types.is_empty());
+      const float row_baseline = top - h + 0.28f * line_h;
       if (!row.types.is_empty()) {
         code_suggest_draw_type_labels(
-            font_style, row.text, row.types, text_x, top - 0.58f * line_h, font_px);
+            font_style, row.text, row.types, text_x, top - 0.56f * line_h, font_px, active_arg);
       }
-      /* The signature stands out, the explanation below it is quieter. */
       BLFDrawParams draw_params;
-      rgb_uchar_to_float(draw_params.color,
-                         si == 0 ? code_color(CodeColor::Function) : help_col);
-      draw_params.position = float3(text_x, top - h + 0.28f * line_h, 0.0f);
-      BLF_draw(font_style, draw_params, row.text);
+      if (is_sig_row && active_arg >= 0) {
+        const Vector<SigParamSpan, 12> params = code_suggest_parse_sig_params(row.text);
+        if (active_arg < int(params.size())) {
+          const SigParamSpan sp = params[active_arg];
+          const StringRef before = row.text.substr(0, size_t(sp.start));
+          const StringRef active = row.text.substr(size_t(sp.start), size_t(sp.end - sp.start));
+          const StringRef after = row.text.drop_prefix(size_t(sp.end));
+          const float before_w = BLF_width(font_style, before);
+          const float active_w = BLF_width(font_style, active);
+          fill(text_x + before_w - 2.0f,
+               top - h + 0.08f * line_h,
+               text_x + before_w + active_w + 2.0f,
+               top - h + 1.05f * line_h,
+               param_pill_col);
+          rgb_uchar_to_float(draw_params.color, code_color(CodeColor::Function));
+          draw_params.position = float3(text_x, row_baseline, 0.0f);
+          BLF_draw(font_style, draw_params, before);
+          rgb_uchar_to_float(draw_params.color, active_param_col);
+          draw_params.position = float3(text_x + before_w, row_baseline, 0.0f);
+          BLF_draw(font_style, draw_params, active);
+          rgb_uchar_to_float(draw_params.color, code_color(CodeColor::Function));
+          draw_params.position = float3(text_x + before_w + active_w, row_baseline, 0.0f);
+          BLF_draw(font_style, draw_params, after);
+        }
+        else {
+          rgb_uchar_to_float(draw_params.color, code_color(CodeColor::Function));
+          draw_params.position = float3(text_x, row_baseline, 0.0f);
+          BLF_draw(font_style, draw_params, row.text);
+        }
+      }
+      else {
+        const bool is_example = row.text.startswith("  e.g.");
+        const bool explains_active = !is_sig_row && !is_example &&
+                                     code_suggest_line_explains_param(row.text, active_param_name);
+        if (explains_active) {
+          fill(box_x, top - h, box_x + box_w, top, active_help_bg);
+        }
+        rgb_uchar_to_float(draw_params.color,
+                           is_sig_row      ? code_color(CodeColor::Function) :
+                           explains_active ? active_param_col :
+                           is_example      ? example_col :
+                                             help_col);
+        draw_params.position = float3(text_x, row_baseline, 0.0f);
+        BLF_draw(font_style, draw_params, row.text);
+      }
     }
     top -= h;
   }

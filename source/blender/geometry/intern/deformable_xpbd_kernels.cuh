@@ -18,6 +18,8 @@
 
 #pragma once
 
+#include <cooperative_groups.h>
+
 #include "deformable_solver_cuda_kernels.cuh"
 
 namespace blender::geometry::cuda {
@@ -3098,7 +3100,7 @@ __global__ void kernel_xpbd_pt_self_collision(const int32_t num_verts,
                                               const uint8_t only_grains,
                                               const int32_t *cell_start,
                                               const int32_t *cell_end,
-                                              const int32_t *tri_entries,
+                                              const int2 *tri_entries,
                                               const int32_t max_entries,
                                               const int32_t *overflow_tris,
                                               const int32_t *overflow_count_ptr,
@@ -3187,8 +3189,13 @@ __global__ void kernel_xpbd_pt_self_collision(const int32_t num_verts,
     const int32_t begin = cell_start[slot];
     const int32_t end = (cell_end[slot] < max_entries) ? cell_end[slot] : max_entries;
     const int32_t capped_end = (end - begin > 512) ? (begin + 512) : end;
+    const int32_t cell_tag = dev_pack_cell_tag(cx0, cy0, cz0);
     for (int32_t ei = begin; ei < capped_end; ++ei) {
-      const int32_t ti = tri_entries[ei];
+      const int2 ent = tri_entries[ei];
+      if (ent.y != cell_tag) {
+        continue;
+      }
+      const int32_t ti = ent.x;
       const DeformableCudaClothTri &tr = tris[ti];
       if (body_i != tr.body_id && !dev_groups_collide(grp_i, collision_group[tr.v0])) {
         continue;
@@ -3238,8 +3245,13 @@ __global__ void kernel_xpbd_pt_self_collision(const int32_t num_verts,
           const int32_t begin = cell_start[slot];
           const int32_t end = (cell_end[slot] < max_entries) ? cell_end[slot] : max_entries;
           const int32_t capped_end = (end - begin > 64) ? (begin + 64) : end;
+          const int32_t cell_tag = dev_pack_cell_tag(cx, cy, cz);
           for (int32_t ei = begin; ei < capped_end; ++ei) {
-            const int32_t ti = tri_entries[ei];
+            const int2 ent = tri_entries[ei];
+            if (ent.y != cell_tag) {
+              continue;
+            }
+            const int32_t ti = ent.x;
             bool dup = false;
             for (int32_t s = 0; s < seen_cnt; ++s) {
               if (seen[s] == ti) {
@@ -3435,7 +3447,7 @@ __global__ void kernel_xpbd_edge_hash_scatter(const int32_t num_active_edges,
                                               const int32_t max_entries,
                                               const int4 *__restrict__ e_cell_bounds,
                                               int32_t *__restrict__ e_cell_cursor,
-                                              int32_t *__restrict__ e_entries)
+                                              int2 *__restrict__ e_entries)
 {
   const int32_t ai = blockIdx.x * blockDim.x + threadIdx.x;
   if (ai >= num_active_edges) {
@@ -3457,7 +3469,7 @@ __global__ void kernel_xpbd_edge_hash_scatter(const int32_t num_active_edges,
         const uint32_t slot = dev_hash_cell(cx, cy, cz, table_mask);
         const int32_t dst = atomicAdd(&e_cell_cursor[slot], 1);
         if (dst < max_entries) {
-          e_entries[dst] = ai;
+          e_entries[dst] = make_int2(ai, dev_pack_cell_tag(cx, cy, cz));
         }
       }
     }
@@ -3474,7 +3486,7 @@ __global__ void kernel_xpbd_ee_self_collision(const int32_t num_edges,
                                               const float ground_height,
                                               const int32_t *e_cell_start,
                                               const int32_t *e_cell_end,
-                                              const int32_t *e_entries,
+                                              const int2 *e_entries,
                                               const int32_t max_entries,
                                               const float4 *e_aabb_lo,
                                               const float4 *e_aabb_hi,
@@ -3538,8 +3550,13 @@ __global__ void kernel_xpbd_ee_self_collision(const int32_t num_edges,
         const int32_t end = (e_cell_end[slot] < max_entries) ? e_cell_end[slot] : max_entries;
         const int32_t capped_end = (end - begin > 256) ? (begin + 256) : end;
 
+        const int32_t cell_tag = dev_pack_cell_tag(cx, cy, cz);
         for (int32_t k = begin; k < capped_end; ++k) {
-          const int32_t ej = e_entries[k];
+          const int2 ent = e_entries[k];
+          if (ent.y != cell_tag) {
+            continue;
+          }
+          const int32_t ej = ent.x;
           if (ej <= ei) {
             continue;
           }
@@ -3761,12 +3778,11 @@ __global__ void kernel_xpbd_apply_contact_dx(const int32_t num_verts,
 /* -------------------------------------------------------------------- */
 /** 11. Zero-Drop Priority-Sorted Compact Candidate-List PT & EE Self-Collision */
 
-constexpr int32_t PT_BUILD_BLOCK = 128;
+constexpr int32_t PT_BUILD_BLOCK = 64;
 
-/** Zero-LMEM SMEM-staged PT candidate builder (was 336B LMEM + pointless O(K^2) sort!):
- *  - 24 KB SMEM/block (32-way bank-conflict-free) -> 4 blocks/SM on RTX 4050, 0B LMEM!
- *  - Fast num_q_slots == 1 path (zero dedup overhead, zero seen_multi LMEM!). */
-__global__ __launch_bounds__(128, 3) void kernel_xpbd_build_pt_cands(
+/** Zero-LMEM SMEM-staged PT candidate builder (tag-filtered int2 entries -> 0 hash collisions,
+ *  0 SMEM dedup on slot0, plane-reject before stitch/rest loads, 12KB SMEM -> 8 blk/SM!). */
+__global__ __launch_bounds__(64, 8) void kernel_xpbd_build_pt_cands(
     const int32_t num_verts,
     const float inv_cell_size,
     const uint32_t table_mask,
@@ -3774,7 +3790,7 @@ __global__ __launch_bounds__(128, 3) void kernel_xpbd_build_pt_cands(
     const float sweep_pad,
     const int32_t *__restrict__ cell_start,
     const int32_t *__restrict__ cell_end,
-    const int32_t *__restrict__ tri_entries,
+    const int2 *__restrict__ tri_entries,
     const int32_t max_entries,
     const int32_t *__restrict__ overflow_tris,
     const int32_t *__restrict__ overflow_count_ptr,
@@ -3816,31 +3832,41 @@ __global__ __launch_bounds__(128, 3) void kernel_xpbd_build_pt_cands(
   const int32_t body_i = __ldg(&body_id[vi]);
   const int32_t grp_i = __ldg(&collision_group[vi]);
 
-  /* Scalar register query slots (0B LMEM) along swept ray [xi_prev, xi]. */
-  const uint32_t slot0 = dev_hash_cell(int32_t(floorf(xi.x * inv_cell_size)),
-                                       int32_t(floorf(xi.y * inv_cell_size)),
-                                       int32_t(floorf(xi.z * inv_cell_size)),
-                                       table_mask);
-  const uint32_t slot_p = dev_hash_cell(int32_t(floorf(xi_prev.x * inv_cell_size)),
-                                        int32_t(floorf(xi_prev.y * inv_cell_size)),
-                                        int32_t(floorf(xi_prev.z * inv_cell_size)),
-                                        table_mask);
+  /* Scalar register query slots + exact 32-bit cell tags (0B LMEM) along swept ray [xi_prev, xi]. */
+  const int32_t cx0 = int32_t(floorf(xi.x * inv_cell_size));
+  const int32_t cy0 = int32_t(floorf(xi.y * inv_cell_size));
+  const int32_t cz0 = int32_t(floorf(xi.z * inv_cell_size));
+  const uint32_t slot0 = dev_hash_cell(cx0, cy0, cz0, table_mask);
+  const int32_t tag0 = dev_pack_cell_tag(cx0, cy0, cz0);
+
+  const int32_t cxp = int32_t(floorf(xi_prev.x * inv_cell_size));
+  const int32_t cyp = int32_t(floorf(xi_prev.y * inv_cell_size));
+  const int32_t czp = int32_t(floorf(xi_prev.z * inv_cell_size));
+  const uint32_t slot_p = dev_hash_cell(cxp, cyp, czp, table_mask);
+  const int32_t tag_p = dev_pack_cell_tag(cxp, cyp, czp);
+
   uint32_t slot1 = slot0;
+  int32_t tag1 = tag0;
   uint32_t slot2 = slot0;
+  int32_t tag2 = tag0;
   int32_t num_q_slots = 1;
-  if (slot_p != slot0) {
+  if (cxp != cx0 || cyp != cy0 || czp != cz0) {
     const float3 xmid = (xi + xi_prev) * 0.5f;
-    const uint32_t slot_m = dev_hash_cell(int32_t(floorf(xmid.x * inv_cell_size)),
-                                          int32_t(floorf(xmid.y * inv_cell_size)),
-                                          int32_t(floorf(xmid.z * inv_cell_size)),
-                                          table_mask);
-    if (slot_m != slot0 && slot_m != slot_p) {
-      slot1 = slot_m;
+    const int32_t cxm = int32_t(floorf(xmid.x * inv_cell_size));
+    const int32_t cym = int32_t(floorf(xmid.y * inv_cell_size));
+    const int32_t czm = int32_t(floorf(xmid.z * inv_cell_size));
+    if ((cxm != cx0 || cym != cy0 || czm != cz0) &&
+        (cxm != cxp || cym != cyp || czm != czp))
+    {
+      slot1 = dev_hash_cell(cxm, cym, czm, table_mask);
+      tag1 = dev_pack_cell_tag(cxm, cym, czm);
       slot2 = slot_p;
+      tag2 = tag_p;
       num_q_slots = 3;
     }
     else {
       slot1 = slot_p;
+      tag1 = tag_p;
       num_q_slots = 2;
     }
   }
@@ -3856,7 +3882,7 @@ __global__ __launch_bounds__(128, 3) void kernel_xpbd_build_pt_cands(
   const float3 rest_i = make_f3(rest_pos[vi]);
   const int32_t island_i = __ldg(&island_id[vi]);
 
-  auto try_add_tri = [&](const int32_t ti) {
+  auto try_add_tri = [&](const int32_t ti, const bool check_dedup) {
     const float4 lo = __ldg(&t_aabb_lo[ti]);
     const int32_t t_body = __float_as_int(lo.w);
     if (t_body < 0) {
@@ -3880,6 +3906,36 @@ __global__ __launch_bounds__(128, 3) void kernel_xpbd_build_pt_cands(
     if (vi == tv.x || vi == tv.y || vi == tv.z) {
       return;
     }
+    if (body_i != t_body && !dev_groups_collide(grp_i, __ldg(&collision_group[tv.x]))) {
+      return;
+    }
+    /* Plane distance reject BEFORE stitch/rest lookups & SMEM dedup (~70% early reject!). */
+    const float3 a = make_f3(pos_im[tv.x]);
+    const float3 b = make_f3(pos_im[tv.y]);
+    const float3 c = make_f3(pos_im[tv.z]);
+    const float3 fn = cross3(b - a, c - a);
+    const float fn2 = dot3(fn, fn);
+    float plane_d2 = 0.0f;
+    bool swept_cross = false;
+    if (fn2 > 1e-14f) {
+      const float sd_num = dot3(xi - a, fn);
+      plane_d2 = (sd_num * sd_num) / fn2;
+      if (plane_d2 > pad * pad) {
+        const float3 a_p = make_f3(prev_r[tv.x]);
+        const float3 b_p = make_f3(prev_r[tv.y]);
+        const float3 c_p = make_f3(prev_r[tv.z]);
+        const float3 fn_p = cross3(b_p - a_p, c_p - a_p);
+        const float sd_prev = dot3(xi_prev - a_p, (dot3(fn_p, fn_p) > 1e-14f) ? fn_p : fn);
+        if (sd_num * sd_prev > 0.0f) {
+          return;
+        }
+        swept_cross = true;
+      }
+    }
+    const float d2 = fmaxf(aabb_d2, plane_d2);
+    if (cnt == SURFACE_CAND_K && d2 * 0.25f > worst_d2) {
+      return;
+    }
     if (stitch_partner != nullptr) {
       const float r_pad = r_i + hi.w + margin * 2.0f + 0.002f;
       if (dev_verts_stitched(vi, tv.x, stitch_partner, constraints, vert_cons_offsets, vert_cons_indices, r_pad) ||
@@ -3888,9 +3944,6 @@ __global__ __launch_bounds__(128, 3) void kernel_xpbd_build_pt_cands(
       {
         return;
       }
-    }
-    if (body_i != t_body && !dev_groups_collide(grp_i, __ldg(&collision_group[tv.x]))) {
-      return;
     }
     const int32_t tri_isl = __ldg(&island_id[tv.x]);
     int32_t eff_rest_vi = (island_i == tri_isl) ? vi : -1;
@@ -3905,41 +3958,16 @@ __global__ __launch_bounds__(128, 3) void kernel_xpbd_build_pt_cands(
                                                       r_i + hi.w + margin * 2.0f + 0.002f);
     }
     const bool same_island = (eff_rest_vi >= 0);
-    if (same_island && cnt == SURFACE_CAND_K && aabb_d2 >= worst_d2) {
+    if (same_island && cnt == SURFACE_CAND_K && (d2 + 1e-6f) > worst_d2) {
       return;
     }
-    /* Bank-conflict-free SMEM dedup AFTER all cheap rejects (handles both multi-slot and
-     * single-slot hash collisions on small meshes with 0B LMEM!). */
-    for (int32_t k = 0; k < cnt; ++k) {
-      if (s_local_tris[k][tid] == ti) {
-        return;
-      }
-    }
-    const float3 a = make_f3(pos_im[tv.x]);
-    const float3 b = make_f3(pos_im[tv.y]);
-    const float3 c = make_f3(pos_im[tv.z]);
-    const float3 fn = cross3(b - a, c - a);
-    const float fn2 = dot3(fn, fn);
-    float plane_d2 = 0.0f;
-    bool swept_cross = false;
-    if (fn2 > 1e-14f) {
-      const float sd_num = dot3(xi - a, fn);
-      plane_d2 = (sd_num * sd_num) / fn2;
-      if (plane_d2 > pad * pad) {
-        /* Test xi_prev against the triangle's PREVIOUS plane (a_p, b_p, c_p) so moving triangles
-         * sweeping past slow vertices are never falsely rejected! */
-        const float3 a_p = make_f3(prev_r[tv.x]);
-        const float3 b_p = make_f3(prev_r[tv.y]);
-        const float3 c_p = make_f3(prev_r[tv.z]);
-        const float3 fn_p = cross3(b_p - a_p, c_p - a_p);
-        const float sd_prev = dot3(xi_prev - a_p, (dot3(fn_p, fn_p) > 1e-14f) ? fn_p : fn);
-        if (sd_num * sd_prev > 0.0f) {
+    if (check_dedup) {
+      for (int32_t k = 0; k < cnt; ++k) {
+        if (s_local_tris[k][tid] == ti) {
           return;
         }
-        swept_cross = true;
       }
     }
-    const float d2 = fmaxf(aabb_d2, plane_d2);
     float key_d2;
     if (!same_island) {
       key_d2 = d2 * 0.25f;
@@ -3948,9 +3976,6 @@ __global__ __launch_bounds__(128, 3) void kernel_xpbd_build_pt_cands(
       }
     }
     else {
-      if (cnt == SURFACE_CAND_K && (d2 + 1e-6f) > worst_d2) {
-        return;
-      }
       const float3 ra = make_f3(rest_pos[tv.x]);
       const float3 rb = make_f3(rest_pos[tv.y]);
       const float3 rc = make_f3(rest_pos[tv.z]);
@@ -3963,9 +3988,6 @@ __global__ __launch_bounds__(128, 3) void kernel_xpbd_build_pt_cands(
       const bool near_rest = (rd2 < nbr_r * nbr_r);
       bool active_near = false;
       if (near_rest) {
-        /* Never demote actively folding/penetrating or swept-crossing 1-hop creases from
-         * SURFACE_CAND_K! On flat cloth |xi - c_mid|^2 ~= |rest_i - r_mid|^2, whereas on an
-         * acute hairpin fold it contracts below 0.55..0.65 * rd2. */
         const float3 c_mid = (a + b + c) * (1.0f / 3.0f);
         const float3 cd = xi - c_mid;
         const float cd2 = dot3(cd, cd);
@@ -3989,7 +4011,6 @@ __global__ __launch_bounds__(128, 3) void kernel_xpbd_build_pt_cands(
           }
         }
       }
-      /* Avoid filling candidate slots with non-penetrating rest neighbors in dense folds. */
       if (near_rest && !active_near && cnt >= (SURFACE_CAND_K - 8) &&
           d2 > min_d_est * min_d_est)
       {
@@ -4023,13 +4044,16 @@ __global__ __launch_bounds__(128, 3) void kernel_xpbd_build_pt_cands(
     }
   };
 
-  /* Slot 0 fast path (99% of vertices have num_q_slots == 1, 0B LMEM!). */
+  /* Slot 0 fast path: tag filter guarantees 100% unique tris in (cx0,cy0,cz0) -> ZERO SMEM dedup! */
   {
     const int32_t begin = __ldg(&cell_start[slot0]);
     const int32_t raw_end = __ldg(&cell_end[slot0]);
     const int32_t end = (raw_end < max_entries) ? raw_end : max_entries;
     for (int32_t ei = begin; ei < end; ++ei) {
-      try_add_tri(__ldg(&tri_entries[ei]));
+      const int2 ent = __ldg(&tri_entries[ei]);
+      if (ent.y == tag0) {
+        try_add_tri(ent.x, false);
+      }
     }
   }
   if (num_q_slots > 1) {
@@ -4037,21 +4061,27 @@ __global__ __launch_bounds__(128, 3) void kernel_xpbd_build_pt_cands(
     const int32_t raw_end = __ldg(&cell_end[slot1]);
     const int32_t end = (raw_end < max_entries) ? raw_end : max_entries;
     for (int32_t ei = begin; ei < end; ++ei) {
-      try_add_tri(__ldg(&tri_entries[ei]));
+      const int2 ent = __ldg(&tri_entries[ei]);
+      if (ent.y == tag1) {
+        try_add_tri(ent.x, true);
+      }
     }
     if (num_q_slots > 2) {
       const int32_t begin2 = __ldg(&cell_start[slot2]);
       const int32_t raw_end2 = __ldg(&cell_end[slot2]);
       const int32_t end2 = (raw_end2 < max_entries) ? raw_end2 : max_entries;
       for (int32_t ei = begin2; ei < end2; ++ei) {
-        try_add_tri(__ldg(&tri_entries[ei]));
+        const int2 ent = __ldg(&tri_entries[ei]);
+        if (ent.y == tag2) {
+          try_add_tri(ent.x, true);
+        }
       }
     }
   }
   const int32_t raw_ov = overflow_count_ptr ? *overflow_count_ptr : 0;
   const int32_t ov_cnt = (raw_ov < max_overflow) ? raw_ov : max_overflow;
   for (int32_t oi = 0; oi < ov_cnt; ++oi) {
-    try_add_tri(__ldg(&overflow_tris[oi]));
+    try_add_tri(__ldg(&overflow_tris[oi]), true);
   }
   /* Direct coalesced SoA write (no pointless O(K^2) sort; PT narrowphase accumulates commutatively!). */
   for (int32_t k = 0; k < cnt; ++k) {
@@ -4573,7 +4603,7 @@ __global__ __launch_bounds__(128, 8) void kernel_xpbd_build_ee_pairs(
     const float sweep_pad,
     const int32_t *__restrict__ e_cell_start,
     const int32_t *__restrict__ e_cell_end,
-    const int32_t *__restrict__ e_entries,
+    const int2 *__restrict__ e_entries,
     const int32_t max_entries,
     const float4 *__restrict__ e_aabb_lo,
     const float4 *__restrict__ e_aabb_hi,
@@ -4636,16 +4666,6 @@ __global__ __launch_bounds__(128, 8) void kernel_xpbd_build_ee_pairs(
     if (a0 == b0 || a0 == b1 || a1 == b0 || a1 == b1) {
       return;
     }
-    if (stitch_partner != nullptr) {
-      const float r_pad = ra_max + rb_max + margin * 2.0f + 0.002f;
-      if (dev_verts_stitched(a0, b0, stitch_partner, constraints, vert_cons_offsets, vert_cons_indices, r_pad) ||
-          dev_verts_stitched(a0, b1, stitch_partner, constraints, vert_cons_offsets, vert_cons_indices, r_pad) ||
-          dev_verts_stitched(a1, b0, stitch_partner, constraints, vert_cons_offsets, vert_cons_indices, r_pad) ||
-          dev_verts_stitched(a1, b1, stitch_partner, constraints, vert_cons_offsets, vert_cons_indices, r_pad))
-      {
-        return;
-      }
-    }
     const int32_t body_b = __ldg(&body_id[b0]);
     if (body_a != body_b && !dev_groups_collide(grp_a, __ldg(&collision_group[b0]))) {
       return;
@@ -4665,6 +4685,16 @@ __global__ __launch_bounds__(128, 8) void kernel_xpbd_build_ee_pairs(
     const float cur_d2 = dot3(d, d);
     if (cur_d2 > q_d * q_d) {
       return;
+    }
+    if (stitch_partner != nullptr) {
+      const float r_pad = ra_max + rb_max + margin * 2.0f + 0.002f;
+      if (dev_verts_stitched(a0, b0, stitch_partner, constraints, vert_cons_offsets, vert_cons_indices, r_pad) ||
+          dev_verts_stitched(a0, b1, stitch_partner, constraints, vert_cons_offsets, vert_cons_indices, r_pad) ||
+          dev_verts_stitched(a1, b0, stitch_partner, constraints, vert_cons_offsets, vert_cons_indices, r_pad) ||
+          dev_verts_stitched(a1, b1, stitch_partner, constraints, vert_cons_offsets, vert_cons_indices, r_pad))
+      {
+        return;
+      }
     }
     if (island_a == __ldg(&island_id[b0])) {
       if (dev_ee_is_rest_excluded(a0, a1, b0, b1, ra_max + rb_max + margin, cur_d2, rest_pos)) {
@@ -4690,14 +4720,16 @@ __global__ __launch_bounds__(128, 8) void kernel_xpbd_build_ee_pairs(
       for (int32_t cy = cy0; cy <= cy1; ++cy) {
         for (int32_t cx = cx0; cx <= cx1; ++cx) {
           const uint32_t slot = dev_hash_cell(cx, cy, cz, table_mask);
+          const int32_t cur_tag = dev_pack_cell_tag(cx, cy, cz);
           const int32_t begin = __ldg(&e_cell_start[slot]);
           const int32_t raw_end = __ldg(&e_cell_end[slot]);
           const int32_t end = (raw_end < max_entries) ? raw_end : max_entries;
           for (int32_t k = begin; k < end; ++k) {
-            const int32_t aj = __ldg(&e_entries[k]);
-            if (aj <= ai) {
+            const int2 ent = __ldg(&e_entries[k]);
+            if (ent.y != cur_tag || ent.x <= ai) {
               continue;
             }
+            const int32_t aj = ent.x;
             const int4 cb_j = __ldg(&e_cell_bounds[aj]);
             if (cb_j.w < 0) {
               continue;
@@ -4971,7 +5003,7 @@ __global__ __launch_bounds__(64, 8) void kernel_collider_pts_vs_cloth_tris(
     const DeformableCudaColliderPt *__restrict__ col_pts,
     const int32_t *__restrict__ cell_start,
     const int32_t *__restrict__ cell_end,
-    const int32_t *__restrict__ tri_entries,
+    const int2 *__restrict__ tri_entries,
     const int32_t max_entries,
     const float4 *__restrict__ t_aabb_lo,
     const float4 *__restrict__ t_aabb_hi,
@@ -5201,10 +5233,14 @@ __global__ __launch_bounds__(64, 8) void kernel_collider_pts_vs_cloth_tris(
         const int32_t raw_end = __ldg(&cell_end[slot]);
         const int32_t end = (raw_end < max_entries) ? raw_end : max_entries;
         const int32_t capped_end = (end - begin > 192) ? (begin + 192) : end;
+        const int32_t cur_tag = dev_pack_cell_tag(cx, cy, cz);
         for (int32_t ei = begin + int32_t(threadIdx.x); ei < capped_end;
              ei += int32_t(blockDim.x))
         {
-          process_tri(__ldg(&tri_entries[ei]), cx, cy, cz, multi_cell);
+          const int2 ent = __ldg(&tri_entries[ei]);
+          if (ent.y == cur_tag) {
+            process_tri(ent.x, cx, cy, cz, multi_cell);
+          }
         }
       }
     }
@@ -6938,6 +6974,314 @@ __global__ void kernel_vellum_burn_edges_gpu(const int32_t num_edges,
   else if (c_avg > 0.05f && burn_rate > 0.0f) {
     const float shrink = fmaxf(1.0f - 0.12f * burn_rate * c_avg * h, 0.9f);
     edges[ei].rest_length = fmaxf(e.rest_length * shrink, 0.002f);
+  }
+}
+
+/* -------------------------------------------------------------------- */
+/** Persistent Cooperative Multi-Iteration Elastic Chunk Mega-Kernel (100% Bit-Identical!)
+ *  Replaces thousands of tiny per-color GigaThread launches (~3.5 us each) with hardware
+ *  cg::this_grid().sync() (~0.5 us) while keeping pos_im & multipliers hot in L2 cache! */
+
+struct XpbdCoopChunkParams {
+  int32_t N;
+  int32_t chunk_iters;
+  int32_t it_done_base;
+  int32_t eff_iters;
+  int32_t num_edge_colors;
+  int32_t num_bend_colors;
+  int32_t fixed_num_cons_colors;
+  int32_t num_rbd_bodies;
+  float h;
+  float inv_substeps;
+  float cheb_rho;
+  float cheb_omega_cap;
+  const int32_t *edge_color_offsets;
+  const int32_t *bend_color_offsets;
+  const int32_t *cons_color_offsets;
+  const int32_t *d_num_cons_colors;
+  const int32_t *d_num_constraints;
+  const float *d_substep_t;
+  const DeformableCudaXpbdEdge *edges;
+  float *L_edge_stretch;
+  float *L_edge_compress;
+  const DeformableCudaXpbdBend *bends;
+  float *L_bend;
+  const int32_t *cons_indices;
+  DeformableCudaConstraint *constraints;
+  float *L_cons;
+  float4 *pos_im;
+  const float4 *prev_r;
+  const float *inv_mass;
+  DeformableCudaRbdWrenchAccum *rbd_wrenches;
+  const int32_t *d_cheb_base_iter;
+  const uint8_t *is_grain_flag;
+  const uint8_t *in_contact;
+  DeformableCudaVec3 *cheb_prev;
+  DeformableCudaVec3 *cheb_curr;
+};
+
+template<bool USE_CHEBYSHEV>
+__global__ __launch_bounds__(128, 4) void kernel_xpbd_elastic_chunk_coop(
+    const XpbdCoopChunkParams p)
+{
+  cooperative_groups::grid_group grid = cooperative_groups::this_grid();
+
+  __shared__ int32_t s_edge_off[129];
+  __shared__ int32_t s_bend_off[129];
+  __shared__ int32_t s_cons_off[129];
+  __shared__ int32_t s_nc_cons;
+  __shared__ int32_t s_active_cons;
+  __shared__ float s_substep_t;
+  __shared__ int32_t s_cheb_base;
+
+  const int32_t ne = (p.num_edge_colors > 0 && p.edge_color_offsets != nullptr) ?
+                         ((p.num_edge_colors <= 128) ? p.num_edge_colors : 128) :
+                         0;
+  const int32_t nb = (p.num_bend_colors > 0 && p.bend_color_offsets != nullptr) ?
+                         ((p.num_bend_colors <= 128) ? p.num_bend_colors : 128) :
+                         0;
+  if (threadIdx.x == 0) {
+    const int32_t raw_nc =
+        (p.d_num_cons_colors != nullptr) ? (*p.d_num_cons_colors) : p.fixed_num_cons_colors;
+    const int32_t active_c =
+        (p.d_num_constraints != nullptr) ? (*p.d_num_constraints) : 0x7fffffff;
+    s_active_cons = active_c;
+    s_nc_cons = (active_c > 0 && raw_nc > 0 && p.cons_color_offsets != nullptr) ?
+                    ((raw_nc <= 128) ? raw_nc : 128) :
+                    0;
+    s_substep_t = (p.d_substep_t != nullptr) ? (*p.d_substep_t) : 1.0f;
+    s_cheb_base = (p.d_cheb_base_iter != nullptr) ? (*p.d_cheb_base_iter) : 0;
+  }
+  __syncthreads();
+
+  const int32_t nc = s_nc_cons;
+  const int32_t active_cons = s_active_cons;
+  const float substep_t = s_substep_t;
+  const int32_t cheb_base = s_cheb_base;
+
+  if (ne > 0) {
+    for (int32_t i = int32_t(threadIdx.x); i <= ne; i += int32_t(blockDim.x)) {
+      s_edge_off[i] = p.edge_color_offsets[i];
+    }
+  }
+  if (nb > 0) {
+    for (int32_t i = int32_t(threadIdx.x); i <= nb; i += int32_t(blockDim.x)) {
+      s_bend_off[i] = p.bend_color_offsets[i];
+    }
+  }
+  if (nc > 0) {
+    for (int32_t i = int32_t(threadIdx.x); i <= nc; i += int32_t(blockDim.x)) {
+      s_cons_off[i] = p.cons_color_offsets[i];
+    }
+  }
+  __syncthreads();
+
+  /* Local __restrict__ pointers restore LDG.E.CONSTANT read-only caching & register hoisting! */
+  const DeformableCudaXpbdEdge *__restrict__ edges = p.edges;
+  float *__restrict__ L_edge_stretch = p.L_edge_stretch;
+  float *__restrict__ L_edge_compress = p.L_edge_compress;
+  const DeformableCudaXpbdBend *__restrict__ bends = p.bends;
+  float *__restrict__ L_bend = p.L_bend;
+  const int32_t *__restrict__ cons_indices = p.cons_indices;
+  DeformableCudaConstraint *__restrict__ constraints = p.constraints;
+  float *__restrict__ L_cons = p.L_cons;
+  float4 *__restrict__ pos_im = p.pos_im;
+  const float4 *__restrict__ prev_r = p.prev_r;
+  const float *__restrict__ inv_mass = p.inv_mass;
+  DeformableCudaRbdWrenchAccum *__restrict__ rbd_wrenches = p.rbd_wrenches;
+  const uint8_t *__restrict__ is_grain_flag = p.is_grain_flag;
+  const uint8_t *__restrict__ in_contact = p.in_contact;
+  DeformableCudaVec3 *__restrict__ cheb_prev = p.cheb_prev;
+  DeformableCudaVec3 *__restrict__ cheb_curr = p.cheb_curr;
+  const float h = p.h;
+  const int32_t N = p.N;
+  const int32_t chunk_iters = p.chunk_iters;
+  const int32_t it_done_base = p.it_done_base;
+  const int32_t eff_iters = p.eff_iters;
+  const int32_t num_rbd_bodies = p.num_rbd_bodies;
+  const float inv_substeps = p.inv_substeps;
+
+  const int32_t gtid = int32_t(blockIdx.x) * int32_t(blockDim.x) + int32_t(threadIdx.x);
+  const int32_t gstride = int32_t(gridDim.x) * int32_t(blockDim.x);
+
+  float cheb_q = 0.0f;
+  if constexpr (USE_CHEBYSHEV) {
+    const float cheb_s = sqrtf(fmaxf(1.0f - p.cheb_rho * p.cheb_rho, 1e-6f));
+    cheb_q = (1.0f - cheb_s) / (1.0f + cheb_s);
+  }
+
+  for (int32_t lk = 0; lk < chunk_iters; ++lk) {
+    const bool rev_sweep = ((lk & 1) != 0);
+
+    if constexpr (USE_CHEBYSHEV) {
+      /* 1. Forward edge sweep. */
+      for (int32_t c = 0; c < ne; ++c) {
+        const int32_t cs = s_edge_off[c];
+        const int32_t ce = s_edge_off[c + 1];
+        if (cs < ce) {
+          for (int32_t idx = cs + gtid; idx < ce; idx += gstride) {
+            dev_xpbd_solve_single_distance<false>(
+                idx, h, edges, L_edge_stretch, L_edge_compress, pos_im, prev_r, nullptr);
+          }
+          grid.sync();
+        }
+      }
+      /* 2. Bend sweep (alternating direction). */
+      for (int32_t ci = 0; ci < nb; ++ci) {
+        const int32_t c = rev_sweep ? (nb - 1 - ci) : ci;
+        const int32_t cs = s_bend_off[c];
+        const int32_t ce = s_bend_off[c + 1];
+        if (cs < ce) {
+          for (int32_t idx = cs + gtid; idx < ce; idx += gstride) {
+            dev_xpbd_solve_single_bend_gs(idx, h, bends, L_bend, pos_im, prev_r);
+          }
+          grid.sync();
+        }
+      }
+      /* 3. Reverse edge sweep (Strang-split Symmetric GS). */
+      for (int32_t c = ne - 1; c >= 0; --c) {
+        const int32_t cs = s_edge_off[c];
+        const int32_t ce = s_edge_off[c + 1];
+        if (cs < ce) {
+          for (int32_t idx = cs + gtid; idx < ce; idx += gstride) {
+            dev_xpbd_solve_single_distance<false>(
+                idx, h, edges, L_edge_stretch, L_edge_compress, pos_im, prev_r, nullptr);
+          }
+          grid.sync();
+        }
+      }
+      /* 4. Bilateral constraints (if any). */
+      for (int32_t c = 0; c < nc; ++c) {
+        const int32_t cs = s_cons_off[c];
+        const int32_t ce = s_cons_off[c + 1];
+        if (cs < ce) {
+          for (int32_t idx = cs + gtid; idx < ce; idx += gstride) {
+            const int32_t ci = cons_indices[idx];
+            if (ci >= 0 && ci < active_cons) {
+              dev_xpbd_solve_single_bilateral<false>(idx,
+                                                     h,
+                                                     substep_t,
+                                                     cons_indices,
+                                                     constraints,
+                                                     L_cons,
+                                                     pos_im,
+                                                     prev_r,
+                                                     inv_mass,
+                                                     nullptr,
+                                                     num_rbd_bodies,
+                                                     rbd_wrenches,
+                                                     inv_substeps);
+            }
+          }
+          grid.sync();
+        }
+      }
+      /* 5. Exact Safeguarded Chebyshev step. */
+      const int32_t k = cheb_base + lk;
+      const bool skip_extrap = ((it_done_base + lk) >= (eff_iters - 4));
+      float omega_m1 = 0.0f;
+      if (k >= 2 && !skip_extrap) {
+        const int32_t m = k - 1;
+        const float q_mm1 = powf(cheb_q, float(m - 1));
+        omega_m1 = fminf(cheb_q * (1.0f + q_mm1) / (1.0f + q_mm1 * cheb_q * cheb_q),
+                         p.cheb_omega_cap);
+      }
+      for (int32_t i = gtid; i < N; i += gstride) {
+        const float4 x_im = pos_im[i];
+        const float3 x_gs = make_f3(x_im);
+        if (x_im.w <= 0.0f || (is_grain_flag != nullptr && is_grain_flag[i] != 0)) {
+          const DeformableCudaVec3 xg = to_cvec3(x_gs);
+          cheb_prev[i] = xg;
+          cheb_curr[i] = xg;
+          continue;
+        }
+        const float3 x_k = make_f3(cheb_curr[i]);
+        const bool in_col = (in_contact != nullptr && in_contact[i] != 0);
+        if (k < 2 || skip_extrap || in_col) {
+          cheb_prev[i] = to_cvec3(x_k);
+          cheb_curr[i] = to_cvec3(x_gs);
+          continue;
+        }
+        const float3 x_km1 = make_f3(cheb_prev[i]);
+        const float3 d_prev = x_k - x_km1;
+        const float3 d_gs = x_gs - x_k;
+        const float prev_l2 = dot3(d_prev, d_prev);
+        const float gs_l2 = dot3(d_gs, d_gs);
+        if (prev_l2 < 1e-18f || gs_l2 < 1e-18f || gs_l2 > 2.25f * prev_l2) {
+          cheb_prev[i] = to_cvec3(x_k);
+          cheb_curr[i] = to_cvec3(x_gs);
+          continue;
+        }
+        float3 delta_ext = (x_gs - x_km1) * omega_m1;
+        const float ext_l2 = dot3(delta_ext, delta_ext);
+        constexpr float kMaxExt = 0.025f;
+        if (ext_l2 > kMaxExt * kMaxExt) {
+          delta_ext = delta_ext * (kMaxExt * rsqrtf(ext_l2));
+        }
+        const float3 x_new = x_gs + delta_ext;
+        pos_im[i] = make_float4(x_new.x, x_new.y, x_new.z, x_im.w);
+        cheb_prev[i] = to_cvec3(x_k);
+        cheb_curr[i] = to_cvec3(x_new);
+      }
+      if (lk + 1 < chunk_iters) {
+        grid.sync();
+      }
+    }
+    else {
+      /* Alternating-sweep GS without Chebyshev (S10 Zipper, S08 Hair, etc.). */
+      for (int32_t ci = 0; ci < ne; ++ci) {
+        const int32_t c = rev_sweep ? (ne - 1 - ci) : ci;
+        const int32_t cs = s_edge_off[c];
+        const int32_t ce = s_edge_off[c + 1];
+        if (cs < ce) {
+          for (int32_t idx = cs + gtid; idx < ce; idx += gstride) {
+            dev_xpbd_solve_single_distance<false>(
+                idx, h, edges, L_edge_stretch, L_edge_compress, pos_im, prev_r, nullptr);
+          }
+          grid.sync();
+        }
+      }
+      for (int32_t ci = 0; ci < nb; ++ci) {
+        const int32_t c = rev_sweep ? (nb - 1 - ci) : ci;
+        const int32_t cs = s_bend_off[c];
+        const int32_t ce = s_bend_off[c + 1];
+        if (cs < ce) {
+          for (int32_t idx = cs + gtid; idx < ce; idx += gstride) {
+            dev_xpbd_solve_single_bend_gs(idx, h, bends, L_bend, pos_im, prev_r);
+          }
+          if (nc > 0 || ci + 1 < nb || lk + 1 < chunk_iters) {
+            grid.sync();
+          }
+        }
+      }
+      for (int32_t c = 0; c < nc; ++c) {
+        const int32_t cs = s_cons_off[c];
+        const int32_t ce = s_cons_off[c + 1];
+        if (cs < ce) {
+          for (int32_t idx = cs + gtid; idx < ce; idx += gstride) {
+            const int32_t ci = cons_indices[idx];
+            if (ci >= 0 && ci < active_cons) {
+              dev_xpbd_solve_single_bilateral<false>(idx,
+                                                     h,
+                                                     substep_t,
+                                                     cons_indices,
+                                                     constraints,
+                                                     L_cons,
+                                                     pos_im,
+                                                     prev_r,
+                                                     inv_mass,
+                                                     nullptr,
+                                                     num_rbd_bodies,
+                                                     rbd_wrenches,
+                                                     inv_substeps);
+            }
+          }
+          if (c + 1 < nc || lk + 1 < chunk_iters) {
+            grid.sync();
+          }
+        }
+      }
+    }
   }
 }
 

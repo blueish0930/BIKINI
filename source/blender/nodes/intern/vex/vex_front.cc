@@ -3843,7 +3843,10 @@ Type Compiler::compile_expr(Expr *e, const bool as_stmt, const Type hint)
         if (ufi < 0) {
           Vector<std::string> owned;
           Vector<expression::CompletionItem> items;
-          gather_completions(owned, items, shader_material);
+          const WrangleMode mode = strict_names    ? WrangleMode::Image :
+                                   shader_material ? WrangleMode::Shader :
+                                                     WrangleMode::Geometry;
+          gather_completions(owned, items, mode);
           Vector<std::string> names;
           for (const expression::CompletionItem &item : items) {
             if (item.kind == expression::CompletionKind::Function) {

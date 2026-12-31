@@ -817,7 +817,7 @@ using ButtonCompleteFunc = int (*)(bContext *C, char *str, void *arg);
  * Writes up to \a max_num names into \a out (each #ButtonTextBox::CODE_SUGGEST_LINE bytes).
  */
 using ButtonSuggestFunc = void (*)(
-    const char *str, int cursor, void *arg, char (*out)[192], int *r_num, int max_num);
+    const char *str, int cursor, void *arg, char (*out)[256], int *r_num, int max_num);
 
 /** Squiggle ranges for a code-editor textbox. #offset/#length are bytes in \a str. */
 struct uiCodeDiag {

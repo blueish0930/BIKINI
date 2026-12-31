@@ -90,148 +90,15 @@ static const char *default_wrangle_code()
 
 static constexpr int WRANGLE_STR_MAX = 65536;
 
-static bool item_matches_token(const expression::CompletionItem &item,
-                               const StringRef token,
-                               const bool is_member,
-                               const bool show_all)
-{
-  if (item.kind == expression::CompletionKind::Header) {
-    return false;
-  }
-  if (is_member) {
-    return item.kind == expression::CompletionKind::Member;
-  }
-  if (item.kind == expression::CompletionKind::Member) {
-    return false;
-  }
-  if (show_all) {
-    return true;
-  }
-  if (token.is_empty()) {
-    return false;
-  }
-  const StringRef key = item.insert_text.is_empty() ? item.name : item.insert_text;
-  if (key.size() < token.size()) {
-    return false;
-  }
-  for (const int64_t i : token.index_range()) {
-    const char a = key[i];
-    const char b = token[i];
-    const char al = (a >= 'A' && a <= 'Z') ? char(a + 32) : a;
-    const char bl = (b >= 'A' && b <= 'Z') ? char(b + 32) : b;
-    if (al != bl) {
-      return false;
-    }
-  }
-  return true;
-}
-
-static StringRef completion_line(const StringRef text)
-{
-  int end = int(text.size());
-  while (end > 0 && ELEM(text[end - 1], ' ', '\t', '\r')) {
-    end--;
-  }
-  int start = end;
-  while (start > 0 && text[start - 1] != '\n') {
-    start--;
-  }
-  return text.substr(start, end - start);
-}
-
-static std::string tab_complete_result(const StringRef expression,
-                                       const int token_start,
-                                       const int token_len,
-                                       const Span<const expression::CompletionItem *> matches)
-{
-  BLI_assert(!matches.is_empty());
-  if (matches.size() == 1) {
-    return expression::apply_completion(expression,
-                                        token_start,
-                                        token_len,
-                                        matches[0]->insert_text,
-                                        matches[0]->insert_call_parens);
-  }
-  StringRef lcp = matches[0]->insert_text;
-  for (const expression::CompletionItem *item : matches.drop_front(1)) {
-    const StringRef t = item->insert_text;
-    int64_t n = 0;
-    while (n < lcp.size() && n < t.size() && lcp[n] == t[n]) {
-      n++;
-    }
-    lcp = lcp.substr(0, n);
-  }
-  const StringRef token = expression.substr(token_start, token_len);
-  if (lcp.size() <= token.size()) {
-    return expression::apply_completion(expression,
-                                        token_start,
-                                        token_len,
-                                        matches[0]->insert_text,
-                                        matches[0]->insert_call_parens);
-  }
-  return expression::apply_completion(expression, token_start, token_len, lcp, false);
-}
-
-static void collect_matches(const StringRef token,
-                            const bool is_member,
-                            const bool show_all,
-                            Vector<std::string> &r_owned,
-                            Vector<expression::CompletionItem> &r_all,
-                            Vector<const expression::CompletionItem *> &r_matches)
-{
-  r_owned.clear();
-  r_all.clear();
-  r_matches.clear();
-  vex::gather_completions(r_owned, r_all, true);
-  for (const expression::CompletionItem &item : r_all) {
-    if (item_matches_token(item, token, is_member, show_all)) {
-      r_matches.append(&item);
-    }
-  }
-}
-
 static int wrangle_autocomplete_fn(bContext * /*C*/, char *str, void * /*arg_v*/)
 {
   if (!str) {
     return AUTOCOMPLETE_NO_MATCH;
   }
-  const StringRef expression = str;
-  const StringRef line = completion_line(expression);
-  int token_start = 0;
-  int token_len = 0;
-  bool is_member = false;
-  if (!expression::find_completion_token(line, token_start, token_len, is_member)) {
-    return AUTOCOMPLETE_NO_MATCH;
-  }
-  if (token_len == 0) {
-    return AUTOCOMPLETE_NO_MATCH;
-  }
-  const int line_off = int(line.data() - expression.data());
-  token_start += line_off;
-
-  Vector<std::string> owned;
-  Vector<expression::CompletionItem> all_items;
-  Vector<const expression::CompletionItem *> matches;
-  collect_matches(
-      expression.substr(token_start, token_len), is_member, false, owned, all_items, matches);
-  if (matches.is_empty()) {
-    return AUTOCOMPLETE_NO_MATCH;
-  }
-  Vector<const expression::CompletionItem *> unique;
-  for (const expression::CompletionItem *item : matches) {
-    bool seen = false;
-    for (const expression::CompletionItem *u : unique) {
-      if (u->insert_text == item->insert_text) {
-        seen = true;
-        break;
-      }
-    }
-    if (!seen) {
-      unique.append(item);
-    }
-  }
-  const std::string result = tab_complete_result(expression, token_start, token_len, unique);
-  if (result.size() >= WRANGLE_STR_MAX) {
+  std::string result;
+  if (!vex::autocomplete_code(str, vex::WrangleMode::Shader, result) ||
+      result.size() >= WRANGLE_STR_MAX)
+  {
     return AUTOCOMPLETE_NO_MATCH;
   }
   BLI_strncpy(str, result.c_str(), WRANGLE_STR_MAX);
@@ -239,93 +106,14 @@ static int wrangle_autocomplete_fn(bContext * /*C*/, char *str, void * /*arg_v*/
 }
 
 static void wrangle_suggest_fn(const char *str,
-                               int cursor,
+                               const int cursor,
                                void * /*arg*/,
-                               char (*out)[192],
+                               char (*out)[vex::WRANGLE_SUGGEST_LINE_MAX],
                                int *r_num,
                                const int max_num)
 {
-  *r_num = 0;
-  if (!str || max_num <= 0) {
-    return;
-  }
-  const bool show_all = cursor < 0;
-  const int len = int(strlen(str));
-  cursor = std::clamp(show_all ? len : cursor, 0, len);
-  bool is_member = false;
-  int start = cursor;
-  while (start > 0) {
-    const char c = str[start - 1];
-    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ||
-        c == '@')
-    {
-      start--;
-    }
-    else {
-      if (c == '.') {
-        is_member = true;
-      }
-      break;
-    }
-  }
-  const StringRef match_token(str + start, std::max(cursor - start, 0));
-  if (match_token.is_empty() && !is_member && !show_all) {
-    return;
-  }
-  Vector<std::string> owned;
-  Vector<expression::CompletionItem> all_items;
-  Vector<const expression::CompletionItem *> matches;
-  collect_matches(match_token, is_member, show_all, owned, all_items, matches);
-  /* Tab inserts the first row: an exact match first, then the shortest names, which are the
-   * closest to what is typed, then alphabetically. Ctrl-Space on nothing keeps the table order,
-   * which is grouped by topic. */
-  if (!match_token.is_empty()) {
-    auto key = [](const expression::CompletionItem *item) {
-      return item->insert_text.is_empty() ? item->name : item->insert_text;
-    };
-    std::stable_sort(matches.begin(),
-                     matches.end(),
-                     [&](const expression::CompletionItem *a, const expression::CompletionItem *b) {
-                       const StringRef key_a = key(a);
-                       const StringRef key_b = key(b);
-                       if (key_a.size() != key_b.size()) {
-                         return key_a.size() < key_b.size();
-                       }
-                       return key_a < key_b;
-                     });
-  }
-  int n = 0;
-  for (const expression::CompletionItem *item : matches) {
-    if (n >= max_num) {
-      break;
-    }
-    const StringRef shown = item->usage.is_empty() ?
-                                (item->insert_text.is_empty() ? item->name : item->insert_text) :
-                                item->usage;
-    const StringRef ins = item->insert_text.is_empty() ? item->name : item->insert_text;
-    /* `text \x1f parameter types \x1f category`, the list draws the three apart. */
-    std::string packed = std::string(shown);
-    packed.push_back('\x1f');
-    if (item->kind == expression::CompletionKind::Function) {
-      packed += vex::function_param_types(item->name);
-    }
-    packed.push_back('\x1f');
-    packed += item->category_label;
-    bool dup = false;
-    for (int i = 0; i < n; i++) {
-      if (StringRef(packed) == StringRef(out[i])) {
-        dup = true;
-        break;
-      }
-    }
-    if (dup) {
-      continue;
-    }
-    StringRef(packed).copy_utf8_truncated(out[n]);
-    n++;
-    (void)ins;
-  }
-  *r_num = n;
+  vex::suggest_code(
+      str ? StringRef(str) : StringRef(), cursor, vex::WrangleMode::Shader, out, r_num, max_num);
 }
 
 static void wrangle_code_diag_fn(const char *str,

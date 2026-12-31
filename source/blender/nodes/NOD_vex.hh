@@ -152,11 +152,48 @@ struct PureEvalOutput {
 
 PureEvalOutput execute_pure(const Program &program);
 
+enum class WrangleMode : uint8_t {
+  Geometry = 0,
+  Shader = 1,
+  Image = 2,
+};
+
+/** Max bytes per completion / call-help row (must match ButtonTextBox::CODE_SUGGEST_LINE). */
+inline constexpr int WRANGLE_SUGGEST_LINE_MAX = 256;
+
+void gather_completions(Vector<std::string> &r_owned_names,
+                        Vector<expression::CompletionItem> &r_items,
+                        WrangleMode mode);
+
 void gather_completions(Vector<std::string> &r_owned_names,
                         Vector<expression::CompletionItem> &r_items,
                         bool shader_material = false);
 
 /** Comma-separated param types for a builtin, e.g. `"geo,int"` or `"geo,int,out,out"`. */
 StringRef function_param_types(StringRef name);
+
+/**
+ * Fill call-help rows for \a fn_name in \a mode. Signature rows pack
+ * `signature \x1f param_types`; explanation rows have no `\x1f`.
+ */
+int gather_call_help(StringRef fn_name,
+                     WrangleMode mode,
+                     char (*out)[WRANGLE_SUGGEST_LINE_MAX],
+                     int max_num);
+
+/**
+ * Unified suggestion callback for Geometry, Shader, and Image Wrangle code editors.
+ * Completion rows pack `display \x1f param_types \x1f category \x1f insert_text`.
+ * Call-help rows pack `signature \x1f param_types` (row 0 / overloads) and plain explanation lines.
+ */
+void suggest_code(StringRef code,
+                  int cursor,
+                  WrangleMode mode,
+                  char (*out)[WRANGLE_SUGGEST_LINE_MAX],
+                  int *r_num,
+                  int max_num);
+
+/** Tab-autocomplete the token at the end of \a expression. Returns true if modified. */
+bool autocomplete_code(StringRef expression, WrangleMode mode, std::string &r_result);
 
 }  // namespace blender::nodes::vex

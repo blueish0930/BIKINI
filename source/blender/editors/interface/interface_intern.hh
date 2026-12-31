@@ -432,8 +432,8 @@ struct ButtonTextBox : public Button {
   /** Placeholder wrap cache from last draw. */
   std::unique_ptr<TextWrapCache> placeholder_wrap_cache;
 
-  static constexpr int CODE_SUGGEST_MAX = 16;
-  static constexpr int CODE_SUGGEST_LINE = 192;
+  static constexpr int CODE_SUGGEST_MAX = 20;
+  static constexpr int CODE_SUGGEST_LINE = 256;
   char code_suggest[CODE_SUGGEST_MAX][CODE_SUGGEST_LINE] = {};
   int code_suggest_num = 0;
   int code_suggest_sel = 0;

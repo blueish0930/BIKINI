@@ -2295,6 +2295,173 @@ TEST(nodes_vex, shader_completions_include_length)
   EXPECT_FALSE(has_npoints);
 }
 
+TEST(nodes_vex, completions_cover_builtins_and_aligned_call_help)
+{
+  auto count_csv = [](const StringRef s) {
+    if (s.is_empty()) {
+      return 0;
+    }
+    int c = 1;
+    for (const char ch : s) {
+      if (ch == ',') {
+        c++;
+      }
+    }
+    return c;
+  };
+  auto count_sig_params = [](const StringRef sig) {
+    const int64_t open = sig.find('(');
+    const int64_t close = (open == StringRef::not_found) ? StringRef::not_found :
+                                                           sig.find(')', open + 1);
+    if (open == StringRef::not_found || close == StringRef::not_found) {
+      return 0;
+    }
+    const StringRef inner = sig.substr(open + 1, close - open - 1).trim();
+    if (inner.is_empty()) {
+      return 0;
+    }
+    int c = 1;
+    for (const char ch : inner) {
+      if (ch == ',') {
+        c++;
+      }
+    }
+    return c;
+  };
+
+  for (const WrangleMode mode : {WrangleMode::Geometry, WrangleMode::Shader, WrangleMode::Image}) {
+    Vector<std::string> owned;
+    Vector<expression::CompletionItem> items;
+    gather_completions(owned, items, mode);
+    for (const expression::CompletionItem &it : items) {
+      if (it.insert_call_parens) {
+        EXPECT_EQ(it.insert_text.find('('), StringRef::not_found)
+            << "Function insert_text must not embed '(' when insert_call_parens is true: "
+            << it.name;
+      }
+      if (it.kind == expression::CompletionKind::Function) {
+        char buf[16][WRANGLE_SUGGEST_LINE_MAX];
+        const int n = gather_call_help(it.name, mode, buf, 16);
+        EXPECT_GE(n, 2) << "Missing call help explanation for: " << it.name;
+        for (int i = 0; i < n; i++) {
+          const StringRef row = buf[i];
+          const int64_t sep = row.find('\x1f');
+          if (sep != StringRef::not_found) {
+            const StringRef sig = row.substr(0, sep);
+            const StringRef types = row.drop_prefix(sep + 1);
+            const int sig_n = count_sig_params(sig);
+            const int type_n = count_csv(types);
+            if (sig.find("...") == StringRef::not_found) {
+              EXPECT_EQ(sig_n, type_n) << "Param/type count mismatch for " << it.name << ": "
+                                       << sig << " vs " << types;
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST(nodes_vex, completions_mode_filtering_shader_and_image)
+{
+  auto has_name = [](const WrangleMode mode, const StringRef name) {
+    Vector<std::string> owned;
+    Vector<expression::CompletionItem> items;
+    gather_completions(owned, items, mode);
+    for (const expression::CompletionItem &it : items) {
+      if (it.name == name) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  EXPECT_TRUE(has_name(WrangleMode::Geometry, "findbone"));
+  EXPECT_TRUE(has_name(WrangleMode::Geometry, "geoself"));
+  EXPECT_TRUE(has_name(WrangleMode::Geometry, "primnum"));
+  EXPECT_TRUE(has_name(WrangleMode::Geometry, "vtxnum"));
+  EXPECT_TRUE(has_name(WrangleMode::Geometry, "numpt"));
+  EXPECT_TRUE(has_name(WrangleMode::Geometry, "function"));
+  EXPECT_TRUE(has_name(WrangleMode::Geometry, "ray"));
+  EXPECT_TRUE(has_name(WrangleMode::Geometry, "point_neighbours"));
+
+  EXPECT_TRUE(has_name(WrangleMode::Shader, "ddx"));
+  EXPECT_TRUE(has_name(WrangleMode::Shader, "chf"));
+  EXPECT_FALSE(has_name(WrangleMode::Shader, "pointneighbours"));
+  EXPECT_FALSE(has_name(WrangleMode::Shader, "nearestpoints"));
+  EXPECT_FALSE(has_name(WrangleMode::Shader, "voronoi"));
+  EXPECT_FALSE(has_name(WrangleMode::Shader, "svd"));
+  EXPECT_FALSE(has_name(WrangleMode::Shader, "qrotate"));
+  EXPECT_FALSE(has_name(WrangleMode::Shader, "ptnum"));
+
+  EXPECT_TRUE(has_name(WrangleMode::Image, "pixel"));
+  EXPECT_TRUE(has_name(WrangleMode::Image, "buffer"));
+  EXPECT_TRUE(has_name(WrangleMode::Image, "setpixel"));
+  EXPECT_TRUE(has_name(WrangleMode::Image, "ix"));
+  EXPECT_TRUE(has_name(WrangleMode::Image, "resx"));
+  EXPECT_TRUE(has_name(WrangleMode::Image, "uv"));
+  EXPECT_FALSE(has_name(WrangleMode::Image, "chf"));
+  EXPECT_FALSE(has_name(WrangleMode::Image, "ddx"));
+  EXPECT_FALSE(has_name(WrangleMode::Image, "pointneighbours"));
+}
+
+TEST(nodes_vex, call_help_regressions_and_suggest_packing)
+{
+  char buf[16][WRANGLE_SUGGEST_LINE_MAX];
+  int n = 0;
+
+  n = gather_call_help("facesedge", WrangleMode::Geometry, buf, 16);
+  ASSERT_GE(n, 2);
+  for (int i = 0; i < n; i++) {
+    EXPECT_EQ(StringRef(buf[i]).find("offsetcorner"), StringRef::not_found);
+  }
+
+  n = gather_call_help("cornerorder", WrangleMode::Geometry, buf, 16);
+  ASSERT_GE(n, 2);
+  for (int i = 0; i < n; i++) {
+    EXPECT_EQ(StringRef(buf[i]).find("cornerface"), StringRef::not_found);
+  }
+  n = gather_call_help("cornerface", WrangleMode::Geometry, buf, 16);
+  ASSERT_GE(n, 2);
+  for (int i = 0; i < n; i++) {
+    EXPECT_EQ(StringRef(buf[i]).find("out int"), StringRef::not_found);
+  }
+
+  EXPECT_GE(gather_call_help("mix", WrangleMode::Shader, buf, 16), 2);
+  EXPECT_GE(gather_call_help("setpixel", WrangleMode::Image, buf, 16), 3);
+
+  suggest_code("pt", 2, WrangleMode::Geometry, buf, &n, 16);
+  ASSERT_GT(n, 0);
+  bool found_ptnum = false;
+  for (int i = 0; i < n; i++) {
+    const StringRef row = buf[i];
+    if (row.find("@ptnum") != StringRef::not_found) {
+      EXPECT_TRUE(row.endswith("\x1f@ptnum"));
+      found_ptnum = true;
+    }
+  }
+  EXPECT_TRUE(found_ptnum);
+
+  suggest_code("mix(a, ", 7, WrangleMode::Shader, buf, &n, 16);
+  ASSERT_GE(n, 2);
+  EXPECT_TRUE(StringRef(buf[0]).startswith("mix("));
+  EXPECT_EQ(StringRef(buf[0]).drop_prefix(StringRef(buf[0]).find('\x1f') + 1).find('\x1f'),
+            StringRef::not_found);
+
+  suggest_code("mix(a, @pt", 10, WrangleMode::Geometry, buf, &n, 16);
+  ASSERT_GT(n, 0);
+  EXPECT_TRUE(StringRef(buf[0]).endswith("\x1f@ptnum"));
+}
+
+TEST(nodes_vex, matrix2_and_matrix3_from_matrix_compile)
+{
+  const PureEvalOutput out = eval_source(
+      "matrix m4 = ident(); matrix3 m3 = matrix3(m4); matrix2 m2 = matrix2(m3); "
+      "return determinant(m2);");
+  ASSERT_TRUE(out.ok) << out.error;
+  EXPECT_NEAR(out.return_float, 1.0f, 1e-5f);
+}
+
 static Mesh *make_triangle_mesh()
 {
   Mesh *mesh = BKE_mesh_new_nomain(3, 3, 1, 3);

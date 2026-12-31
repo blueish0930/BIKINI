@@ -2617,6 +2617,14 @@ __global__ void kernel_tri_hash_count(const int32_t num_tris,
   }
 }
 
+__device__ __forceinline__ int32_t dev_pack_cell_tag(const int32_t cx,
+                                                     const int32_t cy,
+                                                     const int32_t cz)
+{
+  return int32_t((uint32_t(cx) & 0x3FFu) | ((uint32_t(cy) & 0x3FFu) << 10) |
+                 ((uint32_t(cz) & 0xFFFu) << 20));
+}
+
 __global__ void kernel_tri_hash_scatter(const int32_t num_tris,
                                         const float inv_cell_size,
                                         const uint32_t table_mask,
@@ -2626,7 +2634,7 @@ __global__ void kernel_tri_hash_scatter(const int32_t num_tris,
                                         const float4 *t_aabb_lo,
                                         const float4 *t_aabb_hi,
                                         int32_t *cell_cursor,
-                                        int32_t *tri_entries,
+                                        int2 *tri_entries,
                                         int32_t *overflow_tris,
                                         int32_t *overflow_cursor)
 {
@@ -2657,7 +2665,7 @@ __global__ void kernel_tri_hash_scatter(const int32_t num_tris,
         const uint32_t slot = dev_hash_cell(cx, cy, cz, table_mask);
         const int32_t dst = atomicAdd(&cell_cursor[slot], 1);
         if (dst < max_entries) {
-          tri_entries[dst] = ti;
+          tri_entries[dst] = make_int2(ti, dev_pack_cell_tag(cx, cy, cz));
         }
         else if (!added_overflow) {
           const int32_t oidx = atomicAdd(overflow_cursor, 1);
@@ -2861,7 +2869,7 @@ __global__ void kernel_surface_build_candidates(const int32_t num_verts,
                                                 const float pair_pad,
                                                 const int32_t *cell_start,
                                                 const int32_t *cell_end,
-                                                const int32_t *tri_entries,
+                                                const int2 *tri_entries,
                                                 const int32_t max_entries,
                                                 const int32_t *overflow_count_ptr,
                                                 const float4 *t_aabb_lo,
@@ -2912,10 +2920,15 @@ __global__ void kernel_surface_build_candidates(const int32_t num_verts,
   const int32_t end = (raw_end < max_entries) ? raw_end : max_entries;
   const int32_t capped_end = (end - begin > 512) ? (begin + 512) : end;
 
+  const int32_t cell_tag = dev_pack_cell_tag(cx, cy, cz);
   int32_t cnt = 0;
   bool ovf = false;
   for (int32_t ei = begin; ei < capped_end; ++ei) {
-    const int32_t ti = __ldg(&tri_entries[ei]);
+    const int2 ent = __ldg(&tri_entries[ei]);
+    if (ent.y != cell_tag) {
+      continue;
+    }
+    const int32_t ti = ent.x;
     const float4 lo = __ldg(&t_aabb_lo[ti]);
     const int32_t t_body = __float_as_int(lo.w);
     if (t_body < 0) {
@@ -3077,7 +3090,7 @@ __global__ void kernel_surface_contact_project(const int32_t num_verts,
                                                const int32_t *cand_has_overflow,
                                                const int32_t *cell_start,
                                                const int32_t *cell_end,
-                                               const int32_t *tri_entries,
+                                               const int2 *tri_entries,
                                                const int32_t max_entries,
                                                const int32_t *overflow_tris,
                                                const int32_t *overflow_count_ptr,
@@ -3169,8 +3182,13 @@ __global__ void kernel_surface_contact_project(const int32_t num_verts,
       const int32_t begin = cell_start[slot];
       const int32_t end = (cell_end[slot] < max_entries) ? cell_end[slot] : max_entries;
       const int32_t capped_end = (end - begin > 512) ? (begin + 512) : end;
+      const int32_t cell_tag = dev_pack_cell_tag(cx0, cy0, cz0);
       for (int32_t ei = begin; ei < capped_end; ++ei) {
-        const int32_t ti = tri_entries[ei];
+        const int2 ent = tri_entries[ei];
+        if (ent.y != cell_tag) {
+          continue;
+        }
+        const int32_t ti = ent.x;
         const DeformableCudaClothTri &tr = tris[ti];
         if (body_i != tr.body_id && !dev_groups_collide(grp_i, collision_group[tr.v0])) {
           continue;
@@ -3216,8 +3234,13 @@ __global__ void kernel_surface_contact_project(const int32_t num_verts,
             const int32_t begin = cell_start[slot];
             const int32_t end = (cell_end[slot] < max_entries) ? cell_end[slot] : max_entries;
             const int32_t capped_end = (end - begin > 512) ? (begin + 512) : end;
+            const int32_t cell_tag = dev_pack_cell_tag(cx, cy, cz);
             for (int32_t ei = begin; ei < capped_end; ++ei) {
-              const int32_t ti = tri_entries[ei];
+              const int2 ent = tri_entries[ei];
+              if (ent.y != cell_tag) {
+                continue;
+              }
+              const int32_t ti = ent.x;
               bool dup = false;
               for (int32_t s = 0; s < seen_cnt; ++s) {
                 if (seen[s] == ti) {

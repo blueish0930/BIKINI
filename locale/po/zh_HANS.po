@@ -205092,3 +205092,1954 @@ msgstr "更新后重新打开当前工程"
 
 msgid "Automatically reopen the current saved .blend file after the new Blender version launches"
 msgstr "新版 Blender 安装并重启后，自动重新打开当前已保存的 .blend 文件"
+
+# Wrangle code editor completion & parameter call-help hints
+
+msgid "  Read one exact texel with no filtering (out-of-bounds clamps to edge)."
+msgstr "  读取单个精确整数像素（不插值，越界时钳制到边缘）。"
+
+msgid "  input: Field socket name (unquoted or \"name\")"
+msgstr "  input：场输入接口名（直接写名称或 \"名称\"）"
+
+msgid "  x, y: integer pixel coordinates (0..@resx-1, 0..@resy-1)"
+msgstr "  x, y：整数像素坐标（范围 0..@resx-1、0..@resy-1）"
+
+msgid "  Bilinearly sample an input image at floating-point pixel coordinates."
+msgstr "  按浮点像素坐标对输入图像进行双线性插值采样。"
+
+msgid "  input: Field socket name   x, y: float pixel coordinates"
+msgstr "  input：场输入接口名   x, y：浮点像素坐标"
+
+msgid "  mode: \"clamp\" (default) or \"repeat\" (wrap across edges)"
+msgstr "  mode：\"clamp\"（默认，边缘钳制）或 \"repeat\"（跨边界循环平铺）"
+
+msgid "  Scatter/write a value to an arbitrary pixel of an Output socket (returns 1 if in-bounds)."
+msgstr "  向输出接口的任意像素写入/散布数值（在画布范围内返回 1，否则返回 0）。"
+
+msgid "  output: Output socket name   x, y: integer target pixel"
+msgstr "  output：输出接口名   x, y：目标整数像素坐标"
+
+msgid "  value: value matching output type"
+msgstr "  value：与输出接口类型匹配的数值"
+
+msgid "  mode: \"set\" (default), \"sum\" (accumulate), \"min\", or \"max\""
+msgstr "  mode：\"set\"（默认覆盖）、\"sum\"（累加）、\"min\"（取小）或 \"max\"（取大）"
+
+msgid "  Width of the connected input image in pixels."
+msgstr "  返回所连接输入图像的宽度（单位：像素）。"
+
+msgid "  Height of the connected input image in pixels."
+msgstr "  返回所连接输入图像的高度（单位：像素）。"
+
+msgid "  Screen-space horizontal rate of change per pixel (EEVEE only)."
+msgstr "  每像素的屏幕空间水平偏导数（仅 EEVEE 支持）。"
+
+msgid "  Screen-space vertical rate of change per pixel (EEVEE only)."
+msgstr "  每像素的屏幕空间垂直偏导数（仅 EEVEE 支持）。"
+
+msgid "  Filter width abs(ddx(x)) + abs(ddy(x)), useful for anti-aliasing (EEVEE only)."
+msgstr "  屏幕空间滤波宽度 abs(ddx(x)) + abs(ddy(x))，常用于抗锯齿（仅 EEVEE 支持）。"
+
+msgid "  x: float or vector expression varying across the surface"
+msgstr "  x：随表面变化的浮点或矢量表达式"
+
+msgid "  Trigonometric function (component-wise on vectors)."
+msgstr "  三角函数（对矢量按分量分别计算）。"
+
+msgid "  x: angle in RADIANS (use radians(deg) to convert degrees)"
+msgstr "  x：弧度角（若为角度请先用 radians(deg) 转换）"
+
+msgid "  Inverse trigonometric function; returns angle in RADIANS."
+msgstr "  反三角函数，返回弧度角。"
+
+msgid "  x: value in [-1, 1] (values outside are clamped)"
+msgstr "  x：取值范围 [-1, 1]（超出部分会自动钳制）"
+
+msgid "  x: tangent ratio (for full 360-degree angle use atan2(y, x))"
+msgstr "  x：正切比值（如需完整 360° 有符号角度请用 atan2(y, x)）"
+
+msgid "  Signed angle in RADIANS (-PI..PI) from +X axis to point (x, y)."
+msgstr "  从 +X 轴到点 (x, y) 的有符号弧度角（范围 -PI..PI）。"
+
+msgid "  y: vertical component (note: y comes FIRST!)   x: horizontal component"
+msgstr "  y：纵坐标分量（注意：y 在前！）   x：横坐标分量"
+
+msgid "  Convert angle from degrees to radians (deg * PI / 180)."
+msgstr "  将角度转换为弧度（deg * PI / 180）。"
+
+msgid "  Convert angle from radians to degrees (rad * 180 / PI)."
+msgstr "  将弧度转换为角度（rad * 180 / PI）。"
+
+msgid "  Absolute (non-negative) value; works on int, float, or vector."
+msgstr "  取绝对值（非负）；支持整数、浮点与矢量。"
+
+msgid "  Largest integer <= x (e.g. floor(1.9)=1, floor(-1.2)=-2)."
+msgstr "  向下取整，返回 <= x 的最大整数（如 floor(1.9)=1，floor(-1.2)=-2）。"
+
+msgid "  Smallest integer >= x (e.g. ceil(1.1)=2, ceil(-1.9)=-1)."
+msgstr "  向上取整，返回 >= x 的最小整数（如 ceil(1.1)=2，ceil(-1.9)=-1）。"
+
+msgid "  Round x to the nearest integer (component-wise on vectors)."
+msgstr "  四舍五入到最近的整数（矢量按分量计算）。"
+
+msgid "  Remove decimal part toward zero (e.g. trunc(-1.9)=-1)."
+msgstr "  向零截断小数部分（如 trunc(-1.9)=-1）。"
+
+msgid "  Returns -1 when x < 0, 0 when x == 0, and +1 when x > 0."
+msgstr "  符号函数：x < 0 返回 -1，x == 0 返回 0，x > 0 返回 +1。"
+
+msgid "  Fractional part x - floor(x), always in [0, 1). Alias: frac(x)."
+msgstr "  取小数部分 x - floor(x)，结果恒在 [0, 1)。别名：frac(x)。"
+
+msgid "  Square root of x (x >= 0; negative values return 0)."
+msgstr "  计算 x 的平方根（x >= 0；负数返回 0）。"
+
+msgid "  Natural exponential e^x."
+msgstr "  自然指数 e^x。"
+
+msgid "  Natural logarithm ln(x) for x > 0."
+msgstr "  自然对数 ln(x)（要求 x > 0）。"
+
+msgid "  Raises base x to exponent y (x^y)."
+msgstr "  计算底数 x 的 y 次幂（x^y）。"
+
+msgid "  x: base value   y: exponent (float or matching vector)"
+msgstr "  x：底数   y：指数（浮点或同维矢量）"
+
+msgid "  Returns the smaller of a and b (component-wise for vectors), or smallest item of arr."
+msgstr "  返回 a 与 b 中的较小值（矢量按分量比较），或返回数组 arr 的最小元素。"
+
+msgid "  Returns the larger of a and b (component-wise for vectors), or largest item of arr."
+msgstr "  返回 a 与 b 中的较大值（矢量按分量比较），或返回数组 arr 的最大元素。"
+
+msgid "  arr: int[], float[], vector[], or string[] (empty array returns 0 / \"\")"
+msgstr "  arr：int[]、float[]、vector[] 或 string[]（空数组返回 0 / \"\"）"
+
+msgid "  Restricts x to the range [lo, hi] (component-wise for vectors)."
+msgstr "  将 x 限制在 [lo, hi] 区间内（矢量按分量限制）。"
+
+msgid "  lo: minimum bound (default 0.0)   hi: maximum bound (default 1.0)"
+msgstr "  lo：下限（默认 0.0）   hi：上限（默认 1.0）"
+
+msgid "  Note: pass all 3 arguments (x, lo, hi) in Shader/Image Wrangle."
+msgstr "  注意：着色器/图像 Wrangle 中请传齐 3 个参数 (x, lo, hi)。"
+
+msgid "  Linear interpolation: a * (1 - t) + b * t. Alias: lerp(a, b, t)."
+msgstr "  线性插值：a * (1 - t) + b * t。别名：lerp(a, b, t)。"
+
+msgid "  a: start value (t=0)   b: end value (t=1)   t: blend factor (typically 0..1)"
+msgstr "  a：起始值 (t=0)   b：目标值 (t=1)   t：混合系数（通常在 0..1）"
+
+msgid "  Linearly remaps value from [from_min, from_max] into [to_min, to_max] (unclamped)."
+msgstr "  将 value 从 [from_min, from_max] 线性重映射到 [to_min, to_max]（不钳制）。"
+
+msgid "  value: float or vector (ranges can be float or matching vector)"
+msgstr "  value：浮点或矢量（区间上下限可为浮点或同维矢量）"
+
+msgid "  Smooth S-curve transition from 0 to 1 (clamped outside [edge0, edge1])."
+msgstr "  从 0 到 1 的平滑 S 形过渡（超出 [edge0, edge1] 时钳制）。"
+
+msgid "  1-arg smooth(value): uses [0, 1].  3-arg: edge0=start, edge1=end, value=input."
+msgstr "  单参数 smooth(value)：区间为 [0, 1]。三参数：edge0=起点，edge1=终点，value=输入值。"
+
+msgid "  Note: Shader/Image GPU mode uses fast white-noise hash on P (extra args ignored)."
+msgstr "  注意：着色器/图像 GPU 模式基于 P 计算快速白噪声哈希（忽略后续参数）。"
+
+msgid "  P: sample coordinate (1 arg = raw Perlin; 2+ args = fractal noise)"
+msgstr "  P：采样坐标（传 1 个参数为原始柏林噪声；传 2 个及以上为分形噪声）"
+
+msgid "  scale: frequency (def 5)  detail: octaves (def 2)  roughness: 0..1 (def 0.5)"
+msgstr "  scale：缩放频率(默认 5)  detail：细节层数(默认 2)  roughness：粗糙度 0..1(默认 0.5)"
+
+msgid "  lacunarity: octave scale (def 2)  distortion: domain warp (def 0)"
+msgstr "  lacunarity：倍频间隙(默认 2)  distortion：域扭曲强度(默认 0)"
+
+msgid "  dim: 1..4 or \"1d\"..\"4d\" (def 3)  type: \"fbm\"|\"multifractal\"|\"hybrid\"|\"ridged\"|\"hetero\""
+msgstr "  dim：维度 1..4 或 \"1d\"..\"4d\"(默认 3)  type：\"fbm\"|\"multifractal\"|\"hybrid\"|\"ridged\"|\"hetero\""
+
+msgid "  Procedural Voronoi cellular texture distance (Geometry Wrangle CPU)."
+msgstr "  程序化沃罗诺伊（泰森多边形）细胞距离纹理（仅几何 Wrangle CPU 支持）。"
+
+msgid "  scale(5), detail(0), rough(0.5), lacun(2), smooth(1), rand(1), distort(0)"
+msgstr "  scale(5)、detail(0)、rough(0.5)、lacun(2)、smooth(1)、rand(1)、distort(0)"
+
+msgid "  feature: \"f1\"(0)|\"f2\"(1)|\"smooth_f1\"(2)|\"edge\"(3)|\"radius\"(4)"
+msgstr "  feature：特征类型 \"f1\"(0)|\"f2\"(1)|\"smooth_f1\"(2)|\"edge\"(3)|\"radius\"(4)"
+
+msgid "  metric: \"euclidean\"(0)|\"manhattan\"(1)|\"chebychev\"(2)|\"minkowski\"(3)   dim: 1..4"
+msgstr "  metric：距离度量 \"euclidean\"(0)|\"manhattan\"(1)|\"chebychev\"(2)|\"minkowski\"(3)   dim：1..4"
+
+msgid "  Deterministic hash value from an int, float, vector, or string seed."
+msgstr "  根据整数、浮点、矢量或字符串种子生成确定性哈希值。"
+
+msgid "  seed, seed2: any scalar, vector, or string (seed2 is optional)"
+msgstr "  seed, seed2：任意标量、矢量或字符串（seed2 可省略）"
+
+msgid "  Pseudo-random value in [0, 1). Assign to a vector to get 3 random components."
+msgstr "  生成 [0, 1) 伪随机数；赋值给 vector 变量时会生成 3 个独立随机分量。"
+
+msgid "  seed: optional int/float/vector/string (omitted uses current element index)"
+msgstr "  seed：可选种子（整数/浮点/矢量/字符串；省略时使用当前元素索引）"
+
+msgid "  Explicit type cast from another numeric value (0 args returns 0/false)."
+msgstr "  显式数值类型转换（不传参数时返回 0 或 false）。"
+
+msgid "  Magnitude of a vector (sqrt(x^2+y^2+z^2)), or element count if passed an array."
+msgstr "  计算矢量长度 sqrt(x^2+y^2+z^2)；若传入数组则返回元素个数。"
+
+msgid "  Euclidean distance between two points/vectors: length(a - b)."
+msgstr "  两点/两矢量间的欧氏距离，等价于 length(a - b)。"
+
+msgid "  Dot product (a.x*b.x + a.y*b.y + a.z*b.z). For unit vectors, equals cos(angle)."
+msgstr "  矢量点积 (a.x*b.x + a.y*b.y + a.z*b.z)；单位矢量点积等于夹角余弦。"
+
+msgid "  3D vectors -> perpendicular vector (right-hand rule). 2D vector2 -> signed area float."
+msgstr "  3D 矢量返回垂直叉积（右手定则）；2D vector2 返回有符号面积浮点值。"
+
+msgid "  Scales v to unit length 1 (returns {0,0,0} if v has zero length)."
+msgstr "  将矢量 v 归一化为单位长度 1（零矢量返回 {0,0,0}）。"
+
+msgid "  Reflects incoming ray/direction I across unit surface normal N."
+msgstr "  将入射方向 I 沿单位法线 N 镜面反射。"
+
+msgid "  I: incident direction (pointing toward surface)   N: unit surface normal"
+msgstr "  I：入射方向（指向表面）   N：单位表面法线"
+
+msgid "  Refracts unit incident direction I across unit normal N (returns 0 on total internal reflection)."
+msgstr "  按折射率比 eta 计算单位入射方向 I 经法线 N 的折射方向（全反射时返回 0）。"
+
+msgid "  I: unit incident dir   N: unit normal   eta: IOR ratio n1 / n2 (e.g. air->glass = 1.0/1.5)"
+msgstr "  I：单位入射方向   N：单位法线   eta：折射率比 n1/n2（如空气入玻璃为 1.0/1.5）"
+
+msgid "  Constructs a 2D vector (1 scalar repeats into both components). Alias: vec2."
+msgstr "  构造二维矢量（传 1 个标量会复制到两分量）。别名：vec2。"
+
+msgid "  Constructs a 3D vector (1 scalar repeats into x, y, z). Alias: vec3."
+msgstr "  构造三维矢量（传 1 个标量会复制到 x, y, z）。别名：vec3。"
+
+msgid "  Constructs a 4D vector (1 scalar repeats into x, y, z, w). Alias: vec4."
+msgstr "  构造四维矢量（传 1 个标量会复制到 x, y, z, w）。别名：vec4。"
+
+msgid "  Packs 2, 3, or 4 components (or combines a vector2 + z) into a vector."
+msgstr "  将 2/3/4 个标量（或 vector2 + z 等组合）打包为对应维度矢量。"
+
+msgid "  Constructs an RGBA color (alpha defaults to 1.0; also accepts a single vector)."
+msgstr "  构造 RGBA 颜色（alpha 默认 1.0；也可直接传入单个矢量）。"
+
+msgid "  Converts between HSV and RGB (or pass a single 3D vector/color)."
+msgstr "  在 HSV 与 RGB 颜色空间间转换（也可传入单个三维矢量或颜色）。"
+
+msgid "  All components are in 0..1; hue wraps around 0..1."
+msgstr "  所有分量均为 0..1 范围，色相 h 在 0..1 内循环。"
+
+msgid "  Constructs a 4x4 matrix from: 0 args (identity), 1 scalar/vec (diagonal),"
+msgstr "  构造 4x4 矩阵：0 参为单位阵，1 标量/矢量为对角阵，"
+
+msgid "  matrix2/matrix3, 4 column vectors, or 16 floats (column-major)."
+msgstr "  或传入 matrix2/matrix3、4 个列矢量、或按列主序的 16 个浮点数。"
+
+msgid "  Constructs a 2x2 matrix from: 0 args (identity), 1 scalar/matrix, 2 cols, or 4 floats."
+msgstr "  构造 2x2 矩阵：0 参单位阵，1 标量/矩阵，2 个列矢量，或列主序 4 个浮点。"
+
+msgid "  Constructs a 3x3 matrix from: 0 args (identity), 1 scalar/matrix, 3 cols, or 9 floats."
+msgstr "  构造 3x3 矩阵：0 参单位阵，1 标量/矩阵，3 个列矢量，或列主序 9 个浮点。"
+
+msgid "  Returns an identity matrix matching the target variable type (default 4x4)."
+msgstr "  返回与目标变量类型匹配的单位矩阵（默认 4x4）。"
+
+msgid "  Returns the inverse of a 2x2, 3x3, or 4x4 matrix (or inverse rotation on CPU)."
+msgstr "  求 2x2/3x3/4x4 矩阵的逆矩阵（CPU 模式下也支持求旋转四元数的逆）。"
+
+msgid "  Swaps rows and columns of a 2x2, 3x3, or 4x4 matrix."
+msgstr "  对 2x2、3x3 或 4x4 矩阵进行转置（行列互换）。"
+
+msgid "  Determinant (signed volume scale) of a 2x2, 3x3, or 4x4 matrix. Alias: det(m)."
+msgstr "  计算 2x2/3x3/4x4 矩阵的行列式（有符号体积缩放比）。别名：det(m)。"
+
+msgid "  Transforms a 3D point position v by 4x4 matrix m (applies rotation, scale, and translation)."
+msgstr "  用 4x4 矩阵 m 变换三维位置点 v（同时应用旋转、缩放与平移）。"
+
+msgid "  Transforms a 3D direction vector v by 4x4 matrix m (ignores translation)."
+msgstr "  用 4x4 矩阵 m 变换三维方向矢量 v（忽略平移部分）。"
+
+msgid "  Transforms point v by 4x4 matrix m and divides by homogeneous w (perspective projection)."
+msgstr "  用 4x4 矩阵 m 变换点 v 并除以齐次分量 w（透视投影）。"
+
+msgid "  Builds a 4x4 TRS transform matrix (scale -> rotate -> translate)."
+msgstr "  构造 4x4 TRS 变换矩阵（顺序：先缩放、再旋转、后平移）。"
+
+msgid "  translation: position offset   rotation: quaternion or XYZ Euler radians"
+msgstr "  translation：位移偏移量   rotation：四元数或 XYZ 弧度欧拉角"
+
+msgid "  scale: scale vector (default {1, 1, 1})"
+msgstr "  scale：缩放矢量（默认 {1, 1, 1}）"
+
+msgid "  Extracts the translation vector (column 3) from a 4x4 matrix."
+msgstr "  从 4x4 矩阵中提取平移矢量（第 4 列）。"
+
+msgid "  Extracts the per-axis scale vector from a 4x4 matrix."
+msgstr "  从 4x4 矩阵中提取各轴缩放矢量。"
+
+msgid "  Singular value decomposition: m = U * diag(s) * V^T (2x2, 3x3, or 4x4)."
+msgstr "  奇异值分解：m = U * diag(s) * V^T（支持 2x2、3x3、4x4 矩阵）。"
+
+msgid "  U, V: out matrices (same size as m)   s: out vector of singular values"
+msgstr "  U, V：输出矩阵变量（与 m 同维）   s：输出奇异值矢量变量"
+
+msgid "  Polar decomposition: m = R * S (R = pure rotation, S = symmetric stretch)."
+msgstr "  极分解：m = R * S（R 为纯旋转，S 为对称拉伸矩阵）。"
+
+msgid "  R, S: out matrices matching m's size (4x4 decomposes upper 3x3 and keeps translation on R)"
+msgstr "  R, S：与 m 同维的输出矩阵变量（4x4 时分解左上 3x3 并在 R 上保留平移）"
+
+msgid "  Symmetric eigendecomposition of (m + m^T)/2 (2x2, 3x3, or 4x4)."
+msgstr "  对对称部分 (m + m^T)/2 做特征分解（支持 2x2、3x3、4x4）。"
+
+msgid "  evals: out vector (ascending eigenvalues)   evecs: out matrix (column i matches evals[i])"
+msgstr "  evals：输出升序特征值矢量   evecs：输出特征矢量矩阵（第 i 列对应 evals[i]）"
+
+msgid "  Also accepts quaternion(matrix) or quaternion(euler_xyz)."
+msgstr "  也支持 quaternion(matrix) 或 quaternion(euler_xyz)。"
+
+msgid "  angle: rotation angle in RADIANS   axis: rotation axis vector"
+msgstr "  angle：旋转弧度角   axis：旋转轴矢量"
+
+msgid "  Constructs a quaternion rotation from components (x, y, z, w)."
+msgstr "  按四元数分量 (x, y, z, w) 构造旋转。"
+
+msgid "  Returns the inverse (opposite) quaternion rotation. Alias: invert_rotation(q)."
+msgstr "  返回四元数的逆旋转（反方向旋转）。别名：invert_rotation(q)。"
+
+msgid "  Composes two quaternion rotations (applies b, then a). Alias: rotate_rotation(a, b)."
+msgstr "  组合两个四元数旋转（先应用 b，再应用 a）。别名：rotate_rotation(a, b)。"
+
+msgid "  Rotates 3D vector v by quaternion q (also accepts (v, q))."
+msgstr "  使用四元数 q 旋转三维矢量 v（也兼容 (v, q) 参数顺序）。"
+
+msgid "  3-arg: rotates vector, matrix, matrix3, or rotation x around axis by angle (RADIANS)."
+msgstr "  三参数：将矢量、矩阵、matrix3 或旋转 x 绕 axis 轴旋转 angle 弧度。"
+
+msgid "  2-arg: combines two rotations a and b."
+msgstr "  两参数：组合两个旋转 a 与 b。"
+
+msgid "  Spherical linear interpolation between rotations a (t=0) and b (t=1)."
+msgstr "  在旋转 a (t=0) 与 b (t=1) 之间执行球面线性插值（SLERP）。"
+
+msgid "  Shortest quaternion rotation that aligns direction 'from' onto 'to'."
+msgstr "  计算将方向 from 旋转对齐到方向 to 的最短四元数旋转。"
+
+msgid "  Converts between Euler angles (in RADIANS) and quaternion rotation."
+msgstr "  在欧拉角（弧度）与四元数旋转之间相互转换。"
+
+msgid "  order: 0 \"xyz\", 1 \"xzy\", 2 \"yxz\", 3 \"yzx\", 4 \"zxy\", 5 \"zyx\""
+msgstr "  order：旋转顺序 0 \"xyz\"、1 \"xzy\"、2 \"yxz\"、3 \"yzx\"、4 \"zxy\"、5 \"zyx\""
+
+msgid "  Converts a quaternion rotation to an equivalent 3x3 rotation matrix."
+msgstr "  将四元数旋转转换为等效的 3x3 旋转矩阵。"
+
+msgid "  Angular difference in RADIANS between two quaternion rotations."
+msgstr "  计算两个四元数旋转之间的夹角（单位：弧度）。"
+
+msgid "  Converts a rotation matrix to XYZ Euler angles in RADIANS."
+msgstr "  将旋转矩阵转换为 XYZ 顺序的欧拉角（单位：弧度）。"
+
+msgid "  Builds a 3x3 orientation matrix whose -Z axis points from 'from' toward 'to'."
+msgstr "  构造 3x3 朝向矩阵，使局部 -Z 轴从 from 指向 to。"
+
+msgid "  up: world up direction for +Y alignment (default {0, 0, 1})"
+msgstr "  up：用于对齐 +Y 轴的世界上方向（默认 {0, 0, 1}）"
+
+msgid "  Reads a node parameter socket; click Compile to auto-create the socket in Constant."
+msgstr "  读取节点参数接口；点击“编译”会在“常量”面板自动生成对应输入接口。"
+
+msgid "  \"name\": string literal naming the socket (e.g. chf(\"strength\"))"
+msgstr "  \"name\"：接口名称字符串字面量（例如 chf(\"strength\")）"
+
+msgid "  Pastes VEX code from a String input socket before compilation (code macro)."
+msgstr "  编译前将字符串输入接口中的 VEX 代码直接展开内联（代码宏）。"
+
+msgid "  Samples a Color Ramp parameter (Compile creates the ramp in the Constant panel)."
+msgstr "  采样颜色渐变参数（点击编译后在“常量”面板创建渐变控件）。"
+
+msgid "  \"name\": ramp socket name   position: lookup position in 0..1"
+msgstr "  \"name\"：渐变接口名称   position：采样位置（范围 0..1）"
+
+msgid "  Evaluates a Curve Mapping parameter (float, vector, or color curve matching value)."
+msgstr "  按 value 类型求值曲线映射参数（浮点/矢量/颜色曲线）。"
+
+msgid "  \"name\": curve socket name   value: input value   factor: blend 0..1 (optional, def 1)"
+msgstr "  \"name\"：曲线接口名   value：输入值   factor：混合系数 0..1（可选，默认 1）"
+
+msgid "  Formats an int or float with zero-padding (extra integer digits are kept, not cut)."
+msgstr "  将整数或浮点数按前导补零格式化为字符串（超出位数的整数部分保留不截断）。"
+
+msgid "  before: min digits before decimal   after: decimal places (float only)"
+msgstr "  before：整数部分最少位数   after：小数位数（仅浮点需要）"
+
+msgid "  Formats values into a string using Python {} / {:.2f} / {:04d} or printf %s %d %.2f."
+msgstr "  按 Python 风格 {} / {:.2f} / {:04d} 或 printf 风格 %s %d %.2f 格式化字符串。"
+
+msgid "  Creates an array from values and/or joins existing arrays into one."
+msgstr "  将多个值或已有数组拼接构造为单个数组。"
+
+msgid "  Passing a channel like array(chi(\"ids\")) creates a List input socket."
+msgstr "  传入通道如 array(chi(\"ids\")) 时，编译后会创建“列表”输入接口。"
+
+msgid "  Creates an empty string array."
+msgstr "  创建一个空的字符串数组 string[]。"
+
+msgid "  Returns the number of elements currently in arr."
+msgstr "  返回数组 arr 当前包含的元素个数。"
+
+msgid "  Appends one or more items (or another array's elements) to the end of arr in place."
+msgstr "  原地向数组 arr 末尾追加一个或多个元素（或另一数组的全部元素）。"
+
+msgid "  Inserts item at position index (0-based) into arr in place."
+msgstr "  原地将 item 插入到数组 arr 的 0 起始索引 index 位置。"
+
+msgid "  Removes the element at 0-based index from arr in place."
+msgstr "  原地删除数组 arr 中位于 index（从 0 起）的元素。"
+
+msgid "  Removes the first element equal to value from arr in place."
+msgstr "  原地删除数组 arr 中首个等于 value 的元素。"
+
+msgid "  Sorts an int[], float[], or vector[] array in ascending order in place."
+msgstr "  原地将 int[]、float[] 或 vector[] 数组按升序排序。"
+
+msgid "  Returns index order that would sort arr (arr itself is not modified)."
+msgstr "  返回可将 arr 排序的索引顺序数组（不修改原数组 arr）。"
+
+msgid "  sign: 1 = ascending (default), -1 = descending (stable on equal items)"
+msgstr "  sign：1 表示升序（默认），-1 表示降序（相等元素保持原顺序）"
+
+msgid "  Reorders arr in place so arr[i] becomes old arr[order[i]] (invalid indices skipped)."
+msgstr "  按索引表 order 原地重排 arr，使 arr[i] = 原 arr[order[i]]（越界索引自动跳过）。"
+
+msgid "  order: int[] index list, typically returned by sortorder()"
+msgstr "  order：int[] 索引序列，通常由 sortorder() 生成"
+
+msgid "  Returns a new array with items in reverse order (does not modify arr in place)."
+msgstr "  返回元素顺序反转的新数组（不修改原数组，需重新赋值）。"
+
+msgid "  Returns the sum of all elements in an int[], float[], or vector[] array."
+msgstr "  计算 int[]、float[] 或 vector[] 数组所有元素的总和。"
+
+msgid "  Returns a new array with duplicates removed, preserving first-seen order."
+msgstr "  返回去重后的新数组，保留各元素首次出现的顺序。"
+
+msgid "  Assign to int for first matching index (-1 if none), or int[] for all matching indices."
+msgstr "  赋值给 int 返回首个匹配索引（无则 -1）；赋值给 int[] 返回全部匹配索引。"
+
+msgid "  Returns unique items present in either a or b (inputs unchanged)."
+msgstr "  返回 a 与 b 的去重并集（不修改输入数组）。"
+
+msgid "  Returns unique items in a that are not in b (inputs unchanged)."
+msgstr "  返回在 a 中但不在 b 中的去重差集（不修改输入数组）。"
+
+msgid "  Returns unique items present in both a and b (inputs unchanged)."
+msgstr "  返回同时存在于 a 与 b 中的去重交集（不修改输入数组）。"
+
+msgid "  Returns a sub-array from start up to (not including) end, stepping by step."
+msgstr "  截取从 start 到 end（不含 end）、步长为 step 的子数组切片。"
+
+msgid "  Negative indices count from the end; negative step walks backwards."
+msgstr "  支持负索引（从末尾倒数）；负 step 表示反向切片。"
+
+msgid "  Returns 0 (the current geometry input index)."
+msgstr "  返回 0（表示当前几何体输入端口编号）。"
+
+msgid "  Returns the total element count on geometry input geo (default 0 = current geometry)."
+msgstr "  返回几何体输入 geo 上的元素总数（geo 默认 0 = 当前几何体）。"
+
+msgid "  Reads an attribute from a bone (geo defaults to 0, index defaults to current)."
+msgstr "  读取骨骼上的属性（geo 默认 0，index 默认当前骨骼）。"
+
+msgid "  name: \"world_transform\"|\"rest_transform\" (mat), \"name\" (str), \"parent_index\" (int), or custom"
+msgstr "  name：\"world_transform\"|\"rest_transform\"(矩阵)、\"name\"(字符串)、\"parent_index\"(整数)或自定义属性"
+
+msgid "  Reads an attribute value from another element or extra geometry input."
+msgstr "  从指定元素或额外几何体输入读取属性值。"
+
+msgid "  geo: input index (0 = current, 1+ = extra Geo inputs; optional)"
+msgstr "  geo：几何体输入编号（0 = 当前几何体，1+ = 额外几何输入；可省略）"
+
+msgid "  name: attribute name string (e.g. \"P\", \"N\", \"id\")   index: element index"
+msgstr "  name：属性名字符串（如 \"P\"、\"N\"、\"id\"）   index：目标元素索引"
+
+msgid "  Looks up a bone's index by name (returns -1 if not found)."
+msgstr "  按骨骼名称查找其索引（未找到时返回 -1）。"
+
+msgid "  geo: geometry input index (optional, default 0)   name: bone name string"
+msgstr "  geo：几何体输入编号（可选，默认 0）   name：骨骼名称字符串"
+
+msgid "  Returns a bone's parent-local pose delta matrix relative to its rest pose."
+msgstr "  返回骨骼相对于静置姿态的父级局部姿态增量矩阵。"
+
+msgid "  Returns the bone's posed length from head to tail."
+msgstr "  返回骨骼当前姿态下从根部到末端的长度。"
+
+msgid "  Returns the parent bone index, or -1 for a root bone."
+msgstr "  返回父级骨骼索引（根骨骼返回 -1）。"
+
+msgid "  geo: input index (default 0)   index: bone index (default @bonenum)"
+msgstr "  geo：输入编号（默认 0）   index：骨骼索引（默认 @bonenum）"
+
+msgid "  Creates a new point on current geometry and returns its new point index."
+msgstr "  在当前几何体上新建一个点并返回新点索引。"
+
+msgid "  geo: always 0 (current geometry; optional)"
+msgstr "  geo：固定为 0（当前几何体；可省略）"
+
+msgid "  pos: vector 3D position   OR   copy_pt: existing point index to copy position from"
+msgstr "  pos：新点三维位置矢量   或   copy_pt：要复制位置的已有点索引"
+
+msgid "  Creates an edge polyline, polygon face, or curve from an array of point indices."
+msgstr "  根据点索引数组创建边折线、多边形面或曲线。"
+
+msgid "  type: \"edge\"(0), \"face\"(1), or \"curve\"(2)"
+msgstr "  type：图元类型 \"edge\"(0 边)、\"face\"(1 面) 或 \"curve\"(2 曲线)"
+
+msgid "  pts: int[] of point indices   close: true connects last->first (ignored for face)"
+msgstr "  pts：点索引数组 int[]   close：true 时首尾闭合（对 face 无效）"
+
+msgid "  Writes a value to an attribute on any element of the current geometry."
+msgstr "  向当前几何体任意元素的指定属性写入数值。"
+
+msgid "  geo: always 0 (optional)   domain: \"point\"|\"edge\"|\"face\"|\"corner\"|\"curve\"|\"instance\"|\"bone\""
+msgstr "  geo：固定 0(可选)   domain：\"point\"|\"edge\"|\"face\"|\"corner\"|\"curve\"|\"instance\"|\"bone\""
+
+msgid "  index: target element index   name: attribute name   value: value to write"
+msgstr "  index：目标元素索引   name：属性名   value：要写入的值"
+
+msgid "  behavior: \"set\"(0, default)|\"add\"(1)|\"min\"(2)|\"max\"(3)"
+msgstr "  behavior：写入模式 \"set\"(0 默认覆盖)|\"add\"(1 累加)|\"min\"(2 取小)|\"max\"(3 取大)"
+
+msgid "  Marks an element on the current geometry for deletion (all args optional)."
+msgstr "  标记删除当前几何体上的元素（所有参数均可省略）。"
+
+msgid "  geo: always 0   domain: \"point\"(0)|\"edge\"(1)|\"face\"(2) (default current domain)"
+msgstr "  geo：固定 0   domain：\"point\"(0)|\"edge\"(1)|\"face\"(2)（默认当前属性域）"
+
+msgid "  index: element index (default current element; auto-maps if domain differs)"
+msgstr "  index：元素索引（默认当前元素；若 domain 与运行域不同会自动映射）"
+
+msgid "  behavior: \"all\"(0, default)|\"edge_face\"(1)|\"only_face\"(2)"
+msgstr "  behavior：删除方式 \"all\"(0 全部，默认)|\"edge_face\"(1 仅边和面)|\"only_face\"(2 仅面)"
+
+msgid "  Returns array of point indices connected to pt by an edge."
+msgstr "  返回与点 pt 通过边直接相连的邻接点索引数组。"
+
+msgid "  geo: input index (default 0)   pt: point index (default current element)"
+msgstr "  geo：几何体输入编号（默认 0）   pt：点索引（默认当前元素）"
+
+msgid "  Edges connected to a point."
+msgstr "  返回与指定点相连的所有边索引。"
+
+msgid "  Faces that include a point."
+msgstr "  返回包含指定点的所有面索引。"
+
+msgid "  Face corners attached to a point."
+msgstr "  返回附着在指定点上的所有面拐角索引。"
+
+msgid "  The two endpoint indices of an edge."
+msgstr "  返回指定边的两个端点索引。"
+
+msgid "  Faces adjacent to an edge."
+msgstr "  返回共享指定边的所有面索引。"
+
+msgid "  Face corners along an edge."
+msgstr "  返回位于指定边上的所有面拐角索引。"
+
+msgid "  Ordered point indices around a face."
+msgstr "  按环绕顺序返回组成指定面的点索引。"
+
+msgid "  Ordered edge indices around a face."
+msgstr "  按环绕顺序返回组成指定面的边索引。"
+
+msgid "  Adjacent faces sharing an edge with this face."
+msgstr "  返回与指定面共边的相邻面索引。"
+
+msgid "  Ordered face-corner indices around a face."
+msgstr "  按环绕顺序返回指定面的所有面拐角索引。"
+
+msgid "  The previous and next edges at a face corner."
+msgstr "  返回指定面拐角处的前一条边与后一条边索引。"
+
+msgid "  Ordered point indices belonging to a curve."
+msgstr "  按顺序返回指定曲线上的所有控制点索引。"
+
+msgid "  geo: input index (default 0)   index: element index (default current element)"
+msgstr "  geo：几何体输入编号（默认 0）   index：元素索引（默认当前元素）"
+
+msgid "  Returns the face index that owns this corner."
+msgstr "  返回该面拐角所属的面索引。"
+
+msgid "  Returns the 0-based winding index of corner inside its face."
+msgstr "  返回该拐角在所属面中的 0 起始序号。"
+
+msgid "  Returns the point index referenced by this corner."
+msgstr "  返回该面拐角对应的顶点索引。"
+
+msgid "  Returns the previous edge index along the face before corner."
+msgstr "  返回沿面环绕方向位于该拐角之前的一条边索引。"
+
+msgid "  Returns the next edge index along the face starting at corner."
+msgstr "  返回沿面环绕方向从该拐角出发的下一条边索引。"
+
+msgid "  geo: input index (default 0)   corner: face-corner index (default @cornernum)"
+msgstr "  geo：几何体输入编号（默认 0）   corner：面拐角索引（默认 @cornernum）"
+
+msgid "  Walks offset steps around the same face (wraps around; negative walks backwards)."
+msgstr "  在同一面内沿环绕方向步进 offset 个拐角（自动循环；负值反向步进）。"
+
+msgid "  geo: input index (def 0)   corner: start corner   offset: steps (default 1)"
+msgstr "  geo：输入编号(默认 0)   corner：起始拐角   offset：步数（默认 1）"
+
+msgid "  Returns the shared edge index between face0 and face1, or -1 if they do not share an edge."
+msgstr "  返回面 face0 与 face1 的公共边索引（不共边时返回 -1）。"
+
+msgid "  geo: input index (optional, default 0)"
+msgstr "  geo：几何体输入编号（可选，默认 0）"
+
+msgid "  Finds the opposite face corner across a shared edge (returns -1 on boundary edges)."
+msgstr "  跨公共边查找对侧面拐角索引（边界边返回 -1）。"
+
+msgid "  geo: input index (def 0)   edge: shared edge index   corner: reference corner"
+msgstr "  geo：输入编号(默认 0)   edge：公共边索引   corner：参考拐角"
+
+msgid "  Finds which curve a point belongs to and its 0-based order along that curve."
+msgstr "  查询点所属的曲线索引及其在曲线上的 0 起始序号。"
+
+msgid "  2-arg: returns {curveindex, orderincurve}.  4-arg: also writes both out int variables."
+msgstr "  两参数返回 {曲线索引, 点序号}；四参数还会把两者写入两个 out int 变量。"
+
+msgid "  Finds nearest point indices on geometry input geo (optional group attr after geo)."
+msgstr "  在几何体 geo 中搜索最近点索引（可在 geo 后插入布尔/整数分组属性名）。"
+
+msgid "  mode: \"k\"(0) = k nearest,  \"r\"(1) = all within radius,  \"rk\"(2) = up to max_k within radius"
+msgstr "  mode：\"k\"(0)=最近 k 个，\"r\"(1)=半径内全部，\"rk\"(2)=半径内最多 max_k 个"
+
+msgid "  sample_pos: 3D search center (default current v@P)"
+msgstr "  sample_pos：三维搜索中心位置（默认当前 v@P）"
+
+msgid "  With group: nearestpoints(geo, \"group_attr\", r, \"r\", [pos]) (bool/int attr > 0)"
+msgstr "  按组筛选：nearestpoints(geo, \"group_attr\", r, \"r\", [pos])（仅匹配属性 > 0 的点）"
+
+msgid "  Returns sorted indices of all elements whose attribute 'name' equals 'value'."
+msgstr "  按升序返回属性 name 等于 value 的全部元素索引。"
+
+msgid "  geo: input index (default 0)   domain: \"point\"|\"edge\"|\"face\"|\"corner\"|\"curve\"|\"instance\" (0..5)"
+msgstr "  geo：输入编号(默认 0)   domain：\"point\"|\"edge\"|\"face\"|\"corner\"|\"curve\"|\"instance\" (0..5)"
+
+msgid "  name: attribute name   value: int, float, vector, color, rotation, or string to match"
+msgstr "  name：属性名   value：要匹配的值（支持整数、浮点、矢量、颜色、旋转或字符串）"
+
+msgid "  Casts a ray against geometry input geo and returns the closest hit."
+msgstr "  向几何体 geo 发射射线并返回最近的命中结果。"
+
+msgid "  geo: target mesh input (0, 1, ...)   origin: start point   dir: ray direction   length: max dist"
+msgstr "  geo：目标网格输入(0, 1...)   origin：起点   dir：方向   length：最大距离"
+
+msgid "  Optional out vars: is_hit (int), hit_pos (vector), hit_n (vector), hit_dist (float)"
+msgstr "  可选输出变量：is_hit(int)、hit_pos(vector)、hit_n(vector)、hit_dist(float)"
+
+msgid "  Casts a ray and returns ALL surface hits sorted nearest-first as ray[]."
+msgstr "  发射射线并按由近到远返回全部表面命中结果 ray[]。"
+
+msgid "  Read each ray item with rayishit(r), rayhitpos(r), rayhitnormal(r), rayhitdist(r)."
+msgstr "  可用 rayishit(r)、rayhitpos(r)、rayhitnormal(r)、rayhitdist(r) 读取每条命中。"
+
+msgid "  Optional out arrays: int[] is_hit, vector[] hit_pos, vector[] hit_n, float[] hit_dist"
+msgstr "  可选输出数组：int[] is_hit、vector[] hit_pos、vector[] hit_n、float[] hit_dist"
+
+msgid "  Returns 1 if ray r hit a surface, 0 if it missed."
+msgstr "  若射线 r 命中表面返回 1，未命中返回 0。"
+
+msgid "  Returns the 3D hit position of ray r."
+msgstr "  返回射线 r 命中点的三维坐标。"
+
+msgid "  Returns the surface normal at the hit point of ray r."
+msgstr "  返回射线 r 命中处的表面法线。"
+
+msgid "  Returns the distance from ray origin to the hit point."
+msgstr "  返回从射线起点到命中点的距离。"
+
+msgid "  r: ray returned by raycast() or item from raycastall() (omitted uses last raycast)"
+msgstr "  r：raycast() 返回值或 raycastall() 的数组项（省略则取最近一次射线）"
+
+msgid "  Returns the minimum XYZ corner of the geometry's bounding box."
+msgstr "  返回几何体包围盒的最小 XYZ 角点。"
+
+msgid "  Returns the maximum XYZ corner of the geometry's bounding box."
+msgstr "  返回几何体包围盒的最大 XYZ 角点。"
+
+msgid "  Writes the bounding box minimum and maximum corners into min_out and max_out."
+msgstr "  将几何体包围盒的最小和最大角点写入 min_out 与 max_out。"
+
+msgid "  geo: input index (optional, default 0)   min_out, max_out: out vector variables"
+msgstr "  geo：输入编号（可选，默认 0）   min_out, max_out：接收结果的 out vector 变量"
+
+msgid "  Finds the closest position and distance on geometry input geo (returns distance)."
+msgstr "  查找几何体 geo 上的最近点与距离（函数直接返回距离）。"
+
+msgid "  domain: \"point\"(0)|\"edge\"(1)|\"face\"(2)   sample_pos: query point (def v@P)"
+msgstr "  domain：\"point\"(0)|\"edge\"(1)|\"face\"(2)   sample_pos：查询点位置（默认 v@P）"
+
+msgid "  hit_pos: optional out vector (closest point)   dist: optional out float (distance)"
+msgstr "  hit_pos：可选输出矢量（最近点位置）   dist：可选输出浮点（距离）"
+
+msgid "  Samples an attribute at the closest surface point on mesh input geo and returns it."
+msgstr "  在网格 geo 的最近表面点采样指定属性并直接返回该值。"
+
+msgid "  geo: mesh input index (0, 1, ...)   sample_pos: query 3D position (def v@P)"
+msgstr "  geo：目标网格输入编号(0, 1...)   sample_pos：查询位置（默认 v@P）"
+
+msgid "  attr_or_type: attribute name (e.g. \"P\", \"N\", \"color\") or type (\"position\"|\"float\"|\"int\"|\"color\")"
+msgstr "  attr_or_type：属性名（如 \"P\"、\"N\"、\"color\"）或类型（\"position\"|\"float\"|\"int\"|\"color\"）"
+
+msgid "  Running prefix sum (trailing) of value across elements, optionally partitioned by group."
+msgstr "  沿元素序列计算累加前缀和（Trailing），可按 group 分组累计。"
+
+msgid "  value: float, int, or vector   group: optional int group ID (default 0)"
+msgstr "  value：要累加的浮点、整数或矢量   group：可选分组 ID（默认 0）"
+
+msgid "  Mean value of attribute \"attr\" across all elements of the domain."
+msgstr "  计算属性 \"attr\" 在整个属性域上的平均值。"
+
+msgid "  Minimum value of attribute \"attr\" across all elements."
+msgstr "  计算属性 \"attr\" 在整个属性域上的最小值。"
+
+msgid "  Maximum value of attribute \"attr\" across all elements."
+msgstr "  计算属性 \"attr\" 在整个属性域上的最大值。"
+
+msgid "  Returns {min_len, max_len, 0} of attribute \"attr\" across all elements."
+msgstr "  返回属性 \"attr\" 在全域上的最小与最大模长 {min_len, max_len, 0}。"
+
+msgid "  Loops over each element of an array (optional first variable receives the 0-based index)."
+msgstr "  遍历数组的每个元素（可选的首个变量接收 0 起始索引）。"
+
+msgid "Conditional branch"
+msgstr "条件分支语句"
+
+msgid "Fallback branch after if"
+msgstr "if 的否则分支"
+
+msgid "Counted loop"
+msgstr "计数循环"
+
+msgid "Loop over array items"
+msgstr "遍历数组元素"
+
+msgid "Loop while condition is true"
+msgstr "条件为真时循环"
+
+msgid "Exit current loop"
+msgstr "跳出当前循环"
+
+msgid "Skip to next loop iteration"
+msgstr "跳过本次进入下一轮循环"
+
+msgid "Return from function or stop script"
+msgstr "从函数返回或提前结束脚本"
+
+msgid "Define helper function"
+msgstr "定义自定义辅助函数"
+
+msgid "No-return function type"
+msgstr "无返回值函数类型"
+
+msgid "Boolean true (1)"
+msgstr "布尔真值 (1)"
+
+msgid "Boolean false (0)"
+msgstr "布尔假值 (0)"
+
+msgid "Integer type"
+msgstr "整数类型"
+
+msgid "Float type"
+msgstr "浮点类型"
+
+msgid "Boolean type"
+msgstr "布尔类型"
+
+msgid "Alias of bool"
+msgstr "bool 的别名"
+
+msgid "3D vector type"
+msgstr "三维矢量类型"
+
+msgid "2D vector type"
+msgstr "二维矢量类型"
+
+msgid "4D vector type"
+msgstr "四维矢量类型"
+
+msgid "RGBA color type"
+msgstr "RGBA 颜色类型"
+
+msgid "4x4 matrix type"
+msgstr "4x4 矩阵类型"
+
+msgid "2x2 matrix type"
+msgstr "2x2 矩阵类型"
+
+msgid "3x3 matrix type"
+msgstr "3x3 矩阵类型"
+
+msgid "Quaternion rotation type"
+msgstr "四元数旋转类型"
+
+msgid "Alias of rotation"
+msgstr "rotation 的别名"
+
+msgid "Short alias of rotation"
+msgstr "rotation 的简写别名"
+
+msgid "Text string type"
+msgstr "字符串类型"
+
+msgid "Raycast result type"
+msgstr "射线命中结果类型"
+
+msgid "3.14159265 float constant"
+msgstr "圆周率常量 3.14159265"
+
+msgid "Current pixel X index (0..resx-1)"
+msgstr "当前像素 X 索引 (0..resx-1)"
+
+msgid "Current pixel Y index (0..resy-1)"
+msgstr "当前像素 Y 索引 (0..resy-1)"
+
+msgid "Normalized X coordinate (0..1)"
+msgstr "归一化 X 坐标 (0..1)"
+
+msgid "Normalized Y coordinate (0..1)"
+msgstr "归一化 Y 坐标 (0..1)"
+
+msgid "Output image width in pixels"
+msgstr "输出图像宽度（像素）"
+
+msgid "Output image height in pixels"
+msgstr "输出图像高度（像素）"
+
+msgid "Alias of @resx (image width)"
+msgstr "@resx 的别名（图像宽度）"
+
+msgid "Alias of @resy (image height)"
+msgstr "@resy 的别名（图像高度）"
+
+msgid "Normalized pixel UV {X, Y, 0}"
+msgstr "归一化像素 UV {X, Y, 0}"
+
+msgid "Pixel center position {ix+0.5, iy+0.5, 0}"
+msgstr "像素中心坐标 {ix+0.5, iy+0.5, 0}"
+
+msgid "Default output socket value"
+msgstr "默认输出接口值"
+
+msgid "Shading point position"
+msgstr "着色点位置"
+
+msgid "Shading surface normal"
+msgstr "着色表面法线"
+
+msgid "Float field socket"
+msgstr "浮点场输入接口"
+
+msgid "Int field socket"
+msgstr "整数场输入接口"
+
+msgid "Bool field socket"
+msgstr "布尔场输入接口"
+
+msgid "Vector2 field socket"
+msgstr "二维矢量场输入接口"
+
+msgid "Vector3 field socket"
+msgstr "三维矢量场输入接口"
+
+msgid "Vector4 field socket"
+msgstr "四维矢量场输入接口"
+
+msgid "Color field socket"
+msgstr "颜色场输入接口"
+
+msgid "Rotation field socket"
+msgstr "旋转场输入接口"
+
+msgid "4x4 matrix field socket"
+msgstr "4x4 矩阵场输入接口"
+
+msgid "Element position (vector)"
+msgstr "元素位置（三维矢量）"
+
+msgid "Attribute N, or geometry normal if absent"
+msgstr "属性 N（若无则取几何法线）"
+
+msgid "Current point index"
+msgstr "当前点索引"
+
+msgid "Current edge index"
+msgstr "当前边索引"
+
+msgid "Current face index"
+msgstr "当前面索引"
+
+msgid "Alias of @facenum (face index)"
+msgstr "@facenum 的别名（面索引）"
+
+msgid "Current face-corner index"
+msgstr "当前面拐角索引"
+
+msgid "Alias of @cornernum (corner index)"
+msgstr "@cornernum 的别名（拐角索引）"
+
+msgid "Current curve index"
+msgstr "当前曲线索引"
+
+msgid "Current bone index"
+msgstr "当前骨骼索引"
+
+msgid "Current run-over element index"
+msgstr "当前运行域的元素索引"
+
+msgid "Alias of i@index (element index)"
+msgstr "i@index 的别名（元素索引）"
+
+msgid "Total elements in current domain"
+msgstr "当前运行域的元素总数"
+
+msgid "Total number of bones"
+msgstr "骨骼总数"
+
+msgid "Integer id attribute"
+msgstr "整数 ID 属性"
+
+msgid "Current geometry index (always 0)"
+msgstr "当前几何体索引（恒为 0）"
+
+msgid "Float attribute"
+msgstr "浮点属性"
+
+msgid "Int attribute"
+msgstr "整数属性"
+
+msgid "Bool attribute"
+msgstr "布尔属性"
+
+msgid "Vector2 attribute"
+msgstr "二维矢量属性"
+
+msgid "Vector3 attribute"
+msgstr "三维矢量属性"
+
+msgid "Vector4 attribute"
+msgstr "四维矢量属性"
+
+msgid "Color attribute"
+msgstr "颜色属性"
+
+msgid "Rotation attribute"
+msgstr "旋转属性"
+
+msgid "2x2 matrix attribute (wrangle-only)"
+msgstr "2x2 矩阵属性（仅 Wrangle 内）"
+
+msgid "3x3 matrix attribute (wrangle-only)"
+msgstr "3x3 矩阵属性（仅 Wrangle 内）"
+
+msgid "4x4 matrix attribute"
+msgstr "4x4 矩阵属性"
+
+msgid "String attribute"
+msgstr "字符串属性"
+
+msgid "Int array attribute"
+msgstr "整数数组属性"
+
+msgid "Float array attribute"
+msgstr "浮点数组属性"
+
+msgid "Vector3 array attribute"
+msgstr "三维矢量数组属性"
+
+msgid "String array attribute"
+msgstr "字符串数组属性"
+
+msgid "Color array attribute"
+msgstr "颜色数组属性"
+
+msgid "Rotation array attribute"
+msgstr "旋转数组属性"
+
+msgid "Read integer texel (no filtering)"
+msgstr "读取整数坐标像素（不插值）"
+
+msgid "Bilinear sample at float pixel coords"
+msgstr "浮点坐标双线性采样像素"
+
+msgid "Write/scatter to an output pixel"
+msgstr "向输出图像指定像素写入/散布"
+
+msgid "Input image width in pixels"
+msgstr "输入图像宽度（像素）"
+
+msgid "Input image height in pixels"
+msgstr "输入图像高度（像素）"
+
+msgid "Sine (x in radians)"
+msgstr "正弦（x 为弧度）"
+
+msgid "Cosine (x in radians)"
+msgstr "余弦（x 为弧度）"
+
+msgid "Tangent (x in radians)"
+msgstr "正切（x 为弧度）"
+
+msgid "Arc sine -> radians"
+msgstr "反正弦 -> 弧度"
+
+msgid "Arc cosine -> radians"
+msgstr "反余弦 -> 弧度"
+
+msgid "Arc tangent -> radians"
+msgstr "反正切 -> 弧度"
+
+msgid "Signed angle of (x, y) in radians"
+msgstr "(x, y) 有符号弧度角（y 在前）"
+
+msgid "Absolute value"
+msgstr "绝对值"
+
+msgid "Round down to integer"
+msgstr "向下取整"
+
+msgid "Round up to integer"
+msgstr "向上取整"
+
+msgid "Round to nearest integer"
+msgstr "四舍五入取整"
+
+msgid "Drop fractional part toward 0"
+msgstr "向零截断小数"
+
+msgid "Square root"
+msgstr "平方根"
+
+msgid "Natural exponential e^x"
+msgstr "自然指数 e^x"
+
+msgid "Natural logarithm ln(x)"
+msgstr "自然对数 ln(x)"
+
+msgid "Raise x to power y"
+msgstr "计算 x 的 y 次幂"
+
+msgid "Smaller value or array minimum"
+msgstr "取较小值或数组最小值"
+
+msgid "Larger value or array maximum"
+msgstr "取较大值或数组最大值"
+
+msgid "Restrict x to [lo, hi]"
+msgstr "将 x 限制在 [lo, hi]"
+
+msgid "Convert degrees to radians"
+msgstr "角度转弧度"
+
+msgid "Convert radians to degrees"
+msgstr "弧度转角度"
+
+msgid "Sign: -1, 0, or +1"
+msgstr "符号函数（-1 / 0 / +1）"
+
+msgid "Fractional part x - floor(x)"
+msgstr "取小数部分 x - floor(x)"
+
+msgid "Alias of fract(x)"
+msgstr "fract(x) 的别名"
+
+msgid "Linear blend from a to b by t"
+msgstr "按 t 在 a 与 b 间线性混合"
+
+msgid "Alias of mix(a, b, t)"
+msgstr "mix(a, b, t) 的别名"
+
+msgid "Remap value between ranges"
+msgstr "区间线性重映射"
+
+msgid "Smooth Hermite 0..1 curve"
+msgstr "平滑 Hermite 0..1 曲线"
+
+msgid "Smooth 0..1 transition from min to max"
+msgstr "在 min..max 间平滑过渡到 0..1"
+
+msgid "Procedural Perlin/fractal noise"
+msgstr "程序化柏林/分形噪声"
+
+msgid "Voronoi cellular distance"
+msgstr "沃罗诺伊细胞距离"
+
+msgid "Deterministic hash from value"
+msgstr "确定性哈希值"
+
+msgid "Random 0..1 float (or vector)"
+msgstr "0..1 伪随机浮点（或矢量）"
+
+msgid "Convert to float"
+msgstr "转换为浮点"
+
+msgid "Convert to int"
+msgstr "转换为整数"
+
+msgid "Convert to bool"
+msgstr "转换为布尔"
+
+msgid "Screen-space X derivative (EEVEE)"
+msgstr "屏幕空间 X 导数（EEVEE）"
+
+msgid "Screen-space Y derivative (EEVEE)"
+msgstr "屏幕空间 Y 导数（EEVEE）"
+
+msgid "abs(ddx(x)) + abs(ddy(x)) (EEVEE)"
+msgstr "滤波宽度 |ddx|+|ddy|（EEVEE）"
+
+msgid "GLSL alias of ddx(x)"
+msgstr "ddx(x) 的 GLSL 别名"
+
+msgid "GLSL alias of ddy(x)"
+msgstr "ddy(x) 的 GLSL 别名"
+
+msgid "Vector length (or array count)"
+msgstr "矢量长度（或数组元素数）"
+
+msgid "Euclidean distance between a and b"
+msgstr "两点 a、b 之间的欧氏距离"
+
+msgid "Dot product of two vectors"
+msgstr "两矢量点积"
+
+msgid "Cross product (2D->float, 3D->vector)"
+msgstr "叉积（2D->浮点，3D->矢量）"
+
+msgid "Unit-length vector in same direction"
+msgstr "归一化为单位方向矢量"
+
+msgid "Reflect incident vector I across normal N"
+msgstr "沿法线 N 反射入射矢量 I"
+
+msgid "Refract vector I across normal N (IOR ratio eta)"
+msgstr "按折射率比 eta 沿法线 N 折射 I"
+
+msgid "Construct 2D vector"
+msgstr "构造二维矢量"
+
+msgid "Alias of vector2"
+msgstr "vector2 的别名"
+
+msgid "Construct 3D vector"
+msgstr "构造三维矢量"
+
+msgid "Alias of vector"
+msgstr "vector 的别名"
+
+msgid "Construct 4D vector"
+msgstr "构造四维矢量"
+
+msgid "Alias of vector4"
+msgstr "vector4 的别名"
+
+msgid "Pack scalars/vectors into vector2/3/4"
+msgstr "将标量/矢量打包为矢量"
+
+msgid "Construct RGBA color"
+msgstr "构造 RGBA 颜色"
+
+msgid "Convert HSV (0..1) to RGB"
+msgstr "HSV (0..1) 转 RGB"
+
+msgid "Convert RGB (0..1) to HSV"
+msgstr "RGB (0..1) 转 HSV"
+
+msgid "1st vector component (float)"
+msgstr "矢量第 1 分量 (float)"
+
+msgid "2nd vector component (float)"
+msgstr "矢量第 2 分量 (float)"
+
+msgid "3rd vector component (float)"
+msgstr "矢量第 3 分量 (float)"
+
+msgid "4th vector component (float)"
+msgstr "矢量第 4 分量 (float)"
+
+msgid "Red color channel (float)"
+msgstr "颜色红色通道 (float)"
+
+msgid "Green color channel (float)"
+msgstr "颜色绿色通道 (float)"
+
+msgid "Blue color channel (float)"
+msgstr "颜色蓝色通道 (float)"
+
+msgid "Alpha color channel (float)"
+msgstr "颜色透明通道 (float)"
+
+msgid "Swizzle -> vector2"
+msgstr "分量重组 -> vector2"
+
+msgid "Swizzle -> vector"
+msgstr "分量重组 -> vector"
+
+msgid "RGB channels -> vector"
+msgstr "提取 RGB 通道 -> vector"
+
+msgid "RGBA channels -> vector4"
+msgstr "提取 RGBA 通道 -> vector4"
+
+msgid "Construct 4x4 matrix (col-major)"
+msgstr "构造 4x4 矩阵（列主序）"
+
+msgid "Alias of matrix (4x4)"
+msgstr "4x4 matrix 的别名"
+
+msgid "Construct 2x2 matrix"
+msgstr "构造 2x2 矩阵"
+
+msgid "Alias of matrix2"
+msgstr "matrix2 的别名"
+
+msgid "Construct 3x3 matrix"
+msgstr "构造 3x3 矩阵"
+
+msgid "Alias of matrix3"
+msgstr "matrix3 的别名"
+
+msgid "Identity matrix"
+msgstr "单位矩阵"
+
+msgid "Inverse matrix (or rotation on CPU)"
+msgstr "逆矩阵（CPU 也支持逆旋转）"
+
+msgid "Transpose rows and columns"
+msgstr "矩阵转置"
+
+msgid "Matrix determinant"
+msgstr "矩阵行列式"
+
+msgid "Alias of determinant(m)"
+msgstr "determinant(m) 的别名"
+
+msgid "Transform 3D position by 4x4 matrix"
+msgstr "用 4x4 矩阵变换三维点"
+
+msgid "Transform direction (ignores translation)"
+msgstr "用 4x4 矩阵变换方向（忽略平移）"
+
+msgid "Transform position with perspective divide"
+msgstr "透视投影变换三维点"
+
+msgid "Construct quaternion rotation"
+msgstr "构造四元数旋转"
+
+msgid "Alias of quaternion"
+msgstr "quaternion 的别名"
+
+msgid "Build 4x4 matrix from loc, rot, scale"
+msgstr "由位移、旋转、缩放合成 4x4 矩阵"
+
+msgid "Extract translation vector from 4x4 matrix"
+msgstr "从 4x4 矩阵提取位移"
+
+msgid "Extract scale vector from 4x4 matrix"
+msgstr "从 4x4 矩阵提取缩放"
+
+msgid "Singular value decomposition m = U*diag(s)*V^T"
+msgstr "奇异值分解 m = U*diag(s)*V^T"
+
+msgid "Alias of svd"
+msgstr "svd 的别名"
+
+msgid "Polar decomposition m = R*S"
+msgstr "极分解 m = R*S"
+
+msgid "Alias of pd"
+msgstr "pd 的别名"
+
+msgid "Symmetric eigendecomposition"
+msgstr "对称矩阵特征分解"
+
+msgid "Alias of eigen"
+msgstr "eigen 的别名"
+
+msgid "Inverse quaternion rotation"
+msgstr "四元数逆旋转"
+
+msgid "Combine two rotations (a then b)"
+msgstr "组合两个旋转"
+
+msgid "Multiply two quaternions"
+msgstr "四元数相乘"
+
+msgid "Rotate vector/matrix/quat around axis"
+msgstr "绕轴旋转矢量/矩阵/四元数"
+
+msgid "Rotate vector v by quaternion q"
+msgstr "用四元数 q 旋转矢量 v"
+
+msgid "Spherical linear interpolation of rotations"
+msgstr "四元数球面线性插值"
+
+msgid "Shortest rotation aligning from -> to"
+msgstr "对齐 from -> to 的最短旋转"
+
+msgid "Euler angles (radians) -> quaternion"
+msgstr "欧拉角（弧度）转四元数"
+
+msgid "Quaternion -> Euler angles (radians)"
+msgstr "四元数转欧拉角（弧度）"
+
+msgid "Convert quaternion to 3x3 matrix"
+msgstr "四元数转 3x3 矩阵"
+
+msgid "Angle between two rotations (radians)"
+msgstr "两旋转之间的夹角（弧度）"
+
+msgid "Convert matrix to XYZ Euler radians"
+msgstr "矩阵转 XYZ 弧度欧拉角"
+
+msgid "Build 3x3 look-at orientation matrix"
+msgstr "构造 3x3 朝向（Look-At）矩阵"
+
+msgid "Create/read Float input parameter"
+msgstr "创建/读取浮点参数接口"
+
+msgid "Create/read Int input parameter"
+msgstr "创建/读取整数参数接口"
+
+msgid "Create/read Vector3 input parameter"
+msgstr "创建/读取三维矢量参数接口"
+
+msgid "Create/read Bool input parameter"
+msgstr "创建/读取布尔参数接口"
+
+msgid "Create/read Color input parameter"
+msgstr "创建/读取颜色参数接口"
+
+msgid "Create/read 4x4 Matrix input parameter"
+msgstr "创建/读取 4x4 矩阵参数接口"
+
+msgid "Create/read Rotation input parameter"
+msgstr "创建/读取旋转参数接口"
+
+msgid "Create/read Vector2 input parameter"
+msgstr "创建/读取二维矢量参数接口"
+
+msgid "Create/read Vector4 input parameter"
+msgstr "创建/读取四维矢量参数接口"
+
+msgid "Create/read 2x2 Matrix parameter"
+msgstr "创建/读取 2x2 矩阵参数接口"
+
+msgid "Create/read 3x3 Matrix parameter"
+msgstr "创建/读取 3x3 矩阵参数接口"
+
+msgid "Create/read 4x4 Matrix parameter"
+msgstr "创建/读取 4x4 矩阵参数接口"
+
+msgid "Create/read String input parameter"
+msgstr "创建/读取字符串参数接口"
+
+msgid "Inline code snippet from String socket"
+msgstr "内联展开字符串接口中的代码"
+
+msgid "Sample Color Ramp input at pos (0..1)"
+msgstr "按 0..1 位置采样颜色渐变参数"
+
+msgid "Evaluate Curve input on float/vec/color"
+msgstr "对浮点/矢量/颜色求值曲线参数"
+
+msgid "Format number with zero-padding"
+msgstr "将数字补零格式化为字符串"
+
+msgid "Format values into string ({:.2f} / %d)"
+msgstr "按模板格式化字符串 ({:.2f} / %d)"
+
+msgid "Create/join array (or list channel)"
+msgstr "构造/拼接数组（或读取列表通道）"
+
+msgid "Create empty string[] array"
+msgstr "创建空字符串数组 string[]"
+
+msgid "Number of elements in array"
+msgstr "返回数组元素数量"
+
+msgid "Append item(s) to array in place"
+msgstr "原地向数组末尾追加元素"
+
+msgid "Insert item at index in place"
+msgstr "原地按索引插入元素"
+
+msgid "Remove item at index in place"
+msgstr "原地删除指定索引元素"
+
+msgid "Remove first matching value in place"
+msgstr "原地删除首个匹配值"
+
+msgid "Sort array ascending in place"
+msgstr "原地升序排序数组"
+
+msgid "Indices that sort arr (1 asc, -1 desc)"
+msgstr "返回排序索引表（1 升序，-1 降序）"
+
+msgid "Reorder array using index array"
+msgstr "按索引表原地重排数组"
+
+msgid "Return reversed copy of array"
+msgstr "返回反转顺序的新数组"
+
+msgid "Sum of all array elements"
+msgstr "数组元素求和"
+
+msgid "Return copy with duplicates removed"
+msgstr "返回去重后的新数组"
+
+msgid "Find index (int) or all indices (int[])"
+msgstr "查找首个索引 (int) 或全部索引 (int[])"
+
+msgid "Unique items in a or b"
+msgstr "求数组去重并集"
+
+msgid "Unique items in a but not b"
+msgstr "求数组去重差集 (a - b)"
+
+msgid "Unique items in both a and b"
+msgstr "求数组去重交集"
+
+msgid "Sub-array slice (supports negative indices)"
+msgstr "子数组切片（支持负索引）"
+
+msgid "Total point count"
+msgstr "总点数"
+
+msgid "Total edge count"
+msgstr "总边数"
+
+msgid "Total face count"
+msgstr "总面数"
+
+msgid "Total face-corner count"
+msgstr "总面拐角数"
+
+msgid "Total bone count"
+msgstr "总骨骼数"
+
+msgid "Read attribute from a point"
+msgstr "读取指定点的属性"
+
+msgid "Read attribute from an edge"
+msgstr "读取指定边的属性"
+
+msgid "Read attribute from a face"
+msgstr "读取指定面的属性"
+
+msgid "Read attribute from a face corner"
+msgstr "读取指定面拐角的属性"
+
+msgid "Read attribute from a curve"
+msgstr "读取指定曲线的属性"
+
+msgid "Read attribute from an instance"
+msgstr "读取指定实例的属性"
+
+msgid "Read attribute/transform from a bone"
+msgstr "读取指定骨骼的属性/变换"
+
+msgid "Find bone index by name (-1 if missing)"
+msgstr "按名称查找骨骼索引（无则 -1）"
+
+msgid "Parent-local pose delta matrix from rest"
+msgstr "读取骨骼父级局部姿态增量矩阵"
+
+msgid "Read bone posed length"
+msgstr "读取骨骼当前姿态长度"
+
+msgid "Read parent bone index (-1 if root)"
+msgstr "读取父级骨骼索引（根骨骼 -1）"
+
+msgid "Add new point and return its index"
+msgstr "新建点并返回新点索引"
+
+msgid "Create edge, face, or curve from points"
+msgstr "由点索引数组创建边/面/曲线"
+
+msgid "Alias of addprim"
+msgstr "addprim 的别名"
+
+msgid "Write attribute on any element"
+msgstr "写入任意元素的属性"
+
+msgid "Mark element for deletion"
+msgstr "标记删除指定元素"
+
+msgid "Connected neighbor point indices -> int[]"
+msgstr "相连邻接点索引 -> int[]"
+
+msgid "Alias of pointneighbours"
+msgstr "pointneighbours 的别名"
+
+msgid "Edges connected to point -> int[]"
+msgstr "与点相连的边 -> int[]"
+
+msgid "Faces sharing point -> int[]"
+msgstr "包含该点的面 -> int[]"
+
+msgid "Face corners at point -> int[]"
+msgstr "该点处的面拐角 -> int[]"
+
+msgid "Two endpoint indices of edge -> int[]"
+msgstr "边的两个端点 -> int[]"
+
+msgid "Faces sharing edge -> int[]"
+msgstr "共享该边的面 -> int[]"
+
+msgid "Face corners using edge -> int[]"
+msgstr "使用该边的面拐角 -> int[]"
+
+msgid "Ordered point indices of face -> int[]"
+msgstr "面的有序顶点 -> int[]"
+
+msgid "Ordered edge indices of face -> int[]"
+msgstr "面的有序边 -> int[]"
+
+msgid "Edge-adjacent face indices -> int[]"
+msgstr "共边相邻面 -> int[]"
+
+msgid "Ordered corner indices of face -> int[]"
+msgstr "面的有序拐角 -> int[]"
+
+msgid "Face index containing corner -> int"
+msgstr "拐角所属的面索引 -> int"
+
+msgid "Position of corner within its face -> int"
+msgstr "拐角在面内的序号 -> int"
+
+msgid "Point index of corner -> int"
+msgstr "拐角对应的点索引 -> int"
+
+msgid "Prev and next edges at corner -> int[]"
+msgstr "拐角处的前后两条边 -> int[]"
+
+msgid "Shared edge between two faces (-1 if none)"
+msgstr "两面的公共边（无则 -1）"
+
+msgid "Opposite corner across shared edge"
+msgstr "跨公共边的对侧拐角"
+
+msgid "Previous edge along face from corner"
+msgstr "沿面方向的前一条边"
+
+msgid "Next edge along face from corner"
+msgstr "沿面方向的下一条边"
+
+msgid "Step N corners around same face"
+msgstr "沿同一面步进 N 个拐角"
+
+msgid "Curve index and point order on curve"
+msgstr "点所属曲线及在曲线上的序号"
+
+msgid "Ordered point indices of curve -> int[]"
+msgstr "曲线上的有序点索引 -> int[]"
+
+msgid "Find nearest point indices by count/radius"
+msgstr "按数量或半径查找最近点索引"
+
+msgid "Element indices where attribute == val"
+msgstr "查找属性等于指定值的元素索引"
+
+msgid "Cast ray and hit closest surface"
+msgstr "发射射线求最近表面命中"
+
+msgid "Cast ray and collect all hits -> ray[]"
+msgstr "发射射线收集全部命中 -> ray[]"
+
+msgid "Alias of raycastall"
+msgstr "raycastall 的别名"
+
+msgid "1 if ray hit surface, 0 otherwise"
+msgstr "射线是否命中（1 命中，0 未中）"
+
+msgid "Hit position of ray -> vector"
+msgstr "射线命中位置 -> vector"
+
+msgid "Surface normal at ray hit -> vector"
+msgstr "射线命中处表面法线 -> vector"
+
+msgid "Distance to ray hit -> float"
+msgstr "射线命中距离 -> float"
+
+msgid "Bounding box minimum corner -> vector"
+msgstr "包围盒最小角点 -> vector"
+
+msgid "Bounding box maximum corner -> vector"
+msgstr "包围盒最大角点 -> vector"
+
+msgid "Bounding box min & max corners"
+msgstr "查询包围盒最小与最大角点"
+
+msgid "Closest point & distance to geometry"
+msgstr "查询到几何体的最近点与距离"
+
+msgid "Sample attribute on nearest surface"
+msgstr "采样最近表面点上的属性"
+
+msgid "Running prefix sum across elements"
+msgstr "沿元素计算累加前缀和"
+
+msgid "Mean value of attribute across domain"
+msgstr "属性在全域上的平均值"
+
+msgid "Minimum value of attribute across domain"
+msgstr "属性在全域上的最小值"
+
+msgid "Maximum value of attribute across domain"
+msgstr "属性在全域上的最大值"
+
+msgid "Min and max lengths {min, max, 0}"
+msgstr "全域最小与最大模长 {min, max, 0}"
+
+# RBD Set Constraint dedicated per-type sockets & motor enums
+msgid "Rigid rod, hanging rope, or elastic spring between two points: keeps a fixed length, limits max stretch like a rope, or bounces like a spring when Spring Frequency > 0"
+msgstr "两点之间的硬杆、悬绳或弹性弹簧：保持固定长度、像绳子一样限制最大拉伸，或在“弹簧频率 > 0”时像弹簧一样弹性伸缩"
+
+msgid "Like a door hinge, wheel axle, or seesaw: rotates ONLY around a single pin axis at Hinge Pivot (no sliding or tilting). Supports angle limits and an angular motor"
+msgstr "像门合页、车轮轴或跷跷板：只能在铰链支点处绕单根“铰链旋转轴”旋转（不能滑动或歪斜），支持角度限位和旋转马达"
+
+msgid "Like a drawer rail or hydraulic piston: slides straight back and forth along Slide Axis without rotating. Supports travel limits and a linear push/pull motor"
+msgstr "像抽屉滑轨或液压活塞：只能沿“滑移轴向”做直线往复滑动而不能旋转，支持行程限位和直线推拉马达"
+
+msgid "Like a shoulder, ragdoll joint, or chain link: swings freely in any direction around Joint Pivot (cone limit) and spins around Swing Axis (twist limit)"
+msgstr "像肩膀、布娃娃关节或铁链环：可在球铰支点处向四周摆动（受摆动锥角限制）并绕摆动轴向扭转（受扭转角限制）"
+
+msgid "Like a telescoping swivel rail: slides back and forth along Slide & Spin Axis AND spins around that same axis, while locking sideways movement and tilting"
+msgstr "像伸缩旋转导轨/套筒：可沿“伸缩与旋转轴”直线伸缩，同时可绕该轴自转；其余两个方向的侧移和歪斜全部锁定"
+
+msgid "Meshes two spinning gears on fixed axles: turning Gear A automatically spins Gear B in the opposite direction at Gear Ratio (no tooth collision needed)"
+msgstr "啮合两个固定在各自转轴上的齿轮：齿轮 A 转动时会按“齿轮比”自动带动齿轮 B 反向旋转（无需齿面物理碰撞）"
+
+msgid "Like an elevator counterweight or block-and-tackle crane: links two bodies by a rope over two fixed overhead pulley wheels so when one drops, the other is pulled up"
+msgstr "像电梯配重或起重机滑轮组：用绕过上方两个固定滑轮的绳子连接两个刚体，一侧下降时自动拉升另一侧"
+
+msgid "Angular Speed"
+msgstr "角速度"
+
+msgid "Target Travel"
+msgstr "目标位移"
+
+msgid "Motor disabled (rotates freely under gravity and collisions)"
+msgstr "关闭马达（仅在重力与碰撞下自由旋转）"
+
+msgid "Spin continuously around the rotation axis at a constant target angular speed (rad/s)"
+msgstr "按恒定目标角速度（弧度/秒）绕转轴持续旋转"
+
+msgid "Rotate and hold at a specific target angle around the rotation axis (animatable via Effectors)"
+msgstr "绕转轴旋转并保持在指定目标角度（接入 Effectors 可逐帧动画驱动）"
+
+msgid "Motor disabled (slides freely under gravity and collisions)"
+msgstr "关闭马达（仅在重力与碰撞下自由滑动）"
+
+msgid "Push or pull continuously along Slide Axis at a constant target speed (m/s)"
+msgstr "沿滑移轴向以恒定目标线速度（米/秒）持续推拉"
+
+msgid "Push or pull and hold at a specific slide offset along Slide Axis (animatable via Effectors)"
+msgstr "沿滑移轴向推拉并保持在指定目标位移（接入 Effectors 可逐帧动画驱动）"
+
+msgid "Name of the second rigid body to connect to (leave empty to anchor Body A to the world; required for Gear and Pulley)"
+msgstr "要连接的第二个刚体名称（留空表示将刚体 A 直接锚定到世界空间；齿轮和滑轮约束必须填写）"
+
+msgid "Weld Anchor"
+msgstr "焊接锚点"
+
+msgid "World-space nail point when Body B is empty (not needed when gluing two bodies together—they stay locked at their starting poses)"
+msgstr "当刚体 B 留空时，将刚体 A 钉死在世界空间的锚点位置（连接两个刚体时无需设置，双方会按初始相对姿态焊死）"
+
+msgid "Spring Frequency"
+msgstr "弹簧频率"
+
+msgid "Spring Damping"
+msgstr "弹簧阻尼"
+
+msgid "World-space attachment point for the rod/rope/spring (attaches to the world or Body B when Point B is zero; attaches to Body A when Point B is non-zero)"
+msgstr "杆/绳/弹簧的世界空间挂点（端点 B 为零时挂在世界或刚体 B 上；端点 B 非零时此点挂在刚体 A 上）"
+
+msgid "Optional second world-space attachment point on Body B (leave at (0, 0, 0) to connect Body A's center directly to Point A)"
+msgstr "可选：刚体 B 上的第二个世界空间挂点（保持 (0, 0, 0) 时直接从刚体 A 中心连向端点 A）"
+
+msgid "Spring stiffness/bounciness in Hz (higher = stiffer spring, e.g. 2–8 Hz). Set to 0 for a rigid rod or non-stretchy rope"
+msgstr "弹簧的软硬与弹性频率（单位 Hz，数值越大越硬，常用 2–8 Hz）；设为 0 表示不可拉伸的硬杆或绳索"
+
+msgid "How quickly the spring stops bouncing (only active when Spring Frequency > 0): 0 = bounces forever, 0.2–0.5 = gentle bounce, 1.0 = stops smoothly without bouncing"
+msgstr "弹簧衰减回弹的快慢（仅在“弹簧频率 > 0”时生效）：0 = 持续来回弹跳，0.2–0.5 = 柔和回弹，1.0 = 平稳停住不回弹"
+
+msgid "Hinge Pivot"
+msgstr "铰链支点"
+
+msgid "Hinge Axis"
+msgstr "铰链旋转轴"
+
+msgid "Hinge Min Angle"
+msgstr "铰链最小角度"
+
+msgid "Hinge Max Angle"
+msgstr "铰链最大角度"
+
+msgid "Hinge Motor"
+msgstr "铰链马达"
+
+msgid "Hinge Target Speed"
+msgstr "铰链目标角速度"
+
+msgid "Hinge Target Angle"
+msgstr "铰链目标角度"
+
+msgid "Hinge Max Torque"
+msgstr "铰链最大扭矩"
+
+msgid "World-space position of the hinge pin / rotation axle center"
+msgstr "铰链销钉或旋转轴心在世界空间中的位置"
+
+msgid "Single pin axis the body rotates around—all sliding and tilting in other directions are locked (in Box2D 2D XY mode, rotation is always around Z and this vector is ignored)"
+msgstr "刚体唯一允许绕其旋转的单根轴向，其余方向的平移和歪斜全部锁定（Box2D 2D XY 模式下恒绕 Z 轴旋转，此向量忽略）"
+
+msgid "How far the hinge can rotate backward around Hinge Axis (negative, e.g. -90°). Equal to Hinge Max Angle = spins freely 360°"
+msgstr "铰链绕旋转轴向反方向最多能转多少度（填负数，如 -90°）；与“铰链最大角度”相等时可 360° 自由旋转"
+
+msgid "How far the hinge can rotate forward around Hinge Axis (positive, e.g. +90°). Equal to Hinge Min Angle = spins freely 360°"
+msgstr "铰链绕旋转轴向正方向最多能转多少度（填正数，如 +90°）；与“铰链最小角度”相等时可 360° 自由旋转"
+
+msgid "Hinge drive mode: Off = free swing, Angular Speed = spin continuously around Hinge Axis, Target Angle = turn and hold at an animated angle"
+msgstr "铰链马达模式：关闭 = 自由旋转，角速度 = 绕轴持续匀速转动，目标角度 = 转动并保持在指定角度（支持动画）"
+
+msgid "Target angular speed around Hinge Axis (radians per second)"
+msgstr "绕铰链旋转轴的目标角速度（弧度/秒）"
+
+msgid "Target rotation angle around Hinge Axis relative to its starting pose"
+msgstr "相对初始姿态绕铰链旋转轴要转到的目标角度"
+
+msgid "Maximum rotational torque (N·m) the hinge motor can apply (0 = no power)"
+msgstr "铰链马达最多能施加的旋转扭矩（单位 N·m；0 = 无动力）"
+
+msgid "Slide Anchor"
+msgstr "滑轨锚点"
+
+msgid "Slide Axis"
+msgstr "滑移轴向"
+
+msgid "Slider Min Travel"
+msgstr "滑块最小行程"
+
+msgid "Slider Max Travel"
+msgstr "滑块最大行程"
+
+msgid "Slider Motor"
+msgstr "滑块马达"
+
+msgid "Slider Target Speed"
+msgstr "滑块目标速度"
+
+msgid "Slider Target Travel"
+msgstr "滑块目标位移"
+
+msgid "Slider Max Force"
+msgstr "滑块最大推力"
+
+msgid "World-space reference point along the straight sliding rail"
+msgstr "直线滑轨在世界空间中的参考锚点位置"
+
+msgid "Direction of the straight rail along which Body A slides back and forth without rotating"
+msgstr "刚体 A 做纯直线往复滑动（不可旋转）的导轨方向"
+
+msgid "Maximum backward slide distance along Slide Axis (negative or 0). Equal to Slider Max Travel = slides freely"
+msgstr "沿滑移轴向反方向最多能滑多远（填负数或 0）；与“滑块最大行程”相等时自由滑动"
+
+msgid "Maximum forward slide distance along Slide Axis (positive or 0). Equal to Slider Min Travel = slides freely"
+msgstr "沿滑移轴向正方向最多能滑多远（填正数或 0）；与“滑块最小行程”相等时自由滑动"
+
+msgid "Slider drive mode: Off = free slide, Slide Speed = push/pull at constant linear speed, Target Travel = move and hold at an animated slide offset"
+msgstr "滑块马达模式：关闭 = 自由滑动，滑移速度 = 沿导轨匀速推拉，目标位移 = 移动到指定行程位置（支持动画）"
+
+msgid "Target linear sliding speed along Slide Axis (meters per second)"
+msgstr "沿滑移轴向的目标直线滑动速度（米/秒）"
+
+msgid "Target slide offset along Slide Axis relative to where Body A started"
+msgstr "相对刚体 A 起始位置沿滑移轴向要移动到的目标位移"
+
+msgid "Maximum push/pull force (Newtons) the slider motor can apply (0 = no power)"
+msgstr "滑块马达最多能施加的直线推拉力（单位牛顿 N；0 = 无动力）"
+
+msgid "Joint Pivot"
+msgstr "球铰支点"
+
+msgid "Swing Axis"
+msgstr "摆动轴向"
+
+msgid "Swing Cone Angle"
+msgstr "摆动锥角"
+
+msgid "Twist Min Angle"
+msgstr "最小扭转角"
+
+msgid "Twist Max Angle"
+msgstr "最大扭转角"
+
+msgid "World-space center of the ball joint where the two bodies pivot (e.g. shoulder or chain link)"
+msgstr "球铰关节在世界空间中的转动中心（例如肩膀或铁链连接点）"
+
+msgid "Center direction of the swing cone—also the axis Body A twists/rolls around"
+msgstr "摆动锥体的中心朝向，同时也是刚体 A 自身扭转/滚转的轴向"
+
+msgid "Maximum swing cone half-angle away from Swing Axis (0° = unrestricted 360° ball joint)"
+msgstr "刚体偏离摆动轴向最多能摆开的角度（圆锥半角；0° 表示不限制的 360° 自由球铰）"
+
+msgid "Maximum backward twist/roll angle around Swing Axis. Equal to Twist Max Angle = twists freely"
+msgstr "绕摆动轴向反方向最多能拧转多少度；与“最大扭转角”相等时可自由拧转"
+
+msgid "Maximum forward twist/roll angle around Swing Axis. Equal to Twist Min Angle = twists freely"
+msgstr "绕摆动轴向正方向最多能拧转多少度；与“最小扭转角”相等时可自由拧转"
+
+msgid "Rail Anchor"
+msgstr "导轨锚点"
+
+msgid "Slide & Spin Axis"
+msgstr "伸缩与旋转轴"
+
+msgid "Slide Min"
+msgstr "最小伸缩"
+
+msgid "Slide Max"
+msgstr "最大伸缩"
+
+msgid "Spin Min Angle"
+msgstr "最小自转角"
+
+msgid "Spin Max Angle"
+msgstr "最大自转角"
+
+msgid "World-space center point of the telescoping/swivel rail"
+msgstr "伸缩旋转导轨在世界空间中的参考中心点"
+
+msgid "Single axis along which Body A can both slide straight in/out and spin around (the other 2 translation axes and 2 tilt axes are locked)"
+msgstr "刚体 A 唯一允许同时沿其伸缩滑动并绕其自转的轴向（其余两个方向的侧移和歪斜均锁定）"
+
+msgid "Maximum backward slide distance along Slide & Spin Axis (negative or 0). Equal to Slide Max = slides freely"
+msgstr "沿伸缩与旋转轴反方向最多能滑动的距离（负数或 0）；与“最大伸缩”相等时自由伸缩"
+
+msgid "Maximum forward slide distance along Slide & Spin Axis (positive or 0). Equal to Slide Min = slides freely"
+msgstr "沿伸缩与旋转轴正方向最多能滑动的距离（正数或 0）；与“最小伸缩”相等时自由伸缩"
+
+msgid "Maximum backward rotation angle around Slide & Spin Axis. Equal to Spin Max Angle = spins freely 360°"
+msgstr "绕伸缩与旋转轴反方向最多能自转的角度；与“最大自转角”相等时可 360° 自由旋转"
+
+msgid "Maximum forward rotation angle around Slide & Spin Axis. Equal to Spin Min Angle = spins freely 360°"
+msgstr "绕伸缩与旋转轴正方向最多能自转的角度；与“最小自转角”相等时可 360° 自由旋转"
+
+msgid "Gear A Pivot"
+msgstr "齿轮 A 轴心"
+
+msgid "Gear A Axis"
+msgstr "齿轮 A 轴向"
+
+msgid "Gear B Pivot"
+msgstr "齿轮 B 轴心"
+
+msgid "Gear B Axis"
+msgstr "齿轮 B 轴向"
+
+msgid "Gear Ratio"
+msgstr "齿轮比"
+
+msgid "Gear Motor"
+msgstr "齿轮马达"
+
+msgid "Gear Target Speed"
+msgstr "齿轮目标角速度"
+
+msgid "Gear Target Angle"
+msgstr "齿轮目标角度"
+
+msgid "Gear Max Torque"
+msgstr "齿轮最大扭矩"
+
+msgid "World-space axle center of Gear A (automatically pinned to the world)"
+msgstr "齿轮 A 在世界空间中的转轴中心（会自动钉在世界空间上）"
+
+msgid "Spinning axle direction of Gear A in world space"
+msgstr "齿轮 A 在世界空间中的旋转轴方向"
+
+msgid "World-space axle center of Gear B (automatically pinned to the world)"
+msgstr "齿轮 B 在世界空间中的转轴中心（会自动钉在世界空间上）"
+
+msgid "Spinning axle direction of Gear B (uses Gear A Axis if left at zero)"
+msgstr "齿轮 B 的旋转轴方向（保持为零时自动沿用齿轮 A 轴向）"
+
+msgid "Angular speed ratio (teeth_B / teeth_A): 1.0 = same speed in opposite directions; 0.5 = Gear B spins 2x faster than Gear A; 2.0 = Gear A spins 2x faster than Gear B"
+msgstr "齿轮角速度比（齿数 B / 齿数 A）：1.0 = 等速反向旋转；0.5 = 齿轮 B 转速为齿轮 A 的 2 倍；2.0 = 齿轮 A 转速为齿轮 B 的 2 倍"
+
+msgid "Drive mode on Gear A (Gear B follows automatically via Gear Ratio): Off = free, Angular Speed = constant spin speed, Target Angle = turn to an animated angle"
+msgstr "齿轮 A 的驱动马达模式（齿轮 B 按齿轮比自动联动）：关闭 = 自由旋转，角速度 = 恒定转速，目标角度 = 转到指定角度（支持动画）"
+
+msgid "Target angular speed of Gear A (radians per second)"
+msgstr "齿轮 A 的目标角速度（弧度/秒）"
+
+msgid "Target rotation angle of Gear A relative to its starting pose"
+msgstr "齿轮 A 相对初始姿态要转到的目标角度"
+
+msgid "Maximum turning torque (N·m) applied to Gear A (0 = no power)"
+msgstr "施加在齿轮 A 上的最大驱动扭矩（单位 N·m；0 = 无动力）"
+
+msgid "Rope Anchor A"
+msgstr "绳端锚点 A"
+
+msgid "Rope Anchor B"
+msgstr "绳端锚点 B"
+
+msgid "Pulley Wheel 1"
+msgstr "滑轮 1 位置"
+
+msgid "Pulley Wheel 2"
+msgstr "滑轮 2 位置"
+
+msgid "Pulley Ratio"
+msgstr "滑轮省力比"
+
+msgid "Rope Min Length"
+msgstr "绳子最短长度"
+
+msgid "Rope Max Length"
+msgstr "绳子最长长度"
+
+msgid "World-space point where the pulley rope ties onto Body A"
+msgstr "滑轮绳拴在刚体 A 上的世界空间位置"
+
+msgid "World-space point where the pulley rope ties onto Body B"
+msgstr "滑轮绳拴在刚体 B 上的世界空间位置"
+
+msgid "World-space position of fixed overhead pulley wheel 1 (place directly above Rope Anchor A for a vertical rope on Body A)"
+msgstr "上方固定滑轮 1 在世界空间中的位置（放在绳端锚点 A 正上方即可让刚体 A 侧的绳子竖直升降）"
+
+msgid "World-space position of fixed overhead pulley wheel 2 (place directly above Rope Anchor B for a vertical rope on Body B)"
+msgstr "上方固定滑轮 2 在世界空间中的位置（放在绳端锚点 B 正上方即可让刚体 B 侧的绳子竖直升降）"
+
+msgid "Block-and-tackle mechanical advantage ratio (L1 + Ratio * L2 = constant): 1.0 = simple fixed pulley (1:1 travel and equal force); 2.0 = 2-strand movable pulley on Body B (half the pull force on Body A, so Body A travels 2x as far as Body B)"
+msgstr "滑轮组机械省力/行程比（满足 L1 + Ratio × L2 = 定长）：1.0 = 普通定滑轮（等力且 1:1 升降）；2.0 = 刚体 B 侧带 2 股动滑轮组（A 侧省一半力，同时 A 的升降行程是 B 的 2 倍）"
+
+msgid "Shortest allowed total rope length (used when Rope Max Length > 0)"
+msgstr "允许的最短绳子总长（仅在“绳子最长长度 > 0”时生效）"
+
+msgid "Movement range limits and optional elastic spring settings for the active constraint type"
+msgstr "当前约束类型的运动范围限位及可选弹性弹簧设置"
+
+msgid "Motor settings to actively spin a Hinge/Gear or push/pull a Slider"
+msgstr "用于主动旋转铰链/齿轮或推拉滑块的马达设置"
+

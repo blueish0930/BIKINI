@@ -801,6 +801,10 @@ struct DeformableNedoCudaResidentState {
   bool initialized = false;
   bool snapshot_valid = false;
   bool use_wmma = false;
+  bool coop_supported = false;
+  int32_t coop_num_sms = 0;
+  int32_t coop_max_bpsm_cheb = 0;
+  int32_t coop_max_bpsm_nocheb = 0;
   float snapshot_qr = 0.0f;
   cudaStream_t stream = nullptr;
   cudaEvent_t ev_start = nullptr;
@@ -832,8 +836,34 @@ struct DeformableNedoCudaResidentState {
         cudaDeviceGetAttribute(&cc_major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess)
     {
       use_wmma = (cc_major >= 7);
+      int coop_attr = 0;
+      int sms = 0;
+      if (cudaDeviceGetAttribute(&coop_attr, cudaDevAttrCooperativeLaunch, dev) == cudaSuccess &&
+          cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev) == cudaSuccess &&
+          coop_attr != 0 && sms > 0)
+      {
+        int bpsm_c = 0;
+        int bpsm_nc = 0;
+        if (cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+                &bpsm_c, kernel_nedo_xpbd_cloth_chunk_coop<true>, 128, 0) == cudaSuccess &&
+            cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+                &bpsm_nc, kernel_nedo_xpbd_cloth_chunk_coop<false>, 128, 0) == cudaSuccess &&
+            bpsm_c > 0 && bpsm_nc > 0)
+        {
+          coop_supported = true;
+          coop_num_sms = sms;
+          coop_max_bpsm_cheb = bpsm_c;
+          coop_max_bpsm_nocheb = bpsm_nc;
+        }
+      }
     }
     configure_nedo_kernel_carveout_once();
+    cudaFuncSetAttribute(kernel_nedo_xpbd_cloth_chunk_coop<true>,
+                         cudaFuncAttributePreferredSharedMemoryCarveout,
+                         0);
+    cudaFuncSetAttribute(kernel_nedo_xpbd_cloth_chunk_coop<false>,
+                         cudaFuncAttributePreferredSharedMemoryCarveout,
+                         0);
     cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking);
     cudaEventCreate(&ev_start);
     cudaEventCreate(&ev_kernel_end);
@@ -3599,7 +3629,84 @@ DeformableCudaStepResult deformable_nedo_cuda_step(std::shared_ptr<void> &handle
           const float cheb_omega_cap = (st->num_xpbd_edges >= 15000) ? 0.76f :
                                        (st->num_xpbd_edges >= 4000)  ? 0.72f :
                                                                        0.65f;
+          const bool can_coop_cloth =
+              st->coop_supported && !use_jacobi_bend &&
+              st->d_num_edge_colors.ptr != nullptr && st->d_xpbd_edge_color_offsets.ptr != nullptr &&
+              st->num_xpbd_edge_colors <= 128 &&
+              (!use_colored_bends ||
+               (st->d_num_bend_colors.ptr != nullptr &&
+                st->d_xpbd_bend_color_offsets.ptr != nullptr &&
+                st->num_xpbd_bend_colors <= 128)) &&
+              (!use_colored_cons ||
+               (st->d_num_cons_colors.ptr != nullptr &&
+                st->d_xpbd_cons_color_offsets.ptr != nullptr &&
+                st->num_xpbd_cons_colors <= 128));
+          const int32_t coop_max_work = std::max(
+              {st->max_xpbd_edge_batch,
+               use_colored_bends ? st->max_xpbd_bend_batch : 0,
+               use_colored_cons ? st->max_xpbd_cons_batch : 0});
+          const int32_t coop_bpsm =
+              use_cloth_cheb ? st->coop_max_bpsm_cheb : st->coop_max_bpsm_nocheb;
+          const int32_t coop_sms = st->coop_num_sms;
+          const int32_t coop_raw_blks = std::max(coop_sms, (coop_max_work + 127) / 128);
+          const int32_t coop_bpsm_req =
+              (can_coop_cloth && coop_sms > 0) ?
+                  std::clamp((coop_raw_blks + coop_sms - 1) / coop_sms, 1, coop_bpsm) :
+                  0;
+          const int32_t coop_grid_blocks = coop_bpsm_req * coop_sms;
           for (int32_t ch = 0; ch < cloth_num_chunks; ++ch) {
+            if (can_coop_cloth && coop_grid_blocks > 0) {
+              NedoCoopClothChunkParams cp{};
+              cp.n = n;
+              cp.chunk_iters = cloth_chunk_iters;
+              cp.is_last_chunk = (ch == cloth_num_chunks - 1) ? 1 : 0;
+              cp.h = h;
+              cp.cheb_rho = cheb_rho;
+              cp.cheb_omega_cap = cheb_omega_cap;
+              cp.d_num_edge_colors = st->d_num_edge_colors.ptr;
+              cp.edge_color_offsets = st->d_xpbd_edge_color_offsets.ptr;
+              cp.d_num_bend_colors = use_colored_bends ? st->d_num_bend_colors.ptr : nullptr;
+              cp.bend_color_offsets =
+                  use_colored_bends ? st->d_xpbd_bend_color_offsets.ptr : nullptr;
+              cp.d_num_cons_colors = use_colored_cons ? st->d_num_cons_colors.ptr : nullptr;
+              cp.cons_color_offsets =
+                  use_colored_cons ? st->d_xpbd_cons_color_offsets.ptr : nullptr;
+              cp.d_substep_t = st->d_substep_t.ptr;
+              cp.edges = st->xpbd_edges.ptr;
+              cp.L_edge = st->L_edge.ptr;
+              cp.bends = use_colored_bends ? st->xpbd_bends.ptr : nullptr;
+              cp.L_bend = use_colored_bends ? st->L_bend.ptr : nullptr;
+              cp.cons_indices = use_colored_cons ? st->xpbd_cons_color_indices.ptr : nullptr;
+              cp.constraints = use_colored_cons ? st->constraints.ptr : nullptr;
+              cp.L_cons = use_colored_cons ? st->L_cons.ptr : nullptr;
+              cp.x_cand = st->x_cand.ptr;
+              cp.x_prev = st->x_prev.ptr;
+              cp.d_cheb_base_iter = st->d_cheb_base_iter.ptr;
+              cp.is_grain_flag = view.is_grain_flag ? st->is_grain_flag.ptr : nullptr;
+              cp.in_contact = st->in_contact.ptr;
+              cp.cheb_prev = st->cheb_prev.ptr;
+              cp.cheb_curr = st->cheb_curr.ptr;
+              void *kargs[] = {&cp};
+              if (use_cloth_cheb) {
+                cudaLaunchCooperativeKernel(
+                    (void *)kernel_nedo_xpbd_cloth_chunk_coop<true>,
+                    dim3(coop_grid_blocks),
+                    dim3(128),
+                    kargs,
+                    0,
+                    st->stream);
+              }
+              else {
+                cudaLaunchCooperativeKernel(
+                    (void *)kernel_nedo_xpbd_cloth_chunk_coop<false>,
+                    dim3(coop_grid_blocks),
+                    dim3(128),
+                    kargs,
+                    0,
+                    st->stream);
+              }
+            }
+            else {
             for (int32_t k = 0; k < cloth_chunk_iters; ++k) {
               if (use_cloth_cheb) {
                 const bool is_pol = (ch == cloth_num_chunks - 1 && k >= cloth_chunk_iters - 4);
@@ -3629,6 +3736,7 @@ DeformableCudaStepResult deformable_nedo_cuda_step(std::shared_ptr<void> &handle
                 emit_colored_bend_pass((k & 1) != 0);
                 emit_colored_cons_pass();
               }
+            }
             }
             if (ch + 1 < cloth_num_chunks) {
               run_project_cloth_tris_colliders(t_sub);

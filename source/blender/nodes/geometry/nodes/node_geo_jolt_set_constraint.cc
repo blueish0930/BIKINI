@@ -5,9 +5,10 @@
 /**
  * Append one Jolt/Box RBD constraint (point-cloud record) for RBD Solver.
  *
- * Each constraint type exposes dedicated, properly unit-typed sockets (meters for distances and
- * slides, degrees/radians for angles, world coordinates for pulley wheels, N vs N·m for linear
- * vs angular motors) and hides unrelated sockets automatically.
+ * Every constraint type exposes its own dedicated, non-shared sockets (pivot/anchor, axis,
+ * limits, springs, ratio, and domain-specific motor menu & parameters) with proper Blender unit
+ * subtypes (meters for distances/slides, degrees/radians for angles, world coordinates for pivots
+ * and pulley wheels) and hides all sockets belonging to other constraint types automatically.
  *
  * Body names match instance-domain `body_name` from RBD Set Rigid Body.
  * Empty Body B = world (Body::sFixedToWorld).
@@ -69,57 +70,81 @@ static const EnumPropertyItem joint_type_items[] = {
      0,
      N_("Distance"),
      N_("Rigid rod, hanging rope, or elastic spring between two points: keeps a fixed length, "
-        "limits max stretch like a rope, or bounces like a spring when Frequency > 0")},
+        "limits max stretch like a rope, or bounces like a spring when Spring Frequency > 0")},
     {int(JointType::Hinge),
      "HINGE",
      0,
      N_("Hinge"),
-     N_("Like a door hinge, wheel axle, or seesaw: rotates around a single pin axis at Anchor. "
-        "Supports angle limits and motorized spinning")},
+     N_("Like a door hinge, wheel axle, or seesaw: rotates ONLY around a single pin axis at "
+        "Hinge Pivot (no sliding or tilting). Supports angle limits and an angular motor")},
     {int(JointType::Slider),
      "SLIDER",
      0,
      N_("Slider"),
-     N_("Like a drawer rail or hydraulic piston: slides straight back and forth along Axis "
-        "without rotating. Supports travel limits and a push/pull motor")},
+     N_("Like a drawer rail or hydraulic piston: slides straight back and forth along Slide Axis "
+        "without rotating. Supports travel limits and a linear push/pull motor")},
     {int(JointType::SwingTwist),
      "SWING_TWIST",
      0,
      N_("Swing Twist"),
      N_("Like a shoulder, ragdoll joint, or chain link: swings freely in any direction around "
-        "Anchor (cone limit) and spins around Axis (twist limit)")},
+        "Joint Pivot (cone limit) and spins around Swing Axis (twist limit)")},
     {int(JointType::SixDOF),
      "SIX_DOF",
      0,
      N_("Six DOF"),
-     N_("Like a telescoping swivel pole: slides back and forth along Axis and also spins around "
-        "Axis, while locking all sideways movement and tilting")},
+     N_("Like a telescoping swivel rail: slides back and forth along Slide & Spin Axis AND spins "
+        "around that same axis, while locking sideways movement and tilting")},
     {int(JointType::Gear),
      "GEAR",
      0,
      N_("Gear"),
      N_("Meshes two spinning gears on fixed axles: turning Gear A automatically spins Gear B in "
-        "the opposite direction at the set speed ratio (no tooth collision needed)")},
+        "the opposite direction at Gear Ratio (no tooth collision needed)")},
     {int(JointType::Pulley),
      "PULLEY",
      0,
      N_("Pulley"),
-     N_("Like an elevator counterweight or crane pulley: links two bodies by a rope over two "
-        "fixed overhead pulley wheels so when one drops, the other is pulled up")},
+     N_("Like an elevator counterweight or block-and-tackle crane: links two bodies by a rope over "
+        "two fixed overhead pulley wheels so when one drops, the other is pulled up")},
 };
 
-static const EnumPropertyItem motor_items[] = {
-    {int(MotorState::Off), "OFF", 0, N_("Off"), N_("Motor disabled (joint moves freely)")},
+static const EnumPropertyItem angular_motor_items[] = {
+    {int(MotorState::Off),
+     "OFF",
+     0,
+     N_("Off"),
+     N_("Motor disabled (rotates freely under gravity and collisions)")},
     {int(MotorState::Velocity),
-     "VELOCITY",
+     "ANGULAR_SPEED",
      0,
-     N_("Velocity"),
-     N_("Keep driving the joint at a constant target speed")},
+     N_("Angular Speed"),
+     N_("Spin continuously around the rotation axis at a constant target angular speed (rad/s)")},
     {int(MotorState::Position),
-     "POSITION",
+     "TARGET_ANGLE",
      0,
-     N_("Position"),
-     N_("Drive and hold the joint at a target angle or slide position")},
+     N_("Target Angle"),
+     N_("Rotate and hold at a specific target angle around the rotation axis (animatable via "
+        "Effectors)")},
+};
+
+static const EnumPropertyItem linear_motor_items[] = {
+    {int(MotorState::Off),
+     "OFF",
+     0,
+     N_("Off"),
+     N_("Motor disabled (slides freely under gravity and collisions)")},
+    {int(MotorState::Velocity),
+     "SLIDE_SPEED",
+     0,
+     N_("Slide Speed"),
+     N_("Push or pull continuously along Slide Axis at a constant target speed (m/s)")},
+    {int(MotorState::Position),
+     "TARGET_TRAVEL",
+     0,
+     N_("Target Travel"),
+     N_("Push or pull and hold at a specific slide offset along Slide Axis (animatable via "
+        "Effectors)")},
 };
 
 namespace attr {
@@ -168,24 +193,13 @@ static bool uses_body_b(const JointType type)
               JointType::Pulley);
 }
 
-static std::optional<JointType> active_joint_type(const bNode *node)
-{
-  if (node == nullptr) {
-    return std::nullopt;
-  }
-  const bNodeSocket *sock = bke::node_find_socket(*node, SOCK_IN, "Type"_ustr);
-  if (sock == nullptr || sock->default_value == nullptr || sock->link != nullptr) {
-    return std::nullopt;
-  }
-  return JointType(sock->default_value_typed<bNodeSocketValueMenu>()->value);
-}
-
 static void set_type_and_motor_usage(BaseSocketDeclarationBuilder &sb,
-                                     const Array<int> joint_types,
+                                     const JointType joint_type,
+                                     const UString motor_socket_id,
                                      const Array<int> motor_states)
 {
   sb.usage_inference(
-      [joint_types, motor_states](
+      [joint_type, motor_socket_id, motor_states](
           const socket_usage_inference::SocketUsageParams &params) -> std::optional<bool> {
         if (const std::optional<bool> any_out = params.any_output_is_used()) {
           if (!*any_out) {
@@ -195,18 +209,11 @@ static void set_type_and_motor_usage(BaseSocketDeclarationBuilder &sb,
         else {
           return std::nullopt;
         }
-        bool type_ok = false;
-        for (const int t : joint_types) {
-          if (params.menu_input_may_be("Type"_ustr, t)) {
-            type_ok = true;
-            break;
-          }
-        }
-        if (!type_ok) {
+        if (!params.menu_input_may_be("Type"_ustr, int(joint_type))) {
           return false;
         }
         for (const int m : motor_states) {
-          if (params.menu_input_may_be("Motor"_ustr, m)) {
+          if (params.menu_input_may_be(motor_socket_id, m)) {
             return true;
           }
         }
@@ -216,106 +223,6 @@ static void set_type_and_motor_usage(BaseSocketDeclarationBuilder &sb,
 
 static void node_declare(NodeDeclarationBuilder &b)
 {
-  const bNode *node = b.node_or_null();
-  const std::optional<JointType> jt = active_joint_type(node);
-
-  const char *body_b_desc =
-      "Name of the second body to connect to (leave empty to anchor Body A directly to the "
-      "world)";
-  const char *anchor_desc = "World-space position of the joint pivot or attachment point";
-  const char *axis_desc = "Main direction axis of the joint in world space";
-  const char *anchor2_desc = "World-space attachment point on Body B";
-  const char *ratio_desc = "Speed or movement ratio between Body A and Body B";
-  const char *lim_panel_desc = "Movement range limits and spring settings";
-  const char *mot_panel_desc = "Motor settings to actively spin or push this joint";
-  const char *mot_mode_desc = "Choose Off, Velocity (constant speed), or Position (target pose)";
-  const char *ang_speed_desc = "Target spinning speed around Axis (radians per second)";
-  const char *ang_target_desc = "Target rotation angle around Axis relative to its starting pose";
-  const char *ang_torque_desc =
-      "Maximum turning strength (torque in N·m) the motor can apply (0 = no power)";
-
-  if (jt.has_value()) {
-    switch (*jt) {
-      case JointType::Fixed:
-        anchor_desc =
-            "World-space nail point when Body B is empty (not needed when gluing two bodies "
-            "together—they stay locked at their starting positions)";
-        break;
-      case JointType::Distance:
-        anchor_desc =
-            "Where the rod/rope attaches on the world or Body B (if Anchor 2 is set, this point "
-            "attaches to Body A instead)";
-        anchor2_desc =
-            "Optional second endpoint on Body B in world space (leave at (0, 0, 0) to attach from "
-            "Body A's center to Anchor)";
-        lim_panel_desc = "Rope/rod length limits and optional elastic spring bounce";
-        break;
-      case JointType::Hinge:
-        anchor_desc = "Position of the hinge pin / wheel axle center in world space";
-        axis_desc =
-            "Direction the hinge pin points—the body spins around this axis (in Box2D 2D XY mode, "
-            "rotation is always around Z and this vector is ignored)";
-        lim_panel_desc = "Allowed forward and backward swing angles of the hinge";
-        mot_panel_desc = "Motor to spin the hinge like a fan, wheel, or motorized door";
-        mot_mode_desc =
-            "Off = free hinge, Velocity = spin at constant speed, Position = turn to a target "
-            "angle (can be animated)";
-        break;
-      case JointType::Slider:
-        anchor_desc = "Reference point along the sliding rail in world space";
-        axis_desc = "Direction the body slides along (like the track of a drawer or piston)";
-        lim_panel_desc = "How far the body can slide forward and backward along Axis";
-        mot_panel_desc = "Motor to push or pull the slider like a hydraulic piston";
-        mot_mode_desc =
-            "Off = free slider, Velocity = push at constant speed, Position = move to a target "
-            "distance (can be animated)";
-        break;
-      case JointType::SwingTwist:
-        anchor_desc =
-            "Center of the ball joint where the two bodies pivot (e.g. shoulder or chain link)";
-        axis_desc =
-            "Center direction of the swing cone—also the axis Body A spins/twists around";
-        lim_panel_desc = "How wide the joint can swing (cone) and how much it can twist (roll)";
-        break;
-      case JointType::SixDOF:
-        anchor_desc = "Pivot point of the telescoping/swivel axis in world space";
-        axis_desc =
-            "Axis along which Body A can both slide in/out and spin around (all sideways movement "
-            "and tilting are locked)";
-        lim_panel_desc = "Sliding distance limits and spinning angle limits along Axis";
-        break;
-      case JointType::Gear:
-        body_b_desc = "Name of the second spinning gear (must be another Dynamic body)";
-        anchor_desc = "Axle center of Gear A in world space (pinned to the world automatically)";
-        axis_desc = "Spinning axle direction of Gear A";
-        anchor2_desc = "Axle center of Gear B in world space (pinned to the world automatically)";
-        ratio_desc =
-            "Gear ratio (teeth_B / teeth_A): 1 = same speed in opposite directions, 2 = Gear A "
-            "spins twice as fast as Gear B";
-        mot_panel_desc =
-            "Motor that spins Gear A (which automatically drives Gear B through Ratio)";
-        mot_mode_desc =
-            "Drive motor on Gear A: Off = free spinning, Velocity = constant spin speed, Position "
-            "= target angle (can be animated)";
-        ang_speed_desc = "Target spinning speed of Gear A (radians per second)";
-        ang_target_desc = "Target rotation angle of Gear A from its starting pose";
-        ang_torque_desc =
-            "Maximum turning strength (torque in N·m) applied to Gear A (0 = no power)";
-        break;
-      case JointType::Pulley:
-        body_b_desc = "Name of the second body hanging on the other end of the pulley rope";
-        anchor_desc = "Where the rope ties onto Body A in world space";
-        anchor2_desc = "Where the rope ties onto Body B in world space";
-        ratio_desc =
-            "Pulley leverage ratio: 1 = both sides move equally; 2 = Body A moves twice as far "
-            "as Body B with half the pull";
-        lim_panel_desc = "Total rope length limits between both sides of the pulley";
-        break;
-      default:
-        break;
-    }
-  }
-
   b.use_custom_socket_order();
   b.allow_any_socket_order();
 
@@ -330,7 +237,11 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description(
           "Name of the first rigid body (matches its body_name attribute from RBD Set Rigid "
           "Body)");
-  b.add_input<decl::String>("Body B"_ustr).default_value("").description(body_b_desc);
+  b.add_input<decl::String>("Body B"_ustr)
+      .default_value("")
+      .description(
+          "Name of the second rigid body to connect to (leave empty to anchor Body A to the "
+          "world; required for Gear and Pulley)");
 
   b.add_input<decl::Menu>("Type"_ustr)
       .static_items(joint_type_items)
@@ -339,64 +250,191 @@ static void node_declare(NodeDeclarationBuilder &b)
       .description(
           "Constraint joint type controlling how Body A and Body B move relative to each other");
 
-  b.add_input<decl::Vector>("Anchor"_ustr)
+  /* -------------------------------------------------------------------- */
+  /* 1. FIXED (dedicated sockets) */
+  /* -------------------------------------------------------------------- */
+  b.add_input<decl::Vector>("Weld Anchor"_ustr)
       .default_value(float3(0.0f, 0.0f, 0.0f))
       .subtype(PROP_TRANSLATION)
-      .description(anchor_desc);
+      .description(
+          "World-space nail point when Body B is empty (not needed when gluing two bodies "
+          "together—they stay locked at their starting poses)")
+      .usage_by_menu("Type"_ustr, int(JointType::Fixed));
 
-  b.add_input<decl::Vector>("Axis"_ustr)
-      .default_value(float3(0.0f, 0.0f, 1.0f))
-      .subtype(PROP_XYZ)
-      .description(axis_desc)
-      .usage_by_menu("Type"_ustr,
-                     Array<int>{int(JointType::Hinge),
-                                int(JointType::Slider),
-                                int(JointType::SwingTwist),
-                                int(JointType::SixDOF),
-                                int(JointType::Gear)});
-
-  b.add_input<decl::Vector>("Anchor 2"_ustr)
+  /* -------------------------------------------------------------------- */
+  /* 2. DISTANCE (dedicated sockets) */
+  /* -------------------------------------------------------------------- */
+  b.add_input<decl::Vector>("Point A"_ustr)
       .default_value(float3(0.0f, 0.0f, 0.0f))
       .subtype(PROP_TRANSLATION)
-      .description(anchor2_desc)
-      .usage_by_menu("Type"_ustr,
-                     Array<int>{int(JointType::Distance),
-                                int(JointType::Gear),
-                                int(JointType::Pulley)});
+      .description(
+          "World-space attachment point for the rod/rope/spring (attaches to the world or Body B "
+          "when Point B is zero; attaches to Body A when Point B is non-zero)")
+      .usage_by_menu("Type"_ustr, int(JointType::Distance));
 
-  b.add_input<decl::Vector>("Axis 2"_ustr)
+  b.add_input<decl::Vector>("Point B"_ustr)
+      .default_value(float3(0.0f, 0.0f, 0.0f))
+      .subtype(PROP_TRANSLATION)
+      .description(
+          "Optional second world-space attachment point on Body B (leave at (0, 0, 0) to connect "
+          "Body A's center directly to Point A)")
+      .usage_by_menu("Type"_ustr, int(JointType::Distance));
+
+  /* -------------------------------------------------------------------- */
+  /* 3. HINGE (dedicated sockets) */
+  /* -------------------------------------------------------------------- */
+  b.add_input<decl::Vector>("Hinge Pivot"_ustr)
+      .default_value(float3(0.0f, 0.0f, 0.0f))
+      .subtype(PROP_TRANSLATION)
+      .description("World-space position of the hinge pin / rotation axle center")
+      .usage_by_menu("Type"_ustr, int(JointType::Hinge));
+
+  b.add_input<decl::Vector>("Hinge Axis"_ustr)
       .default_value(float3(0.0f, 0.0f, 1.0f))
       .subtype(PROP_XYZ)
-      .description("Spinning axle direction of Gear B (uses Gear A's Axis if left at zero)")
+      .description(
+          "Single pin axis the body rotates around—all sliding and tilting in other directions "
+          "are locked (in Box2D 2D XY mode, rotation is always around Z and this vector is "
+          "ignored)")
+      .usage_by_menu("Type"_ustr, int(JointType::Hinge));
+
+  /* -------------------------------------------------------------------- */
+  /* 4. SLIDER (dedicated sockets) */
+  /* -------------------------------------------------------------------- */
+  b.add_input<decl::Vector>("Slide Anchor"_ustr)
+      .default_value(float3(0.0f, 0.0f, 0.0f))
+      .subtype(PROP_TRANSLATION)
+      .description("World-space reference point along the straight sliding rail")
+      .usage_by_menu("Type"_ustr, int(JointType::Slider));
+
+  b.add_input<decl::Vector>("Slide Axis"_ustr)
+      .default_value(float3(1.0f, 0.0f, 0.0f))
+      .subtype(PROP_XYZ)
+      .description(
+          "Direction of the straight rail along which Body A slides back and forth without "
+          "rotating")
+      .usage_by_menu("Type"_ustr, int(JointType::Slider));
+
+  /* -------------------------------------------------------------------- */
+  /* 5. SWING TWIST (dedicated sockets) */
+  /* -------------------------------------------------------------------- */
+  b.add_input<decl::Vector>("Joint Pivot"_ustr)
+      .default_value(float3(0.0f, 0.0f, 0.0f))
+      .subtype(PROP_TRANSLATION)
+      .description(
+          "World-space center of the ball joint where the two bodies pivot (e.g. shoulder or "
+          "chain link)")
+      .usage_by_menu("Type"_ustr, int(JointType::SwingTwist));
+
+  b.add_input<decl::Vector>("Swing Axis"_ustr)
+      .default_value(float3(0.0f, 0.0f, -1.0f))
+      .subtype(PROP_XYZ)
+      .description(
+          "Center direction of the swing cone—also the axis Body A twists/rolls around")
+      .usage_by_menu("Type"_ustr, int(JointType::SwingTwist));
+
+  /* -------------------------------------------------------------------- */
+  /* 6. SIX DOF (dedicated sockets) */
+  /* -------------------------------------------------------------------- */
+  b.add_input<decl::Vector>("Rail Anchor"_ustr)
+      .default_value(float3(0.0f, 0.0f, 0.0f))
+      .subtype(PROP_TRANSLATION)
+      .description("World-space center point of the telescoping/swivel rail")
+      .usage_by_menu("Type"_ustr, int(JointType::SixDOF));
+
+  b.add_input<decl::Vector>("Slide & Spin Axis"_ustr)
+      .default_value(float3(0.0f, 0.0f, 1.0f))
+      .subtype(PROP_XYZ)
+      .description(
+          "Single axis along which Body A can both slide straight in/out and spin around (the "
+          "other 2 translation axes and 2 tilt axes are locked)")
+      .usage_by_menu("Type"_ustr, int(JointType::SixDOF));
+
+  /* -------------------------------------------------------------------- */
+  /* 7. GEAR (dedicated sockets) */
+  /* -------------------------------------------------------------------- */
+  b.add_input<decl::Vector>("Gear A Pivot"_ustr)
+      .default_value(float3(0.0f, 0.0f, 0.0f))
+      .subtype(PROP_TRANSLATION)
+      .description("World-space axle center of Gear A (automatically pinned to the world)")
       .usage_by_menu("Type"_ustr, int(JointType::Gear));
 
-  b.add_input<decl::Vector>("Pulley 1"_ustr)
-      .default_value(float3(0.0f, 0.0f, 3.0f))
-      .subtype(PROP_TRANSLATION)
-      .description(
-          "World-space position of fixed overhead pulley wheel 1 (place directly above Anchor for "
-          "a vertical rope on Body A)")
-      .usage_by_menu("Type"_ustr, int(JointType::Pulley));
+  b.add_input<decl::Vector>("Gear A Axis"_ustr)
+      .default_value(float3(0.0f, 1.0f, 0.0f))
+      .subtype(PROP_XYZ)
+      .description("Spinning axle direction of Gear A in world space")
+      .usage_by_menu("Type"_ustr, int(JointType::Gear));
 
-  b.add_input<decl::Vector>("Pulley 2"_ustr)
-      .default_value(float3(0.0f, 0.0f, 3.0f))
+  b.add_input<decl::Vector>("Gear B Pivot"_ustr)
+      .default_value(float3(0.0f, 0.0f, 0.0f))
       .subtype(PROP_TRANSLATION)
-      .description(
-          "World-space position of fixed overhead pulley wheel 2 (place directly above Anchor 2 "
-          "for a vertical rope on Body B)")
-      .usage_by_menu("Type"_ustr, int(JointType::Pulley));
+      .description("World-space axle center of Gear B (automatically pinned to the world)")
+      .usage_by_menu("Type"_ustr, int(JointType::Gear));
 
-  b.add_input<decl::Float>("Ratio"_ustr)
+  b.add_input<decl::Vector>("Gear B Axis"_ustr)
+      .default_value(float3(0.0f, 1.0f, 0.0f))
+      .subtype(PROP_XYZ)
+      .description("Spinning axle direction of Gear B (uses Gear A Axis if left at zero)")
+      .usage_by_menu("Type"_ustr, int(JointType::Gear));
+
+  b.add_input<decl::Float>("Gear Ratio"_ustr)
       .default_value(1.0f)
-      .description(ratio_desc)
-      .usage_by_menu("Type"_ustr, Array<int>{int(JointType::Gear), int(JointType::Pulley)});
+      .description(
+          "Angular speed ratio (teeth_B / teeth_A): 1.0 = same speed in opposite directions; 0.5 "
+          "= Gear B spins 2x faster than Gear A; 2.0 = Gear A spins 2x faster than Gear B")
+      .usage_by_menu("Type"_ustr, int(JointType::Gear));
 
+  /* -------------------------------------------------------------------- */
+  /* 8. PULLEY (dedicated sockets) */
+  /* -------------------------------------------------------------------- */
+  b.add_input<decl::Vector>("Rope Anchor A"_ustr)
+      .default_value(float3(0.0f, 0.0f, 0.0f))
+      .subtype(PROP_TRANSLATION)
+      .description("World-space point where the pulley rope ties onto Body A")
+      .usage_by_menu("Type"_ustr, int(JointType::Pulley));
+
+  b.add_input<decl::Vector>("Rope Anchor B"_ustr)
+      .default_value(float3(0.0f, 0.0f, 0.0f))
+      .subtype(PROP_TRANSLATION)
+      .description("World-space point where the pulley rope ties onto Body B")
+      .usage_by_menu("Type"_ustr, int(JointType::Pulley));
+
+  b.add_input<decl::Vector>("Pulley Wheel 1"_ustr)
+      .default_value(float3(0.0f, 0.0f, 3.0f))
+      .subtype(PROP_TRANSLATION)
+      .description(
+          "World-space position of fixed overhead pulley wheel 1 (place directly above Rope "
+          "Anchor A for a vertical rope on Body A)")
+      .usage_by_menu("Type"_ustr, int(JointType::Pulley));
+
+  b.add_input<decl::Vector>("Pulley Wheel 2"_ustr)
+      .default_value(float3(0.0f, 0.0f, 3.0f))
+      .subtype(PROP_TRANSLATION)
+      .description(
+          "World-space position of fixed overhead pulley wheel 2 (place directly above Rope "
+          "Anchor B for a vertical rope on Body B)")
+      .usage_by_menu("Type"_ustr, int(JointType::Pulley));
+
+  b.add_input<decl::Float>("Pulley Ratio"_ustr)
+      .default_value(1.0f)
+      .min(0.01f)
+      .description(
+          "Block-and-tackle mechanical advantage ratio (L1 + Ratio * L2 = constant): 1.0 = simple "
+          "fixed pulley (1:1 travel and equal force); 2.0 = 2-strand movable pulley on Body B "
+          "(half the pull force on Body A, so Body A travels 2x as far as Body B)")
+      .usage_by_menu("Type"_ustr, int(JointType::Pulley));
+
+  /* -------------------------------------------------------------------- */
+  /* LIMITS & SPRING PANEL (every constraint type has its own sockets) */
+  /* -------------------------------------------------------------------- */
   {
     auto &lim = b.add_panel("Limits & Spring"_ustr)
                     .default_closed(true)
-                    .description(lim_panel_desc);
+                    .description(
+                        "Movement range limits and optional elastic spring settings for the "
+                        "active constraint type");
 
-    /* Distance sockets (meters + spring) */
+    /* Distance limits & spring */
     lim.add_input<decl::Float>("Min Distance"_ustr)
         .default_value(0.0f)
         .min(0.0f)
@@ -412,85 +450,115 @@ static void node_declare(NodeDeclarationBuilder &b)
         .description(
             "Longest allowed length (0 = lock to the starting distance between both endpoints)")
         .usage_by_menu("Type"_ustr, int(JointType::Distance));
-    lim.add_input<decl::Float>("Frequency"_ustr)
+    lim.add_input<decl::Float>("Spring Frequency"_ustr)
         .default_value(0.0f)
         .min(0.0f)
         .description(
-            "Spring bounciness/stiffness in Hz (higher = stiffer spring, e.g. 2–8 Hz). Set to 0 "
+            "Spring stiffness/bounciness in Hz (higher = stiffer spring, e.g. 2–8 Hz). Set to 0 "
             "for a rigid rod or non-stretchy rope")
         .usage_by_menu("Type"_ustr, int(JointType::Distance));
-    lim.add_input<decl::Float>("Damping"_ustr)
+    lim.add_input<decl::Float>("Spring Damping"_ustr)
         .default_value(0.0f)
         .min(0.0f)
         .description(
-            "How quickly the spring stops bouncing (only active when Frequency > 0): 0 = bounces "
-            "forever, 0.2–0.5 = gentle bounce, 1.0 = stops smoothly without bouncing")
+            "How quickly the spring stops bouncing (only active when Spring Frequency > 0): 0 = "
+            "bounces forever, 0.2–0.5 = gentle bounce, 1.0 = stops smoothly without bouncing")
         .usage_by_menu("Type"_ustr, int(JointType::Distance));
 
-    /* Hinge angle limits (degrees in UI, radians internally) */
-    lim.add_input<decl::Float>("Min Angle"_ustr)
+    /* Hinge angle limits */
+    lim.add_input<decl::Float>("Hinge Min Angle"_ustr)
         .default_value(0.0f)
         .subtype(PROP_ANGLE)
         .description(
-            "How far the hinge can swing backward (negative, e.g. -90°). Same as Max Angle = "
-            "spins freely 360°")
+            "How far the hinge can rotate backward around Hinge Axis (negative, e.g. -90°). Equal "
+            "to Hinge Max Angle = spins freely 360°")
         .usage_by_menu("Type"_ustr, int(JointType::Hinge));
-    lim.add_input<decl::Float>("Max Angle"_ustr)
+    lim.add_input<decl::Float>("Hinge Max Angle"_ustr)
         .default_value(0.0f)
         .subtype(PROP_ANGLE)
         .description(
-            "How far the hinge can swing forward (positive, e.g. +90°). Same as Min Angle = "
-            "spins freely 360°")
+            "How far the hinge can rotate forward around Hinge Axis (positive, e.g. +90°). Equal "
+            "to Hinge Min Angle = spins freely 360°")
         .usage_by_menu("Type"_ustr, int(JointType::Hinge));
 
-    /* Slider & Six DOF linear travel limits (meters) */
-    lim.add_input<decl::Float>("Min Slide"_ustr)
+    /* Slider linear travel limits */
+    lim.add_input<decl::Float>("Slider Min Travel"_ustr)
         .default_value(0.0f)
         .subtype(PROP_DISTANCE)
         .description(
-            "Maximum backward slide distance along Axis (negative or 0). Same as Max Slide = "
-            "slides freely")
-        .usage_by_menu("Type"_ustr, Array<int>{int(JointType::Slider), int(JointType::SixDOF)});
-    lim.add_input<decl::Float>("Max Slide"_ustr)
+            "Maximum backward slide distance along Slide Axis (negative or 0). Equal to Slider "
+            "Max Travel = slides freely")
+        .usage_by_menu("Type"_ustr, int(JointType::Slider));
+    lim.add_input<decl::Float>("Slider Max Travel"_ustr)
         .default_value(0.0f)
         .subtype(PROP_DISTANCE)
         .description(
-            "Maximum forward slide distance along Axis (positive or 0). Same as Min Slide = "
-            "slides freely")
-        .usage_by_menu("Type"_ustr, Array<int>{int(JointType::Slider), int(JointType::SixDOF)});
+            "Maximum forward slide distance along Slide Axis (positive or 0). Equal to Slider Min "
+            "Travel = slides freely")
+        .usage_by_menu("Type"_ustr, int(JointType::Slider));
 
-    /* Swing Twist cone limit + Twist limits (degrees in UI) */
-    lim.add_input<decl::Float>("Swing Limit"_ustr)
+    /* Swing Twist cone + twist limits */
+    lim.add_input<decl::Float>("Swing Cone Angle"_ustr)
         .default_value(0.0f)
         .min(0.0f)
         .subtype(PROP_ANGLE)
         .description(
-            "How wide Body A can swing away from Axis (cone half-angle; 0° = free 360° ball "
+            "Maximum swing cone half-angle away from Swing Axis (0° = unrestricted 360° ball "
             "joint)")
         .usage_by_menu("Type"_ustr, int(JointType::SwingTwist));
-    lim.add_input<decl::Float>("Twist Min"_ustr)
+    lim.add_input<decl::Float>("Twist Min Angle"_ustr)
         .default_value(0.0f)
         .subtype(PROP_ANGLE)
         .description(
-            "How far Body A can twist/spin backward around Axis. Same as Twist Max = spins freely")
-        .usage_by_menu("Type"_ustr,
-                       Array<int>{int(JointType::SwingTwist), int(JointType::SixDOF)});
-    lim.add_input<decl::Float>("Twist Max"_ustr)
+            "Maximum backward twist/roll angle around Swing Axis. Equal to Twist Max Angle = "
+            "twists freely")
+        .usage_by_menu("Type"_ustr, int(JointType::SwingTwist));
+    lim.add_input<decl::Float>("Twist Max Angle"_ustr)
         .default_value(0.0f)
         .subtype(PROP_ANGLE)
         .description(
-            "How far Body A can twist/spin forward around Axis. Same as Twist Min = spins freely")
-        .usage_by_menu("Type"_ustr,
-                       Array<int>{int(JointType::SwingTwist), int(JointType::SixDOF)});
+            "Maximum forward twist/roll angle around Swing Axis. Equal to Twist Min Angle = "
+            "twists freely")
+        .usage_by_menu("Type"_ustr, int(JointType::SwingTwist));
 
-    /* Pulley rope length limits (meters) */
-    lim.add_input<decl::Float>("Min Length"_ustr)
+    /* Six DOF slide + spin limits (separate from Slider and Swing Twist!) */
+    lim.add_input<decl::Float>("Slide Min"_ustr)
+        .default_value(0.0f)
+        .subtype(PROP_DISTANCE)
+        .description(
+            "Maximum backward slide distance along Slide & Spin Axis (negative or 0). Equal to "
+            "Slide Max = slides freely")
+        .usage_by_menu("Type"_ustr, int(JointType::SixDOF));
+    lim.add_input<decl::Float>("Slide Max"_ustr)
+        .default_value(0.0f)
+        .subtype(PROP_DISTANCE)
+        .description(
+            "Maximum forward slide distance along Slide & Spin Axis (positive or 0). Equal to "
+            "Slide Min = slides freely")
+        .usage_by_menu("Type"_ustr, int(JointType::SixDOF));
+    lim.add_input<decl::Float>("Spin Min Angle"_ustr)
+        .default_value(0.0f)
+        .subtype(PROP_ANGLE)
+        .description(
+            "Maximum backward rotation angle around Slide & Spin Axis. Equal to Spin Max Angle = "
+            "spins freely 360°")
+        .usage_by_menu("Type"_ustr, int(JointType::SixDOF));
+    lim.add_input<decl::Float>("Spin Max Angle"_ustr)
+        .default_value(0.0f)
+        .subtype(PROP_ANGLE)
+        .description(
+            "Maximum forward rotation angle around Slide & Spin Axis. Equal to Spin Min Angle = "
+            "spins freely 360°")
+        .usage_by_menu("Type"_ustr, int(JointType::SixDOF));
+
+    /* Pulley total rope length limits */
+    lim.add_input<decl::Float>("Rope Min Length"_ustr)
         .default_value(0.0f)
         .min(0.0f)
         .subtype(PROP_DISTANCE)
-        .description("Shortest allowed total rope length (used when Max Length > 0)")
+        .description("Shortest allowed total rope length (used when Rope Max Length > 0)")
         .usage_by_menu("Type"_ustr, int(JointType::Pulley));
-    lim.add_input<decl::Float>("Max Length"_ustr)
+    lim.add_input<decl::Float>("Rope Max Length"_ustr)
         .default_value(0.0f)
         .min(0.0f)
         .subtype(PROP_DISTANCE)
@@ -498,65 +566,121 @@ static void node_declare(NodeDeclarationBuilder &b)
         .usage_by_menu("Type"_ustr, int(JointType::Pulley));
   }
 
+  /* -------------------------------------------------------------------- */
+  /* MOTOR PANEL (dedicated menu & sockets per motorized constraint type) */
+  /* -------------------------------------------------------------------- */
   {
-    auto &mot = b.add_panel("Motor"_ustr).default_closed(true).description(mot_panel_desc);
-    mot.add_input<decl::Menu>("Motor"_ustr)
-        .static_items(motor_items)
+    auto &mot = b.add_panel("Motor"_ustr)
+                    .default_closed(true)
+                    .description(
+                        "Motor settings to actively spin a Hinge/Gear or push/pull a Slider");
+
+    /* Hinge Angular Motor */
+    mot.add_input<decl::Menu>("Hinge Motor"_ustr)
+        .static_items(angular_motor_items)
         .default_value(MotorState::Off)
         .optional_label()
-        .description(mot_mode_desc)
-        .usage_by_menu("Type"_ustr,
-                       Array<int>{int(JointType::Hinge),
-                                  int(JointType::Slider),
-                                  int(JointType::Gear)});
+        .description(
+            "Hinge drive mode: Off = free swing, Angular Speed = spin continuously around Hinge "
+            "Axis, Target Angle = turn and hold at an animated angle")
+        .usage_by_menu("Type"_ustr, int(JointType::Hinge));
 
-    /* Angular motor controls (Hinge & Gear) */
-    auto &ang_speed = mot.add_input<decl::Float>("Target Speed"_ustr)
-                          .default_value(0.0f)
-                          .description(ang_speed_desc);
-    set_type_and_motor_usage(ang_speed,
-                             Array<int>{int(JointType::Hinge), int(JointType::Gear)},
-                             Array<int>{int(MotorState::Velocity)});
+    auto &h_speed = mot.add_input<decl::Float>("Hinge Target Speed"_ustr)
+                        .default_value(0.0f)
+                        .description(
+                            "Target angular speed around Hinge Axis (radians per second)");
+    set_type_and_motor_usage(
+        h_speed, JointType::Hinge, "Hinge Motor"_ustr, Array<int>{int(MotorState::Velocity)});
 
-    auto &ang_target = mot.add_input<decl::Float>("Target Angle"_ustr)
-                           .default_value(0.0f)
-                           .subtype(PROP_ANGLE)
-                           .description(ang_target_desc);
-    set_type_and_motor_usage(ang_target,
-                             Array<int>{int(JointType::Hinge), int(JointType::Gear)},
-                             Array<int>{int(MotorState::Position)});
+    auto &h_angle = mot.add_input<decl::Float>("Hinge Target Angle"_ustr)
+                        .default_value(0.0f)
+                        .subtype(PROP_ANGLE)
+                        .description(
+                            "Target rotation angle around Hinge Axis relative to its starting "
+                            "pose");
+    set_type_and_motor_usage(
+        h_angle, JointType::Hinge, "Hinge Motor"_ustr, Array<int>{int(MotorState::Position)});
 
-    auto &ang_torque = mot.add_input<decl::Float>("Max Torque"_ustr)
-                           .default_value(0.0f)
-                           .min(0.0f)
-                           .description(ang_torque_desc);
-    set_type_and_motor_usage(ang_torque,
-                             Array<int>{int(JointType::Hinge), int(JointType::Gear)},
+    auto &h_torque = mot.add_input<decl::Float>("Hinge Max Torque"_ustr)
+                         .default_value(0.0f)
+                         .min(0.0f)
+                         .description(
+                             "Maximum rotational torque (N·m) the hinge motor can apply (0 = no "
+                             "power)");
+    set_type_and_motor_usage(h_torque,
+                             JointType::Hinge,
+                             "Hinge Motor"_ustr,
                              Array<int>{int(MotorState::Velocity), int(MotorState::Position)});
 
-    /* Linear motor controls (Slider) */
-    auto &lin_speed = mot.add_input<decl::Float>("Slide Speed"_ustr)
-                          .default_value(0.0f)
-                          .description("Target sliding speed along Axis (meters per second)");
-    set_type_and_motor_usage(
-        lin_speed, Array<int>{int(JointType::Slider)}, Array<int>{int(MotorState::Velocity)});
+    /* Slider Linear Motor */
+    mot.add_input<decl::Menu>("Slider Motor"_ustr)
+        .static_items(linear_motor_items)
+        .default_value(MotorState::Off)
+        .optional_label()
+        .description(
+            "Slider drive mode: Off = free slide, Slide Speed = push/pull at constant linear "
+            "speed, Target Travel = move and hold at an animated slide offset")
+        .usage_by_menu("Type"_ustr, int(JointType::Slider));
 
-    auto &lin_target = mot.add_input<decl::Float>("Target Offset"_ustr)
-                           .default_value(0.0f)
-                           .subtype(PROP_DISTANCE)
-                           .description(
-                               "Target slide position along Axis relative to where it started");
+    auto &s_speed = mot.add_input<decl::Float>("Slider Target Speed"_ustr)
+                        .default_value(0.0f)
+                        .description(
+                            "Target linear sliding speed along Slide Axis (meters per second)");
     set_type_and_motor_usage(
-        lin_target, Array<int>{int(JointType::Slider)}, Array<int>{int(MotorState::Position)});
+        s_speed, JointType::Slider, "Slider Motor"_ustr, Array<int>{int(MotorState::Velocity)});
 
-    auto &lin_force = mot.add_input<decl::Float>("Max Force"_ustr)
-                          .default_value(0.0f)
-                          .min(0.0f)
-                          .description(
-                              "Maximum push/pull strength (force in Newtons) the motor can apply "
-                              "(0 = no power)");
-    set_type_and_motor_usage(lin_force,
-                             Array<int>{int(JointType::Slider)},
+    auto &s_travel = mot.add_input<decl::Float>("Slider Target Travel"_ustr)
+                         .default_value(0.0f)
+                         .subtype(PROP_DISTANCE)
+                         .description(
+                             "Target slide offset along Slide Axis relative to where Body A "
+                             "started");
+    set_type_and_motor_usage(
+        s_travel, JointType::Slider, "Slider Motor"_ustr, Array<int>{int(MotorState::Position)});
+
+    auto &s_force = mot.add_input<decl::Float>("Slider Max Force"_ustr)
+                        .default_value(0.0f)
+                        .min(0.0f)
+                        .description(
+                            "Maximum push/pull force (Newtons) the slider motor can apply (0 = no "
+                            "power)");
+    set_type_and_motor_usage(s_force,
+                             JointType::Slider,
+                             "Slider Motor"_ustr,
+                             Array<int>{int(MotorState::Velocity), int(MotorState::Position)});
+
+    /* Gear Angular Motor (drives Gear A; Gear B follows via Gear Ratio) */
+    mot.add_input<decl::Menu>("Gear Motor"_ustr)
+        .static_items(angular_motor_items)
+        .default_value(MotorState::Off)
+        .optional_label()
+        .description(
+            "Drive mode on Gear A (Gear B follows automatically via Gear Ratio): Off = free, "
+            "Angular Speed = constant spin speed, Target Angle = turn to an animated angle")
+        .usage_by_menu("Type"_ustr, int(JointType::Gear));
+
+    auto &g_speed = mot.add_input<decl::Float>("Gear Target Speed"_ustr)
+                        .default_value(0.0f)
+                        .description("Target angular speed of Gear A (radians per second)");
+    set_type_and_motor_usage(
+        g_speed, JointType::Gear, "Gear Motor"_ustr, Array<int>{int(MotorState::Velocity)});
+
+    auto &g_angle = mot.add_input<decl::Float>("Gear Target Angle"_ustr)
+                        .default_value(0.0f)
+                        .subtype(PROP_ANGLE)
+                        .description(
+                            "Target rotation angle of Gear A relative to its starting pose");
+    set_type_and_motor_usage(
+        g_angle, JointType::Gear, "Gear Motor"_ustr, Array<int>{int(MotorState::Position)});
+
+    auto &g_torque = mot.add_input<decl::Float>("Gear Max Torque"_ustr)
+                         .default_value(0.0f)
+                         .min(0.0f)
+                         .description(
+                             "Maximum turning torque (N·m) applied to Gear A (0 = no power)");
+    set_type_and_motor_usage(g_torque,
+                             JointType::Gear,
+                             "Gear Motor"_ustr,
                              Array<int>{int(MotorState::Velocity), int(MotorState::Position)});
   }
 }
@@ -609,72 +733,116 @@ static void node_geo_exec(GeoNodeExecParams params)
   const std::string body_a = params.extract_input<std::string>("Body A"_ustr);
   const std::string body_b_in = params.extract_input<std::string>("Body B"_ustr);
   const JointType joint_type = params.extract_input<JointType>("Type"_ustr);
-  const float3 anchor = params.extract_input<float3>("Anchor"_ustr);
-  const float3 axis = params.extract_input<float3>("Axis"_ustr);
-  const float3 anchor2 = params.extract_input<float3>("Anchor 2"_ustr);
-  const float3 axis2 = params.extract_input<float3>("Axis 2"_ustr);
-  const float3 pulley1 = params.extract_input<float3>("Pulley 1"_ustr);
-  const float3 pulley2 = params.extract_input<float3>("Pulley 2"_ustr);
-  const float ratio = params.extract_input<float>("Ratio"_ustr);
 
-  const float min_dist = params.extract_input<float>("Min Distance"_ustr);
-  const float max_dist = params.extract_input<float>("Max Distance"_ustr);
-  const float frequency = params.extract_input<float>("Frequency"_ustr);
-  const float damping = params.extract_input<float>("Damping"_ustr);
-  const float min_angle = params.extract_input<float>("Min Angle"_ustr);
-  const float max_angle = params.extract_input<float>("Max Angle"_ustr);
-  const float min_slide = params.extract_input<float>("Min Slide"_ustr);
-  const float max_slide = params.extract_input<float>("Max Slide"_ustr);
-  const float swing_limit = params.extract_input<float>("Swing Limit"_ustr);
-  const float twist_min = params.extract_input<float>("Twist Min"_ustr);
-  const float twist_max = params.extract_input<float>("Twist Max"_ustr);
-  const float min_len = params.extract_input<float>("Min Length"_ustr);
-  const float max_len = params.extract_input<float>("Max Length"_ustr);
-
-  const MotorState motor = params.extract_input<MotorState>("Motor"_ustr);
-  const float target_speed = params.extract_input<float>("Target Speed"_ustr);
-  const float target_angle = params.extract_input<float>("Target Angle"_ustr);
-  const float max_torque = params.extract_input<float>("Max Torque"_ustr);
-  const float slide_speed = params.extract_input<float>("Slide Speed"_ustr);
-  const float target_offset = params.extract_input<float>("Target Offset"_ustr);
-  const float max_force = params.extract_input<float>("Max Force"_ustr);
-
+  float3 anchor(0.0f, 0.0f, 0.0f);
+  float3 axis(0.0f, 0.0f, 1.0f);
+  float3 anchor2(0.0f, 0.0f, 0.0f);
+  float3 axis2(0.0f, 0.0f, 1.0f);
+  float3 pulley1(0.0f, 0.0f, 3.0f);
+  float3 pulley2(0.0f, 0.0f, 3.0f);
   float min_limit = 0.0f;
   float max_limit = 0.0f;
-  switch (joint_type) {
-    case JointType::Distance:
-      min_limit = min_dist;
-      max_limit = max_dist;
-      break;
-    case JointType::Hinge:
-      min_limit = min_angle;
-      max_limit = max_angle;
-      break;
-    case JointType::Slider:
-    case JointType::SixDOF:
-      min_limit = min_slide;
-      max_limit = max_slide;
-      break;
-    case JointType::SwingTwist:
-      max_limit = swing_limit;
-      break;
-    case JointType::Pulley:
-      min_limit = min_len;
-      max_limit = max_len;
-      break;
-    default:
-      break;
-  }
-
+  float min_limit2 = 0.0f;
+  float max_limit2 = 0.0f;
+  float ratio = 1.0f;
+  float frequency = 0.0f;
+  float damping = 0.0f;
+  MotorState motor = MotorState::Off;
   float motor_target = 0.0f;
   float motor_force = 0.0f;
-  if (joint_type == JointType::Slider) {
-    motor_target = (motor == MotorState::Position) ? target_offset : slide_speed;
-    motor_force = max_force;
-  }
-  else if (ELEM(joint_type, JointType::Hinge, JointType::Gear)) {
-    motor_target = (motor == MotorState::Position) ? target_angle : target_speed;
-    motor_force = max_torque;
+
+  switch (joint_type) {
+    case JointType::Fixed: {
+      anchor = params.extract_input<float3>("Weld Anchor"_ustr);
+      break;
+    }
+    case JointType::Distance: {
+      anchor = params.extract_input<float3>("Point A"_ustr);
+      anchor2 = params.extract_input<float3>("Point B"_ustr);
+      min_limit = params.extract_input<float>("Min Distance"_ustr);
+      max_limit = params.extract_input<float>("Max Distance"_ustr);
+      frequency = params.extract_input<float>("Spring Frequency"_ustr);
+      damping = params.extract_input<float>("Spring Damping"_ustr);
+      break;
+    }
+    case JointType::Hinge: {
+      anchor = params.extract_input<float3>("Hinge Pivot"_ustr);
+      axis = params.extract_input<float3>("Hinge Axis"_ustr);
+      min_limit = params.extract_input<float>("Hinge Min Angle"_ustr);
+      max_limit = params.extract_input<float>("Hinge Max Angle"_ustr);
+      motor = params.extract_input<MotorState>("Hinge Motor"_ustr);
+      if (motor == MotorState::Velocity) {
+        motor_target = params.extract_input<float>("Hinge Target Speed"_ustr);
+        motor_force = params.extract_input<float>("Hinge Max Torque"_ustr);
+      }
+      else if (motor == MotorState::Position) {
+        motor_target = params.extract_input<float>("Hinge Target Angle"_ustr);
+        motor_force = params.extract_input<float>("Hinge Max Torque"_ustr);
+      }
+      break;
+    }
+    case JointType::Slider: {
+      anchor = params.extract_input<float3>("Slide Anchor"_ustr);
+      axis = params.extract_input<float3>("Slide Axis"_ustr);
+      min_limit = params.extract_input<float>("Slider Min Travel"_ustr);
+      max_limit = params.extract_input<float>("Slider Max Travel"_ustr);
+      motor = params.extract_input<MotorState>("Slider Motor"_ustr);
+      if (motor == MotorState::Velocity) {
+        motor_target = params.extract_input<float>("Slider Target Speed"_ustr);
+        motor_force = params.extract_input<float>("Slider Max Force"_ustr);
+      }
+      else if (motor == MotorState::Position) {
+        motor_target = params.extract_input<float>("Slider Target Travel"_ustr);
+        motor_force = params.extract_input<float>("Slider Max Force"_ustr);
+      }
+      break;
+    }
+    case JointType::SwingTwist: {
+      anchor = params.extract_input<float3>("Joint Pivot"_ustr);
+      axis = params.extract_input<float3>("Swing Axis"_ustr);
+      max_limit = params.extract_input<float>("Swing Cone Angle"_ustr);
+      min_limit2 = params.extract_input<float>("Twist Min Angle"_ustr);
+      max_limit2 = params.extract_input<float>("Twist Max Angle"_ustr);
+      break;
+    }
+    case JointType::SixDOF: {
+      anchor = params.extract_input<float3>("Rail Anchor"_ustr);
+      axis = params.extract_input<float3>("Slide & Spin Axis"_ustr);
+      min_limit = params.extract_input<float>("Slide Min"_ustr);
+      max_limit = params.extract_input<float>("Slide Max"_ustr);
+      min_limit2 = params.extract_input<float>("Spin Min Angle"_ustr);
+      max_limit2 = params.extract_input<float>("Spin Max Angle"_ustr);
+      break;
+    }
+    case JointType::Gear: {
+      anchor = params.extract_input<float3>("Gear A Pivot"_ustr);
+      axis = params.extract_input<float3>("Gear A Axis"_ustr);
+      anchor2 = params.extract_input<float3>("Gear B Pivot"_ustr);
+      axis2 = params.extract_input<float3>("Gear B Axis"_ustr);
+      ratio = params.extract_input<float>("Gear Ratio"_ustr);
+      motor = params.extract_input<MotorState>("Gear Motor"_ustr);
+      if (motor == MotorState::Velocity) {
+        motor_target = params.extract_input<float>("Gear Target Speed"_ustr);
+        motor_force = params.extract_input<float>("Gear Max Torque"_ustr);
+      }
+      else if (motor == MotorState::Position) {
+        motor_target = params.extract_input<float>("Gear Target Angle"_ustr);
+        motor_force = params.extract_input<float>("Gear Max Torque"_ustr);
+      }
+      break;
+    }
+    case JointType::Pulley: {
+      anchor = params.extract_input<float3>("Rope Anchor A"_ustr);
+      anchor2 = params.extract_input<float3>("Rope Anchor B"_ustr);
+      pulley1 = params.extract_input<float3>("Pulley Wheel 1"_ustr);
+      pulley2 = params.extract_input<float3>("Pulley Wheel 2"_ustr);
+      ratio = params.extract_input<float>("Pulley Ratio"_ustr);
+      min_limit = params.extract_input<float>("Rope Min Length"_ustr);
+      max_limit = params.extract_input<float>("Rope Max Length"_ustr);
+      break;
+    }
+    default:
+      break;
   }
 
   const std::string body_b = uses_body_b(joint_type) ? body_b_in : std::string();
@@ -738,8 +906,8 @@ static void node_geo_exec(GeoNodeExecParams params)
   write_i(attr::has_pulley_points, (joint_type == JointType::Pulley) ? 1 : 0);
   write_f(attr::min_limit, min_limit);
   write_f(attr::max_limit, max_limit);
-  write_f(attr::min_limit2, twist_min);
-  write_f(attr::max_limit2, twist_max);
+  write_f(attr::min_limit2, min_limit2);
+  write_f(attr::max_limit2, max_limit2);
   write_f(attr::ratio, ratio);
   write_f(attr::frequency, frequency);
   write_f(attr::damping, damping);

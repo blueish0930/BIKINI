@@ -3784,46 +3784,6 @@ static void code_editor_commit(bContext *C, Button *but, HandleButtonData *data)
   wrangle_code_editor_cook(C, but);
 }
 
-static bool code_cursor_in_call(const char *str, const int pos)
-{
-  if (str == nullptr || pos <= 0) {
-    return false;
-  }
-  int depth = 0;
-  int i = pos;
-  while (i > 0) {
-    const char c = str[i - 1];
-    if (c == '"' || c == '\'') {
-      const char q = c;
-      i--;
-      while (i > 0 && str[i - 1] != q) {
-        if (str[i - 1] == '\\' && i > 1) {
-          i--;
-        }
-        i--;
-      }
-      if (i > 0) {
-        i--;
-      }
-      continue;
-    }
-    if (c == '\n' || c == ';') {
-      break;
-    }
-    if (c == ')') {
-      depth++;
-    }
-    else if (c == '(') {
-      if (depth == 0) {
-        return true;
-      }
-      depth--;
-    }
-    i--;
-  }
-  return false;
-}
-
 static bool code_editor_apply_suggest(Button *but, TextEdit &text_edit)
 {
   ButtonTextBox *tb = static_cast<ButtonTextBox *>(but);
@@ -3831,22 +3791,30 @@ static bool code_editor_apply_suggest(Button *but, TextEdit &text_edit)
     return false;
   }
   const char *str = text_edit.edit_string;
-  /* After `fn(` the popup is usage help, not an insertable completion. */
-  if (but->pos > 0 && (str[but->pos - 1] == '(' || code_cursor_in_call(str, but->pos))) {
+  const int sel = std::clamp(tb->code_suggest_sel, 0, tb->code_suggest_num - 1);
+  /* Completion rows carry at least two `\x1f` separators (`display\x1ftypes\x1fcategory[\x1finsert]`).
+   * Call-help rows have zero or one separator and are never insertable completions. */
+  const StringRef packed = tb->code_suggest[sel];
+  const int64_t sep1 = packed.find('\x1f');
+  if (sep1 == StringRef::not_found) {
     return false;
   }
-  const int sel = std::clamp(tb->code_suggest_sel, 0, tb->code_suggest_num - 1);
-  /* Only the text before the first separator is the completion, the parameter types and the
-   * category follow it. */
-  const StringRef packed = tb->code_suggest[sel];
-  const int64_t separator = packed.find('\x1f');
-  const std::string display_text = (separator == StringRef::not_found) ?
-                                       std::string(packed) :
-                                       std::string(packed.substr(0, separator));
-  const char *display = display_text.c_str();
-  std::string insert = display;
-  {
-    const char *cut = strstr(display, " — ");
+  const StringRef after1 = packed.drop_prefix(sep1 + 1);
+  const int64_t sep2 = after1.find('\x1f');
+  if (sep2 == StringRef::not_found) {
+    return false;
+  }
+  const StringRef after2 = after1.drop_prefix(sep2 + 1);
+  const int64_t sep3 = after2.find('\x1f');
+  std::string insert;
+  if (sep3 != StringRef::not_found) {
+    insert = std::string(after2.drop_prefix(sep3 + 1));
+  }
+  else {
+    const std::string display_text = std::string(packed.substr(0, sep1));
+    const char *display = display_text.c_str();
+    insert = display;
+    const char *cut = strstr(display, " \xe2\x80\x94 ");
     if (cut == nullptr) {
       cut = strchr(display, '(');
     }
@@ -3860,6 +3828,13 @@ static bool code_editor_apply_suggest(Button *but, TextEdit &text_edit)
       }
     }
   }
+  if (insert.empty()) {
+    return false;
+  }
+  /* Avoid duplicating an already-present `(` right after the cursor. */
+  if (insert.back() == '(' && str[but->pos] == '(') {
+    insert.pop_back();
+  }
   int start = but->pos;
   while (start > 0) {
     const char c = str[start - 1];
@@ -3867,6 +3842,11 @@ static bool code_editor_apply_suggest(Button *but, TextEdit &text_edit)
         c == '@')
     {
       start--;
+    }
+    else if (c == ']' && start >= 2 && str[start - 2] == '[' && but->pos > start &&
+             str[start] == '@')
+    {
+      start -= 2;
     }
     else {
       break;
@@ -5183,6 +5163,9 @@ static int do_but_textedit(
           else if (event->type == EVT_XKEY) {
             changed = textedit_copypaste(but, text_edit, UI_TEXTEDIT_CUT);
           }
+          if (changed && but_is_code_editor(but) && text_edit.edit_string) {
+            code_editor_refresh_suggest(but, text_edit.edit_string, but->pos);
+          }
 
           retval = WM_UI_HANDLER_BREAK;
         }
@@ -5328,6 +5311,9 @@ static int do_but_textedit(
                                                                                 STRCUR_DIR_PREV;
         const eStrCursorJumpType jump = textedit_jump_type_from_event(event);
         changed = textedit_delete(but, text_edit, direction, jump);
+        if (changed && but_is_code_editor(but) && text_edit.edit_string) {
+          code_editor_refresh_suggest(but, text_edit.edit_string, but->pos);
+        }
         retval = WM_UI_HANDLER_BREAK;
         break;
       }
@@ -5434,6 +5420,9 @@ static int do_but_textedit(
             but->selsta = but->pos;
             but->selend = but->pos;
             changed = true;
+            if (but_is_code_editor(but) && text_edit.edit_string) {
+              code_editor_refresh_suggest(but, text_edit.edit_string, but->pos);
+            }
           }
           retval = WM_UI_HANDLER_BREAK;
           skip_undo_push = true;

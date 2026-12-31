@@ -635,7 +635,7 @@ struct DeformableCudaResidentState {
   CudaBuf<int32_t> t_cell_count;
   CudaBuf<int32_t> t_cell_start;
   CudaBuf<int32_t> t_cell_cursor;
-  CudaBuf<int32_t> t_entries;
+  CudaBuf<int2> t_entries;
   CudaBuf<float4> t_aabb_lo;
   CudaBuf<float4> t_aabb_hi;
   CudaBuf<int4> t_tri_verts;
@@ -653,7 +653,7 @@ struct DeformableCudaResidentState {
   CudaBuf<int32_t> e_cell_count;
   CudaBuf<int32_t> e_cell_start;
   CudaBuf<int32_t> e_cell_cursor;
-  CudaBuf<int32_t> e_entries;
+  CudaBuf<int2> e_entries;
   CudaBuf<float4> e_aabb_lo;
   CudaBuf<float4> e_aabb_hi;
   CudaBuf<int4> e_cell_bounds;
@@ -763,12 +763,40 @@ struct DeformableCudaResidentState {
   bool had_live_topo_change = false;
   int32_t topo_stable_frames = 0;
 
+  /* Hardware Cooperative Launch occupancy metadata (queried once on device). */
+  bool coop_supported = false;
+  int32_t coop_num_sms = 0;
+  int32_t coop_max_bpsm_cheb = 0;
+  int32_t coop_max_bpsm_nocheb = 0;
+
   DeformableCudaResidentState()
   {
     cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking);
     cudaEventCreate(&ev_start);
     cudaEventCreate(&ev_kernel_end);
     cudaEventCreate(&ev_end);
+    int dev = 0;
+    int coop_attr = 0;
+    int sms = 0;
+    if (cudaGetDevice(&dev) == cudaSuccess &&
+        cudaDeviceGetAttribute(&coop_attr, cudaDevAttrCooperativeLaunch, dev) == cudaSuccess &&
+        cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev) == cudaSuccess &&
+        coop_attr != 0 && sms > 0)
+    {
+      int bpsm_c = 0;
+      int bpsm_nc = 0;
+      if (cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+              &bpsm_c, kernel_xpbd_elastic_chunk_coop<true>, 128, 0) == cudaSuccess &&
+          cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+              &bpsm_nc, kernel_xpbd_elastic_chunk_coop<false>, 128, 0) == cudaSuccess &&
+          bpsm_c > 0 && bpsm_nc > 0)
+      {
+        coop_supported = true;
+        coop_num_sms = sms;
+        coop_max_bpsm_cheb = bpsm_c;
+        coop_max_bpsm_nocheb = bpsm_nc;
+      }
+    }
     /* Configure 100 KB SMEM carveout on sm_89 so SMEM-stack BVH kernels (16 KB/blk -> 6 blk/SM)
      * and SMEM-staged PT candidate builder (24 KB/blk -> 4 blk/SM) reach full occupancy! */
     cudaFuncSetAttribute(
@@ -786,6 +814,13 @@ struct DeformableCudaResidentState {
         kernel_build_collider_sdf, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
     cudaFuncSetAttribute(
         kernel_init_collider_sides, cudaFuncAttributePreferredSharedMemoryCarveout, 100);
+    /* Maximize L1 cache (~120 KB/SM) for persistent cooperative elastic mega-kernels! */
+    cudaFuncSetAttribute(kernel_xpbd_elastic_chunk_coop<true>,
+                         cudaFuncAttributePreferredSharedMemoryCarveout,
+                         0);
+    cudaFuncSetAttribute(kernel_xpbd_elastic_chunk_coop<false>,
+                         cudaFuncAttributePreferredSharedMemoryCarveout,
+                         0);
   }
 
   void invalidate_whole_frame_graph()
@@ -908,10 +943,11 @@ deformable_cuda_step(std::shared_ptr<void> &handle, const bool topology_dirty,
   const int32_t T = view.num_tris;
   const int32_t block = 256;
   const int32_t col_block = BVH_COL_BLOCK; /* 128 threads/block for 0-LMEM SMEM BVH kernels. */
-  const int32_t pt_block = PT_BUILD_BLOCK; /* 128 threads/block for 0-LMEM PT/EE kernels. */
+  const int32_t pt_block = 128;            /* 128 threads/block for PT narrowphase & EE build. */
   const int32_t grid_n = (N + block - 1) / block;
   const int32_t grid_n_col = (N + col_block - 1) / col_block;
   const int32_t grid_n_128 = (N + pt_block - 1) / pt_block;
+  const int32_t grid_n_pt_build = (N + PT_BUILD_BLOCK - 1) / PT_BUILD_BLOCK;
 
   const bool need_upload = topology_dirty || !st->initialized;
   if (need_upload) {
@@ -1659,7 +1695,8 @@ deformable_cuda_step(std::shared_ptr<void> &handle, const bool topology_dirty,
     st->g_cell_cursor.ensure(g_table_size);
   }
 
-  const uint32_t t_table_size = std::clamp(next_pow2_u32(uint32_t(std::max(T, 1))), 4096u, 1u << 19);
+  const uint32_t t_table_size = std::clamp(
+      next_pow2_u32(uint32_t(std::max(T, 1)) * 4u), 16384u, 1u << 19);
   const uint32_t t_table_mask = t_table_size - 1u;
   if (T > INT_MAX / 48) {
     res.error = "CUDA triangle grid index range exceeded";
@@ -1739,8 +1776,10 @@ deformable_cuda_step(std::shared_ptr<void> &handle, const bool topology_dirty,
   const float inv_e_cell = 1.0f / edge_cell_size;
 
   static const bool prof_detail = (std::getenv("VELLUM_PROF_DETAIL") != nullptr);
-  float ms_build = 0.0f, ms_elastic = 0.0f, ms_col_tri = 0.0f, ms_col_pts = 0.0f;
+  float ms_build = 0.0f, ms_build_pt = 0.0f, ms_build_ee = 0.0f;
+  float ms_elastic = 0.0f, ms_col_tri = 0.0f, ms_col_pts = 0.0f;
   float ms_col_pt = 0.0f, ms_col_ee = 0.0f, ms_col_rig = 0.0f;
+  bool used_coop_elastic = false;
   cudaEvent_t ev_p0 = nullptr, ev_p1 = nullptr;
   if (prof_detail) {
     cudaEventCreate(&ev_p0);
@@ -1889,7 +1928,8 @@ deformable_cuda_step(std::shared_ptr<void> &handle, const bool topology_dirty,
   }
 
   /* Right-sized EE hash table over pre-compacted active_ee_edges (4x smaller scan & L2-hot!). */
-  const uint32_t e_table_size = std::clamp(next_pow2_u32(uint32_t(std::max(E_ACT, 1))), 4096u, 1u << 19);
+  const uint32_t e_table_size = std::clamp(
+      next_pow2_u32(uint32_t(std::max(E_ACT, 1)) * 4u), 16384u, 1u << 19);
   const uint32_t e_table_mask = e_table_size - 1u;
   const int32_t e_max_entries = std::max(E_ACT * 16, 32768);
   const int32_t max_ee_pairs = std::max(E_ACT * 24, 524288);
@@ -1948,8 +1988,8 @@ deformable_cuda_step(std::shared_ptr<void> &handle, const bool topology_dirty,
   float *L_edge_compress = (E > 0 && st->L_edge.ptr != nullptr) ? (st->L_edge.ptr + E) : nullptr;
 
   auto build_compact_contacts = [&](const bool do_pt = true, const bool do_ee = true) {
-    prof_begin();
     if (do_pt && use_tri_grid) {
+      prof_begin();
       st->t_cell_count.zero(t_table_size, stream);
       kernel_tri_hash_count<<<grid_t, block, 0, stream>>>(
           T,
@@ -1985,7 +2025,7 @@ deformable_cuda_step(std::shared_ptr<void> &handle, const bool topology_dirty,
                                                             st->t_overflow_tris.ptr,
                                                             st->t_overflow_count.ptr);
       if (enable_surface_self_col) {
-        kernel_xpbd_build_pt_cands<<<grid_n_128, pt_block, 0, stream>>>(N,
+        kernel_xpbd_build_pt_cands<<<grid_n_pt_build, PT_BUILD_BLOCK, 0, stream>>>(N,
                                                                         inv_t_cell,
                                                                         t_table_mask,
                                                                         params.collision_margin,
@@ -2015,8 +2055,10 @@ deformable_cuda_step(std::shared_ptr<void> &handle, const bool topology_dirty,
                                                                         d_stitch_vcons_off,
                                                                         d_stitch_vcons_idx);
       }
+      prof_end(ms_build_pt);
     }
     if (do_ee && use_edge_grid) {
+      prof_begin();
       st->e_cell_count.zero(e_table_size, stream);
       st->e_overflow_count.zero(1, stream);
       kernel_xpbd_edge_hash_count<<<grid_e_act, block, 0, stream>>>(E_ACT,
@@ -2078,8 +2120,9 @@ deformable_cuda_step(std::shared_ptr<void> &handle, const bool topology_dirty,
           d_stitch_cons,
           d_stitch_vcons_off,
           d_stitch_vcons_idx);
+      prof_end(ms_build_ee);
     }
-    prof_end(ms_build);
+    ms_build = ms_build_pt + ms_build_ee;
   };
 
   /* Effective per-substep inverse mass for BOTH XPBD & AVBD is packed in pos_im.w: integrate
@@ -2368,6 +2411,101 @@ deformable_cuda_step(std::shared_ptr<void> &handle, const bool topology_dirty,
         (fuse_tet_colors && E == 0 && B == 0 && cons_mode == 0 && view.num_balloons == 0 &&
          view.num_shape_matches == 0 && !use_chebyshev && !couple_hinges_active &&
          !couple_cons_active);
+
+    /* Persistent Cooperative Multi-Iteration Cloth/Surface Elastic Chunk Mega-Kernel eligibility:
+     * 100% bit-identical math & Gauss-Seidel color order, zero approximations! */
+    const bool can_coop_elastic_chunk =
+        st->coop_supported && (G == 0) && (TET == 0) && (view.num_balloons == 0) &&
+        (view.num_shape_matches == 0) && !couple_hinges_active && !couple_cons_active &&
+        !use_jacobi_bend && !half_rate_soft_bend && (avbd_edge_sweeps == 1) &&
+        (avbd_soft_bend_sweeps == 1) && (avbd_cons_sweeps == 1) &&
+        (E == 0 || (view.num_xpbd_edge_colors > 0 && view.num_xpbd_edge_colors <= 128 &&
+                    st->d_xpbd_edge_color_offsets.ptr != nullptr)) &&
+        (B == 0 || (view.num_xpbd_bend_colors > 0 && view.num_xpbd_bend_colors <= 128 &&
+                    st->d_xpbd_bend_color_offsets.ptr != nullptr)) &&
+        (cons_mode == 0 ||
+         (cons_mode == 1 && st->d_xpbd_cons_color_offsets.ptr != nullptr &&
+          st->d_num_xpbd_cons_colors.ptr != nullptr && st->d_num_constraints.ptr != nullptr) ||
+         (cons_mode == 2 && view.num_xpbd_cons_colors <= 128 &&
+          st->d_xpbd_cons_color_offsets.ptr != nullptr));
+
+    auto emit_coop_elastic_chunk = [&](const int32_t chunk_iters_n, const int32_t it_done_base) {
+      if (chunk_iters_n <= 0) {
+        return;
+      }
+      XpbdCoopChunkParams cp{};
+      cp.N = N;
+      cp.chunk_iters = chunk_iters_n;
+      cp.it_done_base = it_done_base;
+      cp.eff_iters = eff_iters;
+      cp.num_edge_colors = (E > 0) ? view.num_xpbd_edge_colors : 0;
+      cp.num_bend_colors = (B > 0) ? view.num_xpbd_bend_colors : 0;
+      cp.fixed_num_cons_colors = (cons_mode == 2 && C_NUM > 0) ? view.num_xpbd_cons_colors : 0;
+      cp.num_rbd_bodies = num_rbd_bodies;
+      cp.h = h;
+      cp.inv_substeps = inv_substeps;
+      cp.cheb_rho = cheb_rho;
+      cp.cheb_omega_cap = cheb_omega_cap;
+      cp.edge_color_offsets = (E > 0) ? st->d_xpbd_edge_color_offsets.ptr : nullptr;
+      cp.bend_color_offsets = (B > 0) ? st->d_xpbd_bend_color_offsets.ptr : nullptr;
+      cp.cons_color_offsets = (cons_mode == 1 || (cons_mode == 2 && C_NUM > 0)) ?
+                                  st->d_xpbd_cons_color_offsets.ptr :
+                                  nullptr;
+      cp.d_num_cons_colors = (cons_mode == 1) ? st->d_num_xpbd_cons_colors.ptr : nullptr;
+      cp.d_num_constraints = (cons_mode == 1 || cons_mode == 2) ? st->d_num_constraints.ptr :
+                                                                  nullptr;
+      cp.d_substep_t = st->d_substep_t.ptr;
+      cp.edges = (E > 0) ? st->xpbd_edges.ptr : nullptr;
+      cp.L_edge_stretch = L_edge_stretch;
+      cp.L_edge_compress = L_edge_compress;
+      cp.bends = (B > 0) ? st->xpbd_bends.ptr : nullptr;
+      cp.L_bend = (B > 0) ? st->L_bend.ptr : nullptr;
+      cp.cons_indices = (cons_mode == 1 || cons_mode == 2) ? st->xpbd_cons_color_indices.ptr :
+                                                             nullptr;
+      cp.constraints = (cons_mode == 1 || cons_mode == 2) ? st->constraints.ptr : nullptr;
+      cp.L_cons = (cons_mode == 1 || cons_mode == 2) ? st->L_cons.ptr : nullptr;
+      cp.pos_im = st->pos_im.ptr;
+      cp.prev_r = st->prev_r.ptr;
+      cp.inv_mass = st->inv_mass.ptr;
+      cp.rbd_wrenches = d_rbd_wrenches;
+      cp.d_cheb_base_iter = st->d_cheb_base_iter.ptr;
+      cp.is_grain_flag = st->is_grain_flag.ptr;
+      cp.in_contact = st->in_contact.ptr;
+      cp.cheb_prev = st->cheb_prev.ptr;
+      cp.cheb_curr = st->cheb_curr.ptr;
+
+      /* Exact SM-balanced cooperative grid (128t/block = 0 register spill, exact multiple of
+       * coop_num_sms -> 20 blocks for 2.7K, 40 blocks for 10K, ZERO 2:1 SM imbalance!). */
+      const int32_t max_work = std::max(
+          {st->max_xpbd_edge_batch,
+           st->max_xpbd_bend_batch,
+           (cons_mode == 1 || cons_mode == 2) ? st->max_xpbd_cons_batch : 0});
+      const int32_t max_bpsm = use_chebyshev ? st->coop_max_bpsm_cheb : st->coop_max_bpsm_nocheb;
+      const int32_t sms = st->coop_num_sms;
+      const int32_t raw_blks = std::max(sms, (max_work + 127) / 128);
+      const int32_t bpsm_req = std::clamp((raw_blks + sms - 1) / sms, 1, max_bpsm);
+      const int32_t grid_blocks = bpsm_req * sms;
+      void *kargs[] = {&cp};
+      if (use_chebyshev) {
+        cudaLaunchCooperativeKernel(
+            (void *)kernel_xpbd_elastic_chunk_coop<true>,
+            dim3(grid_blocks),
+            dim3(128),
+            kargs,
+            0,
+            stream);
+      }
+      else {
+        cudaLaunchCooperativeKernel(
+            (void *)kernel_xpbd_elastic_chunk_coop<false>,
+            dim3(grid_blocks),
+            dim3(128),
+            kargs,
+            0,
+            stream);
+      }
+      used_coop_elastic = true;
+    };
 
     auto emit_edge_sweep = [&](const bool reverse_colors = false) {
       if (E <= 0) {
@@ -3424,7 +3562,31 @@ deformable_cuda_step(std::shared_ptr<void> &handle, const bool topology_dirty,
         const bool is_last_substep = (sub == substeps - 1);
 
         /* 4. Main Constraint Loop. */
-        if (capture_flat && can_batch_chunks && has_xpbd_elastic && desired_chunk > 0) {
+        if (can_coop_elastic_chunk && can_batch_chunks && has_xpbd_elastic && desired_chunk > 0) {
+          /* Persistent Cooperative Multi-Iteration Chunk Launch (both inside Whole-Frame Graph
+           * AND in direct/VELLUM_PROF_DETAIL execution!). */
+          int32_t it_done = 0;
+          const int32_t num_chunks = (col_passes > 0) ? col_passes : 1;
+          for (int32_t ci = 0; ci < num_chunks; ++ci) {
+            const int32_t chunk_target = std::min(desired_chunk, eff_iters - it_done);
+            prof_begin();
+            emit_coop_elastic_chunk(chunk_target, it_done);
+            it_done += chunk_target;
+            run_avbd_dual_ascent();
+            prof_end(ms_elastic);
+            if (col_passes > 0) {
+              run_interleaved_collision(is_last_substep, chunk_target);
+            }
+          }
+          if (it_done < eff_iters) {
+            prof_begin();
+            emit_coop_elastic_chunk(eff_iters - it_done, it_done);
+            it_done = eff_iters;
+            run_avbd_dual_ascent();
+            prof_end(ms_elastic);
+          }
+        }
+        else if (capture_flat && can_batch_chunks && has_xpbd_elastic && desired_chunk > 0) {
           /* Flat emission for whole-frame CUDA Graph capture! */
           int32_t it_done = 0;
           const int32_t num_chunks = (col_passes > 0) ? col_passes : 1;
@@ -4477,7 +4639,7 @@ deformable_cuda_step(std::shared_ptr<void> &handle, const bool topology_dirty,
       if (view.balloons_dirty || (view.constraints_dirty && cons_mode == 2)) {
         st->invalidate_graph();
       }
-      if (graph_unit_iters > 0) {
+      if (graph_unit_iters > 0 && !can_coop_elastic_chunk) {
         const bool graph_match =
             !need_upload && (st->xpbd_graph_exec != nullptr) &&
             (st->xpbd_graph_engine == params.engine_mode) &&
@@ -4732,25 +4894,38 @@ deformable_cuda_step(std::shared_ptr<void> &handle, const bool topology_dirty,
     }
   }
   if (prof_detail) {
-    int32_t ee_cnt = 0, ov_cnt = 0;
+    int32_t ee_cnt = 0, ov_cnt = 0, e_ov_cnt = 0;
     if (use_edge_grid && st->ee_pair_count.ptr) {
       cudaMemcpy(&ee_cnt, st->ee_pair_count.ptr, sizeof(int32_t), cudaMemcpyDeviceToHost);
     }
     if (use_tri_grid && st->t_overflow_count.ptr) {
       cudaMemcpy(&ov_cnt, st->t_overflow_count.ptr, sizeof(int32_t), cudaMemcpyDeviceToHost);
     }
+    if (use_edge_grid && st->e_overflow_count.ptr) {
+      cudaMemcpy(&e_ov_cnt, st->e_overflow_count.ptr, sizeof(int32_t), cudaMemcpyDeviceToHost);
+    }
     fprintf(stderr,
-            "[VELLUM_DETAIL] eng=%d N=%d T=%d E=%d col_pts=%d cell=%.4f ee_pairs=%d tri_ov=%d | "
-            "build=%.2fms elas=%.2fms rig_v=%.2fms rig_tri=%.2fms col_pts=%.2fms pt=%.2fms ee=%.2fms\n",
+            "[VELLUM_DETAIL] eng=%d N=%d T=%d E=%d Eact=%d col_pts=%d cell=%.4f ee_pairs=%d "
+            "tri_ov=%d e_ov=%d ec=%d bc=%d cc=%d coop=%d | "
+            "build=%.2fms(pt=%.2f,ee=%.2f) elas=%.2fms rig_v=%.2fms rig_tri=%.2fms col_pts=%.2fms "
+            "pt=%.2fms ee=%.2fms\n",
             params.engine_mode,
             N,
             T,
             E,
+            E_ACT,
             num_col_pts,
             tri_cell_size,
             ee_cnt,
             ov_cnt,
+            e_ov_cnt,
+            view.num_xpbd_edge_colors,
+            view.num_xpbd_bend_colors,
+            view.num_xpbd_cons_colors,
+            used_coop_elastic ? 1 : 0,
             ms_build,
+            ms_build_pt,
+            ms_build_ee,
             ms_elastic,
             ms_col_rig,
             ms_col_tri,
